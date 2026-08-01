@@ -13,7 +13,8 @@ use crate::state::tab::{EditOp, Motion, TabId};
 use crate::syntax::{HighlightMap, Language};
 use crate::workers::lsp::LspStatus;
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     Left,
     Right,
@@ -31,10 +32,18 @@ pub enum Action {
     /// Whole-UI zoom factor: chrome, spacing and editor text together.
     SetZoom(f32),
     AdjustZoom(f32),
-    /// Re-read the keymap from disk.
+    /// Re-read the keymap and mousemap from the user folder.
     ReloadKeymap,
-    /// Open the user keymap as a tab, creating it from the defaults if needed.
-    OpenKeymap,
+    /// Open a file from the user folder as a tab, creating the folder from the
+    /// templates first if it is not there yet. Carries the file name.
+    OpenUserFile(&'static str),
+    /// Show the user folder in the file tree, creating it if needed.
+    OpenUserFolder,
+    /// Add a folder to the tree beside the workspace root.
+    AddTreeRoot(PathBuf),
+    /// Put back what `session.json` remembered. Boxed: it is the one large
+    /// action, and every other variant would pay for its size.
+    RestoreSession(Box<crate::user::session::Session>),
     Status(String),
     Quit,
 

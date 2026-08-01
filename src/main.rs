@@ -5,6 +5,7 @@ mod state;
 mod syntax;
 mod tabs;
 mod ui;
+mod user;
 mod workers;
 
 fn main() -> eframe::Result<()> {

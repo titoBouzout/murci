@@ -20,6 +20,10 @@ pub struct DirListing {
 #[derive(Default)]
 pub struct FileTree {
     pub root: Option<PathBuf>,
+    /// Folders shown beside the workspace — the user folder, today. They are
+    /// roots rather than a second tree so one flatten and one virtualized list
+    /// still covers everything on screen.
+    pub extra_roots: Vec<PathBuf>,
     pub listings: HashMap<PathBuf, DirListing>,
     pub expanded: HashSet<PathBuf>,
     pub loading: HashSet<PathBuf>,
@@ -40,9 +44,31 @@ impl FileTree {
         self.listings.clear();
         self.expanded.clear();
         self.loading.clear();
+        self.extra_roots.clear();
         self.selected = None;
         self.expanded.insert(root.clone());
         self.root = Some(root);
+    }
+
+    /// Show a folder beside the workspace. Already-shown folders are a no-op,
+    /// so asking twice does not stack two copies of it.
+    pub fn add_root(&mut self, path: PathBuf) -> bool {
+        if self.root.as_ref() == Some(&path) || self.extra_roots.contains(&path) {
+            return false;
+        }
+        self.extra_roots.push(path);
+        true
+    }
+
+    /// Every directory that is on screen, which is exactly the set worth
+    /// watching for changes.
+    pub fn visible_dirs(&self) -> Vec<PathBuf> {
+        self.root
+            .iter()
+            .chain(self.extra_roots.iter())
+            .cloned()
+            .chain(self.expanded.iter().cloned())
+            .collect()
     }
 
     /// Flatten the open subtree into display order.
@@ -50,6 +76,24 @@ impl FileTree {
         let mut out = Vec::new();
         if let Some(root) = &self.root {
             self.push_rows(root, 0, &mut out);
+        }
+        // Extra roots carry their own header row: without one there would be no
+        // way to tell where the workspace ends and the user folder begins.
+        for extra in &self.extra_roots {
+            let expanded = self.expanded.contains(extra);
+            out.push(Row {
+                entry: FsEntry {
+                    path: extra.clone(),
+                    name: display_name(extra),
+                    is_dir: true,
+                },
+                depth: 0,
+                expanded,
+                loading: self.loading.contains(extra),
+            });
+            if expanded {
+                self.push_rows(extra, 1, &mut out);
+            }
         }
         out
     }
@@ -73,6 +117,12 @@ impl FileTree {
     }
 }
 
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 #[derive(Default)]
 pub struct SearchState {
     pub query: String,
@@ -90,4 +140,73 @@ pub struct SearchHit {
     pub line: usize,
     pub col: usize,
     pub text: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listing(dir: &str, names: &[(&str, bool)]) -> (PathBuf, DirListing) {
+        let dir = PathBuf::from(dir);
+        let entries = names
+            .iter()
+            .map(|(name, is_dir)| FsEntry {
+                path: dir.join(name),
+                name: (*name).to_string(),
+                is_dir: *is_dir,
+            })
+            .collect();
+        (
+            dir,
+            DirListing {
+                entries,
+                error: None,
+            },
+        )
+    }
+
+    /// The user folder shows up beside the workspace, with a header row of its
+    /// own, and without disturbing the project's rows.
+    #[test]
+    fn extra_root_gets_its_own_row() {
+        let mut tree = FileTree::default();
+        let (root, root_listing) = listing("/project", &[("src", true), ("main.rs", false)]);
+        tree.reset(root.clone());
+        tree.listings.insert(root, root_listing);
+
+        let (user, user_listing) = listing("/user", &[("keymap.json", false)]);
+        assert!(tree.add_root(user.clone()));
+        // Adding the same folder twice must not stack two copies of it.
+        assert!(!tree.add_root(user.clone()));
+        tree.listings.insert(user.clone(), user_listing);
+
+        let names: Vec<String> = tree.rows().iter().map(|r| r.entry.name.clone()).collect();
+        assert_eq!(names, ["src", "main.rs", "user"]);
+
+        tree.expanded.insert(user);
+        let rows = tree.rows();
+        assert_eq!(rows.last().unwrap().entry.name, "keymap.json");
+        assert_eq!(rows.last().unwrap().depth, 1);
+    }
+
+    /// Only what is on screen is watched — never a whole tree.
+    #[test]
+    fn visible_dirs_are_roots_plus_expanded() {
+        let mut tree = FileTree::default();
+        tree.reset(PathBuf::from("/project"));
+        tree.add_root(PathBuf::from("/user"));
+        tree.expanded.insert(PathBuf::from("/project/src"));
+
+        let mut dirs = tree.visible_dirs();
+        dirs.sort();
+        dirs.dedup();
+        assert_eq!(
+            dirs,
+            [
+                PathBuf::from("/project"),
+                PathBuf::from("/project/src"),
+                PathBuf::from("/user")
+            ]
+        );
+    }
 }

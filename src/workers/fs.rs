@@ -2,6 +2,7 @@
 //! The UI thread never calls into `std::fs` — every request here is
 //! fire-and-forget and comes back as an `Action`.
 
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,6 +21,8 @@ pub enum FsRequest {
     ReadFile(PathBuf),
     WriteFile(PathBuf, Rope),
     Watch(PathBuf),
+    Unwatch(PathBuf),
+    UnwatchAll,
     Search {
         root: PathBuf,
         query: String,
@@ -43,8 +46,18 @@ impl FsHandle {
     pub fn write_file(&self, path: PathBuf, text: Rope) {
         let _ = self.tx.send(FsRequest::WriteFile(path, text));
     }
+    /// Watch one directory, and only that directory. Never recursive: a
+    /// recursive watch on a deep tree walks it to install the watches, which is
+    /// exactly the multi-second stall this editor refuses to have.
     pub fn watch(&self, path: PathBuf) {
         let _ = self.tx.send(FsRequest::Watch(path));
+    }
+    pub fn unwatch(&self, path: PathBuf) {
+        let _ = self.tx.send(FsRequest::Unwatch(path));
+    }
+    /// Drop every watch — the workspace changed, so none of them still matter.
+    pub fn unwatch_all(&self) {
+        let _ = self.tx.send(FsRequest::UnwatchAll);
     }
     pub fn search(&self, root: PathBuf, query: String, case_sensitive: bool, generation: u64) {
         let _ = self.tx.send(FsRequest::Search {
@@ -86,6 +99,8 @@ fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
         },
     )
     .ok();
+    // Watching the same directory twice would deliver every event twice.
+    let mut watched: HashSet<PathBuf> = HashSet::new();
 
     while let Ok(req) = rx.recv() {
         match req {
@@ -117,9 +132,39 @@ fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     }
                 }
             }
+            // One watch per visible directory, non-recursive. The set of
+            // watches is therefore bounded by what the user has expanded, not
+            // by the size of the tree, and installing one is O(1).
             FsRequest::Watch(path) => {
                 if let Some(d) = debouncer.as_mut() {
-                    let _ = d.watch(&path, RecursiveMode::Recursive);
+                    // Drop any previous watch first: watching twice would
+                    // deliver every event twice, and a directory that was
+                    // deleted and recreated needs a fresh one anyway.
+                    if watched.contains(&path) {
+                        let _ = d.unwatch(&path);
+                    }
+                    match d.watch(&path, RecursiveMode::NonRecursive) {
+                        Ok(()) => {
+                            watched.insert(path);
+                        }
+                        Err(_) => {
+                            watched.remove(&path);
+                        }
+                    }
+                }
+            }
+            FsRequest::Unwatch(path) => {
+                if let Some(d) = debouncer.as_mut() {
+                    if watched.remove(&path) {
+                        let _ = d.unwatch(&path);
+                    }
+                }
+            }
+            FsRequest::UnwatchAll => {
+                if let Some(d) = debouncer.as_mut() {
+                    for path in watched.drain() {
+                        let _ = d.unwatch(&path);
+                    }
                 }
             }
             FsRequest::Search {

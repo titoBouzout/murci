@@ -15,6 +15,7 @@ use crate::panels::{default_panels, Panel, PanelId};
 use crate::syntax::Language;
 use crate::tabs::{editor::EditorTab, welcome::WelcomeTab};
 use crate::ui::theme::Theme;
+use crate::user::session::{self, Session};
 use crate::workers::highlight::HighlightRequest;
 use crate::workers::lsp::LspStatus;
 use crate::workers::Workers;
@@ -67,6 +68,8 @@ pub struct AppState {
 
     /// Reads already dispatched, so a double-click cannot queue two.
     opening: HashSet<PathBuf>,
+    /// Tab a restored session wants focused, applied as its file arrives.
+    pending_active: Option<usize>,
     /// A jump requested before its file finished loading.
     pending_goto: Option<(PathBuf, usize, usize)>,
     /// Version captured at the moment a save was dispatched.
@@ -95,6 +98,7 @@ impl Default for AppState {
             status: String::new(),
             should_quit: false,
             opening: HashSet::new(),
+            pending_active: None,
             pending_goto: None,
             saving: HashMap::new(),
         }
@@ -186,16 +190,41 @@ impl AppState {
                 self.status = format!("zoom {:.0}%", self.zoom * 100.0);
             }
             Action::ReloadKeymap => self.reload_keymap(),
-            Action::OpenKeymap => {
-                // Creating the file is filesystem work; not on this thread.
+            Action::OpenUserFile(name) => {
+                // Creating the folder is filesystem work; not on this thread.
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(match crate::keymap::ensure_config_file() {
+                    let _ = tx.send(match crate::user::ensure_file(name) {
                         Ok(path) => Action::OpenPath(path),
                         Err(err) => Action::Error(err),
                     });
                 });
             }
+            Action::OpenUserFolder => {
+                // Show the tree straight away; the folder arrives as an action.
+                self.sidebar.active = PanelId::Files;
+                self.sidebar.visible = true;
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(match crate::user::ensure() {
+                        Ok(dir) => Action::AddTreeRoot(dir),
+                        Err(err) => Action::Error(err),
+                    });
+                });
+            }
+            Action::AddTreeRoot(path) => {
+                let path = path.canonicalize().unwrap_or(path);
+                if self.file_tree.add_root(path.clone()) {
+                    self.status = format!("showing {}", path.display());
+                }
+                self.file_tree.selected = Some(path.clone());
+                if self.file_tree.expanded.insert(path.clone()) {
+                    self.file_tree.loading.insert(path.clone());
+                }
+                w.fs.list_dir(path.clone());
+                w.fs.watch(path);
+            }
+            Action::RestoreSession(session) => self.restore_session(*session, w),
             Action::Status(msg) => self.status = msg,
             Action::Quit => self.should_quit = true,
             Action::Error(msg) => self.status = format!("error: {msg}"),
@@ -256,6 +285,8 @@ impl AppState {
                 // comparison downstream depend on one canonical spelling.
                 let root = root.canonicalize().unwrap_or(root);
                 self.file_tree.reset(root.clone());
+                // The old tree is gone, and so are the reasons to watch it.
+                w.fs.unwatch_all();
                 w.fs.list_dir(root.clone());
                 w.fs.watch(root.clone());
                 w.lsp.set_workspace(root.clone());
@@ -347,22 +378,32 @@ impl AppState {
             }
 
             // ---- file tree -----------------------------------------------
+            // Watches follow what is on screen: one per expanded directory,
+            // dropped again on collapse. Nothing here walks the tree.
             Action::ToggleDir(path) => {
                 if self.file_tree.expanded.contains(&path) {
                     self.file_tree.expanded.remove(&path);
+                    if self.file_tree.root.as_ref() != Some(&path)
+                        && !self.file_tree.extra_roots.contains(&path)
+                    {
+                        w.fs.unwatch(path);
+                    }
                 } else {
                     self.file_tree.expanded.insert(path.clone());
                     if !self.file_tree.listings.contains_key(&path) {
                         self.file_tree.loading.insert(path.clone());
-                        w.fs.list_dir(path);
+                        w.fs.list_dir(path.clone());
                     }
+                    w.fs.watch(path);
                 }
             }
             Action::SelectPath(path) => self.file_tree.selected = Some(path),
             Action::RefreshTree => {
-                let dirs: Vec<PathBuf> = self.file_tree.expanded.iter().cloned().collect();
-                for dir in dirs {
-                    w.fs.list_dir(dir);
+                // Re-arm the watches too: a directory that was deleted and
+                // recreated keeps its row but loses its watch.
+                for dir in self.file_tree.visible_dirs() {
+                    w.fs.list_dir(dir.clone());
+                    w.fs.watch(dir);
                 }
             }
 
@@ -402,6 +443,14 @@ impl AppState {
                 self.request_highlight(doc, w);
                 self.notify_lsp_open(doc, w);
                 self.resolve_pending_goto();
+                // Files come back in the order they were requested, so a
+                // restored session's focused tab lands once it exists.
+                if let Some(index) = self.pending_active {
+                    if index < self.tabs.len() {
+                        self.active_tab = Some(index);
+                        self.pending_active = None;
+                    }
+                }
             }
             Action::FileSaved { path } => {
                 if let Some(version) = self.saving.remove(&path) {
@@ -417,12 +466,16 @@ impl AppState {
                 }
                 self.status = format!("saved {}", path.display());
                 // Editing your shortcuts should take effect when you save them.
-                if crate::keymap::config_path().as_deref() == Some(path.as_path()) {
+                if crate::user::is_settings_file(&path) {
                     self.reload_keymap();
                 }
             }
             Action::FsChanged(paths) => {
                 let mut dirs: HashSet<PathBuf> = HashSet::new();
+                // A map edited outside the editor still takes effect.
+                if paths.iter().any(|p| crate::user::is_settings_file(p)) {
+                    self.reload_keymap();
+                }
                 for path in &paths {
                     if let Some(parent) = path.parent() {
                         if self.file_tree.expanded.contains(parent) {
@@ -500,6 +553,85 @@ impl AppState {
             Some(first) => format!("keymap: {first}"),
             None => format!("keymap: {} bindings", self.keymap.bindings().len()),
         };
+    }
+
+    /// What to write to `session.json`: the shell's shape plus the files that
+    /// have one on disk. Unsaved buffers are deliberately not persisted — this
+    /// records what was open, it is not a crash-recovery store.
+    pub fn session(&self) -> Session {
+        let files: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|t| self.doc_of(t.id).and_then(|d| d.path.clone()))
+            .take(session::MAX_FILES)
+            .collect();
+        // Tab indices shift when a tab has no file, so remember the position
+        // within the list we are actually writing.
+        let active = self
+            .active_tab
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|t| self.doc_of(t.id))
+            .and_then(|d| d.path.as_ref())
+            .and_then(|p| files.iter().position(|f| f == p));
+
+        let mut expanded: Vec<PathBuf> = self
+            .file_tree
+            .expanded
+            .iter()
+            .take(session::MAX_EXPANDED)
+            .cloned()
+            .collect();
+        expanded.sort();
+
+        Session {
+            workspace: self.workspace.clone(),
+            files,
+            active,
+            tree_roots: self.file_tree.extra_roots.clone(),
+            expanded,
+            sidebar_side: self.sidebar.side,
+            sidebar_width: self.sidebar.width,
+            sidebar_visible: self.sidebar.visible,
+            panel: self.sidebar.active,
+            font_size: self.font_size,
+            zoom: self.zoom,
+        }
+    }
+
+    /// Everything a session restores goes through `apply`, so restoring cannot
+    /// reach any state that opening the same things by hand would not.
+    fn restore_session(&mut self, session: Session, w: &Workers) {
+        if let Some(root) = session.workspace.clone() {
+            if root.is_dir() {
+                self.apply(Action::SetWorkspace(root), w);
+            }
+        }
+        self.sidebar.side = session.sidebar_side;
+        self.sidebar.width = session.sidebar_width.clamp(140.0, 800.0);
+        self.sidebar.visible = session.sidebar_visible;
+        self.sidebar.active = session.panel;
+        self.font_size = session.font_size.clamp(6.0, 48.0);
+        self.zoom = session.zoom.clamp(0.4, 4.0);
+
+        for root in session.tree_roots.into_iter().take(8) {
+            self.apply(Action::AddTreeRoot(root), w);
+        }
+        // One listing per remembered directory — the same cost as the user
+        // clicking them open, and capped either way.
+        for dir in session.expanded.into_iter().take(session::MAX_EXPANDED) {
+            if self.file_tree.expanded.contains(&dir) || !dir.is_dir() {
+                continue;
+            }
+            self.file_tree.expanded.insert(dir.clone());
+            self.file_tree.loading.insert(dir.clone());
+            w.fs.list_dir(dir.clone());
+            w.fs.watch(dir);
+        }
+
+        self.pending_active = session.active;
+        for path in session.files.into_iter().take(session::MAX_FILES) {
+            self.apply(Action::OpenPath(path), w);
+        }
     }
 
     pub fn open_welcome(&mut self) {

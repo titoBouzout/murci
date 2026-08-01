@@ -12,6 +12,7 @@ use crossbeam_channel::Receiver;
 use crate::state::action::Action;
 use crate::state::AppState;
 use crate::ui;
+use crate::user::session::Session;
 use crate::workers::Workers;
 
 pub struct App {
@@ -35,26 +36,42 @@ impl App {
             applied_zoom: 1.0,
         };
 
-        // The user's keymap, layered over the built-in one.
+        // The user's maps, layered over the built-in ones.
         app.state.apply(Action::ReloadKeymap, &app.workers);
 
-        // A workspace root first: the file tree and every language server need
-        // one, and a bare file argument should still land inside a project.
         let args: Vec<std::path::PathBuf> = std::env::args()
             .skip(1)
             .map(std::path::PathBuf::from)
             .filter(|p| p.exists())
             .collect();
-        let root = args
-            .iter()
-            .find(|p| p.is_dir())
-            .cloned()
-            .or_else(|| std::env::current_dir().ok());
+        let files: Vec<_> = args.iter().filter(|p| p.is_file()).cloned().collect();
+        let explicit_root = args.iter().find(|p| p.is_dir()).cloned();
+
+        // Arguments beat the session: asking for something specific should not
+        // also drag along whatever happened to be open last time.
+        let session = if explicit_root.is_none() && files.is_empty() {
+            Session::load()
+        } else {
+            None
+        };
+
+        if let Some(session) = session {
+            let empty = session.files.is_empty();
+            app.state
+                .apply(Action::RestoreSession(Box::new(session)), &app.workers);
+            if empty {
+                app.state.open_welcome();
+            }
+            return app;
+        }
+
+        // A workspace root first: the file tree and every language server need
+        // one, and a bare file argument should still land inside a project.
+        let root = explicit_root.or_else(|| std::env::current_dir().ok());
         if let Some(root) = root {
             app.state.apply(Action::SetWorkspace(root), &app.workers);
         }
 
-        let files: Vec<_> = args.into_iter().filter(|p| p.is_file()).collect();
         if files.is_empty() {
             app.state.open_welcome();
         } else {
@@ -115,6 +132,12 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        // Written here, synchronously, rather than handed to the fs worker:
+        // there is no frame left to miss, and a worker racing process exit
+        // would lose the file it was asked to write.
+        if let Err(err) = self.state.session().save() {
+            eprintln!("session: {err}");
+        }
         self.workers.lsp.shutdown();
     }
 }

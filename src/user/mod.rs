@@ -1,0 +1,140 @@
+//! The user folder: one directory holding everything the editor reads that the
+//! user owns — `keymap.json`, `mousemap.json` and `session.json`.
+//!
+//! It is created on demand, and created *from the built-in templates*, so the
+//! defaults are the documentation: the first time you open it you are looking
+//! at a working copy of what the editor already does, not an empty folder.
+//!
+//! Location, in order: `$TEXTEDITOR_USER_DIR`, else `%APPDATA%\text-editor` on
+//! Windows, else `$XDG_CONFIG_HOME/text-editor`, else `~/.config/text-editor`.
+//! Every function here touches the filesystem, so none of them may be called
+//! from the UI thread — dispatch through the fs worker or a one-shot thread.
+
+pub mod session;
+
+use std::path::{Path, PathBuf};
+
+/// The built-in maps. Also what gets written into a fresh user folder.
+pub const DEFAULT_KEYMAP: &str = include_str!("../../assets/keymap.json");
+pub const DEFAULT_MOUSEMAP: &str = include_str!("../../assets/mousemap.json");
+
+pub const KEYMAP: &str = "keymap.json";
+pub const MOUSEMAP: &str = "mousemap.json";
+pub const SESSION: &str = "session.json";
+
+/// The files laid down when the folder is created, and their contents.
+const TEMPLATES: &[(&str, &str)] = &[(KEYMAP, DEFAULT_KEYMAP), (MOUSEMAP, DEFAULT_MOUSEMAP)];
+
+pub fn dir() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TEXTEDITOR_USER_DIR") {
+        return Some(PathBuf::from(path));
+    }
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+    }?;
+    Some(base.join("text-editor"))
+}
+
+/// `$TEXTEDITOR_KEYMAP` still wins, so an existing override keeps working.
+pub fn keymap_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TEXTEDITOR_KEYMAP") {
+        return Some(PathBuf::from(path));
+    }
+    dir().map(|d| d.join(KEYMAP))
+}
+
+pub fn mousemap_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(MOUSEMAP))
+}
+
+pub fn session_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(SESSION))
+}
+
+/// True for a file whose contents change how input is interpreted, so saving
+/// or externally editing one can reload the map.
+pub fn is_settings_file(path: &Path) -> bool {
+    [keymap_path(), mousemap_path()]
+        .into_iter()
+        .flatten()
+        .any(|p| p == path)
+}
+
+/// Create the folder and any missing template file, then hand back the folder.
+/// Existing files are never rewritten — this is the user's copy.
+pub fn ensure() -> Result<PathBuf, String> {
+    ensure_in(&dir().ok_or("no config directory")?)
+}
+
+fn ensure_in(dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, template) in TEMPLATES {
+        let path = dir.join(name);
+        if !path.exists() {
+            std::fs::write(&path, template).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(dir.to_path_buf())
+}
+
+/// Same, but hand back one file inside it — what a menu entry that opens the
+/// keymap needs. Honours the per-file overrides, so `$TEXTEDITOR_KEYMAP` opens
+/// the file the editor actually reads.
+pub fn ensure_file(name: &str) -> Result<PathBuf, String> {
+    ensure()?;
+    let path = path_for(name).ok_or("no config directory")?;
+    if !path.exists() {
+        let template = TEMPLATES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, t)| *t)
+            .unwrap_or("[]\n");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, template).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh folder comes up with working copies of the built-in maps, and a
+    /// second call never touches what the user has edited.
+    #[test]
+    fn templates_are_written_once() {
+        let dir = std::env::temp_dir().join(format!("text-editor-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        ensure_in(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(KEYMAP)).unwrap(),
+            DEFAULT_KEYMAP
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(MOUSEMAP)).unwrap(),
+            DEFAULT_MOUSEMAP
+        );
+
+        std::fs::write(dir.join(KEYMAP), "[]").unwrap();
+        ensure_in(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(KEYMAP)).unwrap(), "[]");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn path_for(name: &str) -> Option<PathBuf> {
+    match name {
+        KEYMAP => keymap_path(),
+        MOUSEMAP => mousemap_path(),
+        SESSION => session_path(),
+        other => dir().map(|d| d.join(other)),
+    }
+}

@@ -1,7 +1,10 @@
 //! Shortcuts as data.
 //!
-//! Every chord the shell reacts to comes from JSON: a built-in default map
-//! compiled into the binary, then the user's file layered on top. A binding is
+//! Every chord the shell reacts to comes from JSON: built-in default maps
+//! compiled into the binary, then the user folder's files layered on top. Keys
+//! live in `keymap.json` and wheel chords in `mousemap.json` — two files
+//! because they are two devices, one map because a chord is a chord. A binding
+//! is
 //! `{ "keys": "ctrl+shift+p", "command": "show_panel", "args": { … } }`, and
 //! commands resolve through [`Command`], the one place a name becomes an
 //! `Action`. Nothing here mutates state — dispatch reads input and returns
@@ -28,10 +31,7 @@ pub use command::Command;
 
 use crate::state::action::Action;
 use crate::state::AppState;
-
-/// The built-in map. Also what gets written out when the user first opens
-/// their keymap, so the defaults are the documentation.
-pub const DEFAULT_KEYMAP: &str = include_str!("../../assets/keymap.json");
+use crate::user;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Trigger {
@@ -52,8 +52,8 @@ pub struct Keymap {
     bindings: Vec<Binding>,
     /// Skips the event scan entirely when nothing binds the wheel.
     has_wheel: bool,
-    /// The user file, if one was read.
-    pub source: Option<PathBuf>,
+    /// User files that were actually read, in the order they were layered.
+    pub sources: Vec<PathBuf>,
     /// Bindings that failed to parse, reported rather than silently dropped.
     pub errors: Vec<String>,
 }
@@ -74,30 +74,33 @@ impl Default for Keymap {
         let mut keymap = Keymap {
             bindings: Vec::new(),
             has_wheel: false,
-            source: None,
+            sources: Vec::new(),
             errors: Vec::new(),
         };
-        keymap.extend_from_json(DEFAULT_KEYMAP, "built-in keymap");
+        keymap.extend_from_json(user::DEFAULT_KEYMAP, "built-in keymap");
+        keymap.extend_from_json(user::DEFAULT_MOUSEMAP, "built-in mousemap");
         keymap
     }
 }
 
 impl Keymap {
-    /// Built-ins, then the user's file layered on top.
+    /// Built-ins, then the user folder's files layered on top. Two small reads
+    /// of files the user wrote by hand; neither is proportional to anything.
     pub fn load() -> Keymap {
         let mut keymap = Keymap::default();
-        let Some(path) = config_path() else {
-            return keymap;
-        };
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                keymap.extend_from_json(&text, &path.display().to_string());
-                keymap.source = Some(path);
+        for path in [user::keymap_path(), user::mousemap_path()]
+            .into_iter()
+            .flatten()
+        {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    keymap.extend_from_json(&text, &path.display().to_string());
+                    keymap.sources.push(path);
+                }
+                // Not having a user file is the normal case, not an error.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => keymap.errors.push(format!("{}: {err}", path.display())),
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => keymap
-                .errors
-                .push(format!("{}: {err}", path.display())),
         }
         keymap
     }
@@ -328,34 +331,6 @@ fn format_chord(modifiers: Modifiers, trigger: Trigger) -> String {
         Trigger::WheelRight => out.push_str("Wheel Right"),
     }
     out
-}
-
-/// `$TEXTEDITOR_KEYMAP`, else the platform config directory.
-pub fn config_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("TEXTEDITOR_KEYMAP") {
-        return Some(PathBuf::from(path));
-    }
-    let dir = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-    }?;
-    Some(dir.join("text-editor").join("keymap.json"))
-}
-
-/// Create the user keymap from the defaults if it is not there yet, then hand
-/// back the path to open. Runs off the UI thread: it touches the filesystem.
-pub fn ensure_config_file() -> Result<PathBuf, String> {
-    let path = config_path().ok_or("no config directory")?;
-    if !path.exists() {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        std::fs::write(&path, DEFAULT_KEYMAP).map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    Ok(path)
 }
 
 #[cfg(test)]

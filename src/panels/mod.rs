@@ -5,7 +5,8 @@ pub mod search;
 use crate::state::action::Action;
 use crate::ui::Ctx;
 
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PanelId {
     Files,
     Search,

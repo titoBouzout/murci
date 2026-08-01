@@ -104,19 +104,45 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             });
         });
 
-        ui.menu_button("Keymap", |ui| {
-            actions.extend(item(state, ui, "Edit Shortcuts…", Command::OpenKeymap));
-            actions.extend(item(state, ui, "Reload Shortcuts", Command::ReloadKeymap));
+        ui.menu_button("User", |ui| {
+            actions.extend(item(
+                state,
+                ui,
+                "Open User Folder",
+                Command::OpenUserFolder,
+            ));
             ui.separator();
-            let source = match &state.keymap.source {
-                Some(path) => path.display().to_string(),
-                None => "built-in defaults only".to_string(),
+            actions.extend(item(state, ui, "Edit Keymap…", Command::OpenKeymap));
+            actions.extend(item(state, ui, "Edit Mousemap…", Command::OpenMousemap));
+            actions.extend(item(state, ui, "Reload Settings", Command::ReloadKeymap));
+            ui.separator();
+            let folder = match crate::user::dir() {
+                Some(dir) => dir.display().to_string(),
+                None => "no config directory".to_string(),
             };
             ui.label(
-                egui::RichText::new(source)
+                egui::RichText::new(folder)
                     .size(11.0)
                     .color(state.theme.text_dim),
             );
+            if state.keymap.sources.is_empty() {
+                ui.label(
+                    egui::RichText::new("built-in defaults only")
+                        .size(11.0)
+                        .color(state.theme.text_dim),
+                );
+            }
+            for source in &state.keymap.sources {
+                let name = source
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| source.display().to_string());
+                ui.label(
+                    egui::RichText::new(format!("loaded {name}"))
+                        .size(11.0)
+                        .color(state.theme.text_dim),
+                );
+            }
             for error in state.keymap.errors.iter().take(8) {
                 ui.label(
                     egui::RichText::new(error)

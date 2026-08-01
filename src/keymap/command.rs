@@ -53,8 +53,11 @@ pub enum Command {
     Indent,
     Outdent,
 
-    // ---- the keymap itself -----------------------------------------------
+    // ---- the user folder ---------------------------------------------------
     OpenKeymap,
+    OpenMousemap,
+    /// Show the user folder in the file tree.
+    OpenUserFolder,
     ReloadKeymap,
 }
 
@@ -115,7 +118,9 @@ impl Command {
             "outdent" => Command::Outdent,
 
             "open_keymap" => Command::OpenKeymap,
-            "reload_keymap" => Command::ReloadKeymap,
+            "open_mousemap" => Command::OpenMousemap,
+            "open_user_folder" => Command::OpenUserFolder,
+            "reload_keymap" | "reload_settings" => Command::ReloadKeymap,
 
             other => return Err(format!("unknown command `{other}`")),
         })
@@ -174,7 +179,9 @@ impl Command {
             Command::Indent => edit(EditOp::Indent)?,
             Command::Outdent => edit(EditOp::Outdent)?,
 
-            Command::OpenKeymap => Action::OpenKeymap,
+            Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),
+            Command::OpenMousemap => Action::OpenUserFile(crate::user::MOUSEMAP),
+            Command::OpenUserFolder => Action::OpenUserFolder,
             Command::ReloadKeymap => Action::ReloadKeymap,
         })
     }

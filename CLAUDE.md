@@ -28,16 +28,26 @@ src/
   main.rs         eframe bootstrap, CLI args (folder + files to open)
   app.rs          App: drains the action channel, renders the shell
   state/          AppState, Action, Document (rope), Tab, Derived<T>, file tree state
-  keymap/         keymap.json parsing, chord dispatch, Command vocabulary
+  keymap/         keymap/mousemap parsing, chord dispatch, Command vocabulary
+  user/           the user folder (settings + session), template creation
   ui/             menu bar, tab bar, sidebar host, status bar, theme
   panels/         Panel trait + registry: filetree, search, diagnostics
   tabs/           TabContent trait + registry: editor, welcome
   workers/        fs walk/watch, tree-sitter highlight, LSP subprocess client
   syntax/         language registry, extension -> grammar, capture -> color
 assets/
-  keymap.json     compiled-in default keybindings
+  keymap.json     compiled-in default key bindings, and the user template
+  mousemap.json   compiled-in default wheel bindings, and the user template
   text-editor.{desktop,svg}   Linux desktop integration
 ```
+
+## The user folder
+
+`~/.config/text-editor/` (`$TEXTEDITOR_USER_DIR` overrides) holds `keymap.json`,
+`mousemap.json` and `session.json`. It is created on demand from the compiled-in
+templates in `assets/`, and existing files are never rewritten. Anything new the
+user should be able to configure belongs here, as a template in `assets/` plus a
+loader in `src/user/`.
 
 ## Non-negotiable invariants
 
@@ -60,13 +70,17 @@ even if it compiles.
   state.
 - **Coalesce, don't queue.** One in-flight job per buffer; an edit arriving
   mid-job sets `dirty` and redispatches on completion.
+- **Never walk or watch recursively.** Directories are listed one level at a
+  time, on expand. File watches are non-recursive and exist only for directories
+  currently on screen (`FileTree::visible_dirs`), installed on expand and
+  dropped on collapse. `RecursiveMode::Recursive` must not reappear.
 
 ## Adding things
 
 - **A command/shortcut:** one `Command` variant, one `parse` arm, one
   `to_action` arm in `src/keymap/command.rs`, plus a default binding in
-  `assets/keymap.json`. Menus read their chord labels from the keymap, so no
-  hardcoded shortcut text.
+  `assets/keymap.json` (or `assets/mousemap.json` for a wheel chord). Menus read
+  their chord labels from the keymap, so no hardcoded shortcut text.
 - **A panel:** implement `Panel` in `src/panels/`, register it in
   `src/panels/mod.rs`.
 - **A tab type:** implement `TabContent` in `src/tabs/`, register it in
