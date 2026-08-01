@@ -16,19 +16,72 @@ pub struct Tab {
     pub content: Box<dyn TabContent>,
 }
 
+/// One insertion point and the anchor its selection grew from. A view holds a
+/// list of these; a single caret is just the list of length one, so there is no
+/// second code path for "the simple case".
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Caret {
+    /// Character index of the caret itself — where typing lands.
+    pub cursor: usize,
+    /// Character index of the selection anchor; equal to `cursor` when empty.
+    pub anchor: usize,
+    /// Remembered column for vertical movement across short lines. Per caret,
+    /// because two carets moving down together each remember their own column.
+    pub goal_col: Option<usize>,
+    /// The one the view scrolls to follow and the status bar reports. Exactly
+    /// one caret in a view carries it.
+    pub primary: bool,
+}
+
+impl Caret {
+    pub fn at(pos: usize) -> Self {
+        Caret {
+            cursor: pos,
+            anchor: pos,
+            goal_col: None,
+            primary: true,
+        }
+    }
+
+    /// Low and high end of the selection, in document order.
+    pub fn range(&self) -> (usize, usize) {
+        (self.cursor.min(self.anchor), self.cursor.max(self.anchor))
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.cursor != self.anchor
+    }
+
+    /// The caret as it stands after `delta` characters were inserted (or
+    /// removed, when negative) somewhere before it.
+    pub fn shifted(&self, delta: isize) -> Self {
+        Caret {
+            cursor: self.cursor.saturating_add_signed(delta),
+            anchor: self.anchor.saturating_add_signed(delta),
+            ..*self
+        }
+    }
+
+    pub fn clamped(&self, len: usize) -> Self {
+        Caret {
+            cursor: self.cursor.min(len),
+            anchor: self.anchor.min(len),
+            ..*self
+        }
+    }
+}
+
 /// Per-tab editor view state. Authoritative: mutated only through `apply`.
 #[derive(Clone, Debug)]
 pub struct EditorView {
     pub doc: DocId,
-    /// Character index of the caret.
-    pub cursor: usize,
-    /// Character index of the selection anchor; equal to `cursor` when empty.
-    pub anchor: usize,
-    /// Remembered column for vertical movement across short lines.
-    pub goal_col: Option<usize>,
+    /// Sorted by position, never overlapping, never empty, with exactly one
+    /// primary. `set_carets` is what enforces all four — nothing writes this
+    /// field directly, which is why it is private.
+    carets: Vec<Caret>,
     pub scroll_y: f32,
     pub scroll_x: f32,
-    /// Set when the cursor moved; the next frame scrolls it into view.
+    /// Set when a caret moved; the next frame scrolls it into view.
     pub scroll_to_cursor: bool,
 }
 
@@ -36,29 +89,135 @@ impl EditorView {
     pub fn new(doc: DocId) -> Self {
         EditorView {
             doc,
-            cursor: 0,
-            anchor: 0,
-            goal_col: None,
+            carets: vec![Caret::at(0)],
             scroll_y: 0.0,
             scroll_x: 0.0,
             scroll_to_cursor: false,
         }
     }
 
+    pub fn carets(&self) -> &[Caret] {
+        &self.carets
+    }
+
+    /// The caret the view follows. The invariants guarantee it exists.
+    pub fn primary(&self) -> Caret {
+        self.carets
+            .iter()
+            .copied()
+            .find(|c| c.primary)
+            .unwrap_or(self.carets[0])
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.primary().cursor
+    }
+
+    pub fn anchor(&self) -> usize {
+        self.primary().anchor
+    }
+
+    /// Whether *any* caret has a selection — what Cut and Copy ask.
     pub fn has_selection(&self) -> bool {
-        self.cursor != self.anchor
+        self.carets.iter().any(|c| c.has_selection())
     }
 
-    pub fn selection(&self) -> (usize, usize) {
-        (self.cursor.min(self.anchor), self.cursor.max(self.anchor))
-    }
-
-    pub fn set_cursor(&mut self, pos: usize, extend: bool) {
-        self.cursor = pos;
-        if !extend {
-            self.anchor = pos;
+    /// Replace the caret list, restoring every invariant. Empty input keeps the
+    /// caret where it was rather than leaving a view with nowhere to type.
+    pub fn set_carets(&mut self, mut carets: Vec<Caret>) {
+        if carets.is_empty() {
+            return;
         }
+        carets.sort_by_key(|c| c.range());
+        let mut merged: Vec<Caret> = Vec::with_capacity(carets.len());
+        for caret in carets {
+            match merged.last_mut() {
+                // Touching counts as overlapping: two carets left at the same
+                // position are one caret, and typing through them twice is
+                // never what was meant.
+                Some(prev) if prev.range().1 >= caret.range().0 => *prev = merge(*prev, caret),
+                _ => merged.push(caret),
+            }
+        }
+        if !merged.iter().any(|c| c.primary) {
+            let last = merged.len() - 1;
+            merged[last].primary = true;
+        }
+        self.carets = merged;
         self.scroll_to_cursor = true;
+    }
+
+    /// Collapse to a single caret, the way a plain click or a jump does.
+    pub fn set_cursor(&mut self, pos: usize, extend: bool) {
+        let anchor = if extend { self.anchor() } else { pos };
+        self.carets = vec![Caret {
+            cursor: pos,
+            anchor,
+            goal_col: None,
+            primary: true,
+        }];
+        self.scroll_to_cursor = true;
+    }
+
+    /// Add a caret, or remove the one already there: a modified click on an
+    /// existing caret takes it away, which is how every editor spells "undo
+    /// that one".
+    pub fn toggle_caret(&mut self, pos: usize) {
+        if self.carets.len() > 1 {
+            if let Some(index) = self
+                .carets
+                .iter()
+                .position(|c| !c.has_selection() && c.cursor == pos)
+            {
+                self.carets.remove(index);
+                if !self.carets.iter().any(|c| c.primary) {
+                    let last = self.carets.len() - 1;
+                    self.carets[last].primary = true;
+                }
+                self.scroll_to_cursor = true;
+                return;
+            }
+        }
+        let mut carets = self.carets.clone();
+        for caret in &mut carets {
+            caret.primary = false;
+        }
+        carets.push(Caret::at(pos));
+        self.set_carets(carets);
+    }
+
+    /// Back to one caret — what Escape does. Returns whether anything changed,
+    /// so Escape can fall through to whatever else it means.
+    pub fn collapse(&mut self) -> bool {
+        if self.carets.len() == 1 {
+            return false;
+        }
+        self.carets = vec![self.primary()];
+        self.scroll_to_cursor = true;
+        true
+    }
+
+    /// Keep every caret inside a document that changed under it.
+    pub fn clamp(&mut self, len: usize) {
+        let carets = self.carets.iter().map(|c| c.clamped(len)).collect();
+        self.set_carets(carets);
+        self.scroll_to_cursor = false;
+    }
+}
+
+/// Fuse two overlapping carets into the span they cover. The primary one — or
+/// the later one when neither is — decides which end the caret sits at, so a
+/// selection dragged into another keeps growing in the direction it was going.
+fn merge(a: Caret, b: Caret) -> Caret {
+    let lead = if b.primary { b } else { a };
+    let start = a.range().0.min(b.range().0);
+    let end = a.range().1.max(b.range().1);
+    let forward = lead.cursor >= lead.anchor;
+    Caret {
+        cursor: if forward { end } else { start },
+        anchor: if forward { start } else { end },
+        goal_col: lead.goal_col,
+        primary: a.primary || b.primary,
     }
 }
 
@@ -104,4 +263,86 @@ pub enum EditOp {
     DuplicateLines,
     DeleteLines,
     MoveLines { down: bool },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(carets: &[(usize, usize)]) -> EditorView {
+        let mut view = EditorView::new(DocId::default());
+        view.set_carets(
+            carets
+                .iter()
+                .map(|&(anchor, cursor)| Caret {
+                    anchor,
+                    cursor,
+                    goal_col: None,
+                    primary: false,
+                })
+                .collect(),
+        );
+        view
+    }
+
+    fn ranges(view: &EditorView) -> Vec<(usize, usize)> {
+        view.carets().iter().map(|c| c.range()).collect()
+    }
+
+    /// The invariants are what every other file relies on: sorted, disjoint,
+    /// never empty, exactly one primary. Anything handed in gets fixed up.
+    #[test]
+    fn carets_are_sorted_disjoint_and_singly_primary() {
+        let sorted = view(&[(40, 50), (0, 5), (20, 25)]);
+        assert_eq!(ranges(&sorted), [(0, 5), (20, 25), (40, 50)]);
+        assert_eq!(sorted.carets().iter().filter(|c| c.primary).count(), 1);
+
+        // Overlapping and merely touching both fuse into the span they cover.
+        assert_eq!(ranges(&view(&[(0, 10), (5, 20)])), [(0, 20)]);
+        assert_eq!(ranges(&view(&[(0, 10), (10, 20)])), [(0, 20)]);
+        // Two bare carets left on the same character are one caret.
+        assert_eq!(ranges(&view(&[(7, 7), (7, 7)])), [(7, 7)]);
+        // Nothing at all leaves the view with the caret it had.
+        let mut empty = view(&[(3, 3)]);
+        empty.set_carets(Vec::new());
+        assert_eq!(ranges(&empty), [(3, 3)]);
+    }
+
+    /// A merged selection keeps growing the way the caret that led it was
+    /// going, or a drag backwards would flip end over end mid-gesture.
+    #[test]
+    fn merging_keeps_the_leading_direction() {
+        let mut view = EditorView::new(DocId::default());
+        view.set_carets(vec![
+            Caret { anchor: 30, cursor: 10, goal_col: None, primary: true },
+            Caret { anchor: 15, cursor: 20, goal_col: None, primary: false },
+        ]);
+        let caret = view.carets()[0];
+        assert_eq!((caret.anchor, caret.cursor), (30, 10));
+    }
+
+    /// A modified click on a caret that is already there takes it away — and
+    /// never the last one, which would leave nowhere to type.
+    #[test]
+    fn toggling_adds_then_removes() {
+        let mut view = EditorView::new(DocId::default());
+        view.set_cursor(5, false);
+        view.toggle_caret(20);
+        assert_eq!(ranges(&view), [(5, 5), (20, 20)]);
+        view.toggle_caret(20);
+        assert_eq!(ranges(&view), [(5, 5)]);
+        view.toggle_caret(5);
+        assert_eq!(ranges(&view), [(5, 5)]);
+        assert_eq!(view.carets().iter().filter(|c| c.primary).count(), 1);
+    }
+
+    #[test]
+    fn collapsing_keeps_the_primary_and_reports_whether_it_did_anything() {
+        let mut view = EditorView::new(DocId::default());
+        view.set_cursor(5, false);
+        view.toggle_caret(20);
+        assert!(view.collapse());
+        assert_eq!(ranges(&view), [(20, 20)]);
+        assert!(!view.collapse());
+    }
 }

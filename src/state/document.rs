@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use ropey::Rope;
 
 use super::derived::Derived;
+use super::tab::Caret;
 use crate::syntax::{HighlightMap, Language};
 
 slotmap::new_key_type! {
@@ -31,12 +32,15 @@ impl Edit {
     }
 }
 
-/// A group of edits undone/redone as a unit, plus the cursor around them.
+/// A group of edits undone/redone as a unit, plus the carets around them. One
+/// keystroke through five carets is one transaction, so one undo puts all five
+/// back — anything else and undo would walk backwards through an edit the user
+/// experienced as a single action.
 #[derive(Clone, Debug)]
 pub struct Transaction {
     pub edits: Vec<Edit>,
-    pub cursor_before: usize,
-    pub cursor_after: usize,
+    pub before: Vec<Caret>,
+    pub after: Vec<Caret>,
 }
 
 /// A tree-sitter `InputEdit` in plain data, so it can cross a channel.
@@ -226,11 +230,10 @@ impl Document {
         ts
     }
 
-    /// Apply a transaction and push it onto the undo stack.
-    pub fn commit(&mut self, tx: Transaction) {
-        for edit in &tx.edits {
-            self.apply_edit(edit);
-        }
+    /// Record a transaction whose edits were already applied. A multi-caret
+    /// edit has to apply each caret's splice before the next caret's offsets
+    /// can be read, so it applies as it goes and records at the end.
+    pub fn record(&mut self, tx: Transaction) {
         self.undo.push(tx);
         self.redo.clear();
         // Bounded history — an editor left open for days must not grow forever.
@@ -239,24 +242,24 @@ impl Document {
         }
     }
 
-    /// Returns the cursor position to restore.
-    pub fn undo(&mut self) -> Option<usize> {
+    /// Returns the carets to restore.
+    pub fn undo(&mut self) -> Option<Vec<Caret>> {
         let tx = self.undo.pop()?;
         for edit in tx.edits.iter().rev() {
             self.apply_edit(&edit.inverse());
         }
-        let cursor = tx.cursor_before;
+        let carets = tx.before.clone();
         self.redo.push(tx);
-        Some(cursor)
+        Some(carets)
     }
 
-    pub fn redo(&mut self) -> Option<usize> {
+    pub fn redo(&mut self) -> Option<Vec<Caret>> {
         let tx = self.redo.pop()?;
         for edit in &tx.edits {
             self.apply_edit(edit);
         }
-        let cursor = tx.cursor_after;
+        let carets = tx.after.clone();
         self.undo.push(tx);
-        Some(cursor)
+        Some(carets)
     }
 }

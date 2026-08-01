@@ -28,6 +28,10 @@ pub enum Target {
     None,
     Tab(usize),
     Path(PathBuf),
+    /// A character index in the active editor: where a click landed. Only the
+    /// widget that laid the text out can work this out, so it resolves the
+    /// command itself rather than dispatch doing it.
+    Char(usize),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -121,8 +125,22 @@ pub enum Command {
     DeleteLine,
     /// Swap them with the line above or below.
     MoveLines { down: bool },
-    /// Select the lines the selection touches, terminator included.
+    /// Select the lines the selection touches, terminator included. Pointed at
+    /// a character, the line that holds it.
     SelectLine,
+    /// Select the word each caret sits in — or the one that was clicked.
+    SelectWord,
+    /// Put the caret where it was pointed, dropping every other caret.
+    PlaceCursor,
+    /// Stretch the selection to where it was pointed, leaving other carets be.
+    ExtendCursor,
+    /// Another caret where it was pointed, or one fewer when one is already
+    /// there. This is what a modified click is for.
+    AddCaret,
+    /// Another caret a line above or below the outermost one.
+    AddCaretVertical { down: bool },
+    /// Back to a single caret.
+    CollapseCarets,
     /// Put the caret at a line number, 1-based; negative counts from the end.
     GotoLine(isize),
 
@@ -248,6 +266,13 @@ impl Command {
             "move_line_up" | "move_lines_up" => Command::MoveLines { down: false },
             "move_line_down" | "move_lines_down" => Command::MoveLines { down: true },
             "select_line" | "select_lines" => Command::SelectLine,
+            "select_word" => Command::SelectWord,
+            "place_cursor" | "move_cursor_to" => Command::PlaceCursor,
+            "extend_cursor" | "extend_selection" => Command::ExtendCursor,
+            "add_caret" | "add_cursor" | "toggle_caret" => Command::AddCaret,
+            "add_caret_above" | "add_cursor_above" => Command::AddCaretVertical { down: false },
+            "add_caret_below" | "add_cursor_below" => Command::AddCaretVertical { down: true },
+            "collapse_carets" | "single_caret" | "single_cursor" => Command::CollapseCarets,
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
             "uppercase" | "upper_case" => Command::Recase(Case::Upper),
             "lowercase" | "lower_case" => Command::Recase(Case::Lower),
@@ -303,6 +328,15 @@ impl Command {
             match target {
                 Target::Path(path) => Some(path.clone()),
                 _ => tab.and_then(|t| state.doc_of(t)).and_then(|d| d.path.clone()),
+            }
+        };
+        // The character that was pointed at, when a click is what resolved
+        // this command. Nothing to do with the caret: a command that needs a
+        // position and was not given one says so by returning `None`.
+        let at = || -> Option<usize> {
+            match target {
+                Target::Char(pos) => Some(*pos),
+                _ => None,
             }
         };
         // Where a "new file here" lands: the folder itself, or the folder the
@@ -429,7 +463,40 @@ impl Command {
             Command::DuplicateLine => edit(EditOp::DuplicateLines)?,
             Command::DeleteLine => edit(EditOp::DeleteLines)?,
             Command::MoveLines { down } => edit(EditOp::MoveLines { down: *down })?,
-            Command::SelectLine => Action::SelectLine { tab: tab? },
+            Command::SelectLine => Action::SelectLine {
+                tab: tab?,
+                pos: at(),
+            },
+            Command::SelectWord => Action::SelectWord {
+                tab: tab?,
+                pos: at(),
+            },
+            Command::PlaceCursor => Action::PlaceCursor {
+                tab: tab?,
+                pos: at()?,
+                extend: false,
+            },
+            Command::ExtendCursor => Action::ExtendCursor {
+                tab: tab?,
+                pos: at()?,
+            },
+            Command::AddCaret => Action::AddCaret {
+                tab: tab?,
+                pos: at()?,
+            },
+            Command::AddCaretVertical { down } => Action::AddCaretVertical {
+                tab: tab?,
+                down: *down,
+            },
+            Command::CollapseCarets => {
+                let tab = tab?;
+                // Nothing to collapse means nothing to do — and a chord with
+                // nothing to do leaves the key for whoever else wants it.
+                if state.view(tab).map(|v| v.carets().len()).unwrap_or(0) < 2 {
+                    return None;
+                }
+                Action::CollapseCarets { tab }
+            }
             Command::GotoLine(line) => Action::GotoLine {
                 tab: tab?,
                 // Lines are 1-based to the user and 0-based inside; a negative

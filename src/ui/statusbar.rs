@@ -9,14 +9,26 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     ui.horizontal(|ui| {
         if let (Some(doc), Some(view)) = (state.active_doc(), state.active_view()) {
-            let pos = view.cursor.min(doc.len_chars());
+            let pos = view.cursor().min(doc.len_chars());
             let line = doc.text.char_to_line(pos);
             let col = pos - doc.text.line_to_char(line);
             ui.label(small(format!("Ln {}, Col {}", line + 1, col + 1)));
 
-            if view.has_selection() {
-                let (a, b) = view.selection();
-                ui.label(small(format!("({} selected)", b - a)));
+            // With several carets the total is what matters — one caret's own
+            // range says nothing about what Cut is about to take.
+            let selected: usize = view
+                .carets()
+                .iter()
+                .map(|c| {
+                    let (a, b) = c.range();
+                    b.min(doc.len_chars()) - a.min(doc.len_chars())
+                })
+                .sum();
+            if selected > 0 {
+                ui.label(small(format!("({selected} selected)")));
+            }
+            if view.carets().len() > 1 {
+                ui.label(small(format!("{} carets", view.carets().len())));
             }
 
             ui.separator();

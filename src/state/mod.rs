@@ -36,7 +36,7 @@ use crate::workers::Workers;
 use action::{Action, Side};
 use document::{DocId, Document, Edit, Transaction};
 use filetree::{FileTree, SearchState};
-use tab::{Case, EditOp, EditorView, Motion, Tab, TabId};
+use tab::{Caret, Case, EditOp, EditorView, Motion, Tab, TabId};
 
 pub struct Sidebar {
     pub side: Side,
@@ -451,7 +451,25 @@ impl AppState {
                     .unwrap_or(0);
                 if let Some(view) = self.views.get_mut(&tab) {
                     view.set_cursor(pos.min(len), extend);
-                    view.goal_col = None;
+                }
+            }
+            // A modified click: another caret where it landed, or one fewer
+            // when it landed on a caret that is already there.
+            Action::AddCaret { tab, pos } => {
+                let len = self
+                    .views
+                    .get(&tab)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .map(|d| d.len_chars())
+                    .unwrap_or(0);
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.toggle_caret(pos.min(len));
+                }
+            }
+            Action::AddCaretVertical { tab, down } => self.add_caret_vertical(tab, down),
+            Action::CollapseCarets { tab } => {
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.collapse();
                 }
             }
             Action::SelectAll { tab } => {
@@ -462,34 +480,111 @@ impl AppState {
                     .map(|d| d.len_chars())
                     .unwrap_or(0);
                 if let Some(view) = self.views.get_mut(&tab) {
-                    view.anchor = 0;
-                    view.cursor = len;
+                    // One selection over everything: extra carets have nothing
+                    // left to point at once the whole document is selected.
+                    view.set_carets(vec![Caret {
+                        cursor: len,
+                        anchor: 0,
+                        goal_col: None,
+                        primary: true,
+                    }]);
                 }
             }
             // From the start of the first line touched to the start of the one
             // after the last, so a pressed-again chord grows the selection by a
             // line and Cut takes the terminator with it.
-            Action::SelectLine { tab } => {
-                let span = self.views.get(&tab).and_then(|view| {
+            Action::ExtendCursor { tab, pos } => {
+                let len = self
+                    .views
+                    .get(&tab)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .map(|d| d.len_chars())
+                    .unwrap_or(0);
+                if let Some(view) = self.views.get_mut(&tab) {
+                    // Only the primary end moves: a drag that began as a new
+                    // caret must not swallow the carets already placed.
+                    let carets = view
+                        .carets()
+                        .iter()
+                        .map(|c| {
+                            if c.primary {
+                                Caret {
+                                    cursor: pos.min(len),
+                                    ..*c
+                                }
+                            } else {
+                                *c
+                            }
+                        })
+                        .collect();
+                    view.set_carets(carets);
+                }
+            }
+            // Pointed at a character, the word there and only there; otherwise
+            // every caret takes the word it sits in.
+            Action::SelectWord { tab, pos } => {
+                let carets = self.views.get(&tab).and_then(|view| {
+                    let doc = self.docs.get(view.doc)?;
+                    let pick = |pos: usize, primary: bool| {
+                        let (start, end) = word_at(&doc.text, pos);
+                        Caret {
+                            anchor: start,
+                            cursor: end,
+                            goal_col: None,
+                            primary,
+                        }
+                    };
+                    Some(match pos {
+                        Some(pos) => vec![pick(pos, true)],
+                        None => view
+                            .carets()
+                            .iter()
+                            .map(|c| pick(c.cursor, c.primary))
+                            .collect(),
+                    })
+                });
+                if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
+                    view.set_carets(carets);
+                }
+            }
+            Action::SelectLine { tab, pos } => {
+                let carets = self.views.get(&tab).and_then(|view| {
                     let doc = self.docs.get(view.doc)?;
                     let len = doc.len_chars();
-                    let (start, end) = view.selection();
-                    let first = doc.text.char_to_line(start.min(len));
-                    let last = doc.text.char_to_line(end.min(len));
-                    let from = doc.text.line_to_char(first);
-                    // Ending at the next line's start is what makes a repeated
-                    // chord take one more line each time.
-                    let to = if last + 1 < doc.text.len_lines() {
-                        doc.text.line_to_char(last + 1)
-                    } else {
-                        len
+                    // A pointed-at character means that one line; otherwise
+                    // every caret grows over the lines it touches.
+                    let picked = pos.map(|pos| Caret::at(pos.min(len)));
+                    let carets: &[Caret] = match &picked {
+                        Some(caret) => std::slice::from_ref(caret),
+                        None => view.carets(),
                     };
-                    Some((from, to))
+                    Some(
+                        carets
+                            .iter()
+                            .map(|caret| {
+                                let (start, end) = caret.range();
+                                let first = doc.text.char_to_line(start.min(len));
+                                let last = doc.text.char_to_line(end.min(len));
+                                let from = doc.text.line_to_char(first);
+                                // Ending at the next line's start is what makes
+                                // a repeated chord take one more line each time.
+                                let to = if last + 1 < doc.text.len_lines() {
+                                    doc.text.line_to_char(last + 1)
+                                } else {
+                                    len
+                                };
+                                Caret {
+                                    anchor: from,
+                                    cursor: to,
+                                    goal_col: None,
+                                    primary: caret.primary,
+                                }
+                            })
+                            .collect::<Vec<_>>(),
+                    )
                 });
-                if let (Some((from, to)), Some(view)) = (span, self.views.get_mut(&tab)) {
-                    view.anchor = from;
-                    view.set_cursor(to, true);
-                    view.goal_col = None;
+                if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
+                    view.set_carets(carets);
                 }
             }
             Action::Undo { tab } => self.undo_redo(tab, true, w),
@@ -521,7 +616,6 @@ impl AppState {
                     .map(|d| d.line_range(line).0);
                 if let (Some(pos), Some(view)) = (pos, self.views.get_mut(&tab)) {
                     view.set_cursor(pos, false);
-                    view.goal_col = None;
                 }
             }
 
@@ -729,9 +823,7 @@ impl AppState {
                 // The caret and the scroll stay where they were, clamped to
                 // whatever the file is now.
                 for view in self.views.values_mut().filter(|v| v.doc == id) {
-                    view.cursor = view.cursor.min(len);
-                    view.anchor = view.anchor.min(len);
-                    view.goal_col = None;
+                    view.clamp(len);
                 }
                 let max = self
                     .docs
@@ -1054,7 +1146,6 @@ impl AppState {
         });
         if let (Some(pos), Some(view)) = (pos, self.views.get_mut(&tab)) {
             view.set_cursor(pos, false);
-            view.goal_col = None;
         }
         self.pending_goto = None;
     }
@@ -1214,7 +1305,7 @@ impl AppState {
         let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
             return;
         };
-        let cursor = {
+        let carets = {
             let Some(doc) = self.docs.get_mut(doc_id) else {
                 return;
             };
@@ -1224,38 +1315,38 @@ impl AppState {
                 doc.redo()
             }
         };
-        let Some(cursor) = cursor else { return };
+        let Some(carets) = carets else { return };
         let len = self.docs.get(doc_id).map(|d| d.len_chars()).unwrap_or(0);
         if let Some(view) = self.views.get_mut(&tab) {
-            view.set_cursor(cursor.min(len), false);
-            view.goal_col = None;
+            // Undo puts the carets back where they were, all of them: a
+            // multi-caret edit is undone as the one action it was.
+            view.set_carets(carets.iter().map(|c| c.clamped(len)).collect());
         }
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
     }
 
+    /// Run one operation at every caret, as one undoable transaction.
     fn edit(&mut self, tab: TabId, op: EditOp, w: &Workers) {
-        let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
+        let Some(view) = self.views.get(&tab) else {
             return;
         };
-        let Some(view) = self.views.get(&tab).cloned() else {
+        let doc_id = view.doc;
+        let before: Vec<Caret> = view.carets().to_vec();
+        let tab_width = self.tab_width;
+        let Some(doc) = self.docs.get_mut(doc_id) else {
             return;
         };
-        let Some(doc) = self.docs.get(doc_id) else {
+        let Some((edits, after)) = apply_at_carets(doc, &before, &op, tab_width) else {
             return;
         };
-
-        let Some((tx, cursor)) = build_transaction(doc, &view, &op, self.tab_width) else {
-            return;
-        };
-
-        if let Some(document) = self.docs.get_mut(doc_id) {
-            document.commit(tx);
-        }
-        let len = self.docs.get(doc_id).map(|d| d.len_chars()).unwrap_or(0);
+        doc.record(Transaction {
+            edits,
+            before,
+            after: after.clone(),
+        });
         if let Some(view) = self.views.get_mut(&tab) {
-            view.set_cursor(cursor.min(len), false);
-            view.goal_col = None;
+            view.set_carets(after);
         }
 
         self.request_highlight(doc_id, w);
@@ -1263,39 +1354,87 @@ impl AppState {
     }
 
     fn move_cursor(&mut self, tab: TabId, motion: Motion, extend: bool) {
-        let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
+        let Some(view) = self.views.get(&tab) else {
             return;
         };
-        let Some(view) = self.views.get(&tab).cloned() else {
-            return;
-        };
-        let Some(doc) = self.docs.get(doc_id) else {
+        let Some(doc) = self.docs.get(view.doc) else {
             return;
         };
 
-        // Collapsing a selection with a plain arrow key moves to its edge.
-        if !extend && view.has_selection() {
-            let (start, end) = view.selection();
-            if matches!(motion, Motion::Left) {
-                if let Some(v) = self.views.get_mut(&tab) {
-                    v.set_cursor(start, false);
-                    v.goal_col = None;
+        let carets = view
+            .carets()
+            .iter()
+            .map(|caret| {
+                // Collapsing a selection with a plain arrow key moves to its edge.
+                if !extend && caret.has_selection() {
+                    let (start, end) = caret.range();
+                    if let Some(pos) = match motion {
+                        Motion::Left => Some(start),
+                        Motion::Right => Some(end),
+                        _ => None,
+                    } {
+                        return Caret {
+                            cursor: pos,
+                            anchor: pos,
+                            goal_col: None,
+                            primary: caret.primary,
+                        };
+                    }
                 }
-                return;
-            }
-            if matches!(motion, Motion::Right) {
-                if let Some(v) = self.views.get_mut(&tab) {
-                    v.set_cursor(end, false);
-                    v.goal_col = None;
+                let (pos, goal) = resolve_motion(doc, caret, motion);
+                Caret {
+                    cursor: pos,
+                    anchor: if extend { caret.anchor } else { pos },
+                    goal_col: goal,
+                    primary: caret.primary,
                 }
-                return;
-            }
+            })
+            .collect();
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.set_carets(carets);
         }
+    }
 
-        let (pos, goal) = resolve_motion(doc, &view, motion);
-        if let Some(v) = self.views.get_mut(&tab) {
-            v.set_cursor(pos, extend);
-            v.goal_col = goal;
+    /// Put another caret one line above or below the outermost one, at the
+    /// column it holds — the keyboard way to build a column of carets.
+    fn add_caret_vertical(&mut self, tab: TabId, down: bool) {
+        let Some(view) = self.views.get(&tab) else {
+            return;
+        };
+        let Some(doc) = self.docs.get(view.doc) else {
+            return;
+        };
+        // Grow from the edge, so pressing it again keeps extending outward
+        // rather than folding back into a caret that already exists.
+        let edge = if down {
+            view.carets().last().copied()
+        } else {
+            view.carets().first().copied()
+        };
+        let Some(edge) = edge else { return };
+
+        let line = doc.text.char_to_line(edge.cursor.min(doc.len_chars()));
+        let target = if down { line + 1 } else { line.wrapping_sub(1) };
+        // Off either end of the document there is no line to put a caret on.
+        if target >= doc.len_lines() {
+            return;
+        }
+        let (start, end) = doc.line_range(target);
+        let goal = edge.goal_col.unwrap_or(edge.cursor - doc.text.line_to_char(line));
+        let pos = (start + goal).min(end);
+
+        let mut carets = view.carets().to_vec();
+        for caret in &mut carets {
+            caret.primary = false;
+        }
+        carets.push(Caret {
+            cursor: pos,
+            anchor: pos,
+            goal_col: Some(goal),
+            primary: true,
+        });
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.set_carets(carets);
         }
     }
 }
@@ -1423,10 +1562,10 @@ fn word_at(text: &Rope, pos: usize) -> (usize, usize) {
     (start, end)
 }
 
-fn resolve_motion(doc: &Document, view: &EditorView, motion: Motion) -> (usize, Option<usize>) {
+fn resolve_motion(doc: &Document, caret: &Caret, motion: Motion) -> (usize, Option<usize>) {
     let text = &doc.text;
     let len = text.len_chars();
-    let pos = view.cursor.min(len);
+    let pos = caret.cursor.min(len);
     let line = text.char_to_line(pos);
 
     let vertical = |target_line: isize, goal: Option<usize>| -> (usize, Option<usize>) {
@@ -1440,10 +1579,10 @@ fn resolve_motion(doc: &Document, view: &EditorView, motion: Motion) -> (usize, 
     match motion {
         Motion::Left => (pos.saturating_sub(1), None),
         Motion::Right => ((pos + 1).min(len), None),
-        Motion::Up => vertical(line as isize - 1, view.goal_col),
-        Motion::Down => vertical(line as isize + 1, view.goal_col),
-        Motion::PageUp(rows) => vertical(line as isize - rows as isize, view.goal_col),
-        Motion::PageDown(rows) => vertical(line as isize + rows as isize, view.goal_col),
+        Motion::Up => vertical(line as isize - 1, caret.goal_col),
+        Motion::Down => vertical(line as isize + 1, caret.goal_col),
+        Motion::PageUp(rows) => vertical(line as isize - rows as isize, caret.goal_col),
+        Motion::PageDown(rows) => vertical(line as isize + rows as isize, caret.goal_col),
         Motion::WordLeft => (word_left(text, pos), None),
         Motion::WordRight => (word_right(text, pos), None),
         Motion::LineStart => {
@@ -1483,21 +1622,124 @@ fn line_indent(doc: &Document, line: usize) -> String {
         .collect()
 }
 
-/// Build the edits for an operation plus the resulting cursor. Multi-line edits
-/// are emitted bottom-up so earlier offsets stay valid as they are applied.
-fn build_transaction(
-    doc: &Document,
-    view: &EditorView,
+/// Run one operation at every caret, splicing as it goes.
+///
+/// Each caret's edits are built against the rope as it stands *after* the
+/// carets before it have already been spliced in, and the carets still to come
+/// are shifted by what this one added or removed. Ascending order plus the
+/// no-overlap invariant is what makes that shift a single running number rather
+/// than a position-mapping table.
+///
+/// Returns the edits performed — already applied to `doc` — and where the
+/// carets ended up, or `None` when the operation had nothing to do anywhere.
+fn apply_at_carets(
+    doc: &mut Document,
+    carets: &[Caret],
     op: &EditOp,
     tab_width: usize,
-) -> Option<(Transaction, usize)> {
+) -> Option<(Vec<Edit>, Vec<Caret>)> {
+    // A whole-line operation acts on the block of lines a caret touches, so two
+    // carets in one block would run it twice — comment a line out and comment
+    // it straight back in. They are fused into one first.
+    let targets = if line_scoped(op, carets) {
+        // Moving lines is the one case where neighbouring blocks also fuse:
+        // shifted independently, the first would land on top of the second.
+        line_blocks(doc, carets, matches!(op, EditOp::MoveLines { .. }))
+    } else {
+        carets.to_vec()
+    };
+
+    let mut edits: Vec<Edit> = Vec::new();
+    let mut after: Vec<Caret> = Vec::new();
+    let mut delta: isize = 0;
+    for caret in targets {
+        let caret = caret.shifted(delta);
+        let Some((built, cursor)) = build_edits(doc, &caret, op, tab_width) else {
+            // Nothing to do at this caret — the others still act.
+            after.push(caret);
+            continue;
+        };
+        delta += built
+            .iter()
+            .map(|e| e.inserted.chars().count() as isize - e.removed.chars().count() as isize)
+            .sum::<isize>();
+        for edit in &built {
+            doc.apply_edit(edit);
+        }
+        edits.extend(built);
+        after.push(Caret {
+            cursor,
+            anchor: cursor,
+            goal_col: None,
+            primary: caret.primary,
+        });
+    }
+
+    if edits.is_empty() {
+        return None;
+    }
+    let len = doc.len_chars();
+    Some((edits, after.iter().map(|c| c.clamped(len)).collect()))
+}
+
+/// Whether an operation rewrites whole lines rather than acting at the caret.
+/// Indent is both: with a selection it shifts the lines, without one it types a
+/// tab stop where the caret is, and two carets on a line each get their own.
+fn line_scoped(op: &EditOp, carets: &[Caret]) -> bool {
+    match op {
+        EditOp::Outdent
+        | EditOp::ToggleComment
+        | EditOp::DuplicateLines
+        | EditOp::DeleteLines
+        | EditOp::MoveLines { .. } => true,
+        EditOp::Indent => carets.iter().any(|c| c.has_selection()),
+        _ => false,
+    }
+}
+
+/// Fuse carets that share a line into one caret spanning the block of lines
+/// they cover, so a per-line operation runs once per line. With `adjacent`,
+/// blocks that merely neighbour each other fuse too.
+fn line_blocks(doc: &Document, carets: &[Caret], adjacent: bool) -> Vec<Caret> {
+    let len = doc.len_chars();
+    let line_of = |pos: usize| doc.text.char_to_line(pos.min(len));
+    let reach = usize::from(adjacent);
+    let mut out: Vec<Caret> = Vec::with_capacity(carets.len());
+    for caret in carets {
+        let (start, end) = caret.range();
+        match out.last_mut() {
+            Some(prev) if line_of(prev.range().1) + reach >= line_of(start) => {
+                prev.anchor = prev.range().0;
+                prev.cursor = prev.range().1.max(end);
+                prev.primary |= caret.primary;
+            }
+            _ => out.push(Caret {
+                anchor: start,
+                cursor: end,
+                goal_col: None,
+                primary: caret.primary,
+            }),
+        }
+    }
+    out
+}
+
+/// Build the edits one caret's worth of an operation needs, plus where that
+/// caret ends up. Multi-line edits are emitted bottom-up so earlier offsets
+/// stay valid as they are applied.
+fn build_edits(
+    doc: &Document,
+    caret: &Caret,
+    op: &EditOp,
+    tab_width: usize,
+) -> Option<(Vec<Edit>, usize)> {
     let text = &doc.text;
     let len = text.len_chars();
-    let (sel_start, sel_end) = view.selection();
+    let (sel_start, sel_end) = caret.range();
     let sel_start = sel_start.min(len);
     let sel_end = sel_end.min(len);
     let has_sel = sel_end > sel_start;
-    let cursor_before = view.cursor.min(len);
+    let cursor_before = caret.cursor.min(len);
 
     let slice = |a: usize, b: usize| -> String { text.slice(a..b).to_string() };
 
@@ -1915,14 +2157,7 @@ fn build_transaction(
         }
     };
 
-    Some((
-        Transaction {
-            edits,
-            cursor_before,
-            cursor_after,
-        },
-        cursor_after,
-    ))
+    Some((edits, cursor_after))
 }
 
 #[cfg(test)]
@@ -1934,12 +2169,86 @@ mod tests {
     /// at the given character range, and return the resulting text.
     fn apply(text: &str, sel: std::ops::Range<usize>, op: EditOp) -> Option<String> {
         let mut doc = Document::new(None, Rope::from_str(text));
-        let mut view = EditorView::new(DocId::default());
-        view.anchor = sel.start;
-        view.cursor = sel.end;
-        let (tx, _) = build_transaction(&doc, &view, &op, 4)?;
-        doc.commit(tx);
+        let caret = Caret {
+            anchor: sel.start,
+            cursor: sel.end,
+            goal_col: None,
+            primary: true,
+        };
+        let (edits, _) = build_edits(&doc, &caret, &op, 4)?;
+        for edit in &edits {
+            doc.apply_edit(edit);
+        }
         Some(doc.text.to_string())
+    }
+
+    /// One operation, several carets, one transaction. Each caret's own edit
+    /// has to land where that caret is *after* the earlier ones grew or shrank
+    /// the text ahead of it — get the running offset wrong and the second
+    /// caret types into the wrong column.
+    fn at_carets(text: &str, carets: &[(usize, usize)], op: EditOp) -> (String, Vec<(usize, usize)>) {
+        let mut doc = Document::new(None, Rope::from_str(text));
+        let carets: Vec<Caret> = carets
+            .iter()
+            .map(|&(anchor, cursor)| Caret {
+                anchor,
+                cursor,
+                goal_col: None,
+                primary: false,
+            })
+            .collect();
+        let (edits, after) = apply_at_carets(&mut doc, &carets, &op, 4).unwrap();
+        let out = doc.text.to_string();
+        // And it undoes as the one action it was.
+        doc.record(Transaction { edits, before: carets, after: after.clone() });
+        assert!(doc.undo().is_some());
+        assert_eq!(doc.text.to_string(), text, "undo did not restore the text");
+        (out, after.iter().map(|c| c.range()).collect())
+    }
+
+    #[test]
+    fn typing_lands_at_every_caret() {
+        let (text, carets) = at_carets("ab\ncd\nef\n", &[(0, 0), (3, 3), (6, 6)], EditOp::Insert("X".into()));
+        assert_eq!(text, "Xab\nXcd\nXef\n");
+        // Each caret sits just past what it typed, in the new coordinates.
+        assert_eq!(carets, [(1, 1), (5, 5), (9, 9)]);
+    }
+
+    /// Insertions of different lengths, so a fixed shift per caret would fail.
+    #[test]
+    fn replacing_selections_of_different_widths_keeps_the_carets_aligned() {
+        let (text, carets) = at_carets(
+            "aaaa bb cccccc\n",
+            &[(0, 4), (5, 7), (8, 14)],
+            EditOp::Insert("-".into()),
+        );
+        assert_eq!(text, "- - -\n");
+        assert_eq!(carets, [(1, 1), (3, 3), (5, 5)]);
+    }
+
+    #[test]
+    fn backspace_runs_at_every_caret() {
+        let (text, _) = at_carets("ab\ncd\nef\n", &[(2, 2), (5, 5), (8, 8)], EditOp::Backspace);
+        assert_eq!(text, "a\nc\ne\n");
+    }
+
+    /// Two carets on one line must not comment it out twice — the second pass
+    /// would toggle it straight back in.
+    #[test]
+    fn a_line_operation_runs_once_per_line_not_once_per_caret() {
+        let (text, _) = at_carets("aa\nbb\n", &[(0, 0), (1, 1)], EditOp::DuplicateLines);
+        assert_eq!(text, "aa\naa\nbb\n");
+        // Carets on separate lines each get their own copy.
+        let (text, _) = at_carets("aa\nbb\n", &[(0, 0), (3, 3)], EditOp::DuplicateLines);
+        assert_eq!(text, "aa\naa\nbb\nbb\n");
+    }
+
+    /// Neighbouring blocks moved down would otherwise land on top of each
+    /// other; they are fused into one block first.
+    #[test]
+    fn moving_adjacent_lines_down_does_not_lose_one() {
+        let (text, _) = at_carets("a\nb\nc\n", &[(0, 0), (2, 2)], EditOp::MoveLines { down: true });
+        assert_eq!(text, "c\na\nb\n");
     }
 
     #[test]

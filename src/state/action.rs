@@ -111,11 +111,25 @@ pub enum Action {
     // ---- editor ----------------------------------------------------------
     Edit { tab: TabId, op: EditOp },
     MoveCursor { tab: TabId, motion: Motion, extend: bool },
-    /// Place the caret at a character index (from a click or a jump).
+    /// Place the caret at a character index (from a click or a jump),
+    /// discarding any extra carets.
     PlaceCursor { tab: TabId, pos: usize, extend: bool },
+    /// Stretch the primary caret's selection to a character index, leaving the
+    /// other carets where they are — a shift-click, or a drag in progress.
+    ExtendCursor { tab: TabId, pos: usize },
+    /// Add a caret at a character index, or take away the one already there.
+    AddCaret { tab: TabId, pos: usize },
+    /// Add a caret one line above or below the outermost one, same column.
+    AddCaretVertical { tab: TabId, down: bool },
+    /// Back to a single caret.
+    CollapseCarets { tab: TabId },
     SelectAll { tab: TabId },
-    /// Select the lines the selection touches, terminator included.
-    SelectLine { tab: TabId },
+    /// Select the lines the selection touches, terminator included. With a
+    /// character index, the line holding it and nothing else.
+    SelectLine { tab: TabId, pos: Option<usize> },
+    /// Select the word each caret sits in, or the one holding a character
+    /// index — what a double click means.
+    SelectWord { tab: TabId, pos: Option<usize> },
     Undo { tab: TabId },
     Redo { tab: TabId },
     Scroll { tab: TabId, dx: f32, dy: f32 },

@@ -15,9 +15,17 @@
 //!
 //! Chord grammar: `mod+mod+trigger`, case-insensitive.
 //!   modifiers  `ctrl` (= `cmd` on macOS), `alt`, `shift`
-//!   triggers   any key name (`a`, `f5`, `escape`, `pageup`, `=`, `+`, `-`)
-//!              or a wheel direction (`wheelup`, `wheeldown`, `wheelleft`,
-//!              `wheelright`)
+//!   triggers   any key name (`a`, `f5`, `escape`, `pageup`, `=`, `+`, `-`),
+//!              a wheel direction (`wheelup`, `wheeldown`, `wheelleft`,
+//!              `wheelright`), or a click (`click`, `doubleclick`,
+//!              `tripleclick`, `middleclick`, `rightclick`)
+//!
+//! Clicks are the one trigger dispatch cannot resolve on its own: where a click
+//! landed is a character index, and only the widget that laid the text out
+//! knows which. So the editor asks [`Keymap::click`] what a chord is bound to
+//! and resolves that command against a `Target::Char`. The binding still lives
+//! in `mousemap.json` like every other chord — nothing about the click is
+//! decided in Rust.
 
 pub mod command;
 
@@ -33,6 +41,15 @@ use crate::state::action::Action;
 use crate::state::AppState;
 use crate::user;
 
+/// Which mouse button a click chord is about. Named rather than reusing
+/// egui's, so a keymap reads in the words the user typed.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+}
+
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Trigger {
     Key(Key),
@@ -40,6 +57,8 @@ pub enum Trigger {
     WheelDown,
     WheelLeft,
     WheelRight,
+    /// `count` is 1 for a click, 2 for a double, 3 for a triple.
+    Click { button: Button, count: u8 },
 }
 
 pub struct Binding {
@@ -116,7 +135,13 @@ impl Keymap {
         for entry in raw {
             match parse_binding(&entry) {
                 Ok(binding) => {
-                    self.has_wheel |= !matches!(binding.trigger, Trigger::Key(_));
+                    self.has_wheel |= matches!(
+                        binding.trigger,
+                        Trigger::WheelUp
+                            | Trigger::WheelDown
+                            | Trigger::WheelLeft
+                            | Trigger::WheelRight
+                    );
                     self.bindings.push(binding);
                 }
                 Err(err) => self
@@ -128,6 +153,17 @@ impl Keymap {
 
     pub fn bindings(&self) -> &[Binding] {
         &self.bindings
+    }
+
+    /// What a click chord is bound to, or `None` when nothing claims it. Later
+    /// bindings win, exactly as they do for keys.
+    pub fn click(&self, modifiers: Modifiers, button: Button, count: u8) -> Option<&Command> {
+        let trigger = Trigger::Click { button, count };
+        self.bindings
+            .iter()
+            .rev()
+            .find(|b| b.trigger == trigger && modifiers.matches_exact(b.modifiers))
+            .map(|b| &b.command)
     }
 
     /// Match this frame's input against the map. Matched input is consumed, so
@@ -147,6 +183,15 @@ impl Keymap {
                     continue;
                 };
                 if typing && binding.modifiers.is_none() {
+                    continue;
+                }
+                // A chord with nothing to do right now does not eat the key:
+                // Escape bound to "collapse the extra carets" must still close
+                // a menu on the frames where there are no extra carets.
+                // Gated on the key having actually been pressed, so resolving —
+                // which builds an `Action` — happens for the one or two chords
+                // in play, not for every binding on every frame.
+                if !input.key_pressed(key) || binding.command.to_action(state).is_none() {
                     continue;
                 }
                 // Key repeat can deliver the same chord more than once.
@@ -280,9 +325,33 @@ fn parse_trigger(name: &str) -> Result<Trigger, String> {
         "wheelright" | "wheel_right" => return Ok(Trigger::WheelRight),
         _ => {}
     }
+    if let Some(trigger) = click_trigger(name) {
+        return Ok(trigger);
+    }
     key_from_name(name)
         .map(Trigger::Key)
         .ok_or_else(|| format!("unknown key `{name}`"))
+}
+
+/// `"doubleclick"`, `"middleclick"`, `"click"` … -> a click trigger. Both
+/// spellings of every name are accepted (`double_click`, `dblclick`) because
+/// this file is written by hand.
+fn click_trigger(name: &str) -> Option<Trigger> {
+    let name = name.replace('_', "");
+    let (count, rest) = match name.strip_prefix("triple") {
+        Some(rest) => (3, rest),
+        None => match name.strip_prefix("double").or(name.strip_prefix("dbl")) {
+            Some(rest) => (2, rest),
+            None => (1, name.as_str()),
+        },
+    };
+    let button = match rest {
+        "click" | "leftclick" | "primaryclick" => Button::Left,
+        "middleclick" | "wheelclick" => Button::Middle,
+        "rightclick" | "secondaryclick" => Button::Right,
+        _ => return None,
+    };
+    Some(Trigger::Click { button, count })
 }
 
 /// `Key::from_name` wants the canonical spelling (`PageUp`); keymaps are
@@ -342,6 +411,36 @@ mod tests {
         assert_eq!(
             parse_chord("f5").unwrap(),
             (Modifiers::NONE, Trigger::Key(Key::F5))
+        );
+        assert_eq!(
+            parse_chord("ctrl+click").unwrap(),
+            (
+                Modifiers::COMMAND,
+                Trigger::Click {
+                    button: Button::Left,
+                    count: 1
+                }
+            )
+        );
+        assert_eq!(
+            parse_chord("DoubleClick").unwrap(),
+            (
+                Modifiers::NONE,
+                Trigger::Click {
+                    button: Button::Left,
+                    count: 2
+                }
+            )
+        );
+        assert_eq!(
+            parse_chord("triple_click").unwrap(),
+            (
+                Modifiers::NONE,
+                Trigger::Click {
+                    button: Button::Left,
+                    count: 3
+                }
+            )
         );
         assert!(parse_chord("hyper+x").is_err());
         assert!(parse_chord("ctrl+nosuchkey").is_err());
@@ -454,5 +553,24 @@ mod tests {
         keymap.extend_from_json(r#"[{ "keys": "ctrl+j", "command": "nope" }]"#, "test");
         assert_eq!(keymap.bindings.len(), before);
         assert_eq!(keymap.errors.len(), 1);
+    }
+
+    /// A click chord resolves to a command, and modifiers are matched exactly:
+    /// Ctrl+click must not also fire whatever plain click is bound to, or a
+    /// modified click would place a caret and drop it in the same frame.
+    #[test]
+    fn click_chords_match_their_modifiers_exactly() {
+        let keymap = Keymap::default();
+        let plain = keymap.click(Modifiers::NONE, Button::Left, 1);
+        let ctrl = keymap.click(Modifiers::COMMAND, Button::Left, 1);
+        assert_eq!(plain, Some(&Command::PlaceCursor));
+        assert_eq!(ctrl, Some(&Command::AddCaret));
+        assert_eq!(
+            keymap.click(Modifiers::NONE, Button::Left, 2),
+            Some(&Command::SelectWord)
+        );
+        // Nothing is bound to the middle button by default, and an unbound
+        // chord is silence rather than a fallback to some other binding.
+        assert_eq!(keymap.click(Modifiers::NONE, Button::Middle, 1), None);
     }
 }

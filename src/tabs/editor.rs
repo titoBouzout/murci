@@ -8,7 +8,7 @@ use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::state::action::Action;
 use crate::state::document::{DocId, Document};
-use crate::state::tab::{EditOp, EditorView, Motion, TabId};
+use crate::state::tab::{Caret, EditOp, EditorView, Motion, TabId};
 use crate::syntax::Style;
 use crate::ui::theme::Theme;
 use crate::ui::Ctx;
@@ -178,9 +178,12 @@ fn draw(
     // testing all read this, and it is bounded by the rows that fit.
     let layout = Layout::visible(doc, state.tab_width, first_line, visible_rows, wrap);
 
-    let (sel_start, sel_end) = view.selection();
+    // Carets are sorted and disjoint, so the ones a row touches are a
+    // contiguous slice found by binary search: the paint pass stays
+    // proportional to what is on screen even with a caret on every line.
+    let carets = view.carets();
     let has_sel = view.has_selection();
-    let cursor = view.cursor.min(doc.len_chars());
+    let cursor = view.cursor().min(doc.len_chars());
     let cursor_line = doc.text.char_to_line(cursor);
     let highlights = doc.highlights.get();
     let diagnostics = doc.diagnostics.get();
@@ -201,8 +204,13 @@ fn draw(
         let base = cols[row_start.min(n)] as f32;
         let x_of = |offset: usize| m.text_x0 + (cols[offset.min(n)] as f32 - base) * char_w;
 
+        // The carets whose range reaches this row, and only those.
+        let touching = carets_touching(carets, abs_start, abs_end);
+
         // Current-line band. On a wrapped line every one of its rows is the
-        // current line, which is what makes the band read as one line.
+        // current line, which is what makes the band read as one line. It is
+        // the primary caret's line: banding every caret's line would paint a
+        // column of carets as a solid block.
         if line.line == cursor_line && !has_sel {
             painter.rect_filled(
                 Rect::from_min_size(
@@ -214,9 +222,13 @@ fn draw(
             );
         }
 
-        // Selection band. A selection that continues past this row covers the
-        // break, so extend it by one cell for a continuous look.
-        if has_sel && sel_end > abs_start && sel_start <= abs_end {
+        // Selection bands, one per caret. A selection that continues past this
+        // row covers the break, so extend it by one cell for a continuous look.
+        for caret in touching {
+            let (sel_start, sel_end) = caret.range();
+            if sel_end <= abs_start || sel_start > abs_end {
+                continue;
+            }
             let s = sel_start.clamp(abs_start, abs_end) - line.start;
             let e = sel_end.clamp(abs_start, abs_end) - line.start;
             let x1 = x_of(s);
@@ -327,9 +339,13 @@ fn draw(
         if row.range.0 != 0 {
             continue;
         }
-        let line = layout.lines[row.line].line;
+        let entry = &layout.lines[row.line];
+        let line = entry.line;
         let y = rect.top() + index as f32 * row_h - frac * row_h;
-        let color = if line == cursor_line {
+        // Every line holding a caret reads as active, not just the primary's:
+        // the gutter is where you check which lines you are about to edit.
+        let active = carets_touching(carets, entry.start, entry.end).next().is_some();
+        let color = if active {
             theme.gutter_text_active
         } else {
             theme.gutter_text
@@ -350,22 +366,35 @@ fn draw(
         Stroke::new(1.0, theme.border),
     );
 
-    // Caret, on whichever visual row holds it.
+    // Carets, each on whichever visual row holds it. Only the ones inside the
+    // laid-out span can be on screen, so the rest are never looked at.
     let focused = cx.is_active_tab;
-    if let (true, Some((index, x))) = (focused, layout.caret(&m, cursor)) {
-        let y = rect.top() + index as f32 * row_h - frac * row_h;
+    if focused {
         let t = ui.input(|i| i.time);
+        // Every caret blinks on the same beat: out of phase they read as
+        // separate cursors rather than one multi-caret edit.
         let on = (t * 1.6).fract() < 0.6;
-        if x >= rect.left() + gutter_w - 1.0 && on {
-            painter.rect_filled(
-                Rect::from_min_size(Pos2::new(x, y), Vec2::new(2.0, row_h)),
-                0.0,
-                theme.cursor,
-            );
+        let span = layout.span();
+        let mut any = false;
+        for caret in carets_touching(carets, span.0, span.1) {
+            any = true;
+            let Some((index, x)) = layout.caret(&m, caret.cursor.min(doc.len_chars())) else {
+                continue;
+            };
+            let y = rect.top() + index as f32 * row_h - frac * row_h;
+            if x >= rect.left() + gutter_w - 1.0 && on {
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(x, y), Vec2::new(2.0, row_h)),
+                    0.0,
+                    theme.cursor,
+                );
+            }
         }
-        // Blinking means the frame after next always differs.
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(120));
+        if any {
+            // Blinking means the frame after next always differs.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(120));
+        }
     }
 
     if let Some((_, text)) = hover_message {
@@ -457,18 +486,40 @@ fn draw(
             // pointer is clamped back into the text rather than ignored.
             let pos = Pos2::new(pos.x.min(text_right - 1.0), pos.y);
             let target = layout.char_at(&m, pos);
-            if response.drag_started() || (response.clicked() && !ui.input(|i| i.modifiers.shift)) {
-                actions.push(Action::PlaceCursor {
-                    tab,
-                    pos: target,
-                    extend: ui.input(|i| i.modifiers.shift),
-                });
-            } else if response.dragged() {
-                actions.push(Action::PlaceCursor {
-                    tab,
-                    pos: target,
-                    extend: true,
-                });
+            let modifiers = ui.input(|i| i.modifiers);
+
+            // What a click does is a binding, not a rule written here: the
+            // chord resolves through the mousemap exactly like a keystroke,
+            // carrying the character it landed on as its target.
+            let mut resolve = |button: crate::keymap::Button, count: u8| {
+                if let Some(command) = state.keymap.click(modifiers, button, count) {
+                    if let Some(action) =
+                        command.to_action_for(state, &crate::keymap::command::Target::Char(target))
+                    {
+                        actions.push(action);
+                    }
+                }
+            };
+            for (button, egui_button) in [
+                (crate::keymap::Button::Left, egui::PointerButton::Primary),
+                (crate::keymap::Button::Middle, egui::PointerButton::Middle),
+                (crate::keymap::Button::Right, egui::PointerButton::Secondary),
+            ] {
+                if response.triple_clicked_by(egui_button) {
+                    resolve(button, 3);
+                }
+                if response.double_clicked_by(egui_button) {
+                    resolve(button, 2);
+                }
+                if response.clicked_by(egui_button) || response.drag_started_by(egui_button) {
+                    resolve(button, 1);
+                }
+            }
+
+            // A drag continues whatever its press started — it is not a chord
+            // of its own, so it stretches the caret that press left primary.
+            if response.dragged() && !response.drag_started() {
+                actions.push(Action::ExtendCursor { tab, pos: target });
             }
         } else if response.clicked() {
             let line = layout.line_at(&m, pos);
@@ -568,7 +619,30 @@ struct Layout {
     rows: Vec<VisualRow>,
 }
 
+/// The carets whose selection (or bare position) reaches into `start..=end`.
+///
+/// Carets are sorted and never overlap, so the answer is one contiguous slice:
+/// a binary search for the first one that reaches `start`, then forward until
+/// one starts past `end`. That keeps per-row caret work proportional to the
+/// carets actually on that row, not to how many exist.
+fn carets_touching(
+    carets: &[Caret],
+    start: usize,
+    end: usize,
+) -> impl Iterator<Item = &Caret> + '_ {
+    let lo = carets.partition_point(|c| c.range().1 < start);
+    carets[lo..].iter().take_while(move |c| c.range().0 <= end)
+}
+
 impl Layout {
+    /// Character span the laid-out lines cover — what can possibly be drawn.
+    fn span(&self) -> (usize, usize) {
+        match (self.lines.first(), self.lines.last()) {
+            (Some(first), Some(last)) => (first.start, last.end),
+            _ => (0, 0),
+        }
+    }
+
     fn visible(
         doc: &Document,
         tab_width: usize,
@@ -1287,11 +1361,20 @@ fn handle_keys(
     let page = (m.rect.height() / m.row_h).floor().max(1.0) as usize;
     let events = ui.input(|i| i.events.clone());
 
+    // Every caret's selection, in document order, one per line — the shape a
+    // paste back into the same carets round-trips through.
     let selected_text = || -> String {
-        let (a, b) = view.selection();
-        doc.text
-            .slice(a.min(doc.len_chars())..b.min(doc.len_chars()))
-            .to_string()
+        let len = doc.len_chars();
+        let parts: Vec<String> = view
+            .carets()
+            .iter()
+            .filter(|c| c.has_selection())
+            .map(|c| {
+                let (a, b) = c.range();
+                doc.text.slice(a.min(len)..b.min(len)).to_string()
+            })
+            .collect();
+        parts.join("\n")
     };
 
     for event in events {

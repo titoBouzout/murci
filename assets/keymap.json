@@ -32,6 +32,11 @@
   { "keys": "alt+up", "command": "move_line_up" },
   { "keys": "alt+down", "command": "move_line_down" },
   { "keys": "ctrl+l", "command": "select_line" },
+  { "keys": "ctrl+d", "command": "select_word" },
+
+  { "keys": "ctrl+alt+up", "command": "add_caret_above" },
+  { "keys": "ctrl+alt+down", "command": "add_caret_below" },
+  { "keys": "escape", "command": "collapse_carets" },
 
   { "keys": "f5", "command": "reload" },
   { "keys": "shift+f5", "command": "refresh_tree" },
