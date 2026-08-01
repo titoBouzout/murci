@@ -46,13 +46,10 @@ fn entries(
             Entry::Item { caption, command } => {
                 let action = command.to_action_for(state, target);
                 let enabled = action.is_some();
-                // The chord comes from the keymap, so a rebound shortcut
-                // relabels itself here exactly as it does in the menu bar.
-                let text = match state.keymap.shortcut_for(command) {
-                    Some(chord) => format!("{caption}      {chord}"),
-                    None => caption.clone(),
-                };
-                if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
+                if ui
+                    .add_enabled(enabled, egui::Button::new(caption))
+                    .clicked()
+                {
                     ui.close();
                     actions.extend(action);
                 }

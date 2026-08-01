@@ -4,14 +4,10 @@ use crate::state::AppState;
 use crate::state::tab::Case;
 use crate::user::menus::MenuId;
 
-/// A menu entry for a keymap command. The shortcut it shows is whatever the
-/// keymap says today, so a rebound chord relabels itself.
+/// A menu entry for a keymap command. Just the caption: chords live in
+/// `keymap.json`, and repeating them here only makes the menu wider.
 fn item(state: &AppState, ui: &mut egui::Ui, label: &str, command: Command) -> Option<Action> {
-    let text = match state.keymap.shortcut_for(&command) {
-        Some(chord) => format!("{label}      {chord}"),
-        None => label.to_string(),
-    };
-    if ui.button(text).clicked() {
+    if ui.button(label).clicked() {
         ui.close();
         return command.to_action(state);
     }

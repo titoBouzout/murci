@@ -466,6 +466,32 @@ impl AppState {
                     view.cursor = len;
                 }
             }
+            // From the start of the first line touched to the start of the one
+            // after the last, so a pressed-again chord grows the selection by a
+            // line and Cut takes the terminator with it.
+            Action::SelectLine { tab } => {
+                let span = self.views.get(&tab).and_then(|view| {
+                    let doc = self.docs.get(view.doc)?;
+                    let len = doc.len_chars();
+                    let (start, end) = view.selection();
+                    let first = doc.text.char_to_line(start.min(len));
+                    let last = doc.text.char_to_line(end.min(len));
+                    let from = doc.text.line_to_char(first);
+                    // Ending at the next line's start is what makes a repeated
+                    // chord take one more line each time.
+                    let to = if last + 1 < doc.text.len_lines() {
+                        doc.text.line_to_char(last + 1)
+                    } else {
+                        len
+                    };
+                    Some((from, to))
+                });
+                if let (Some((from, to)), Some(view)) = (span, self.views.get_mut(&tab)) {
+                    view.anchor = from;
+                    view.set_cursor(to, true);
+                    view.goal_col = None;
+                }
+            }
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
             // Scroll offsets are whole lines and whole columns, wherever they
@@ -1437,6 +1463,17 @@ fn resolve_motion(doc: &Document, view: &EditorView, motion: Motion) -> (usize, 
     }
 }
 
+/// Split a run of text off its line terminator: `"foo\r\n"` -> `("foo", "\r\n")`.
+fn split_terminator(text: &str) -> (&str, &str) {
+    if let Some(core) = text.strip_suffix("\r\n") {
+        (core, "\r\n")
+    } else if let Some(core) = text.strip_suffix('\n') {
+        (core, "\n")
+    } else {
+        (text, "")
+    }
+}
+
 fn line_indent(doc: &Document, line: usize) -> String {
     let (start, end) = doc.line_range(line);
     doc.text
@@ -1704,6 +1741,113 @@ fn build_transaction(
             )
         }
 
+        // The lines the selection touches, terminator included — the block the
+        // three whole-line operations below rewrite.
+        EditOp::DuplicateLines | EditOp::DeleteLines | EditOp::MoveLines { .. } => {
+            let first = text.char_to_line(sel_start);
+            let last = text.char_to_line(sel_end);
+            // A line's span *with* its terminator: `line_range` trims it, and
+            // whole-line work needs it to keep the line count right.
+            let full = |line: usize| -> (usize, usize) {
+                let start = text.line_to_char(line);
+                let end = if line + 1 < text.len_lines() {
+                    text.line_to_char(line + 1)
+                } else {
+                    len
+                };
+                (start, end)
+            };
+            let (start, _) = full(first);
+            let (_, end) = full(last);
+            let body = slice(start, end);
+
+            match op {
+                EditOp::DuplicateLines => {
+                    // The last line of a file may have no terminator; the copy
+                    // needs one anyway, or the two lines would run together.
+                    let (core, term) = split_terminator(&body);
+                    let inserted = if term.is_empty() {
+                        format!("\n{core}")
+                    } else {
+                        body.clone()
+                    };
+                    let shift = inserted.chars().count();
+                    (
+                        vec![Edit {
+                            start: end,
+                            removed: String::new(),
+                            inserted,
+                        }],
+                        cursor_before + shift,
+                    )
+                }
+
+                EditOp::DeleteLines => {
+                    // Deleting the last lines of a file takes the terminator
+                    // *before* them, so what is left does not gain a blank one.
+                    let start = if end == len && start > 0 {
+                        doc.line_range(first.saturating_sub(1)).1
+                    } else {
+                        start
+                    };
+                    if end == start {
+                        return None;
+                    }
+                    (
+                        vec![Edit {
+                            start,
+                            removed: slice(start, end),
+                            inserted: String::new(),
+                        }],
+                        start,
+                    )
+                }
+
+                EditOp::MoveLines { down } => {
+                    // Swap the block with its neighbour as one splice: the
+                    // neighbour's own terminator is reused so the file keeps
+                    // ending exactly as it did.
+                    let (region_start, region_end, inserted, shift) = if *down {
+                        if last + 1 >= text.len_lines() || end >= len {
+                            return None;
+                        }
+                        let (_, next_end) = full(last + 1);
+                        let next = slice(end, next_end);
+                        let (body_core, body_term) = split_terminator(&body);
+                        let (next_core, next_term) = split_terminator(&next);
+                        let inserted = format!("{next_core}{body_term}{body_core}{next_term}");
+                        let shift = next_core.chars().count() + body_term.chars().count();
+                        (start, next_end, inserted, shift as isize)
+                    } else {
+                        if first == 0 {
+                            return None;
+                        }
+                        let (prev_start, _) = full(first - 1);
+                        let prev = slice(prev_start, start);
+                        let (body_core, body_term) = split_terminator(&body);
+                        let (prev_core, prev_term) = split_terminator(&prev);
+                        let inserted = format!("{body_core}{prev_term}{prev_core}{body_term}");
+                        let shift = -((start - prev_start) as isize);
+                        (prev_start, end, inserted, shift)
+                    };
+                    let removed = slice(region_start, region_end);
+                    if removed == inserted {
+                        return None;
+                    }
+                    (
+                        vec![Edit {
+                            start: region_start,
+                            removed,
+                            inserted,
+                        }],
+                        cursor_before.saturating_add_signed(shift),
+                    )
+                }
+
+                _ => unreachable!(),
+            }
+        }
+
         EditOp::ToggleComment => {
             let prefix = doc.language.line_comment()?;
             let first = text.char_to_line(sel_start);
@@ -1779,4 +1923,74 @@ fn build_transaction(
         },
         cursor_after,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ropey::Rope;
+
+    /// Run one whole-line operation over `text` with the caret (or selection)
+    /// at the given character range, and return the resulting text.
+    fn apply(text: &str, sel: std::ops::Range<usize>, op: EditOp) -> Option<String> {
+        let mut doc = Document::new(None, Rope::from_str(text));
+        let mut view = EditorView::new(DocId::default());
+        view.anchor = sel.start;
+        view.cursor = sel.end;
+        let (tx, _) = build_transaction(&doc, &view, &op, 4)?;
+        doc.commit(tx);
+        Some(doc.text.to_string())
+    }
+
+    #[test]
+    fn duplicate_lines() {
+        assert_eq!(
+            apply("a\nb\nc\n", 2..2, EditOp::DuplicateLines).unwrap(),
+            "a\nb\nb\nc\n"
+        );
+        // The last line has no terminator; the copy has to bring one.
+        assert_eq!(
+            apply("a\nb", 2..2, EditOp::DuplicateLines).unwrap(),
+            "a\nb\nb"
+        );
+        // A selection duplicates every line it touches.
+        assert_eq!(
+            apply("a\nb\nc\n", 0..3, EditOp::DuplicateLines).unwrap(),
+            "a\nb\na\nb\nc\n"
+        );
+    }
+
+    #[test]
+    fn delete_lines() {
+        assert_eq!(apply("a\nb\nc\n", 2..2, EditOp::DeleteLines).unwrap(), "a\nc\n");
+        assert_eq!(apply("a\nb\nc\n", 0..3, EditOp::DeleteLines).unwrap(), "c\n");
+        // Deleting the final line takes the newline before it, not after.
+        assert_eq!(apply("a\nb", 2..2, EditOp::DeleteLines).unwrap(), "a");
+        assert_eq!(apply("only", 0..0, EditOp::DeleteLines).unwrap(), "");
+    }
+
+    #[test]
+    fn move_lines() {
+        let up = EditOp::MoveLines { down: false };
+        let down = EditOp::MoveLines { down: true };
+        assert_eq!(apply("a\nb\nc\n", 2..2, up).unwrap(), "b\na\nc\n");
+        assert_eq!(apply("a\nb\nc\n", 0..0, down).unwrap(), "b\na\nc\n");
+        // At the edges there is nothing to swap with.
+        assert!(apply("a\nb\n", 0..0, EditOp::MoveLines { down: false }).is_none());
+        assert!(apply("a\nb", 2..2, EditOp::MoveLines { down: true }).is_none());
+        // Moving into a last line that has no terminator keeps it that way.
+        assert_eq!(
+            apply("a\nb", 0..0, EditOp::MoveLines { down: true }).unwrap(),
+            "b\na"
+        );
+        assert_eq!(
+            apply("a\nb", 2..2, EditOp::MoveLines { down: false }).unwrap(),
+            "b\na"
+        );
+        // CRLF survives the swap.
+        assert_eq!(
+            apply("a\r\nb\r\n", 3..3, EditOp::MoveLines { down: false }).unwrap(),
+            "b\r\na\r\n"
+        );
+    }
 }

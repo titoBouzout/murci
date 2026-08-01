@@ -56,6 +56,11 @@ pub enum Command {
     Reload,
     NextTab,
     PrevTab,
+    /// Focus a tab by position, 1-based; negative counts from the end, so
+    /// `-1` is the last tab.
+    SelectTab(isize),
+    /// Drag the active tab along the bar by that many places.
+    MoveTab(isize),
     Quit,
     /// Open the target: a file in a tab, a folder by expanding it.
     Open,
@@ -110,6 +115,16 @@ pub enum Command {
     Paste,
     /// Recase the selection, or the word under the caret.
     Recase(Case),
+    /// Copy the caret's line — or every line the selection touches — below.
+    DuplicateLine,
+    /// Delete those lines outright.
+    DeleteLine,
+    /// Swap them with the line above or below.
+    MoveLines { down: bool },
+    /// Select the lines the selection touches, terminator included.
+    SelectLine,
+    /// Put the caret at a line number, 1-based; negative counts from the end.
+    GotoLine(isize),
 
     // ---- the user folder ---------------------------------------------------
     OpenSettings,
@@ -128,6 +143,13 @@ impl Command {
             match args.get(key) {
                 None => Ok(default as f32),
                 Some(Value::Number(n)) => Ok(n.as_f64().unwrap_or(default) as f32),
+                Some(other) => Err(format!("`{key}` must be a number, got {other}")),
+            }
+        };
+        let integer = |key: &str, default: i64| -> Result<isize, String> {
+            match args.get(key) {
+                None => Ok(default as isize),
+                Some(Value::Number(n)) => Ok(n.as_i64().unwrap_or(default) as isize),
                 Some(other) => Err(format!("`{key}` must be a number, got {other}")),
             }
         };
@@ -160,6 +182,10 @@ impl Command {
             "reload" | "revert" => Command::Reload,
             "next_tab" => Command::NextTab,
             "prev_tab" => Command::PrevTab,
+            "select_tab" | "goto_tab" => Command::SelectTab(integer("index", 1)?),
+            "move_tab" => Command::MoveTab(integer("by", 1)?),
+            "move_tab_left" => Command::MoveTab(-1),
+            "move_tab_right" => Command::MoveTab(1),
             "quit" => Command::Quit,
 
             "open" => Command::Open,
@@ -217,6 +243,12 @@ impl Command {
             "cut" => Command::Cut,
             "copy" => Command::Copy,
             "paste" => Command::Paste,
+            "duplicate_line" | "duplicate_lines" => Command::DuplicateLine,
+            "delete_line" | "delete_lines" => Command::DeleteLine,
+            "move_line_up" | "move_lines_up" => Command::MoveLines { down: false },
+            "move_line_down" | "move_lines_down" => Command::MoveLines { down: true },
+            "select_line" | "select_lines" => Command::SelectLine,
+            "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
             "uppercase" | "upper_case" => Command::Recase(Case::Upper),
             "lowercase" | "lower_case" => Command::Recase(Case::Lower),
             "title_case" | "titlecase" => Command::Recase(Case::Title),
@@ -337,6 +369,29 @@ impl Command {
                 let count = state.tabs.len().max(1);
                 Action::SelectTab((index + count - 1) % count)
             }
+            // 1-based from the left, or from the right when negative, which is
+            // what makes `-1` mean "the last tab" without a second command.
+            Command::SelectTab(nth) => {
+                let count = state.tabs.len();
+                let index = match nth {
+                    n if *n > 0 => (*n as usize).saturating_sub(1),
+                    n if *n < 0 => count.checked_sub(n.unsigned_abs())?,
+                    _ => return None,
+                };
+                if index >= count {
+                    return None;
+                }
+                Action::SelectTab(index)
+            }
+            Command::MoveTab(by) => {
+                let from = index?;
+                let last = state.tabs.len().checked_sub(1)?;
+                let to = (from as isize + by).clamp(0, last as isize) as usize;
+                if to == from {
+                    return None;
+                }
+                Action::MoveTab { from, to }
+            }
             Command::Quit => Action::Quit,
 
             Command::ToggleSidebar => Action::ToggleSidebar,
@@ -371,6 +426,23 @@ impl Command {
             Command::Copy => Action::Clipboard(ClipOp::Copy),
             Command::Paste => Action::Clipboard(ClipOp::Paste),
             Command::Recase(case) => edit(EditOp::Case(*case))?,
+            Command::DuplicateLine => edit(EditOp::DuplicateLines)?,
+            Command::DeleteLine => edit(EditOp::DeleteLines)?,
+            Command::MoveLines { down } => edit(EditOp::MoveLines { down: *down })?,
+            Command::SelectLine => Action::SelectLine { tab: tab? },
+            Command::GotoLine(line) => Action::GotoLine {
+                tab: tab?,
+                // Lines are 1-based to the user and 0-based inside; a negative
+                // number counts back from the end, so `-1` is the last line.
+                line: match line {
+                    n if *n > 0 => *n as usize - 1,
+                    n if *n < 0 => {
+                        let lines = state.doc_of(tab?).map(|d| d.len_lines()).unwrap_or(0);
+                        lines.checked_sub(n.unsigned_abs())?
+                    }
+                    _ => return None,
+                },
+            },
 
             Command::OpenSettings => Action::OpenUserFile(crate::user::SETTINGS),
             Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),

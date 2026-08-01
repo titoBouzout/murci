@@ -99,4 +99,9 @@ pub enum EditOp {
     DeleteSelection,
     /// Recase the selection, or the word under the caret when there is none.
     Case(Case),
+    /// Whole-line operations on the lines the selection touches — the caret's
+    /// line when there is no selection.
+    DuplicateLines,
+    DeleteLines,
+    MoveLines { down: bool },
 }

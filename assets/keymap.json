@@ -7,8 +7,31 @@
   { "keys": "ctrl+shift+s", "command": "save_as" },
   { "keys": "ctrl+alt+s", "command": "save_all" },
   { "keys": "ctrl+w", "command": "close_tab" },
+  { "keys": "ctrl+shift+w", "command": "close_all_tabs" },
   { "keys": "ctrl+shift+t", "command": "undo_close_tab" },
   { "keys": "ctrl+q", "command": "quit" },
+
+  { "keys": "ctrl+tab", "command": "next_tab" },
+  { "keys": "ctrl+shift+tab", "command": "prev_tab" },
+  { "keys": "ctrl+pagedown", "command": "next_tab" },
+  { "keys": "ctrl+pageup", "command": "prev_tab" },
+  { "keys": "ctrl+shift+pagedown", "command": "move_tab_right" },
+  { "keys": "ctrl+shift+pageup", "command": "move_tab_left" },
+  { "keys": "ctrl+1", "command": "select_tab", "args": { "index": 1 } },
+  { "keys": "ctrl+2", "command": "select_tab", "args": { "index": 2 } },
+  { "keys": "ctrl+3", "command": "select_tab", "args": { "index": 3 } },
+  { "keys": "ctrl+4", "command": "select_tab", "args": { "index": 4 } },
+  { "keys": "ctrl+5", "command": "select_tab", "args": { "index": 5 } },
+  { "keys": "ctrl+6", "command": "select_tab", "args": { "index": 6 } },
+  { "keys": "ctrl+7", "command": "select_tab", "args": { "index": 7 } },
+  { "keys": "ctrl+8", "command": "select_tab", "args": { "index": 8 } },
+  { "keys": "ctrl+9", "command": "select_tab", "args": { "index": -1 } },
+
+  { "keys": "ctrl+shift+d", "command": "duplicate_line" },
+  { "keys": "ctrl+shift+k", "command": "delete_line" },
+  { "keys": "alt+up", "command": "move_line_up" },
+  { "keys": "alt+down", "command": "move_line_down" },
+  { "keys": "ctrl+l", "command": "select_line" },
 
   { "keys": "f5", "command": "reload" },
   { "keys": "shift+f5", "command": "refresh_tree" },
@@ -27,6 +50,7 @@
   { "keys": "ctrl+0", "command": "set_zoom", "args": { "zoom": 1.0 } },
   { "keys": "ctrl+alt+0", "command": "set_font_size", "args": { "size": 14 } },
 
+  { "keys": "ctrl+,", "command": "open_settings" },
   { "keys": "ctrl+k", "command": "open_keymap" },
   { "keys": "ctrl+shift+u", "command": "open_user_folder" }
 ]

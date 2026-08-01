@@ -57,7 +57,7 @@ Concretely, adding behaviour means:
 - a default binding in `assets/keymap.json` when it deserves a chord;
 - a line in the relevant `assets/menu-*.json` when it deserves a menu entry.
 
-Never hardcode a shortcut label, never call an `Action` constructor from a
+Never show a shortcut label in a menu, never call an `Action` constructor from a
 menu when a command already resolves to it, and never build a feature that can
 only be reached by clicking one specific pixel. A command that acts on
 something the user pointed at reads `Target` (a tab, a path) and falls back to
@@ -152,8 +152,8 @@ even if it compiles.
 
 - **A command/shortcut:** one `Command` variant, one `parse` arm, one
   `to_action` arm in `src/keymap/command.rs`, plus a default binding in
-  `assets/keymap.json` (or `assets/mousemap.json` for a wheel chord). Menus read
-  their chord labels from the keymap, so no hardcoded shortcut text.
+  `assets/keymap.json` (or `assets/mousemap.json` for a wheel chord). Menus
+  carry captions only — chords live in the keymap and are not repeated in UI.
 - **A context menu entry:** add it to the relevant `assets/menu-*.json` (and
   the user's copy, per rule 3). If it needs a command that does not exist yet,
   add the `Command` variant first; commands that act on what was right-clicked

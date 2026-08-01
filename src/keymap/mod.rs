@@ -130,15 +130,6 @@ impl Keymap {
         &self.bindings
     }
 
-    /// The chord to show next to a menu entry, if the command has one.
-    pub fn shortcut_for(&self, command: &Command) -> Option<String> {
-        self.bindings
-            .iter()
-            .rev()
-            .find(|b| &b.command == command && matches!(b.trigger, Trigger::Key(_)))
-            .map(|b| format_chord(b.modifiers, b.trigger))
-    }
-
     /// Match this frame's input against the map. Matched input is consumed, so
     /// a bound chord never also reaches the widget under the pointer — which is
     /// why this runs before anything is rendered.
@@ -310,27 +301,6 @@ fn key_from_name(name: &str) -> Option<Key> {
         }
     };
     Key::from_name(canonical)
-}
-
-fn format_chord(modifiers: Modifiers, trigger: Trigger) -> String {
-    let mut out = String::new();
-    if modifiers.command || modifiers.ctrl || modifiers.mac_cmd {
-        out.push_str(if cfg!(target_os = "macos") { "⌘+" } else { "Ctrl+" });
-    }
-    if modifiers.alt {
-        out.push_str("Alt+");
-    }
-    if modifiers.shift {
-        out.push_str("Shift+");
-    }
-    match trigger {
-        Trigger::Key(key) => out.push_str(key.symbol_or_name()),
-        Trigger::WheelUp => out.push_str("Wheel Up"),
-        Trigger::WheelDown => out.push_str("Wheel Down"),
-        Trigger::WheelLeft => out.push_str("Wheel Left"),
-        Trigger::WheelRight => out.push_str("Wheel Right"),
-    }
-    out
 }
 
 #[cfg(test)]

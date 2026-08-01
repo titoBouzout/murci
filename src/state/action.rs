@@ -114,6 +114,8 @@ pub enum Action {
     /// Place the caret at a character index (from a click or a jump).
     PlaceCursor { tab: TabId, pos: usize, extend: bool },
     SelectAll { tab: TabId },
+    /// Select the lines the selection touches, terminator included.
+    SelectLine { tab: TabId },
     Undo { tab: TabId },
     Redo { tab: TabId },
     Scroll { tab: TabId, dx: f32, dy: f32 },
