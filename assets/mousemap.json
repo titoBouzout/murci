@@ -2,6 +2,6 @@
   { "keys": "ctrl+wheelup", "command": "adjust_zoom", "args": { "delta": 0.1 } },
   { "keys": "ctrl+wheeldown", "command": "adjust_zoom", "args": { "delta": -0.1 } },
 
-  { "keys": "ctrl+alt+wheelup", "command": "adjust_font_size", "args": { "delta": 1 } },
-  { "keys": "ctrl+alt+wheeldown", "command": "adjust_font_size", "args": { "delta": -1 } }
+  { "keys": "alt+wheelup", "command": "adjust_font_size", "args": { "delta": 1 } },
+  { "keys": "alt+wheeldown", "command": "adjust_font_size", "args": { "delta": -1 } }
 ]
