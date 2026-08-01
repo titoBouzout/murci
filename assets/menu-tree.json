@@ -1,0 +1,29 @@
+[
+  { "caption": "Open", "command": "open" },
+  { "caption": "-" },
+  { "caption": "New File…", "command": "new_file_here" },
+  { "caption": "New Folder…", "command": "new_folder_here" },
+  { "caption": "-" },
+  { "caption": "Rename…", "command": "rename" },
+  { "caption": "Delete…", "command": "delete" },
+  { "caption": "-" },
+  { "caption": "Copy Path", "command": "copy_path" },
+  { "caption": "Copy Name", "command": "copy_name" },
+  { "caption": "-" },
+  { "caption": "Open Folder as Workspace", "command": "set_workspace_here" },
+  { "caption": "Refresh", "command": "refresh_tree" },
+  {
+    "caption": "User",
+    "children": [
+      { "caption": "Open User Folder", "command": "open_user_folder" },
+      { "caption": "Edit Keymap…", "command": "open_keymap" },
+      { "caption": "Edit Mousemap…", "command": "open_mousemap" },
+      { "caption": "-" },
+      { "caption": "Edit Tab Menu…", "command": "open_menu", "args": { "menu": "tab" } },
+      { "caption": "Edit Editor Menu…", "command": "open_menu", "args": { "menu": "editor" } },
+      { "caption": "Edit Tree Menu…", "command": "open_menu", "args": { "menu": "tree" } },
+      { "caption": "-" },
+      { "caption": "Reload Settings", "command": "reload_settings" }
+    ]
+  }
+]

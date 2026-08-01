@@ -1,3 +1,4 @@
+pub mod context_menu;
 pub mod menu;
 pub mod sidebar;
 pub mod statusbar;

@@ -20,6 +20,14 @@ pub enum Side {
     Right,
 }
 
+/// A clipboard operation to ask the backend for.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum ClipOp {
+    Cut,
+    Copy,
+    Paste,
+}
+
 pub enum Action {
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
@@ -47,9 +55,22 @@ pub enum Action {
     Status(String),
     Quit,
 
+    /// Ask the backend for a clipboard event. The editor already handles
+    /// `Event::Cut`/`Copy`/`Paste`, so a menu entry routes through the same
+    /// path a keystroke does instead of growing a second one.
+    Clipboard(ClipOp),
+    /// Put text on the clipboard directly (a path, a name).
+    CopyText(String),
+
     // ---- tabs ------------------------------------------------------------
     SelectTab(usize),
     CloseTab(usize),
+    /// Close every tab but this one.
+    CloseOtherTabs(usize),
+    CloseAllTabs,
+    /// Save one tab by index, not whichever happens to be active — a context
+    /// menu acts on the thing that was right-clicked.
+    SaveTab(usize),
     MoveTab { from: usize, to: usize },
     NewFile,
     OpenPath(PathBuf),
@@ -78,6 +99,18 @@ pub enum Action {
     ToggleDir(PathBuf),
     SelectPath(PathBuf),
     RefreshTree,
+    /// Expand the tree down to a path and select it.
+    RevealInTree(PathBuf),
+    /// Ask for a name, then create. The dialog runs off the UI thread.
+    NewFileIn(PathBuf),
+    NewFolderIn(PathBuf),
+    RenamePath(PathBuf),
+    /// Ask for confirmation, then delete.
+    DeletePath(PathBuf),
+    /// The answers to the four above, once the user has replied.
+    CreatePath { path: PathBuf, dir: bool },
+    MovePath { from: PathBuf, to: PathBuf },
+    RemovePath(PathBuf),
 
     // ---- search ----------------------------------------------------------
     SetSearchQuery(String),

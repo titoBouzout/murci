@@ -390,6 +390,16 @@ fn draw(
         }
     }
 
+    // The editor's menu acts on the document in this tab, not on a row, so it
+    // carries no target and every entry resolves against the active tab.
+    crate::ui::context_menu::attach(
+        state,
+        &response,
+        crate::user::menus::MenuId::Editor,
+        crate::keymap::command::Target::None,
+        &mut actions,
+    );
+
     if cx.is_active_tab {
         actions.extend(handle_keys(cx, ui, tab, view, doc, &m));
     }

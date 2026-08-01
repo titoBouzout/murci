@@ -1,7 +1,9 @@
 use egui::{Align2, FontId, Pos2, Rect, Sense, Vec2};
 
+use crate::keymap::command::Target;
 use crate::state::action::Action;
 use crate::state::AppState;
+use crate::user::menus::MenuId;
 
 use super::Ctx;
 
@@ -100,6 +102,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     if let Some(hover) = tab.content.tooltip(&cx) {
                         response.clone().on_hover_text(hover);
                     }
+
+                    super::context_menu::attach(
+                        state,
+                        &response,
+                        MenuId::Tab,
+                        Target::Tab(index),
+                        &mut actions,
+                    );
 
                     if response.clicked() {
                         if close_hovered {

@@ -59,7 +59,8 @@ assets/
 ## The user folder
 
 `~/.config/text-editor/` (`$TEXTEDITOR_USER_DIR` overrides) holds `keymap.json`,
-`mousemap.json` and `session.json`. It is created on demand from the compiled-in
+`mousemap.json`, `menu-tab.json`, `menu-editor.json`, `menu-tree.json` and
+`session.json`. It is created on demand from the compiled-in
 templates in `assets/`, and existing files are never rewritten. Anything new the
 user should be able to configure belongs here, as a template in `assets/` plus a
 loader in `src/user/`.
@@ -96,6 +97,10 @@ even if it compiles.
   `to_action` arm in `src/keymap/command.rs`, plus a default binding in
   `assets/keymap.json` (or `assets/mousemap.json` for a wheel chord). Menus read
   their chord labels from the keymap, so no hardcoded shortcut text.
+- **A context menu entry:** add it to the relevant `assets/menu-*.json` (and
+  the user's copy, per rule 3). If it needs a command that does not exist yet,
+  add the `Command` variant first; commands that act on what was right-clicked
+  read `Target` in `Command::to_action_for`.
 - **A panel:** implement `Panel` in `src/panels/`, register it in
   `src/panels/mod.rs`.
 - **A tab type:** implement `TabContent` in `src/tabs/`, register it in

@@ -15,7 +15,19 @@ use crate::panels::{default_panels, Panel, PanelId};
 use crate::syntax::Language;
 use crate::tabs::{editor::EditorTab, welcome::WelcomeTab};
 use crate::ui::theme::Theme;
+use crate::user::menus::Menus;
 use crate::user::session::{self, Session};
+
+use action::ClipOp;
+
+/// Clipboard work the frame loop performs on our behalf, since the clipboard
+/// belongs to egui and `apply` has no access to a context.
+pub enum ClipboardJob {
+    /// Ask the backend to deliver a cut/copy/paste event.
+    Request(ClipOp),
+    /// Put this text on the clipboard.
+    Text(String),
+}
 use crate::workers::highlight::HighlightRequest;
 use crate::workers::lsp::LspStatus;
 use crate::workers::Workers;
@@ -59,6 +71,9 @@ pub struct AppState {
     pub workspace: Option<PathBuf>,
     pub theme: Theme,
     pub keymap: Keymap,
+    pub menus: Menus,
+    /// Clipboard work for the frame loop: egui owns the clipboard, not us.
+    pub clipboard: Vec<ClipboardJob>,
     pub font_size: f32,
     /// UI zoom factor, applied by the frame loop as egui's points-per-pixel.
     pub zoom: f32,
@@ -92,6 +107,8 @@ impl Default for AppState {
             workspace: None,
             theme: Theme::default(),
             keymap: Keymap::default(),
+            menus: Menus::default(),
+            clipboard: Vec::new(),
             font_size: 14.0,
             zoom: 1.0,
             tab_width: 4,
@@ -225,6 +242,11 @@ impl AppState {
                 w.fs.watch(path);
             }
             Action::RestoreSession(session) => self.restore_session(*session, w),
+            Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op)),
+            Action::CopyText(text) => {
+                self.status = format!("copied {text}");
+                self.clipboard.push(ClipboardJob::Text(text));
+            }
             Action::Status(msg) => self.status = msg,
             Action::Quit => self.should_quit = true,
             Action::Error(msg) => self.status = format!("error: {msg}"),
@@ -236,6 +258,21 @@ impl AppState {
                 }
             }
             Action::CloseTab(index) => self.close_tab(index, w),
+            Action::CloseOtherTabs(keep) => {
+                // Back to front: closing shifts every later index.
+                for index in (0..self.tabs.len()).rev() {
+                    if index != keep {
+                        self.close_tab(index, w);
+                    }
+                }
+                self.active_tab = if self.tabs.is_empty() { None } else { Some(0) };
+            }
+            Action::CloseAllTabs => {
+                for index in (0..self.tabs.len()).rev() {
+                    self.close_tab(index, w);
+                }
+            }
+            Action::SaveTab(index) => self.save_tab(index, w, false),
             Action::MoveTab { from, to } => {
                 if from < self.tabs.len() && to < self.tabs.len() && from != to {
                     let tab = self.tabs.remove(from);
@@ -401,6 +438,62 @@ impl AppState {
                 }
             }
             Action::SelectPath(path) => self.file_tree.selected = Some(path),
+            Action::RevealInTree(path) => {
+                self.sidebar.active = PanelId::Files;
+                self.sidebar.visible = true;
+                // Expand every ancestor that is inside a root we already show,
+                // which is a walk *up* a single path — never a walk down a tree.
+                for dir in self.file_tree.ancestors_within_roots(&path) {
+                    if self.file_tree.expanded.insert(dir.clone()) {
+                        self.file_tree.loading.insert(dir.clone());
+                        w.fs.list_dir(dir.clone());
+                        w.fs.watch(dir);
+                    }
+                }
+                self.file_tree.selected = Some(path);
+            }
+            Action::NewFileIn(dir) => self.ask_for_name(w, dir, false),
+            Action::NewFolderIn(dir) => self.ask_for_name(w, dir, true),
+            Action::RenamePath(path) => {
+                let tx = w.actions.clone();
+                let dir = path.parent().map(|p| p.to_path_buf());
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new()
+                        .set_title(format!("Rename {name}"))
+                        .set_file_name(&name);
+                    if let Some(dir) = dir {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    if let Some(to) = dialog.save_file() {
+                        if to != path {
+                            let _ = tx.send(Action::MovePath { from: path, to });
+                        }
+                    }
+                });
+            }
+            Action::DeletePath(path) => {
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    // Deleting is the one irreversible thing a menu can do, so
+                    // it always asks first.
+                    let answer = rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Warning)
+                        .set_title("Delete")
+                        .set_description(format!("Delete {}?", path.display()))
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show();
+                    if answer == rfd::MessageDialogResult::Yes {
+                        let _ = tx.send(Action::RemovePath(path));
+                    }
+                });
+            }
+            Action::CreatePath { path, dir } => w.fs.create(path, dir),
+            Action::MovePath { from, to } => w.fs.rename(from, to),
+            Action::RemovePath(path) => w.fs.remove(path),
             Action::RefreshTree => {
                 // Re-arm the watches too: a directory that was deleted and
                 // recreated keeps its row but loses its watch.
@@ -548,14 +641,35 @@ impl AppState {
         id
     }
 
-    /// One small read, at startup or when the user asks: never proportional to
-    /// anything, so it can stay on this thread.
+    /// A handful of small reads, at startup or when the user asks: never
+    /// proportional to anything, so they can stay on this thread.
     fn reload_keymap(&mut self) {
         self.keymap = Keymap::load();
-        self.status = match self.keymap.errors.first() {
-            Some(first) => format!("keymap: {first}"),
-            None => format!("keymap: {} bindings", self.keymap.bindings().len()),
+        self.menus = Menus::load();
+        let first_error = self
+            .keymap
+            .errors
+            .first()
+            .or_else(|| self.menus.errors.first());
+        self.status = match first_error {
+            Some(first) => format!("settings: {first}"),
+            None => format!("settings: {} bindings", self.keymap.bindings().len()),
         };
+    }
+
+    /// Ask for a name in the given folder, then create a file or a directory.
+    /// The dialog blocks, so it never runs on this thread.
+    fn ask_for_name(&self, w: &Workers, dir: PathBuf, folder: bool) {
+        let tx = w.actions.clone();
+        std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new()
+                .set_title(if folder { "New Folder" } else { "New File" })
+                .set_directory(&dir)
+                .set_file_name(if folder { "new-folder" } else { "untitled.txt" });
+            if let Some(path) = dialog.save_file() {
+                let _ = tx.send(Action::CreatePath { path, dir: folder });
+            }
+        });
     }
 
     /// What to write to `session.json`: the shell's shape plus the files that
@@ -724,7 +838,14 @@ impl AppState {
     }
 
     fn save_active(&mut self, w: &Workers, force_dialog: bool) {
-        let Some(tab) = self.active_tab_id() else { return };
+        let Some(index) = self.active_tab else { return };
+        self.save_tab(index, w, force_dialog);
+    }
+
+    fn save_tab(&mut self, index: usize, w: &Workers, force_dialog: bool) {
+        let Some(tab) = self.tabs.get(index).map(|t| t.id) else {
+            return;
+        };
         let Some(view) = self.views.get(&tab) else { return };
         let doc_id = view.doc;
         let Some(doc) = self.docs.get(doc_id) else { return };

@@ -1,0 +1,14 @@
+[
+  { "caption": "Save", "command": "save" },
+  { "caption": "Save As…", "command": "save_as" },
+  { "caption": "-" },
+  { "caption": "Close", "command": "close_tab" },
+  { "caption": "Close Others", "command": "close_other_tabs" },
+  { "caption": "Close All", "command": "close_all_tabs" },
+  { "caption": "-" },
+  { "caption": "Copy File Path", "command": "copy_path" },
+  { "caption": "Reveal in File Tree", "command": "reveal_in_tree" },
+  { "caption": "-" },
+  { "caption": "New File", "command": "new_file" },
+  { "caption": "Open File…", "command": "open_file" }
+]

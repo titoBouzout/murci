@@ -9,8 +9,8 @@
 
 use crossbeam_channel::Receiver;
 
-use crate::state::action::Action;
-use crate::state::AppState;
+use crate::state::action::{Action, ClipOp};
+use crate::state::{AppState, ClipboardJob};
 use crate::ui;
 use crate::user::session::Session;
 use crate::workers::Workers;
@@ -116,6 +116,21 @@ impl eframe::App for App {
             state.apply(action, workers);
         }
         if dirty {
+            ctx.request_repaint();
+        }
+
+        // The clipboard belongs to egui, so `apply` can only queue the work.
+        // Cut/copy/paste requests come back as events the editor already
+        // handles, which is why a menu entry needs no second code path.
+        for job in state.clipboard.drain(..) {
+            match job {
+                ClipboardJob::Text(text) => ctx.copy_text(text),
+                ClipboardJob::Request(op) => ctx.send_viewport_cmd(match op {
+                    ClipOp::Cut => egui::ViewportCommand::RequestCut,
+                    ClipOp::Copy => egui::ViewportCommand::RequestCopy,
+                    ClipOp::Paste => egui::ViewportCommand::RequestPaste,
+                }),
+            }
             ctx.request_repaint();
         }
 

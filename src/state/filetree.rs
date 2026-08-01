@@ -71,6 +71,35 @@ impl FileTree {
             .collect()
     }
 
+    /// The directories that must be open for `path` to be visible: its
+    /// ancestors up to whichever root contains it, outermost first. Walking
+    /// *up* one path, never down a tree, so revealing a file 20 levels deep
+    /// costs 20 steps and 20 listings — not a traversal.
+    pub fn ancestors_within_roots(&self, path: &Path) -> Vec<PathBuf> {
+        let Some(root) = self
+            .root
+            .iter()
+            .chain(self.extra_roots.iter())
+            .filter(|root| path.starts_with(root))
+            // The deepest matching root wins, so a nested root reveals from
+            // itself rather than from the workspace above it.
+            .max_by_key(|root| root.components().count())
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut current = path.parent();
+        while let Some(dir) = current {
+            out.push(dir.to_path_buf());
+            if dir == root {
+                break;
+            }
+            current = dir.parent();
+        }
+        out.reverse();
+        out
+    }
+
     /// Flatten the open subtree into display order.
     pub fn rows(&self) -> Vec<Row> {
         let mut out = Vec::new();
@@ -187,6 +216,32 @@ mod tests {
         let rows = tree.rows();
         assert_eq!(rows.last().unwrap().entry.name, "keymap.json");
         assert_eq!(rows.last().unwrap().depth, 1);
+    }
+
+    /// Revealing walks up one path, and stops at the root that contains it.
+    #[test]
+    fn ancestors_stop_at_the_containing_root() {
+        let mut tree = FileTree::default();
+        tree.reset(PathBuf::from("/project"));
+        tree.add_root(PathBuf::from("/home/user/.config/text-editor"));
+
+        assert_eq!(
+            tree.ancestors_within_roots(Path::new("/project/src/ui/menu.rs")),
+            [
+                PathBuf::from("/project"),
+                PathBuf::from("/project/src"),
+                PathBuf::from("/project/src/ui"),
+            ]
+        );
+        // The user folder is its own root, not something under the workspace.
+        assert_eq!(
+            tree.ancestors_within_roots(Path::new("/home/user/.config/text-editor/keymap.json")),
+            [PathBuf::from("/home/user/.config/text-editor")]
+        );
+        // A path outside every root reveals nothing rather than walking up to /.
+        assert!(tree
+            .ancestors_within_roots(Path::new("/elsewhere/file.rs"))
+            .is_empty());
     }
 
     /// Only what is on screen is watched — never a whole tree.

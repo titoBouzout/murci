@@ -8,12 +8,27 @@
 //!
 //! Adding a command is one variant, one arm in `parse`, one arm in `to_action`.
 
+use std::path::PathBuf;
+
 use serde_json::Value;
 
 use crate::panels::PanelId;
-use crate::state::action::{Action, Side};
+use crate::state::action::{Action, ClipOp, Side};
 use crate::state::tab::EditOp;
 use crate::state::AppState;
+use crate::syntax::Language;
+use crate::user::menus::MenuId;
+
+/// What a command was invoked *on*. A keyboard chord has no target and acts on
+/// whatever is active; a context menu entry acts on the row or tab that was
+/// right-clicked, which is not necessarily the active one.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub enum Target {
+    #[default]
+    None,
+    Tab(usize),
+    Path(PathBuf),
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Command {
@@ -27,9 +42,23 @@ pub enum Command {
     Save,
     SaveAs,
     CloseTab,
+    CloseOtherTabs,
+    CloseAllTabs,
     NextTab,
     PrevTab,
     Quit,
+    /// Open the target: a file in a tab, a folder by expanding it.
+    Open,
+    /// Make the target folder (or a file's folder) the workspace.
+    SetWorkspaceHere,
+    CopyPath,
+    CopyName,
+    RevealInTree,
+    NewFileHere,
+    NewFolderHere,
+    Rename,
+    Delete,
+    SetLanguage(Language),
 
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
@@ -52,10 +81,15 @@ pub enum Command {
     ToggleComment,
     Indent,
     Outdent,
+    Cut,
+    Copy,
+    Paste,
 
     // ---- the user folder ---------------------------------------------------
     OpenKeymap,
     OpenMousemap,
+    /// Open one of the context menu files.
+    OpenMenu(MenuId),
     /// Show the user folder in the file tree.
     OpenUserFolder,
     ReloadKeymap,
@@ -87,9 +121,27 @@ impl Command {
             "save" => Command::Save,
             "save_as" => Command::SaveAs,
             "close_tab" => Command::CloseTab,
+            "close_other_tabs" => Command::CloseOtherTabs,
+            "close_all_tabs" => Command::CloseAllTabs,
             "next_tab" => Command::NextTab,
             "prev_tab" => Command::PrevTab,
             "quit" => Command::Quit,
+
+            "open" => Command::Open,
+            "set_workspace_here" | "open_folder_here" => Command::SetWorkspaceHere,
+            "copy_path" => Command::CopyPath,
+            "copy_name" => Command::CopyName,
+            "reveal_in_tree" => Command::RevealInTree,
+            "new_file_here" => Command::NewFileHere,
+            "new_folder_here" => Command::NewFolderHere,
+            "rename" => Command::Rename,
+            "delete" => Command::Delete,
+            "set_language" => {
+                let id = string("language")?;
+                Command::SetLanguage(
+                    Language::from_id(&id).ok_or_else(|| format!("unknown language `{id}`"))?,
+                )
+            }
 
             "toggle_sidebar" => Command::ToggleSidebar,
             "show_panel" => Command::ShowPanel(match string("panel")?.as_str() {
@@ -116,9 +168,18 @@ impl Command {
             "toggle_comment" => Command::ToggleComment,
             "indent" => Command::Indent,
             "outdent" => Command::Outdent,
+            "cut" => Command::Cut,
+            "copy" => Command::Copy,
+            "paste" => Command::Paste,
 
             "open_keymap" => Command::OpenKeymap,
             "open_mousemap" => Command::OpenMousemap,
+            "open_menu" => Command::OpenMenu(match string("menu")?.as_str() {
+                "tab" | "tabs" => MenuId::Tab,
+                "editor" | "file" => MenuId::Editor,
+                "tree" | "filetree" | "sidebar" => MenuId::Tree,
+                other => return Err(format!("unknown menu `{other}`")),
+            }),
             "open_user_folder" => Command::OpenUserFolder,
             "reload_keymap" | "reload_settings" => Command::ReloadKeymap,
 
@@ -136,11 +197,42 @@ impl Command {
         }
     }
 
-    /// Resolve against the current state. `None` means "nothing to do right
-    /// now" — no active tab, or a deliberately unbound chord.
+    /// Resolve against the current state, with no target: what a keyboard
+    /// chord or a menu bar entry does.
     pub fn to_action(&self, state: &AppState) -> Option<Action> {
-        let tab = state.active_tab_id();
+        self.to_action_for(state, &Target::None)
+    }
+
+    /// Resolve against the current state and what was right-clicked. `None`
+    /// means "nothing to do right now" — no active tab, no path to act on, or
+    /// a deliberately unbound chord.
+    pub fn to_action_for(&self, state: &AppState, target: &Target) -> Option<Action> {
+        // A targeted command falls back to the active tab, so the same entry
+        // works from a context menu and from the keyboard.
+        let index = match target {
+            Target::Tab(index) if *index < state.tabs.len() => Some(*index),
+            _ => state.active_tab,
+        };
+        let tab = index.and_then(|i| state.tabs.get(i)).map(|t| t.id);
         let edit = |op: EditOp| tab.map(|tab| Action::Edit { tab, op });
+        // The file a command acts on: the clicked row, else the clicked or
+        // active tab's document.
+        let path = || -> Option<PathBuf> {
+            match target {
+                Target::Path(path) => Some(path.clone()),
+                _ => tab.and_then(|t| state.doc_of(t)).and_then(|d| d.path.clone()),
+            }
+        };
+        // Where a "new file here" lands: the folder itself, or the folder the
+        // clicked file is in.
+        let dir = || -> Option<PathBuf> {
+            let path = path()?;
+            if path.is_dir() {
+                Some(path)
+            } else {
+                path.parent().map(|p| p.to_path_buf())
+            }
+        };
 
         Some(match self {
             Command::None => return None,
@@ -148,9 +240,29 @@ impl Command {
             Command::NewFile => Action::NewFile,
             Command::OpenFile => Action::OpenFileDialog,
             Command::OpenFolder => Action::OpenFolderDialog,
-            Command::Save => Action::Save,
+            Command::Save => match target {
+                Target::Tab(_) => Action::SaveTab(index?),
+                _ => Action::Save,
+            },
             Command::SaveAs => Action::SaveAs,
-            Command::CloseTab => Action::CloseTab(state.active_tab?),
+            Command::CloseTab => Action::CloseTab(index?),
+            Command::CloseOtherTabs => Action::CloseOtherTabs(index?),
+            Command::CloseAllTabs => Action::CloseAllTabs,
+
+            Command::Open => Action::OpenPath(path()?),
+            Command::SetWorkspaceHere => Action::SetWorkspace(dir()?),
+            Command::CopyPath => Action::CopyText(path()?.display().to_string()),
+            Command::CopyName => Action::CopyText(
+                path()?
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())?,
+            ),
+            Command::RevealInTree => Action::RevealInTree(path()?),
+            Command::NewFileHere => Action::NewFileIn(dir()?),
+            Command::NewFolderHere => Action::NewFolderIn(dir()?),
+            Command::Rename => Action::RenamePath(path()?),
+            Command::Delete => Action::DeletePath(path()?),
+            Command::SetLanguage(language) => Action::SetLanguage(*language),
             Command::NextTab => {
                 let index = state.active_tab?;
                 Action::SelectTab((index + 1) % state.tabs.len().max(1))
@@ -178,9 +290,13 @@ impl Command {
             Command::ToggleComment => edit(EditOp::ToggleComment)?,
             Command::Indent => edit(EditOp::Indent)?,
             Command::Outdent => edit(EditOp::Outdent)?,
+            Command::Cut => Action::Clipboard(ClipOp::Cut),
+            Command::Copy => Action::Clipboard(ClipOp::Copy),
+            Command::Paste => Action::Clipboard(ClipOp::Paste),
 
             Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),
             Command::OpenMousemap => Action::OpenUserFile(crate::user::MOUSEMAP),
+            Command::OpenMenu(id) => Action::OpenUserFile(id.file_name()),
             Command::OpenUserFolder => Action::OpenUserFolder,
             Command::ReloadKeymap => Action::ReloadKeymap,
         })

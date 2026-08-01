@@ -23,6 +23,9 @@ pub enum FsRequest {
     Watch(PathBuf),
     Unwatch(PathBuf),
     UnwatchAll,
+    Create { path: PathBuf, dir: bool },
+    Rename { from: PathBuf, to: PathBuf },
+    Remove(PathBuf),
     Search {
         root: PathBuf,
         query: String,
@@ -58,6 +61,15 @@ impl FsHandle {
     /// Drop every watch — the workspace changed, so none of them still matter.
     pub fn unwatch_all(&self) {
         let _ = self.tx.send(FsRequest::UnwatchAll);
+    }
+    pub fn create(&self, path: PathBuf, dir: bool) {
+        let _ = self.tx.send(FsRequest::Create { path, dir });
+    }
+    pub fn rename(&self, from: PathBuf, to: PathBuf) {
+        let _ = self.tx.send(FsRequest::Rename { from, to });
+    }
+    pub fn remove(&self, path: PathBuf) {
+        let _ = self.tx.send(FsRequest::Remove(path));
     }
     pub fn search(&self, root: PathBuf, query: String, case_sensitive: bool, generation: u64) {
         let _ = self.tx.send(FsRequest::Search {
@@ -167,6 +179,65 @@ fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     }
                 }
             }
+            // File operations report back as an FsChanged for the containing
+            // directory, which is the same path a change from outside takes.
+            FsRequest::Create { path, dir } => {
+                let result = if dir {
+                    std::fs::create_dir_all(&path)
+                } else {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    // create_new: never truncate a file that is already there.
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .map(|_| ())
+                };
+                match result {
+                    Ok(()) => {
+                        notify_parent(&actions, &path);
+                        if !dir {
+                            let _ = actions.send(Action::OpenPath(path));
+                        }
+                    }
+                    Err(e) => {
+                        let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
+                    }
+                }
+            }
+            FsRequest::Rename { from, to } => match std::fs::rename(&from, &to) {
+                Ok(()) => {
+                    notify_parent(&actions, &from);
+                    notify_parent(&actions, &to);
+                    let _ = actions.send(Action::Status(format!(
+                        "renamed to {}",
+                        to.file_name().unwrap_or_default().to_string_lossy()
+                    )));
+                }
+                Err(e) => {
+                    let _ = actions.send(Action::Error(format!("rename {}: {e}", from.display())));
+                }
+            },
+            FsRequest::Remove(path) => {
+                let is_dir = path.is_dir();
+                let result = if is_dir {
+                    std::fs::remove_dir_all(&path)
+                } else {
+                    std::fs::remove_file(&path)
+                };
+                match result {
+                    Ok(()) => {
+                        notify_parent(&actions, &path);
+                        let _ = actions.send(Action::Status(format!("deleted {}", path.display())));
+                    }
+                    Err(e) => {
+                        let _ =
+                            actions.send(Action::Error(format!("delete {}: {e}", path.display())));
+                    }
+                }
+            }
             FsRequest::Search {
                 root,
                 query,
@@ -180,6 +251,12 @@ fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
             }
         }
     }
+}
+
+/// Report a path we just changed ourselves, so the tree refreshes without
+/// waiting out the watcher's debounce. Same shape as a change from outside.
+fn notify_parent(actions: &Sender<Action>, path: &Path) {
+    let _ = actions.send(Action::FsChanged(vec![path.to_path_buf()]));
 }
 
 fn list_dir(dir: &Path) -> DirListing {

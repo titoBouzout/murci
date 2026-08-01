@@ -1,7 +1,9 @@
 use egui::{Color32, Sense, Vec2};
 
+use crate::keymap::command::Target;
 use crate::state::action::Action;
 use crate::ui::Ctx;
+use crate::user::menus::MenuId;
 
 use super::{Panel, PanelId};
 
@@ -130,6 +132,16 @@ impl Panel for FileTreePanel {
                         &row.entry.name,
                         egui::FontId::proportional(13.0),
                         color,
+                    );
+
+                    // Right-clicking a row acts on that row, whether or not it
+                    // is the selected one.
+                    crate::ui::context_menu::attach(
+                        state,
+                        &response,
+                        MenuId::Tree,
+                        Target::Path(row.entry.path.clone()),
+                        &mut actions,
                     );
 
                     if response.clicked() {

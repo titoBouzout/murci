@@ -2,6 +2,7 @@ use crate::keymap::Command;
 use crate::state::action::{Action, Side};
 use crate::state::AppState;
 use crate::syntax::Language;
+use crate::user::menus::MenuId;
 
 /// A menu entry for a keymap command. The shortcut it shows is whatever the
 /// keymap says today, so a rebound chord relabels itself.
@@ -114,6 +115,26 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             ui.separator();
             actions.extend(item(state, ui, "Edit Keymap…", Command::OpenKeymap));
             actions.extend(item(state, ui, "Edit Mousemap…", Command::OpenMousemap));
+            ui.menu_button("Edit Context Menus", |ui| {
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Tab Bar…",
+                    Command::OpenMenu(MenuId::Tab),
+                ));
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Editor…",
+                    Command::OpenMenu(MenuId::Editor),
+                ));
+                actions.extend(item(
+                    state,
+                    ui,
+                    "File Tree…",
+                    Command::OpenMenu(MenuId::Tree),
+                ));
+            });
             actions.extend(item(state, ui, "Reload Settings", Command::ReloadKeymap));
             ui.separator();
             let folder = match crate::user::dir() {
@@ -143,7 +164,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         .color(state.theme.text_dim),
                 );
             }
-            for error in state.keymap.errors.iter().take(8) {
+            for error in state
+                .keymap
+                .errors
+                .iter()
+                .chain(state.menus.errors.iter())
+                .take(8)
+            {
                 ui.label(
                     egui::RichText::new(error)
                         .size(11.0)

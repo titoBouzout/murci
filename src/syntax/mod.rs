@@ -186,6 +186,14 @@ impl Language {
         }
     }
 
+    /// Inverse of [`Language::lsp_id`]: what a config file spells a language.
+    pub fn from_id(id: &str) -> Option<Language> {
+        Language::ALL
+            .iter()
+            .copied()
+            .find(|l| l.lsp_id() == id.to_ascii_lowercase())
+    }
+
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
             Language::Rust | Language::JavaScript | Language::Css => Some("//"),

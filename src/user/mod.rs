@@ -10,6 +10,7 @@
 //! Every function here touches the filesystem, so none of them may be called
 //! from the UI thread — dispatch through the fs worker or a one-shot thread.
 
+pub mod menus;
 pub mod session;
 
 use std::path::{Path, PathBuf};
@@ -22,8 +23,25 @@ pub const KEYMAP: &str = "keymap.json";
 pub const MOUSEMAP: &str = "mousemap.json";
 pub const SESSION: &str = "session.json";
 
-/// The files laid down when the folder is created, and their contents.
-const TEMPLATES: &[(&str, &str)] = &[(KEYMAP, DEFAULT_KEYMAP), (MOUSEMAP, DEFAULT_MOUSEMAP)];
+/// The files laid down when the folder is created, and their contents. The
+/// context menus are here too, so every one of them is visible and editable
+/// from the moment the folder exists.
+const TEMPLATES: &[(&str, &str)] = &[
+    (KEYMAP, DEFAULT_KEYMAP),
+    (MOUSEMAP, DEFAULT_MOUSEMAP),
+    (
+        menus::MenuId::Tab.file_name(),
+        menus::MenuId::Tab.default_json(),
+    ),
+    (
+        menus::MenuId::Editor.file_name(),
+        menus::MenuId::Editor.default_json(),
+    ),
+    (
+        menus::MenuId::Tree.file_name(),
+        menus::MenuId::Tree.default_json(),
+    ),
+];
 
 pub fn dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("TEXTEDITOR_USER_DIR") {
@@ -58,8 +76,12 @@ pub fn session_path() -> Option<PathBuf> {
 /// True for a file whose contents change how input is interpreted, so saving
 /// or externally editing one can reload the map.
 pub fn is_settings_file(path: &Path) -> bool {
+    let menu_files = menus::MenuId::ALL
+        .iter()
+        .map(|id| dir().map(|d| d.join(id.file_name())));
     [keymap_path(), mousemap_path()]
         .into_iter()
+        .chain(menu_files)
         .flatten()
         .any(|p| p == path)
 }
