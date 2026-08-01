@@ -38,7 +38,19 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.extend(item(state, ui, "Reveal", Command::Reveal));
             actions.extend(item(state, ui, "Locate in Sidebar", Command::Locate));
             ui.separator();
+            actions.extend(item(state, ui, "Next Tab", Command::NextTab));
+            actions.extend(item(state, ui, "Previous Tab", Command::PrevTab));
+            actions.extend(item(state, ui, "Move Tab Left", Command::MoveTab(-1)));
+            actions.extend(item(state, ui, "Move Tab Right", Command::MoveTab(1)));
+            ui.separator();
             actions.extend(item(state, ui, "Close Tab", Command::CloseTab));
+            actions.extend(item(
+                state,
+                ui,
+                "Close Other Tabs",
+                Command::CloseOtherTabs { force: false },
+            ));
+            actions.extend(item(state, ui, "Close All Tabs", Command::CloseAllTabs));
             actions.extend(item(
                 state,
                 ui,
@@ -58,9 +70,25 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 actions.extend(item(state, ui, "Paste", Command::Paste));
                 ui.separator();
                 actions.extend(item(state, ui, "Select All", Command::SelectAll));
+                actions.extend(item(state, ui, "Select Line", Command::SelectLine));
                 actions.extend(item(state, ui, "Toggle Comment", Command::ToggleComment));
                 actions.extend(item(state, ui, "Indent", Command::Indent));
                 actions.extend(item(state, ui, "Outdent", Command::Outdent));
+                ui.separator();
+                actions.extend(item(state, ui, "Duplicate Line", Command::DuplicateLine));
+                actions.extend(item(state, ui, "Delete Line", Command::DeleteLine));
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Move Line Up",
+                    Command::MoveLines { down: false },
+                ));
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Move Line Down",
+                    Command::MoveLines { down: true },
+                ));
                 ui.separator();
                 actions.extend(item(state, ui, "Title Case", Command::Recase(Case::Title)));
                 actions.extend(item(state, ui, "lowercase", Command::Recase(Case::Lower)));
