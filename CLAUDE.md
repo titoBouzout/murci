@@ -40,6 +40,28 @@ This rule outranks convenience. A simpler implementation that scans the whole
 document, walks the whole tree, or paints every row is not acceptable, and
 neither is a fast one that shows the user something that is no longer true.
 
+## The third hard rule: there is no single caret
+
+A view holds *carets*, plural, always. One caret is just the common case, never
+the assumed one. Anything that reads, moves, decorates or edits at "the cursor"
+must do it for every caret, and anything painted for the caret's line must be
+painted for every caret's line.
+
+- **`view.cursor()` / `view.primary()` are for exactly two things:** what the
+  view scrolls to follow, and what the status bar reports. Reaching for either
+  anywhere else — a highlight, an edit, a motion, a lookup — is the bug.
+- **Iterate `view.carets()`.** They are kept sorted and disjoint, so the ones
+  that touch a range are a contiguous slice found by binary search
+  (`carets_touching`): per-caret work stays proportional to what is on screen,
+  not to how many carets exist.
+- **Edits apply to all of them, and the other carets survive.** An edit at one
+  caret shifts the ones after it; none of them may be silently dropped, merged
+  away, or left pointing at stale offsets.
+- **New features are multi-caret from the first commit,** not retrofitted after
+  someone notices the feature quietly works on one caret only. When a
+  behaviour genuinely cannot be per-caret, say so in a comment at the site with
+  the reason — it is an exception that has to be argued, not a default.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a

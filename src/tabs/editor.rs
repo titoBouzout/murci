@@ -206,12 +206,17 @@ fn draw(
         // The carets whose range reaches this row, and only those.
         let touching = carets_touching(carets, abs_start, abs_end);
 
-        // Current-line band. On a wrapped line every one of its rows is the
-        // current line, which is what makes the band read as one line. It is
-        // the primary caret's line: banding every caret's line would paint a
-        // column of carets as a solid block. It stays up under a selection —
-        // the selection paints over it, so the caret's line never goes dark.
-        if state.current_line && line.line == cursor_line {
+        // Current-line band, one per caret: every caret is a cursor, so every
+        // caret's line is a current line. On a wrapped line every one of its
+        // rows is banded, which is what makes it read as one line. It stays up
+        // under a selection — the selection paints over it, so a caret's line
+        // never goes dark. Bounded by the carets that reach this line, found
+        // by binary search, so a caret per line costs one band per row.
+        let on_current_line = || {
+            carets_touching(carets, line.start, line.end)
+                .any(|c| c.cursor >= line.start && c.cursor <= line.end)
+        };
+        if state.current_line && on_current_line() {
             painter.rect_filled(
                 Rect::from_min_size(
                     Pos2::new(rect.left() + gutter_w, y),
