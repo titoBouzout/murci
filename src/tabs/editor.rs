@@ -547,6 +547,20 @@ impl Rail {
     fn scroll_at(&self, y: f32) -> f32 {
         ((y - self.rect.top()) / self.span).clamp(0.0, 1.0) * self.max_scroll
     }
+
+    /// Where a press off the thumb jumps to. On the minimap that is the line
+    /// actually drawn under the pointer — the map shows real code, so clicking
+    /// a piece of it has to land on *that* code, not merely somewhere
+    /// proportional. A plain scrollbar has no lines to point at, so it centres
+    /// the thumb on the pointer instead.
+    fn jump_to(&self, y: f32) -> f32 {
+        if !self.minimap {
+            return self.scroll_at(y - self.thumb.height() * 0.5);
+        }
+        let line = self.map_first as f32 + (y - self.rect.top()) / MAP_ROW_H;
+        let rows = self.thumb.height() / MAP_ROW_H;
+        (line - rows * 0.5).clamp(0.0, self.max_scroll)
+    }
 }
 
 fn draw_scrollbar(painter: &egui::Painter, theme: &Theme, rail: &Rail) {
@@ -665,12 +679,20 @@ fn rail_input(
 
     if ui.input(|i| i.pointer.any_pressed()) {
         let grab = if pos.x >= rail.rect.left() {
-            // On the thumb: keep the point under the pointer. Off it: jump, and
-            // land centred so the following drag continues from there.
+            // On the thumb: keep the point under the pointer. Off it: jump
+            // where the press points, then remember the offset the thumb ends
+            // up with, so the drag that follows continues from the new
+            // position instead of snapping back.
             Some(if rail.thumb.contains(pos) {
                 pos.y - rail.thumb.top()
             } else {
-                rail.thumb.height() * 0.5
+                let target = rail.jump_to(pos.y);
+                let t = if rail.max_scroll > 0.0 {
+                    (target / rail.max_scroll).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                pos.y - (rail.rect.top() + t * rail.span)
             })
         } else {
             None
@@ -782,6 +804,32 @@ mod tests {
                     assert!(
                         (back - scroll).abs() <= 1.0,
                         "minimap {minimap}, {line_count} lines, scroll {scroll} -> {back}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The minimap shows real code, so a press on a piece of it has to bring
+    /// *that* line on screen — not a proportionally similar place.
+    #[test]
+    fn pressing_the_minimap_brings_the_line_pressed_on_screen() {
+        let m = metrics(0, 0.0);
+        let rows = m.rect.height() / m.row_h;
+        for line_count in [50usize, 5_000, 200_000] {
+            for scroll in [0.0f32, 17.0, (line_count - 1) as f32] {
+                let mut view = EditorView::new(DocId::default());
+                view.scroll_y = scroll;
+                let rail = Rail::layout(&m, &view, line_count, true).unwrap();
+                for row in [0usize, 5, 40, 100] {
+                    let line = rail.map_first + row;
+                    if line >= line_count {
+                        continue;
+                    }
+                    let target = rail.jump_to(rail.rect.top() + row as f32 * MAP_ROW_H);
+                    assert!(
+                        target <= line as f32 && (line as f32) < target + rows,
+                        "{line_count} lines at {scroll}: pressing line {line} scrolled to {target}"
                     );
                 }
             }
