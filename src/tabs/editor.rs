@@ -735,9 +735,17 @@ fn hover_watch(
         .map(|pos| (pos, layout.char_at(m, pos)));
 
     let Some((pos, at)) = target else {
-        // The pointer left the text. Anything it opened by resting goes with
-        // it, unless it moved onto that very popup.
-        if transient.is_some() && !over_popup {
+        // The pointer is *inside* what this view opened, which is why the text
+        // no longer sees it: a popup is a layer above, and a layer above takes
+        // the hover. Nothing changes — least of all the rest, whose `asked`
+        // is the only thing stopping the same word from being asked again the
+        // moment the popup stops covering the pointer. Forgetting it here is
+        // what made a hover open, close and reopen forever.
+        if over_popup {
+            return actions;
+        }
+        // The pointer left the text. Anything it opened by resting goes with it.
+        if transient.is_some() {
             actions.push(Action::ClosePopupsOf { view: tab });
         }
         ui.data_mut(|d| d.remove::<Rest>(id));

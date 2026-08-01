@@ -80,19 +80,50 @@ pub fn render(markdown: &str, default: Language) -> (String, Vec<Segment>) {
     }
     close(&lines, &mut run);
 
-    // Nothing but blank lines at either end: a popup sized around them would be
-    // mostly empty.
-    while lines.last().map(|l| l.trim().is_empty()) == Some(true) {
+    // Nothing but blank lines at either end, and nothing but a rule: a popup
+    // sized around them would be mostly empty, and a horizontal rule with no
+    // text above it separates nothing from nothing.
+    let blank = |l: &String| l.trim().is_empty() || is_rule(l);
+    while lines.last().map(&blank) == Some(true) {
         lines.pop();
     }
+    let lead = lines.iter().take_while(|l| blank(l)).count();
+    lines.drain(..lead);
+    // An indent every remaining line shares is an indent that means nothing:
+    // servers wrap docs in one, and in a popup it is just a margin the popup
+    // already has. Relative indentation — the shape of the code — survives,
+    // because only what *all* of them have is taken.
+    let indent = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.chars().take_while(|c| *c == ' ').count())
+        .min()
+        .unwrap_or(0);
+    if indent > 0 {
+        for line in &mut lines {
+            let cut = line.chars().take(indent).take_while(|c| *c == ' ').count();
+            line.drain(..cut);
+        }
+    }
     let text = lines.join("\n");
-    // Trailing pops can leave a segment reaching past the end.
+    // The pops at either end can leave a segment reaching past what is left of
+    // the document, and the drain moved every line up by `lead`.
     let count = lines.len();
     segments.retain_mut(|s| {
-        s.end_line = s.end_line.min(count);
+        s.start_line = s.start_line.saturating_sub(lead);
+        s.end_line = s.end_line.saturating_sub(lead).min(count);
         s.start_line < s.end_line
     });
     (text, segments)
+}
+
+/// `---`, `***`, `___`: a horizontal rule, which is a separator and not text.
+fn is_rule(line: &str) -> bool {
+    let line = line.trim();
+    line.len() >= 3
+        && (line.chars().all(|c| c == '-')
+            || line.chars().all(|c| c == '*')
+            || line.chars().all(|c| c == '_'))
 }
 
 /// ```` ```rust ```` -> the marker to look for and the tag it carried.
@@ -238,6 +269,19 @@ mod tests {
         assert_eq!(inline(r"a \* literal"), "a * literal");
         // An underscore inside a word is part of the word.
         assert_eq!(inline("call some_function()"), "call some_function()");
+    }
+
+    /// What a popup shows starts and ends with text: no leading blank lines,
+    /// no dangling rule, and no indent every line shares.
+    #[test]
+    fn the_document_is_trimmed() {
+        let (text, segments) = render(
+            "\n\n---\n\n    fn f()\n        deeper\n\n---\n\n",
+            Language::Rust,
+        );
+        assert_eq!(text, "fn f()\n    deeper");
+        assert_eq!(segments[0].start_line, 0);
+        assert_eq!(segments.last().unwrap().end_line, 2);
     }
 
     /// A server that answers with a novel must not cost a novel to lay out.
