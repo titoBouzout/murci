@@ -132,6 +132,10 @@ pub struct AppState {
     /// hover is read, not edited, and a band across it is a caret nobody put
     /// there.
     pub popup_current_line: bool,
+    /// Whether a hover's fenced code is run through the language's own
+    /// formatter, and how wide it is told the popup is.
+    pub format_code: bool,
+    pub popup_code_width: usize,
     pub status: String,
     pub should_quit: bool,
 
@@ -189,6 +193,8 @@ impl Default for AppState {
             scroll_past_end: false,
             popup_padding: 6.0,
             popup_current_line: false,
+            format_code: true,
+            popup_code_width: 80,
             status: String::new(),
             should_quit: false,
             closed: Vec::new(),
@@ -712,6 +718,26 @@ impl AppState {
             Action::LspQuery { view, kind, at, peek, auto } => {
                 self.lsp_query(view, kind, at, peek, auto, w)
             }
+            // The same document, formatted. Composed documents are built and
+            // read, never edited, so this is the one thing that ever changes
+            // one — and it bumps the version, so highlights computed from the
+            // text that was there are dropped rather than drawn over the text
+            // that is.
+            Action::Recompose { doc, text, segments, emphasis } => {
+                let Some(document) = self.docs.get_mut(doc) else {
+                    return;
+                };
+                document.text = Rope::from_str(&text);
+                document.segments = segments;
+                document.emphasis = emphasis;
+                document.version += 1;
+                document.highlights.clear();
+                let len = document.len_chars();
+                for view in self.views.values_mut().filter(|v| v.doc == doc) {
+                    view.clamp(len);
+                }
+                self.request_highlight(doc, w);
+            }
             Action::ClosePopup => self.close_popup(w),
             Action::CloseAllPopups => self.close_popups_from(0, w),
             Action::PinPopup { view } => {
@@ -1141,6 +1167,8 @@ impl AppState {
         self.scroll_past_end = settings.scroll_past_end;
         self.popup_padding = settings.popup_padding;
         self.popup_current_line = settings.popup_current_line;
+        self.format_code = settings.format_code;
+        self.popup_code_width = settings.popup_code_width;
         self.zoom = settings.zoom;
         self.word_wrap = settings.word_wrap;
         self.minimap = settings.minimap;
@@ -1161,6 +1189,8 @@ impl AppState {
             scroll_past_end: self.scroll_past_end,
             popup_padding: self.popup_padding,
             popup_current_line: self.popup_current_line,
+            format_code: self.format_code,
+            popup_code_width: self.popup_code_width,
             zoom: self.zoom,
             word_wrap: self.word_wrap,
             minimap: self.minimap,
@@ -1580,17 +1610,41 @@ impl AppState {
                     self.status = format!("no {}", ask.kind.label());
                     return;
                 }
-                // Exactly what the server said, fences and all. It is markdown
-                // — the protocol says so — so the markdown grammar colours it,
-                // and nothing between here and the screen rewrites a word of
-                // it.
+                // A hover reply is markdown, and the popup shows what markdown
+                // means: the fenced code coloured by its own grammar, the
+                // emphasis drawn heavier, and the markers that said so gone.
+                let language = self
+                    .docs
+                    .get(ask.doc)
+                    .map(|d| d.language)
+                    .unwrap_or_default();
+                let rendered = crate::syntax::markdown::render(&markdown, language);
+                if rendered.text.trim().is_empty() {
+                    self.status = format!("no {}", ask.kind.label());
+                    return;
+                }
                 let title = ask.kind.label().to_string();
-                let doc = self.docs.insert(Document::composed(
+                let mut composed = Document::composed(
                     title.clone(),
-                    Rope::from_str(markdown.trim()),
-                    Language::Markdown,
-                    Vec::new(),
-                ));
+                    Rope::from_str(&rendered.text),
+                    language,
+                    rendered.segments,
+                );
+                composed.emphasis = rendered.emphasis;
+                let doc = self.docs.insert(composed);
+                // The popup is up already; the formatter runs behind it and
+                // rebuilds the document only if it had something to say. A
+                // signature written as one 200-column line is what this is
+                // for.
+                if self.format_code && markdown.contains("```") {
+                    crate::workers::format::compose(
+                        &w.actions,
+                        doc,
+                        markdown.clone(),
+                        language,
+                        self.popup_code_width,
+                    );
+                }
                 let view = EditorView::new(doc);
                 // A hover nobody asked for stays out of the way: no keyboard,
                 // and gone when the pointer moves on.
@@ -3268,14 +3322,11 @@ mod tests {
         assert_eq!(state.focus(), Some(popup.id));
         let doc = &state.docs[state.views[&popup.id].doc];
         assert!(doc.read_only);
-        // Word for word what the server said — fences, blank line and all —
-        // coloured as the markdown it is.
-        assert_eq!(
-            doc.text.to_string(),
-            "```rust\nfn main()\n```\n\nThe entry point."
-        );
-        assert_eq!(doc.language, Language::Markdown);
-        assert!(doc.segments.is_empty());
+        // The fence markers are gone and the code kept its own language: the
+        // signature is Rust and the prose around it is markdown.
+        assert_eq!(doc.text.to_string(), "fn main()\n\nThe entry point.");
+        assert_eq!(doc.segments[0].language, Language::Rust);
+        assert_eq!(doc.segments[1].language, Language::Markdown);
         // And it is not a tab.
         assert_eq!(state.tabs.len(), 1);
     }

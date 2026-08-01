@@ -148,6 +148,9 @@ pub struct Document {
     /// install offer is not: its prose is markdown and the command it would run
     /// is shell.
     pub segments: Vec<crate::syntax::Segment>,
+    /// Runs drawn heavier than the rest — a hover's `**bold**`, once the
+    /// markers are gone. Sorted by line, and empty for a file.
+    pub emphasis: Vec<crate::syntax::Emphasis>,
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,
@@ -174,6 +177,7 @@ impl Document {
             lsp_open: false,
             lsp_dirty: false,
             segments: Vec::new(),
+            emphasis: Vec::new(),
             read_only: false,
         }
     }
@@ -265,6 +269,15 @@ impl Document {
             }
         }
         (start, end)
+    }
+
+    /// The emphasised runs on one line, as a contiguous slice: they are sorted
+    /// by line, so a row finds its own by binary search rather than by walking
+    /// what the whole document emphasises.
+    pub fn emphasis_on(&self, line: usize) -> &[crate::syntax::Emphasis] {
+        let lo = self.emphasis.partition_point(|e| e.line < line);
+        let hi = self.emphasis[lo..].partition_point(|e| e.line == line);
+        &self.emphasis[lo..lo + hi]
     }
 
     /// The link a character sits in: where it starts, where it ends, and the

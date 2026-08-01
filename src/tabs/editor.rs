@@ -318,6 +318,9 @@ fn draw(
 
         // Text, one draw call per contiguous style run, clipped to this row.
         let spans = highlights.map(|h| h.line(line.line)).unwrap_or(&[]);
+        // The runs this line wants heavier — a hover's emphasis, and nothing
+        // at all in a file. Found by binary search, so a row pays for its own.
+        let strong = doc.emphasis_on(line.line);
         let chars = &line.chars;
         let emit = |from: usize, to: usize, style: Style, painter: &egui::Painter| {
             let from = from.clamp(row_start, row_end);
@@ -330,13 +333,39 @@ fn draw(
             if text.trim().is_empty() {
                 return;
             }
+            let at = Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y);
             painter.text(
-                Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y),
+                at,
                 Align2::LEFT_TOP,
                 text,
                 font.clone(),
                 theme.style(style),
             );
+            // Bold, without a bold font: the same glyphs a hair to the right,
+            // which is what a monospace layout can afford — a real bold face
+            // would be a different advance width, and every column here is
+            // measured in characters.
+            for run in strong {
+                let (s, e) = ((run.start as usize).max(from), (run.end as usize).min(to));
+                if e <= s {
+                    continue;
+                }
+                let (a2, b2) = (cols[s.min(n)] as usize, cols[e.min(n)] as usize);
+                if b2 <= a2 || a2 >= chars.len() {
+                    continue;
+                }
+                let over: String = chars[a2..b2.min(chars.len())].iter().collect();
+                painter.text(
+                    Pos2::new(
+                        m.text_x0 + (a2 as f32 - base) * char_w + 0.4,
+                        y,
+                    ),
+                    Align2::LEFT_TOP,
+                    over,
+                    font.clone(),
+                    theme.style(style),
+                );
+            }
         };
         let mut col = row_start;
         for span in spans {

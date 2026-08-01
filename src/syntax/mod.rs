@@ -1,8 +1,8 @@
 //! Language registry, highlight styles and the line-indexed highlight map.
-//!
 //! Nothing here touches app state; it is pure data shared between the UI thread
 //! and the highlight worker.
 
+pub mod markdown;
 
 use std::path::Path;
 
@@ -109,6 +109,19 @@ pub struct Segment {
     /// Exclusive, like every other range here.
     pub end_line: usize,
     pub language: Language,
+}
+
+/// A run of characters a document wants drawn heavier than the rest.
+///
+/// Nothing a grammar produces — it is what a hover's `**bold**` leaves behind
+/// once the markers themselves are gone. Sorted by line, so the rows on screen
+/// find theirs by binary search rather than by a walk.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Emphasis {
+    pub line: usize,
+    /// Character columns within the line, end exclusive.
+    pub start: u32,
+    pub end: u32,
 }
 
 /// Highlights indexed by line so the editor can look up a visible line in O(1).

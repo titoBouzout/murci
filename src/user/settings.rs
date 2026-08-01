@@ -47,6 +47,13 @@ pub struct Settings {
     /// Whether a popup bands the line its caret is on, the way `current_line`
     /// does for a tab. Off by default: a popup is read rather than edited.
     pub popup_current_line: bool,
+    /// Whether the code in a hover is run through the formatter that language
+    /// already has (rustfmt, black, prettier, gofmt…), so a signature written
+    /// as one enormous line arrives broken into lines that fit. Nothing is
+    /// installed; a language with no formatter on this machine is left alone.
+    pub format_code: bool,
+    /// Columns that formatter is told to fit into.
+    pub popup_code_width: usize,
 }
 
 impl Default for Settings {
@@ -66,6 +73,8 @@ impl Default for Settings {
             scroll_past_end: false,
             popup_padding: 6.0,
             popup_current_line: false,
+            format_code: true,
+            popup_code_width: 80,
         }
     }
 }
@@ -103,6 +112,8 @@ impl Settings {
         self.sidebar_width = self.sidebar_width.clamp(140.0, 800.0);
         // Past this a popup is more margin than answer.
         self.popup_padding = self.popup_padding.clamp(0.0, 40.0);
+        // Narrower than this a formatter produces a column of fragments.
+        self.popup_code_width = self.popup_code_width.clamp(20, 400);
         // Below a tenth of a second a hover fires while the pointer is still
         // travelling; past a few seconds nobody waits for it.
         if self.hover_delay_ms > 0 {
@@ -137,6 +148,8 @@ mod tests {
             from_template.popup_current_line,
             defaults.popup_current_line
         );
+        assert_eq!(from_template.format_code, defaults.format_code);
+        assert_eq!(from_template.popup_code_width, defaults.popup_code_width);
     }
 
     #[test]

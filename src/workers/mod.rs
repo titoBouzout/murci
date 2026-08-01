@@ -1,3 +1,4 @@
+pub mod format;
 pub mod fs;
 pub mod highlight;
 pub mod install;
