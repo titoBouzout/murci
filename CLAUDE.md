@@ -193,7 +193,9 @@ even if it compiles.
   or a hint when the only way is a distro package. Never a global install,
   never root. Runtime override: `TEXTEDITOR_LSP_<LANG>` (empty disables).
 - **A popup:** it is a view like a tab — `AppState::open_popup` with a
-  `TabContent`; `src/ui/popup.rs` only draws the frame around it.
+  `TabContent`; `src/ui/popup.rs` only draws the frame around it. `Chrome` says
+  what the editor inside draws (gutter, minimap); `transient` marks one the
+  pointer opened, which never takes the keyboard.
 
 ## Commands
 

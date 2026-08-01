@@ -34,6 +34,10 @@ pub struct Settings {
     pub sidebar_width: f32,
     pub sidebar_visible: bool,
     pub panel: PanelId,
+    /// How long the pointer has to rest on a word before the editor asks the
+    /// language server what it is, in milliseconds. `0` turns it off, and
+    /// nothing else about hover changes: the chord still works.
+    pub hover_delay_ms: u64,
 }
 
 impl Default for Settings {
@@ -49,6 +53,7 @@ impl Default for Settings {
             sidebar_width: 260.0,
             sidebar_visible: true,
             panel: PanelId::Files,
+            hover_delay_ms: 450,
         }
     }
 }
@@ -84,6 +89,11 @@ impl Settings {
         self.tab_width = self.tab_width.clamp(1, 16);
         self.zoom = self.zoom.clamp(0.4, 4.0);
         self.sidebar_width = self.sidebar_width.clamp(140.0, 800.0);
+        // Below a tenth of a second a hover fires while the pointer is still
+        // travelling; past a few seconds nobody waits for it.
+        if self.hover_delay_ms > 0 {
+            self.hover_delay_ms = self.hover_delay_ms.clamp(100, 5_000);
+        }
         self
     }
 }
@@ -106,6 +116,7 @@ mod tests {
         assert_eq!(from_template.current_line, defaults.current_line);
         assert_eq!(from_template.sidebar_side, defaults.sidebar_side);
         assert_eq!(from_template.panel, defaults.panel);
+        assert_eq!(from_template.hover_delay_ms, defaults.hover_delay_ms);
     }
 
     #[test]

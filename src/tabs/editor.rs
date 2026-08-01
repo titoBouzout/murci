@@ -15,8 +15,42 @@ use crate::ui::Ctx;
 
 use super::TabContent;
 
+/// What an editor draws around the text.
+///
+/// A tab gets all of it; a popup showing a few lines of composed text gets
+/// none — line numbers for a hover reply number nothing, and a minimap of six
+/// lines is a diagram of nothing. It is the *view* that differs, not the
+/// editor: everything else about the two is the same code.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Chrome {
+    pub gutter: bool,
+    pub minimap: bool,
+}
+
+impl Chrome {
+    pub const FULL: Chrome = Chrome {
+        gutter: true,
+        minimap: true,
+    };
+    /// Text and nothing else.
+    pub const BARE: Chrome = Chrome {
+        gutter: false,
+        minimap: false,
+    };
+}
+
 pub struct EditorTab {
     pub doc: DocId,
+    pub chrome: Chrome,
+}
+
+impl EditorTab {
+    pub fn new(doc: DocId) -> EditorTab {
+        EditorTab {
+            doc,
+            chrome: Chrome::FULL,
+        }
+    }
 }
 
 /// Rows per mouse-wheel notch.
@@ -70,7 +104,7 @@ impl TabContent for EditorTab {
         let Some(doc) = cx.state.docs.get(self.doc) else {
             return Vec::new();
         };
-        draw(cx, ui, tab, view, doc)
+        draw(cx, ui, tab, view, doc, self.chrome)
     }
 }
 
@@ -122,6 +156,7 @@ fn draw(
     tab: TabId,
     view: &EditorView,
     doc: &Document,
+    chrome: Chrome,
 ) -> Vec<Action> {
     let state = cx.state;
     let theme: &Theme = &state.theme;
@@ -136,7 +171,13 @@ fn draw(
     });
 
     let line_count = doc.len_lines();
-    let gutter_w = digits(line_count) as f32 * char_w + 18.0;
+    // No gutter means the text starts at the edge, and every x below follows
+    // from this one number — hit testing included.
+    let gutter_w = if chrome.gutter {
+        digits(line_count) as f32 * char_w + 18.0
+    } else {
+        4.0
+    };
 
     let size = ui.available_size();
     let (response, full_painter) = ui.allocate_painter(size, Sense::click_and_drag());
@@ -164,7 +205,9 @@ fn draw(
 
     // The rail owns the right edge; the text never runs under it, so the text
     // is painted through a painter clipped short of it.
-    let rail = Rail::layout(&m, view, line_count, state.minimap);
+    // Without the minimap a popup still gets the plain scrollbar when there is
+    // more text than fits: it is the only thing that says so.
+    let rail = Rail::layout(&m, view, line_count, state.minimap && chrome.minimap);
     let text_right = rail.as_ref().map(|r| r.rect.left()).unwrap_or(rect.right());
     let painter =
         full_painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(text_right, rect.bottom())));
@@ -333,43 +376,46 @@ fn draw(
     }
 
     // Gutter, painted last so text scrolled horizontally slides under it.
-    painter.rect_filled(
-        Rect::from_min_size(rect.left_top(), Vec2::new(gutter_w, rect.height())),
-        0.0,
-        theme.gutter,
-    );
-    for (index, row) in layout.rows.iter().enumerate() {
-        // A wrapped line is numbered once: continuation rows carry no number,
-        // exactly as they carry no new line.
-        if row.range.0 != 0 {
-            continue;
+    if chrome.gutter {
+        painter.rect_filled(
+            Rect::from_min_size(rect.left_top(), Vec2::new(gutter_w, rect.height())),
+            0.0,
+            theme.gutter,
+        );
+        for (index, row) in layout.rows.iter().enumerate() {
+            // A wrapped line is numbered once: continuation rows carry no
+            // number, exactly as they carry no new line.
+            if row.range.0 != 0 {
+                continue;
+            }
+            let entry = &layout.lines[row.line];
+            let line = entry.line;
+            let y = rect.top() + index as f32 * row_h - frac * row_h;
+            // Every line holding a caret reads as active, not just the
+            // primary's: the gutter is where you check which lines you are
+            // about to edit.
+            let active = carets_touching(carets, entry.start, entry.end).next().is_some();
+            let color = if active {
+                theme.gutter_text_active
+            } else {
+                theme.gutter_text
+            };
+            painter.text(
+                Pos2::new(rect.left() + gutter_w - 9.0, y),
+                Align2::RIGHT_TOP,
+                format!("{}", line + 1),
+                font.clone(),
+                color,
+            );
         }
-        let entry = &layout.lines[row.line];
-        let line = entry.line;
-        let y = rect.top() + index as f32 * row_h - frac * row_h;
-        // Every line holding a caret reads as active, not just the primary's:
-        // the gutter is where you check which lines you are about to edit.
-        let active = carets_touching(carets, entry.start, entry.end).next().is_some();
-        let color = if active {
-            theme.gutter_text_active
-        } else {
-            theme.gutter_text
-        };
-        painter.text(
-            Pos2::new(rect.left() + gutter_w - 9.0, y),
-            Align2::RIGHT_TOP,
-            format!("{}", line + 1),
-            font.clone(),
-            color,
+        painter.line_segment(
+            [
+                Pos2::new(rect.left() + gutter_w - 0.5, rect.top()),
+                Pos2::new(rect.left() + gutter_w - 0.5, rect.bottom()),
+            ],
+            Stroke::new(1.0, theme.border),
         );
     }
-    painter.line_segment(
-        [
-            Pos2::new(rect.left() + gutter_w - 0.5, rect.top()),
-            Pos2::new(rect.left() + gutter_w - 0.5, rect.bottom()),
-        ],
-        Stroke::new(1.0, theme.border),
-    );
 
     // Carets, each on whichever visual row holds it. Only the ones inside the
     // laid-out span can be on screen, so the rest are never looked at.
@@ -507,9 +553,11 @@ fn draw(
             // carrying the character it landed on as its target.
             let mut resolve = |button: crate::keymap::Button, count: u8| {
                 if let Some(command) = state.keymap.click(modifiers, button, count) {
-                    if let Some(action) =
-                        command.to_action_for(state, &crate::keymap::command::Target::Char(target))
-                    {
+                    let clicked = crate::keymap::command::Target::Char {
+                        view: tab,
+                        pos: target,
+                    };
+                    if let Some(action) = command.to_action_for(state, &clicked) {
                         actions.push(action);
                     }
                 }
@@ -541,6 +589,11 @@ fn draw(
                 && state.popup_for(tab).is_some()
             {
                 actions.push(Action::ClosePopupsOf { view: tab });
+            }
+            // Clicking inside a popup the pointer opened means it is being
+            // read: it stops being something that disappears on its own.
+            if (response.clicked() || response.drag_started()) && state.is_transient(tab) {
+                actions.push(Action::PinPopup { view: tab });
             }
 
             // A drag continues whatever its press started — it is not a chord
@@ -577,6 +630,8 @@ fn draw(
     if cx.is_active_tab {
         actions.extend(handle_keys(cx, ui, tab, view, doc, &m));
     }
+
+    actions.extend(hover_watch(cx, ui, &response, tab, doc, &layout, &m, gutter_w));
 
     // Anything this view opened hangs off the character it was asked about,
     // and draws through this very function: a popup is a view like any other,
@@ -622,6 +677,150 @@ fn draw(
     }
 
     actions
+}
+
+/// What the pointer was doing last frame: where it was, and when it stopped
+/// there. Kept in egui's transient memory rather than in `AppState`, exactly as
+/// a drag's grab offset is — it is a property of the gesture, and a state that
+/// changed every time the pointer moved a pixel would be a state that is never
+/// the same two frames running.
+#[derive(Copy, Clone)]
+struct Rest {
+    pos: Pos2,
+    since: f64,
+    /// The character we have already asked about from this rest, if any.
+    asked: Option<usize>,
+}
+
+/// Ask what is under the pointer once it has been still long enough.
+///
+/// The whole feature, and it is small because the popup it produces is the one
+/// the chord produces: this only decides *when* to ask, and when the answer has
+/// stopped being about what the pointer is on.
+#[allow(clippy::too_many_arguments)]
+fn hover_watch(
+    cx: &Ctx<'_>,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    tab: TabId,
+    doc: &Document,
+    layout: &Layout,
+    m: &Metrics,
+    gutter_w: f32,
+) -> Vec<Action> {
+    let state = cx.state;
+    let mut actions = Vec::new();
+    let popup = state.popup_for(tab);
+    let transient = popup.filter(|p| p.transient);
+
+    // Is the pointer inside what this view already opened? Its rect is last
+    // frame's — a popup is drawn after the view it hangs off — and one frame
+    // late is exactly right here: it stops the popup from being taken down by
+    // the pointer moving *onto* it.
+    let over_popup = popup
+        .and_then(|p| ui.ctx().memory(|mem| mem.area_rect(egui::Id::new(("popup", p.id)))))
+        .zip(ui.ctx().pointer_latest_pos())
+        .map(|(rect, pos)| rect.contains(pos))
+        .unwrap_or(false);
+
+    let id = response.id.with("hover_rest");
+    let now = ui.input(|i| i.time);
+    let delay = state.hover_delay_ms;
+
+    // Over the gutter, off the widget, or dragging: not a question.
+    let target = response
+        .hover_pos()
+        .filter(|pos| pos.x >= m.rect.left() + gutter_w)
+        .filter(|_| !ui.input(|i| i.pointer.any_down()))
+        .map(|pos| (pos, layout.char_at(m, pos)));
+
+    let Some((pos, at)) = target else {
+        // The pointer left the text. Anything it opened by resting goes with
+        // it, unless it moved onto that very popup.
+        if transient.is_some() && !over_popup {
+            actions.push(Action::ClosePopupsOf { view: tab });
+        }
+        ui.data_mut(|d| d.remove::<Rest>(id));
+        return actions;
+    };
+
+    let previous: Option<Rest> = ui.data(|d| d.get_temp(id));
+    // Two pixels of slack: a hand resting on a mouse is never perfectly still.
+    let moved = previous
+        .map(|rest| rest.pos.distance(pos) > 2.0)
+        .unwrap_or(true);
+    let rest = match previous {
+        Some(rest) if !moved => rest,
+        _ => Rest {
+            pos,
+            since: now,
+            asked: None,
+        },
+    };
+
+    // A transient popup answers about one word; the pointer wandering to
+    // another one makes it an answer to nothing.
+    if moved && !over_popup {
+        if let Some(popup) = transient {
+            let (start, end) = word_bounds(doc, popup.anchor);
+            if at < start || at > end {
+                actions.push(Action::ClosePopupsOf { view: tab });
+            }
+        }
+    }
+
+    let mut rest = rest;
+    if delay > 0 && rest.asked != Some(at) && !over_popup {
+        let waited = (now - rest.since) * 1000.0;
+        if waited >= delay as f64 {
+            // Only over something a server could name. Whitespace and
+            // punctuation are not symbols, and asking about them is a round
+            // trip that can only come back empty.
+            let (start, end) = word_bounds(doc, at);
+            if end > start {
+                rest.asked = Some(at);
+                actions.push(Action::LspQuery {
+                    view: tab,
+                    kind: crate::workers::lsp::Ask::Hover,
+                    at: Some(at),
+                    peek: false,
+                    auto: true,
+                });
+            }
+        } else {
+            // Nothing else would wake the frame loop: the pointer is still.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(
+                (delay as f64 - waited).max(16.0) as u64,
+            ));
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, rest));
+
+    actions
+}
+
+/// The run of identifier characters around a character index.
+fn word_bounds(doc: &Document, at: usize) -> (usize, usize) {
+    let len = doc.len_chars();
+    let at = at.min(len);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut start = at;
+    let mut chars = doc.text.chars_at(at);
+    while let Some(c) = chars.prev() {
+        if !is_word(c) {
+            break;
+        }
+        start -= 1;
+    }
+    let mut end = at;
+    let mut chars = doc.text.chars_at(at);
+    while let Some(c) = chars.next() {
+        if !is_word(c) {
+            break;
+        }
+        end += 1;
+    }
+    (start, end)
 }
 
 /// One logical line, laid out for the screen.

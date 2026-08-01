@@ -14,7 +14,7 @@ use slotmap::SlotMap;
 use crate::keymap::Keymap;
 use crate::panels::{default_panels, Panel, PanelId};
 use crate::syntax::{Language, Segment};
-use crate::tabs::{editor::EditorTab, welcome::WelcomeTab};
+use crate::tabs::{editor::{Chrome, EditorTab}, welcome::WelcomeTab};
 use crate::ui::theme::Theme;
 use crate::user::menus::Menus;
 use crate::user::session::{self, Session};
@@ -53,6 +53,9 @@ struct PendingAsk {
     version: u64,
     /// Whether a location comes back as a popup rather than as a jump.
     peek: bool,
+    /// Asked by the pointer resting, not by the user: the answer appears
+    /// without taking the keyboard, and leaves when the pointer does.
+    auto: bool,
 }
 
 /// A peek whose file is still being read.
@@ -117,6 +120,9 @@ pub struct AppState {
     /// UI zoom factor, applied by the frame loop as egui's points-per-pixel.
     pub zoom: f32,
     pub tab_width: usize,
+    /// How long the pointer rests on a word before the editor asks what it is.
+    /// Zero turns automatic hover off; the chord still works.
+    pub hover_delay_ms: u64,
     pub status: String,
     pub should_quit: bool,
 
@@ -170,6 +176,7 @@ impl Default for AppState {
             word_wrap: false,
             zoom: 1.0,
             tab_width: 4,
+            hover_delay_ms: 450,
             status: String::new(),
             should_quit: false,
             closed: Vec::new(),
@@ -204,9 +211,21 @@ impl AppState {
     /// is what makes a popup behave like the tab it is modelled on.
     pub fn focus(&self) -> Option<TabId> {
         self.popups
-            .last()
+            .iter()
+            .rev()
+            // A popup that appeared because the pointer paused has not been
+            // asked for, so it does not get the keyboard: typing carries on
+            // into the document underneath.
+            .find(|p| !p.transient)
             .map(|p| p.id)
             .or_else(|| self.active_tab_id())
+    }
+
+    /// Whether a view is a popup that the pointer opened and can dismiss.
+    pub fn is_transient(&self, view: TabId) -> bool {
+        self.popups
+            .iter()
+            .any(|p| p.id == view && p.transient)
     }
 
     /// The popup hanging off a view, if any. At most one — opening a second
@@ -670,9 +689,16 @@ impl AppState {
             }
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
-            Action::LspQuery { view, kind, at, peek } => self.lsp_query(view, kind, at, peek, w),
+            Action::LspQuery { view, kind, at, peek, auto } => {
+                self.lsp_query(view, kind, at, peek, auto, w)
+            }
             Action::ClosePopup => self.close_popup(w),
             Action::CloseAllPopups => self.close_popups_from(0, w),
+            Action::PinPopup { view } => {
+                if let Some(popup) = self.popups.iter_mut().find(|p| p.id == view) {
+                    popup.transient = false;
+                }
+            }
             Action::ClosePopupsOf { view } => {
                 if let Some(index) = self.popups.iter().position(|p| p.origin == view) {
                     self.close_popups_from(index, w);
@@ -1075,6 +1101,7 @@ impl AppState {
         let settings = settings.clamped();
         self.font_size = settings.font_size;
         self.tab_width = settings.tab_width;
+        self.hover_delay_ms = settings.hover_delay_ms;
         self.zoom = settings.zoom;
         self.word_wrap = settings.word_wrap;
         self.minimap = settings.minimap;
@@ -1091,6 +1118,7 @@ impl AppState {
         Settings {
             font_size: self.font_size,
             tab_width: self.tab_width,
+            hover_delay_ms: self.hover_delay_ms,
             zoom: self.zoom,
             word_wrap: self.word_wrap,
             minimap: self.minimap,
@@ -1238,7 +1266,7 @@ impl AppState {
         self.views.insert(id, EditorView::new(doc));
         self.tabs.push(Tab {
             id,
-            content: Box::new(EditorTab { doc }),
+            content: Box::new(EditorTab::new(doc)),
         });
         self.active_tab = Some(self.tabs.len() - 1);
     }
@@ -1434,6 +1462,7 @@ impl AppState {
         kind: Ask,
         at: Option<usize>,
         peek: bool,
+        auto: bool,
         w: &Workers,
     ) {
         let Some(editor) = self.views.get(&view) else {
@@ -1456,8 +1485,13 @@ impl AppState {
             return;
         }
         // Asking a server that was never installed can only ever fail, so the
-        // answer to the question is the offer to install one.
+        // answer to the question is the offer to install one — but only when
+        // it was actually asked for: a pointer passing over a word must not
+        // put an install offer on screen.
         if matches!(self.lsp_status(language), LspStatus::NotInstalled(_)) {
+            if auto {
+                return;
+            }
             self.offer_install(view, w);
             return;
         }
@@ -1473,13 +1507,16 @@ impl AppState {
                 doc: doc_id,
                 version,
                 peek,
+                auto,
             },
         );
         // A server that never answers must not leave a growing map behind.
         // Only the newest few can still be interesting.
         self.asks.retain(|id, _| id + 32 > request);
         w.lsp.query(request, kind, path, language, line, character);
-        self.status = format!("{}…", kind.label());
+        if !auto {
+            self.status = format!("{}…", kind.label());
+        }
     }
 
     /// What a server said, if it is still about the text that was asked about.
@@ -1516,7 +1553,9 @@ impl AppState {
                     segments,
                 ));
                 let view = EditorView::new(doc);
-                self.open_popup(ask.view, ask.anchor, title, PopupKind::Info, view, w);
+                // A hover nobody asked for stays out of the way: no keyboard,
+                // and gone when the pointer moves on.
+                self.open_popup(ask.view, ask.anchor, title, PopupKind::Info, view, ask.auto, w);
             }
             LspReply::Locations(locations) => match locations.as_slice() {
                 // One place is not a list to choose from; go there.
@@ -1568,6 +1607,7 @@ impl AppState {
             title,
             PopupKind::Locations(locations),
             view,
+            false,
             w,
         );
     }
@@ -1603,7 +1643,7 @@ impl AppState {
         view.scroll_y = loc.line.saturating_sub(2) as f32;
         view.scroll_to_cursor = false;
         let title = format!("{name}:{}", loc.line + 1);
-        self.open_popup(origin, anchor, title, PopupKind::Peek(path), view, w);
+        self.open_popup(origin, anchor, title, PopupKind::Peek(path), view, false, w);
     }
 
     fn resolve_pending_peek(&mut self, w: &Workers) {
@@ -1713,6 +1753,7 @@ impl AppState {
                 running: false,
             },
             editor,
+            false,
             w,
         );
     }
@@ -1847,6 +1888,7 @@ impl AppState {
         title: String,
         kind: PopupKind,
         view: EditorView,
+        transient: bool,
         w: &Workers,
     ) {
         if let Some(index) = self.popups.iter().position(|p| p.origin == origin) {
@@ -1855,13 +1897,24 @@ impl AppState {
         let id = self.next_tab();
         let doc = view.doc;
         self.views.insert(id, view);
+        // A peek is a file, and a file's line numbers are worth having; text
+        // we composed is not, and numbering it would only number our own
+        // paragraphs. Neither is worth a minimap at this size.
+        let chrome = match kind {
+            PopupKind::Peek(_) => Chrome {
+                gutter: true,
+                minimap: false,
+            },
+            _ => Chrome::BARE,
+        };
         self.popups.push(Popup {
             id,
             origin,
             anchor,
             title,
-            content: Box::new(EditorTab { doc }),
+            content: Box::new(EditorTab { doc, chrome }),
             kind,
+            transient,
         });
         self.request_highlight(doc, w);
     }
@@ -3113,6 +3166,7 @@ mod tests {
                 doc,
                 version,
                 peek,
+                auto: false,
             },
         );
         request
@@ -3316,6 +3370,7 @@ mod tests {
                 kind: Ask::Hover,
                 at: None,
                 peek: false,
+                auto: false,
             },
             &w,
         );
@@ -3399,6 +3454,81 @@ mod tests {
         );
         assert!(state.docs[doc].text.to_string().contains("starting the server"));
         assert!(!state.lsp.contains_key(&Language::Rust));
+    }
+
+    /// A hover the pointer asked for stays out of the way: it never takes the
+    /// keyboard, so typing goes on into the document underneath — and clicking
+    /// it says you are reading it, which makes it an ordinary popup.
+    #[test]
+    fn a_hover_nobody_asked_for_does_not_take_the_keyboard() {
+        let (mut state, w, tab) = with_a_file();
+        let request = ask(&mut state, tab, Ask::Hover, false);
+        if let Some(ask) = state.asks.get_mut(&request) {
+            ask.auto = true;
+        }
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Hover("`fn main()`".into()),
+            },
+            &w,
+        );
+        let popup = state.popups[0].id;
+        assert!(state.popups[0].transient);
+        assert_eq!(state.focus(), Some(tab), "the tab still has the keyboard");
+        assert!(state.is_transient(popup));
+
+        // Typing lands in the document, not in the popup.
+        state.apply(
+            Action::Edit {
+                tab: state.focus().unwrap(),
+                op: EditOp::Insert("x".into()),
+            },
+            &w,
+        );
+        assert!(state.docs[state.views[&tab].doc].text.to_string().starts_with('x'));
+
+        state.apply(Action::PinPopup { view: popup }, &w);
+        assert_eq!(state.focus(), Some(popup));
+        assert!(!state.is_transient(popup));
+    }
+
+    /// Resting the pointer on a word in a language with no server must not put
+    /// an install offer on screen: that is a conversation, and nobody started
+    /// it.
+    #[test]
+    fn hovering_never_opens_the_install_offer() {
+        let (mut state, w, tab) = with_a_file();
+        state.apply(
+            Action::LspStatusChanged {
+                language: Language::Rust,
+                status: LspStatus::NotInstalled("rust-analyzer".into()),
+            },
+            &w,
+        );
+        state.apply(
+            Action::LspQuery {
+                view: tab,
+                kind: Ask::Hover,
+                at: Some(3),
+                peek: false,
+                auto: true,
+            },
+            &w,
+        );
+        assert!(state.popups.is_empty());
+        // Asking for it deliberately still does.
+        state.apply(
+            Action::LspQuery {
+                view: tab,
+                kind: Ask::Hover,
+                at: Some(3),
+                peek: false,
+                auto: false,
+            },
+            &w,
+        );
+        assert_eq!(state.popups.len(), 1);
     }
 
     /// Several places is a list to choose from, one place is a jump — and with

@@ -8,5 +8,6 @@
   "sidebar_side": "left",
   "sidebar_width": 260.0,
   "sidebar_visible": true,
-  "panel": "files"
+  "panel": "files",
+  "hover_delay_ms": 450
 }

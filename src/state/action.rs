@@ -142,13 +142,19 @@ pub enum Action {
     /// definition lives. `at` is the character that was pointed at, and the
     /// caret when nothing was. With `peek`, the answer opens in a popup
     /// instead of taking over a tab.
-    LspQuery { view: TabId, kind: Ask, at: Option<usize>, peek: bool },
+    /// `auto` marks a question nobody asked out loud — the pointer paused on a
+    /// word — whose answer appears without taking the keyboard and goes away
+    /// on its own.
+    LspQuery { view: TabId, kind: Ask, at: Option<usize>, peek: bool, auto: bool },
     /// Take down the popup on top — what Escape means while one is up.
     ClosePopup,
     CloseAllPopups,
     /// Take down what a view opened, and everything opened from that: a click
     /// back in the text is a click outside the answer it was given.
     ClosePopupsOf { view: TabId },
+    /// Keep a popup the pointer opened: clicking in one means it is being
+    /// read, not passed over.
+    PinPopup { view: TabId },
     /// Show a place in a popup rather than a tab: a live view onto the real
     /// document, so everything that works in a tab works in there too.
     PeekLocation { origin: TabId, anchor: usize, loc: Loc },

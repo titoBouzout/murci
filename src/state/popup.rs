@@ -26,6 +26,13 @@ pub struct Popup {
     pub title: String,
     pub content: Box<dyn TabContent>,
     pub kind: PopupKind,
+    /// Opened by the pointer resting on a word rather than by asking.
+    ///
+    /// A transient popup never takes the keyboard — text typed while one is up
+    /// belongs to the document underneath, not to something that appeared on
+    /// its own — and it goes away when the pointer moves off. Clicking in it
+    /// pins it, and from then on it is an ordinary popup.
+    pub transient: bool,
 }
 
 pub enum PopupKind {

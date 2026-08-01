@@ -54,9 +54,15 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         None => (1, 0),
     };
     let title_h = row_h + 8.0;
+    // Hover text carries no title bar: it says what is under the pointer, and
+    // a strip saying "hover" over the top of that is a label on a label. The
+    // ones you can *do* something with — open a location, run an install, keep
+    // a peek — keep theirs, because that is where the doing lives.
+    let titled = !matches!(popup.kind, PopupKind::Info);
+    let chrome_h = if titled { title_h } else { 4.0 };
     // Room for the gutter and a little air, then clamped both ways.
     let width = ((cols as f32 + 8.0) * char_w).clamp(MIN_W, MAX_W);
-    let height = (lines as f32 * row_h + title_h + 6.0).min(MAX_H);
+    let height = (lines as f32 * row_h + chrome_h + 6.0).min(MAX_H);
     let size = Vec2::new(width, height);
 
     // Below the character it points at, flipped above when there is no room,
@@ -87,8 +93,10 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                     ui.set_min_size(size);
                     ui.set_max_size(size);
                     ui.vertical(|ui| {
-                        actions.extend(title_bar(cx, ui, popup, title_h));
-                        let body = Vec2::new(size.x, (size.y - title_h).max(row_h));
+                        if titled {
+                            actions.extend(title_bar(cx, ui, popup, title_h));
+                        }
+                        let body = Vec2::new(size.x, (size.y - chrome_h).max(row_h));
                         ui.allocate_ui(body, |ui| {
                             ui.set_min_size(body);
                             let inner = Ctx {

@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::panels::PanelId;
 use crate::state::action::{Action, ClipOp, Side};
-use crate::state::tab::{Case, EditOp};
+use crate::state::tab::{Case, EditOp, TabId};
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
@@ -29,10 +29,12 @@ pub enum Target {
     None,
     Tab(usize),
     Path(PathBuf),
-    /// A character index in the active editor: where a click landed. Only the
-    /// widget that laid the text out can work this out, so it resolves the
-    /// command itself rather than dispatch doing it.
-    Char(usize),
+    /// Where a click landed: the view that was clicked, and the character
+    /// under the pointer. Only the widget that laid the text out can work
+    /// either out, so it resolves the command itself rather than dispatch
+    /// doing it — and it carries the view because the thing clicked is not
+    /// always the thing that had the keyboard a moment ago.
+    Char { view: TabId, pos: usize },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -390,6 +392,10 @@ impl Command {
         // that tab.
         let view = match target {
             Target::Tab(_) => tab,
+            // A click acts on what was clicked, focused or not: clicking into
+            // a popup that appeared on its own must not type into the tab
+            // behind it.
+            Target::Char { view, .. } => Some(*view),
             _ => state.focus(),
         };
         let edit = |op: EditOp| view.map(|tab| Action::Edit { tab, op });
@@ -406,7 +412,7 @@ impl Command {
         // position and was not given one says so by returning `None`.
         let at = || -> Option<usize> {
             match target {
-                Target::Char(pos) => Some(*pos),
+                Target::Char { pos, .. } => Some(*pos),
                 _ => None,
             }
         };
@@ -592,12 +598,14 @@ impl Command {
                 kind: Ask::Hover,
                 at: at(),
                 peek: false,
+                auto: false,
             },
             Command::Goto { kind, peek } => Action::LspQuery {
                 view: view?,
                 kind: *kind,
                 at: at(),
                 peek: *peek,
+                auto: false,
             },
             Command::InstallLanguageServer => Action::OfferInstall { view: view? },
             // Nothing to close means nothing to do, which leaves Escape for
