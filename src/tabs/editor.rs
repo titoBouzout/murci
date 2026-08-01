@@ -22,6 +22,20 @@ pub struct EditorTab {
 /// Rows per mouse-wheel notch.
 const LINES_PER_NOTCH: f32 = 3.0;
 
+/// Width of the plain scrollbar strip, when the minimap is off.
+const SCROLLBAR_W: f32 = 9.0;
+
+/// One minimap row and one minimap column, in points. The minimap is a
+/// *diagram* of the text, not a rendering of it: no glyphs, one rect per run.
+const MAP_ROW_H: f32 = 3.0;
+const MAP_COL_W: f32 = 1.5;
+/// Columns the minimap shows. Past this a line is simply cut — a minimap is a
+/// shape, and the shape of a 400-column line is "long".
+const MAP_COLS: usize = 80;
+const MAP_W: f32 = MAP_COL_W * MAP_COLS as f32;
+/// Characters read per minimap line. Bounds the cost of one absurdly long line.
+const MAP_MAX_CHARS: usize = 400;
+
 impl TabContent for EditorTab {
     fn title(&self, cx: &Ctx<'_>) -> String {
         cx.state
@@ -125,9 +139,9 @@ fn draw(
     let gutter_w = digits(line_count) as f32 * char_w + 18.0;
 
     let size = ui.available_size();
-    let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
+    let (response, full_painter) = ui.allocate_painter(size, Sense::click_and_drag());
     let rect = response.rect;
-    let painter = painter.with_clip_rect(rect);
+    let full_painter = full_painter.with_clip_rect(rect);
 
     let visible_rows = ((rect.height() / row_h).ceil() as usize).saturating_add(1);
     let first_line = view.scroll_y.floor().max(0.0) as usize;
@@ -143,7 +157,14 @@ fn draw(
         frac,
     };
 
-    painter.rect_filled(rect, 0.0, theme.bg);
+    full_painter.rect_filled(rect, 0.0, theme.bg);
+
+    // The rail owns the right edge; the text never runs under it, so the text
+    // is painted through a painter clipped short of it.
+    let rail = Rail::layout(&m, view, line_count, state.minimap);
+    let text_right = rail.as_ref().map(|r| r.rect.left()).unwrap_or(rect.right());
+    let painter =
+        full_painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(text_right, rect.bottom())));
 
     let (sel_start, sel_end) = view.selection();
     let has_sel = view.has_selection();
@@ -327,7 +348,13 @@ fn draw(
         });
     }
 
-    draw_scrollbar(&painter, theme, &m, view, line_count);
+    if let Some(rail) = &rail {
+        if rail.minimap {
+            draw_minimap(&full_painter, theme, rail, doc, state.tab_width, line_count);
+        } else {
+            draw_scrollbar(&full_painter, theme, rail);
+        }
+    }
 
     // ---- input ----------------------------------------------------------
     if response.hovered() {
@@ -368,8 +395,24 @@ fn draw(
         }
     }
 
-    if let Some(pos) = response.interact_pointer_pos() {
+    // The rail gets first refusal on a press: a drag that started on it keeps
+    // scrolling even when the pointer wanders back over the text.
+    let on_rail = match &rail {
+        Some(rail) => match rail_input(ui, &response, rail, tab, view) {
+            Some(action) => {
+                actions.push(action);
+                true
+            }
+            None => false,
+        },
+        None => false,
+    };
+
+    if let Some(pos) = response.interact_pointer_pos().filter(|_| !on_rail) {
         if pos.x >= rect.left() + gutter_w {
+            // A selection dragged out over the rail keeps selecting: the
+            // pointer is clamped back into the text rather than ignored.
+            let pos = Pos2::new(pos.x.min(text_right - 1.0), pos.y);
             let target = pos_to_char(doc, state.tab_width, &m, pos);
             if response.drag_started() || (response.clicked() && !ui.input(|i| i.modifiers.shift)) {
                 actions.push(Action::PlaceCursor {
@@ -421,7 +464,7 @@ fn draw(
         let (_, cols) = expand(&raw, state.tab_width);
         let col = cols[(view.cursor.clamp(line_start, line_end) - line_start).min(cols.len() - 1)]
             as f32;
-        let width_cols = ((rect.width() - gutter_w) / char_w).floor().max(4.0);
+        let width_cols = ((text_right - rect.left() - gutter_w) / char_w).floor().max(4.0);
         let mut x = view.scroll_x;
         if col < x + 2.0 {
             x = (col - 2.0).max(0.0);
@@ -435,31 +478,217 @@ fn draw(
     actions
 }
 
-fn draw_scrollbar(
-    painter: &egui::Painter,
-    theme: &Theme,
-    m: &Metrics,
-    view: &EditorView,
-    line_count: usize,
-) {
-    let rows = (m.rect.height() / m.row_h).max(1.0);
-    if line_count as f32 <= rows {
-        return;
+/// The strip on the right that shows where the viewport is and can be dragged
+/// to move it: a plain scrollbar, or the minimap when it is on.
+///
+/// Both are the same control, so both share one bit of geometry: a thumb whose
+/// top is `t * span` from the top of the strip, where `t` is the scroll
+/// position as a fraction. Dragging is the inverse of that, which is what makes
+/// the thumb sit exactly under the pointer instead of drifting away from it.
+struct Rail {
+    rect: Rect,
+    thumb: Rect,
+    /// Travel available to the thumb's top edge.
+    span: f32,
+    max_scroll: f32,
+    /// First document line the minimap draws; unused by the plain scrollbar.
+    map_first: usize,
+    minimap: bool,
+}
+
+impl Rail {
+    /// `None` when there is nothing to scroll and no minimap to show.
+    fn layout(m: &Metrics, view: &EditorView, line_count: usize, minimap: bool) -> Option<Rail> {
+        let rows = (m.rect.height() / m.row_h).max(1.0);
+        let max_scroll = (line_count as f32).max(1.0) - 1.0;
+        if !minimap && (line_count as f32 <= rows || max_scroll <= 0.0) {
+            return None;
+        }
+        let width = if minimap { MAP_W } else { SCROLLBAR_W };
+        let rect = Rect::from_min_size(
+            Pos2::new(m.rect.right() - width, m.rect.top()),
+            Vec2::new(width, m.rect.height()),
+        );
+        let t = if max_scroll > 0.0 {
+            (view.scroll_y / max_scroll).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let (thumb_h, span) = if minimap {
+            // The minimap is drawn at one row per line, so it shows at most
+            // `map_rows` lines and slides over longer documents — its cost is
+            // the height of the strip, never the length of the file.
+            let map_rows = (rect.height() / MAP_ROW_H).floor().max(1.0);
+            let shown = (line_count as f32).min(map_rows);
+            (rows * MAP_ROW_H, ((shown - 1.0).max(1.0)) * MAP_ROW_H)
+        } else {
+            let thumb_h = (rect.height() * (rows / line_count as f32).clamp(0.02, 1.0)).max(24.0);
+            (thumb_h, rect.height() - thumb_h)
+        };
+        let top = rect.top() + t * span;
+        let map_rows = (rect.height() / MAP_ROW_H).floor().max(1.0);
+        let map_first = (t * (line_count as f32 - map_rows).max(0.0)).round() as usize;
+
+        Some(Rail {
+            rect,
+            thumb: Rect::from_min_size(
+                Pos2::new(rect.left(), top),
+                Vec2::new(rect.width(), thumb_h),
+            ),
+            span: span.max(1.0),
+            max_scroll,
+            map_first,
+            minimap,
+        })
     }
-    let track = Rect::from_min_size(
-        Pos2::new(m.rect.right() - 9.0, m.rect.top()),
-        Vec2::new(9.0, m.rect.height()),
-    );
-    let frac_visible = (rows / line_count as f32).clamp(0.02, 1.0);
-    let thumb_h = (track.height() * frac_visible).max(24.0);
-    let max_scroll = (line_count as f32 - 1.0).max(1.0);
-    let t = (view.scroll_y / max_scroll).clamp(0.0, 1.0);
-    let y = track.top() + t * (track.height() - thumb_h);
+
+    /// Scroll position that puts the thumb's top edge at `y`.
+    fn scroll_at(&self, y: f32) -> f32 {
+        ((y - self.rect.top()) / self.span).clamp(0.0, 1.0) * self.max_scroll
+    }
+}
+
+fn draw_scrollbar(painter: &egui::Painter, theme: &Theme, rail: &Rail) {
     painter.rect_filled(
-        Rect::from_min_size(Pos2::new(track.left() + 2.0, y), Vec2::new(5.0, thumb_h)),
+        Rect::from_min_size(
+            Pos2::new(rail.rect.left() + 2.0, rail.thumb.top()),
+            Vec2::new(5.0, rail.thumb.height()),
+        ),
         2.5,
         theme.text_dim.gamma_multiply(0.5),
     );
+}
+
+/// Paint the minimap: one row per line, one rect per run of non-blank
+/// same-styled characters. Never more rows than the strip has pixels for, and
+/// never more than `MAP_MAX_CHARS` of any one line.
+fn draw_minimap(
+    painter: &egui::Painter,
+    theme: &Theme,
+    rail: &Rail,
+    doc: &Document,
+    tab_width: usize,
+    line_count: usize,
+) {
+    painter.rect_filled(rail.rect, 0.0, theme.bg);
+    painter.line_segment(
+        [
+            Pos2::new(rail.rect.left() + 0.5, rail.rect.top()),
+            Pos2::new(rail.rect.left() + 0.5, rail.rect.bottom()),
+        ],
+        Stroke::new(1.0, theme.border),
+    );
+
+    let x0 = rail.rect.left() + 2.0;
+    let map_rows = (rail.rect.height() / MAP_ROW_H).floor().max(1.0) as usize;
+    let last = (rail.map_first + map_rows).min(line_count);
+    let highlights = doc.highlights.get();
+
+    for line in rail.map_first..last {
+        let y = rail.rect.top() + (line - rail.map_first) as f32 * MAP_ROW_H;
+        let (line_start, line_end) = doc.line_range(line);
+        let end = line_end.min(line_start + MAP_MAX_CHARS);
+        let raw = doc.text.slice(line_start..end);
+        let spans = highlights.map(|h| h.line(line)).unwrap_or(&[]);
+
+        let mut span_at = 0usize;
+        let mut col = 0usize;
+        let mut run: Option<(usize, egui::Color32)> = None;
+        let flush = |run: Option<(usize, egui::Color32)>, col: usize| {
+            let Some((start, color)) = run else { return };
+            if col <= start {
+                return;
+            }
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(x0 + start as f32 * MAP_COL_W, y),
+                    Vec2::new((col - start) as f32 * MAP_COL_W, MAP_ROW_H - 1.0),
+                ),
+                0.0,
+                color,
+            );
+        };
+
+        for (i, ch) in raw.chars().enumerate() {
+            if col >= MAP_COLS {
+                break;
+            }
+            if ch == '\t' {
+                flush(run.take(), col);
+                col += tab_width - (col % tab_width);
+                continue;
+            }
+            if ch.is_whitespace() {
+                flush(run.take(), col);
+                col += 1;
+                continue;
+            }
+            // Spans are ordered and disjoint, so a cursor over them costs one
+            // step per span, not a search per character.
+            while span_at < spans.len() && (spans[span_at].end as usize) <= i {
+                span_at += 1;
+            }
+            let style = match spans.get(span_at) {
+                Some(span) if (span.start as usize) <= i => span.style,
+                _ => Style::Default,
+            };
+            let color = theme.style(style).gamma_multiply(0.8);
+            match run {
+                Some((_, current)) if current == color => {}
+                _ => {
+                    flush(run.take(), col);
+                    run = Some((col, color));
+                }
+            }
+            col += 1;
+        }
+        flush(run.take(), col.min(MAP_COLS));
+    }
+
+    // The viewport, over the diagram.
+    painter.rect_filled(rail.thumb, 0.0, theme.text_dim.gamma_multiply(0.18));
+}
+
+/// Dragging the rail. The grab offset — where inside the thumb the pointer
+/// went down — is remembered in egui's own transient memory, never in
+/// `AppState`: it is a property of the gesture, not of the document.
+fn rail_input(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    rail: &Rail,
+    tab: TabId,
+    view: &EditorView,
+) -> Option<Action> {
+    let id = response.id.with("rail_grab");
+    let pos = response.interact_pointer_pos()?;
+
+    if ui.input(|i| i.pointer.any_pressed()) {
+        let grab = if pos.x >= rail.rect.left() {
+            // On the thumb: keep the point under the pointer. Off it: jump, and
+            // land centred so the following drag continues from there.
+            Some(if rail.thumb.contains(pos) {
+                pos.y - rail.thumb.top()
+            } else {
+                rail.thumb.height() * 0.5
+            })
+        } else {
+            None
+        };
+        ui.data_mut(|d| match grab {
+            Some(grab) => {
+                d.insert_temp(id, grab);
+            }
+            None => d.remove::<f32>(id),
+        });
+    }
+
+    let grab: f32 = ui.data(|d| d.get_temp(id))?;
+    Some(Action::ScrollTo {
+        tab,
+        y: rail.scroll_at(pos.y - grab),
+        x: view.scroll_x,
+    })
 }
 
 /// Exact inverse of the row placement in `draw`: line L is painted at
@@ -531,6 +760,28 @@ mod tests {
                         pos_to_line(&m, pos, 10_000),
                         line,
                         "first_line {first_line}, frac {frac}, offset {offset}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Grabbing the thumb must not move the view: the scroll position the drag
+    /// resolves to at the thumb's own top edge is the one it is already at.
+    /// Both rails, at any length, or the view jumps the moment you touch it.
+    #[test]
+    fn dragging_the_rail_lands_where_the_thumb_already_is() {
+        for minimap in [false, true] {
+            for line_count in [50usize, 5_000, 200_000] {
+                for scroll in [0.0f32, 17.0, (line_count - 1) as f32] {
+                    let m = metrics(0, 0.0);
+                    let mut view = EditorView::new(DocId::default());
+                    view.scroll_y = scroll;
+                    let rail = Rail::layout(&m, &view, line_count, minimap).unwrap();
+                    let back = rail.scroll_at(rail.thumb.top());
+                    assert!(
+                        (back - scroll).abs() <= 1.0,
+                        "minimap {minimap}, {line_count} lines, scroll {scroll} -> {back}"
                     );
                 }
             }

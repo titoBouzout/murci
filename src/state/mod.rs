@@ -75,6 +75,8 @@ pub struct AppState {
     /// Clipboard work for the frame loop: egui owns the clipboard, not us.
     pub clipboard: Vec<ClipboardJob>,
     pub font_size: f32,
+    /// Whether editors draw the minimap instead of a plain scrollbar.
+    pub minimap: bool,
     /// UI zoom factor, applied by the frame loop as egui's points-per-pixel.
     pub zoom: f32,
     pub tab_width: usize,
@@ -110,6 +112,7 @@ impl Default for AppState {
             menus: Menus::default(),
             clipboard: Vec::new(),
             font_size: 14.0,
+            minimap: true,
             zoom: 1.0,
             tab_width: 4,
             status: String::new(),
@@ -181,6 +184,7 @@ impl AppState {
         match action {
             // ---- shell ---------------------------------------------------
             Action::ToggleSidebar => self.sidebar.visible = !self.sidebar.visible,
+            Action::ToggleMinimap => self.minimap = !self.minimap,
             Action::SetSidebarSide(side) => {
                 self.sidebar.side = side;
                 self.sidebar.visible = true;
@@ -711,6 +715,7 @@ impl AppState {
             sidebar_visible: self.sidebar.visible,
             panel: self.sidebar.active,
             font_size: self.font_size,
+            minimap: self.minimap,
             zoom: self.zoom,
         }
     }
@@ -728,6 +733,7 @@ impl AppState {
         self.sidebar.visible = session.sidebar_visible;
         self.sidebar.active = session.panel;
         self.font_size = session.font_size.clamp(6.0, 48.0);
+        self.minimap = session.minimap;
         self.zoom = session.zoom.clamp(0.4, 4.0);
 
         for root in session.tree_roots.into_iter().take(8) {

@@ -49,6 +49,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
         ui.menu_button("View", |ui| {
             actions.extend(item(state, ui, "Toggle Sidebar", Command::ToggleSidebar));
+            actions.extend(item(state, ui, "Toggle Minimap", Command::ToggleMinimap));
             ui.separator();
             let left = state.sidebar.side == Side::Left;
             if ui.radio(left, "Sidebar Left").clicked() {

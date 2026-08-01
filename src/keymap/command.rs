@@ -62,6 +62,7 @@ pub enum Command {
 
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
+    ToggleMinimap,
     ShowPanel(PanelId),
     SidebarSide(Side),
     RefreshTree,
@@ -144,6 +145,7 @@ impl Command {
             }
 
             "toggle_sidebar" => Command::ToggleSidebar,
+            "toggle_minimap" => Command::ToggleMinimap,
             "show_panel" => Command::ShowPanel(match string("panel")?.as_str() {
                 "files" | "filetree" | "explorer" => PanelId::Files,
                 "search" | "find" => PanelId::Search,
@@ -275,6 +277,7 @@ impl Command {
             Command::Quit => Action::Quit,
 
             Command::ToggleSidebar => Action::ToggleSidebar,
+            Command::ToggleMinimap => Action::ToggleMinimap,
             Command::ShowPanel(id) => Action::ActivatePanel(*id),
             Command::SidebarSide(side) => Action::SetSidebarSide(*side),
             Command::RefreshTree => Action::RefreshTree,

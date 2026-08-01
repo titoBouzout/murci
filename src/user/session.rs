@@ -28,6 +28,7 @@ pub struct Session {
     pub sidebar_visible: bool,
     pub panel: PanelId,
     pub font_size: f32,
+    pub minimap: bool,
     pub zoom: f32,
 }
 
@@ -49,6 +50,7 @@ impl Default for Session {
             sidebar_visible: true,
             panel: PanelId::Files,
             font_size: 14.0,
+            minimap: true,
             zoom: 1.0,
         }
     }

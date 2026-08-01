@@ -8,6 +8,7 @@
   { "keys": "ctrl+q", "command": "quit" },
 
   { "keys": "ctrl+b", "command": "toggle_sidebar" },
+  { "keys": "ctrl+m", "command": "toggle_minimap" },
   { "keys": "ctrl+f", "command": "show_panel", "args": { "panel": "search" } },
   { "keys": "ctrl+shift+e", "command": "show_panel", "args": { "panel": "files" } },
   { "keys": "ctrl+shift+m", "command": "show_panel", "args": { "panel": "diagnostics" } },

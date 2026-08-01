@@ -31,6 +31,8 @@ pub enum ClipOp {
 pub enum Action {
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
+    /// Show or hide the minimap strip in every editor tab.
+    ToggleMinimap,
     SetSidebarSide(Side),
     SetSidebarWidth(f32),
     ActivatePanel(PanelId),
