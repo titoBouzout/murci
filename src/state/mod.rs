@@ -349,19 +349,22 @@ impl AppState {
             }
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
+            // Scroll offsets are whole lines and whole columns, wherever they
+            // come from: a fractional offset is a half-drawn row, and the
+            // caret ends up a line off from where the pointer is.
             Action::Scroll { tab, dx, dy } => {
                 let max = self.max_scroll_line(tab);
                 if let Some(view) = self.views.get_mut(&tab) {
-                    view.scroll_y = (view.scroll_y + dy).clamp(0.0, max);
-                    view.scroll_x = (view.scroll_x + dx).max(0.0);
+                    view.scroll_y = (view.scroll_y + dy).round().clamp(0.0, max);
+                    view.scroll_x = (view.scroll_x + dx).round().max(0.0);
                     view.scroll_to_cursor = false;
                 }
             }
             Action::ScrollTo { tab, y, x } => {
                 let max = self.max_scroll_line(tab);
                 if let Some(view) = self.views.get_mut(&tab) {
-                    view.scroll_y = y.clamp(0.0, max);
-                    view.scroll_x = x.max(0.0);
+                    view.scroll_y = y.round().clamp(0.0, max);
+                    view.scroll_x = x.round().max(0.0);
                     view.scroll_to_cursor = false;
                 }
             }

@@ -19,6 +19,9 @@ pub struct EditorTab {
     pub doc: DocId,
 }
 
+/// Rows per mouse-wheel notch.
+const LINES_PER_NOTCH: f32 = 3.0;
+
 impl TabContent for EditorTab {
     fn title(&self, cx: &Ctx<'_>) -> String {
         cx.state
@@ -93,6 +96,10 @@ struct Metrics {
     rect: Rect,
     text_x0: f32,
     first_line: usize,
+    /// Sub-line part of the scroll offset. Rows are painted shifted up by this
+    /// much, so hit testing has to shift back down by it — smooth scrolling
+    /// almost never leaves it at zero.
+    frac: f32,
 }
 
 fn draw(
@@ -133,6 +140,7 @@ fn draw(
         rect,
         text_x0,
         first_line,
+        frac,
     };
 
     painter.rect_filled(rect, 0.0, theme.bg);
@@ -323,12 +331,39 @@ fn draw(
 
     // ---- input ----------------------------------------------------------
     if response.hovered() {
-        let delta = ui.input(|i| i.smooth_scroll_delta);
-        if delta != Vec2::ZERO {
+        // The wheel events themselves, not egui's smoothed delta: smoothing
+        // spreads one notch over several frames and leaves the view parked on
+        // a fraction of a line. A text editor scrolls by rows, not by pixels.
+        // (Chords bound to the wheel were already consumed by the keymap, so
+        // what is left here is plain scrolling.)
+        let rows = (rect.height() / row_h).floor().max(1.0);
+        let (dx, dy) = ui.input(|i| {
+            let mut d = Vec2::ZERO;
+            for event in &i.events {
+                let egui::Event::MouseWheel { unit, delta, .. } = event else {
+                    continue;
+                };
+                d += match unit {
+                    // A notch is already one "line"; three rows per notch is
+                    // what every other editor does.
+                    egui::MouseWheelUnit::Line => *delta * LINES_PER_NOTCH,
+                    // A trackpad reports pixels.
+                    egui::MouseWheelUnit::Point => {
+                        Vec2::new(delta.x / char_w, delta.y / row_h)
+                    }
+                    egui::MouseWheelUnit::Page => *delta * rows,
+                };
+            }
+            (-d.x, -d.y)
+        });
+        // Round away from zero: the smallest flick still moves one row rather
+        // than being quantized into nothing.
+        let whole = |v: f32| if v > 0.0 { v.ceil() } else { v.floor() };
+        if dx != 0.0 || dy != 0.0 {
             actions.push(Action::Scroll {
                 tab,
-                dx: -delta.x / char_w,
-                dy: -delta.y / row_h,
+                dx: whole(dx),
+                dy: whole(dy),
             });
         }
     }
@@ -417,8 +452,12 @@ fn draw_scrollbar(
     );
 }
 
+/// Exact inverse of the row placement in `draw`: line L is painted at
+/// `top + (L - first_line - frac) * row_h`, so a click at `y` is on line
+/// `first_line + frac + (y - top) / row_h`. Dropping `frac` here is what used
+/// to put the caret a line above the one clicked.
 fn pos_to_line(m: &Metrics, pos: Pos2, line_count: usize) -> usize {
-    let rel = (pos.y - m.rect.top()) / m.row_h;
+    let rel = (pos.y - m.rect.top()) / m.row_h + m.frac;
     ((m.first_line as f32 + rel).floor().max(0.0) as usize).min(line_count.saturating_sub(1))
 }
 
@@ -448,6 +487,52 @@ fn pos_to_char(doc: &Document, tab_width: usize, m: &Metrics, pos: Pos2) -> usiz
         }
     };
     (line_start + idx).min(line_end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metrics(first_line: usize, frac: f32) -> Metrics {
+        Metrics {
+            row_h: 20.0,
+            char_w: 8.0,
+            rect: Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(800.0, 400.0)),
+            text_x0: 40.0,
+            first_line,
+            frac,
+        }
+    }
+
+    /// Hit testing must invert the row placement exactly, at any scroll
+    /// offset: click the pixels a line was painted on, get that line back.
+    #[test]
+    fn clicks_land_on_the_line_that_was_painted_there() {
+        for (first_line, frac) in [(0usize, 0.0f32), (0, 0.5), (12, 0.25), (12, 0.9)] {
+            let m = metrics(first_line, frac);
+            for line in first_line..first_line + 10 {
+                let top = m.rect.top() + (line - first_line) as f32 * m.row_h - frac * m.row_h;
+                if top < m.rect.top() {
+                    continue; // partly scrolled off the top
+                }
+                for offset in [0.1f32, 0.5, 0.9] {
+                    let pos = Pos2::new(200.0, top + offset * m.row_h);
+                    assert_eq!(
+                        pos_to_line(&m, pos, 10_000),
+                        line,
+                        "first_line {first_line}, frac {frac}, offset {offset}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clicks_above_the_first_row_clamp_rather_than_wrap() {
+        let m = metrics(0, 0.0);
+        let pos = Pos2::new(200.0, m.rect.top() - 50.0);
+        assert_eq!(pos_to_line(&m, pos, 10), 0);
+    }
 }
 
 fn handle_keys(
