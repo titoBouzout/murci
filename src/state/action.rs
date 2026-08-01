@@ -1,0 +1,88 @@
+//! The single vocabulary of change.
+//!
+//! UI code returns these; workers send these. Nothing anywhere mutates
+//! `AppState` directly — `AppState::apply` is the only mutation point in the
+//! program, so when something is wrong there is exactly one place to look.
+
+use std::path::PathBuf;
+
+use crate::panels::PanelId;
+use crate::state::document::{DocId, Diagnostic};
+use crate::state::filetree::{DirListing, SearchHit};
+use crate::state::tab::{EditOp, Motion, TabId};
+use crate::syntax::{HighlightMap, Language};
+use crate::workers::lsp::LspStatus;
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+pub enum Action {
+    // ---- shell -----------------------------------------------------------
+    ToggleSidebar,
+    SetSidebarSide(Side),
+    SetSidebarWidth(f32),
+    ActivatePanel(PanelId),
+    /// Editor text size, in points.
+    SetFontSize(f32),
+    AdjustFontSize(f32),
+    /// Whole-UI zoom factor: chrome, spacing and editor text together.
+    SetZoom(f32),
+    AdjustZoom(f32),
+    /// Re-read the keymap from disk.
+    ReloadKeymap,
+    /// Open the user keymap as a tab, creating it from the defaults if needed.
+    OpenKeymap,
+    Status(String),
+    Quit,
+
+    // ---- tabs ------------------------------------------------------------
+    SelectTab(usize),
+    CloseTab(usize),
+    MoveTab { from: usize, to: usize },
+    NewFile,
+    OpenPath(PathBuf),
+    /// Open (or focus) a file and put the caret at a location.
+    RevealLocation { path: PathBuf, line: usize, col: usize },
+    OpenFileDialog,
+    OpenFolderDialog,
+    SetWorkspace(PathBuf),
+    Save,
+    SaveAs,
+    SetLanguage(Language),
+
+    // ---- editor ----------------------------------------------------------
+    Edit { tab: TabId, op: EditOp },
+    MoveCursor { tab: TabId, motion: Motion, extend: bool },
+    /// Place the caret at a character index (from a click or a jump).
+    PlaceCursor { tab: TabId, pos: usize, extend: bool },
+    SelectAll { tab: TabId },
+    Undo { tab: TabId },
+    Redo { tab: TabId },
+    Scroll { tab: TabId, dx: f32, dy: f32 },
+    ScrollTo { tab: TabId, y: f32, x: f32 },
+    GotoLine { tab: TabId, line: usize },
+
+    // ---- file tree -------------------------------------------------------
+    ToggleDir(PathBuf),
+    SelectPath(PathBuf),
+    RefreshTree,
+
+    // ---- search ----------------------------------------------------------
+    SetSearchQuery(String),
+    ToggleSearchCase,
+    RunSearch,
+
+    // ---- worker replies --------------------------------------------------
+    DirListed { path: PathBuf, listing: DirListing },
+    FileLoaded { path: PathBuf, text: String },
+    FileSaved { path: PathBuf },
+    FsChanged(Vec<PathBuf>),
+    SearchResults { generation: u64, hits: Vec<SearchHit>, done: bool, truncated: bool },
+    Highlights { doc: DocId, version: u64, map: HighlightMap },
+    Diagnostics { path: PathBuf, items: Vec<Diagnostic> },
+    LspStatusChanged { language: Language, status: LspStatus },
+    Error(String),
+}

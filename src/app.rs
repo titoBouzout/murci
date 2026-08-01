@@ -1,0 +1,120 @@
+//! The frame loop, and the only place the three phases meet.
+//!
+//! 1. drain worker replies
+//! 2. render — a pure function of state, returning intents
+//! 3. apply the intents
+//!
+//! Nothing else in the program mutates `AppState`, and the UI thread never
+//! takes a lock or touches the filesystem.
+
+use crossbeam_channel::Receiver;
+
+use crate::state::action::Action;
+use crate::state::AppState;
+use crate::ui;
+use crate::workers::Workers;
+
+pub struct App {
+    state: AppState,
+    workers: Workers,
+    inbox: Receiver<Action>,
+    /// Last zoom pushed into egui, so we only push it when it changes.
+    applied_zoom: f32,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let (workers, inbox) = Workers::new();
+        let state = AppState::default();
+        state.theme.apply(&cc.egui_ctx);
+
+        let mut app = App {
+            state,
+            workers,
+            inbox,
+            applied_zoom: 1.0,
+        };
+
+        // The user's keymap, layered over the built-in one.
+        app.state.apply(Action::ReloadKeymap, &app.workers);
+
+        // A workspace root first: the file tree and every language server need
+        // one, and a bare file argument should still land inside a project.
+        let args: Vec<std::path::PathBuf> = std::env::args()
+            .skip(1)
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.exists())
+            .collect();
+        let root = args
+            .iter()
+            .find(|p| p.is_dir())
+            .cloned()
+            .or_else(|| std::env::current_dir().ok());
+        if let Some(root) = root {
+            app.state.apply(Action::SetWorkspace(root), &app.workers);
+        }
+
+        let files: Vec<_> = args.into_iter().filter(|p| p.is_file()).collect();
+        if files.is_empty() {
+            app.state.open_welcome();
+        } else {
+            for path in files {
+                app.state.apply(Action::OpenPath(path), &app.workers);
+            }
+        }
+
+        app
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let App {
+            state,
+            workers,
+            inbox,
+            applied_zoom,
+        } = self;
+
+        // 1. Worker replies. Bounded per frame so a flood of diagnostics can
+        //    never stretch a frame; the rest waits one more frame.
+        let mut drained = 0;
+        while let Ok(action) = inbox.try_recv() {
+            state.apply(action, workers);
+            drained += 1;
+            if drained >= 256 {
+                ctx.request_repaint();
+                break;
+            }
+        }
+
+        // 2. Render. `state` is borrowed immutably for the whole pass, which is
+        //    what makes it impossible for a widget to mutate mid-frame.
+        let actions = ui::render(state, ui);
+
+        // 3. Apply.
+        let dirty = !actions.is_empty();
+        for action in actions {
+            state.apply(action, workers);
+        }
+        if dirty {
+            ctx.request_repaint();
+        }
+
+        // Zoom is the one piece of state egui owns rather than us; push it
+        // across only when it actually moved (it rebuilds the font atlas).
+        if state.zoom != *applied_zoom {
+            *applied_zoom = state.zoom;
+            ctx.set_zoom_factor(state.zoom);
+        }
+
+        if state.should_quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.workers.lsp.shutdown();
+    }
+}

@@ -1,0 +1,1185 @@
+pub mod action;
+pub mod derived;
+pub mod document;
+pub mod filetree;
+pub mod tab;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use ropey::Rope;
+use slotmap::SlotMap;
+
+use crate::keymap::Keymap;
+use crate::panels::{default_panels, Panel, PanelId};
+use crate::syntax::Language;
+use crate::tabs::{editor::EditorTab, welcome::WelcomeTab};
+use crate::ui::theme::Theme;
+use crate::workers::highlight::HighlightRequest;
+use crate::workers::lsp::LspStatus;
+use crate::workers::Workers;
+
+use action::{Action, Side};
+use document::{DocId, Document, Edit, Transaction};
+use filetree::{FileTree, SearchState};
+use tab::{EditOp, EditorView, Motion, Tab, TabId};
+
+pub struct Sidebar {
+    pub side: Side,
+    pub width: f32,
+    pub visible: bool,
+    pub active: PanelId,
+}
+
+impl Default for Sidebar {
+    fn default() -> Self {
+        Sidebar {
+            side: Side::Left,
+            width: 260.0,
+            visible: true,
+            active: PanelId::Files,
+        }
+    }
+}
+
+pub struct AppState {
+    pub docs: SlotMap<DocId, Document>,
+    pub tabs: Vec<Tab>,
+    pub active_tab: Option<usize>,
+    pub views: HashMap<TabId, EditorView>,
+    next_tab_id: u64,
+
+    pub panels: Vec<Box<dyn Panel>>,
+    pub sidebar: Sidebar,
+    pub file_tree: FileTree,
+    pub search: SearchState,
+    pub lsp: HashMap<Language, LspStatus>,
+
+    pub workspace: Option<PathBuf>,
+    pub theme: Theme,
+    pub keymap: Keymap,
+    pub font_size: f32,
+    /// UI zoom factor, applied by the frame loop as egui's points-per-pixel.
+    pub zoom: f32,
+    pub tab_width: usize,
+    pub status: String,
+    pub should_quit: bool,
+
+    /// Reads already dispatched, so a double-click cannot queue two.
+    opening: HashSet<PathBuf>,
+    /// A jump requested before its file finished loading.
+    pending_goto: Option<(PathBuf, usize, usize)>,
+    /// Version captured at the moment a save was dispatched.
+    saving: HashMap<PathBuf, u64>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        AppState {
+            docs: SlotMap::with_key(),
+            tabs: Vec::new(),
+            active_tab: None,
+            views: HashMap::new(),
+            next_tab_id: 1,
+            panels: default_panels(),
+            sidebar: Sidebar::default(),
+            file_tree: FileTree::default(),
+            search: SearchState::default(),
+            lsp: HashMap::new(),
+            workspace: None,
+            theme: Theme::default(),
+            keymap: Keymap::default(),
+            font_size: 14.0,
+            zoom: 1.0,
+            tab_width: 4,
+            status: String::new(),
+            should_quit: false,
+            opening: HashSet::new(),
+            pending_goto: None,
+            saving: HashMap::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Read-only accessors. Everything the render pass needs, and nothing it can
+// use to mutate.
+// ---------------------------------------------------------------------------
+
+impl AppState {
+    pub fn active_tab_id(&self) -> Option<TabId> {
+        self.active_tab.and_then(|i| self.tabs.get(i)).map(|t| t.id)
+    }
+
+    pub fn view(&self, tab: TabId) -> Option<&EditorView> {
+        self.views.get(&tab)
+    }
+
+    pub fn doc_of(&self, tab: TabId) -> Option<&Document> {
+        self.views.get(&tab).and_then(|v| self.docs.get(v.doc))
+    }
+
+    pub fn active_doc(&self) -> Option<&Document> {
+        self.active_tab_id().and_then(|t| self.doc_of(t))
+    }
+
+    pub fn active_view(&self) -> Option<&EditorView> {
+        self.active_tab_id().and_then(|t| self.view(t))
+    }
+
+    fn doc_by_path(&self, path: &Path) -> Option<DocId> {
+        self.docs
+            .iter()
+            .find(|(_, d)| d.path.as_deref() == Some(path))
+            .map(|(id, _)| id)
+    }
+
+    fn tab_of_doc(&self, doc: DocId) -> Option<usize> {
+        self.tabs.iter().position(|t| {
+            self.views
+                .get(&t.id)
+                .map(|v| v.doc == doc)
+                .unwrap_or(false)
+        })
+    }
+
+    pub fn lsp_status(&self, language: Language) -> LspStatus {
+        self.lsp
+            .get(&language)
+            .cloned()
+            .unwrap_or(LspStatus::NotConfigured)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The single mutation point.
+// ---------------------------------------------------------------------------
+
+impl AppState {
+    pub fn apply(&mut self, action: Action, w: &Workers) {
+        match action {
+            // ---- shell ---------------------------------------------------
+            Action::ToggleSidebar => self.sidebar.visible = !self.sidebar.visible,
+            Action::SetSidebarSide(side) => {
+                self.sidebar.side = side;
+                self.sidebar.visible = true;
+            }
+            Action::SetSidebarWidth(width) => self.sidebar.width = width.clamp(140.0, 800.0),
+            Action::ActivatePanel(id) => {
+                if self.sidebar.active == id && self.sidebar.visible {
+                    self.sidebar.visible = false;
+                } else {
+                    self.sidebar.active = id;
+                    self.sidebar.visible = true;
+                }
+            }
+            Action::SetFontSize(size) => self.font_size = size.clamp(6.0, 48.0),
+            // Relative, so several wheel notches in one frame accumulate
+            // instead of the last one winning.
+            Action::AdjustFontSize(delta) => {
+                self.font_size = (self.font_size + delta).clamp(6.0, 48.0);
+                self.status = format!("font size {:.0}", self.font_size);
+            }
+            Action::SetZoom(zoom) => self.zoom = zoom.clamp(0.4, 4.0),
+            Action::AdjustZoom(delta) => {
+                self.zoom = (self.zoom + delta).clamp(0.4, 4.0);
+                self.status = format!("zoom {:.0}%", self.zoom * 100.0);
+            }
+            Action::ReloadKeymap => self.reload_keymap(),
+            Action::OpenKeymap => {
+                // Creating the file is filesystem work; not on this thread.
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(match crate::keymap::ensure_config_file() {
+                        Ok(path) => Action::OpenPath(path),
+                        Err(err) => Action::Error(err),
+                    });
+                });
+            }
+            Action::Status(msg) => self.status = msg,
+            Action::Quit => self.should_quit = true,
+            Action::Error(msg) => self.status = format!("error: {msg}"),
+
+            // ---- tabs ----------------------------------------------------
+            Action::SelectTab(index) => {
+                if index < self.tabs.len() {
+                    self.active_tab = Some(index);
+                }
+            }
+            Action::CloseTab(index) => self.close_tab(index, w),
+            Action::MoveTab { from, to } => {
+                if from < self.tabs.len() && to < self.tabs.len() && from != to {
+                    let tab = self.tabs.remove(from);
+                    self.tabs.insert(to, tab);
+                    self.active_tab = Some(to);
+                }
+            }
+            Action::NewFile => {
+                let doc = self.docs.insert(Document::new(None, Rope::new()));
+                self.open_doc_tab(doc);
+            }
+            Action::OpenPath(path) => self.open_path(path, w),
+            Action::RevealLocation { path, line, col } => {
+                self.pending_goto = Some((path.clone(), line, col));
+                self.open_path(path, w);
+                self.resolve_pending_goto();
+            }
+            Action::OpenFileDialog => {
+                // Dialogs block; never on the UI thread.
+                let tx = w.actions.clone();
+                let start = self.workspace.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new();
+                    if let Some(dir) = start {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    if let Some(path) = dialog.pick_file() {
+                        let _ = tx.send(Action::OpenPath(path));
+                    }
+                });
+            }
+            Action::OpenFolderDialog => {
+                let tx = w.actions.clone();
+                let start = self.workspace.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new();
+                    if let Some(dir) = start {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    if let Some(path) = dialog.pick_folder() {
+                        let _ = tx.send(Action::SetWorkspace(path));
+                    }
+                });
+            }
+            Action::SetWorkspace(root) => {
+                // Absolute, symlink-resolved: `file://` URIs and every path
+                // comparison downstream depend on one canonical spelling.
+                let root = root.canonicalize().unwrap_or(root);
+                self.file_tree.reset(root.clone());
+                w.fs.list_dir(root.clone());
+                w.fs.watch(root.clone());
+                w.lsp.set_workspace(root.clone());
+                self.lsp.clear();
+                // Re-announce open documents to the restarted servers.
+                let open: Vec<DocId> = self.docs.keys().collect();
+                for id in open {
+                    if let Some(doc) = self.docs.get_mut(id) {
+                        doc.lsp_open = false;
+                    }
+                    self.notify_lsp_open(id, w);
+                }
+                self.status = format!("workspace: {}", root.display());
+                self.workspace = Some(root);
+            }
+            Action::Save => self.save_active(w, false),
+            Action::SaveAs => self.save_active(w, true),
+            Action::SetLanguage(language) => {
+                if let Some(id) = self.active_tab_id().and_then(|t| self.views.get(&t)).map(|v| v.doc)
+                {
+                    if let Some(doc) = self.docs.get_mut(id) {
+                        doc.language = language;
+                        doc.highlights.clear();
+                        doc.pending_ts_edits.clear();
+                    }
+                    self.request_highlight(id, w);
+                }
+            }
+
+            // ---- editor --------------------------------------------------
+            Action::Edit { tab, op } => self.edit(tab, op, w),
+            Action::MoveCursor {
+                tab,
+                motion,
+                extend,
+            } => self.move_cursor(tab, motion, extend),
+            Action::PlaceCursor { tab, pos, extend } => {
+                let len = self
+                    .views
+                    .get(&tab)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .map(|d| d.len_chars())
+                    .unwrap_or(0);
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.set_cursor(pos.min(len), extend);
+                    view.goal_col = None;
+                }
+            }
+            Action::SelectAll { tab } => {
+                let len = self
+                    .views
+                    .get(&tab)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .map(|d| d.len_chars())
+                    .unwrap_or(0);
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.anchor = 0;
+                    view.cursor = len;
+                }
+            }
+            Action::Undo { tab } => self.undo_redo(tab, true, w),
+            Action::Redo { tab } => self.undo_redo(tab, false, w),
+            Action::Scroll { tab, dx, dy } => {
+                let max = self.max_scroll_line(tab);
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.scroll_y = (view.scroll_y + dy).clamp(0.0, max);
+                    view.scroll_x = (view.scroll_x + dx).max(0.0);
+                    view.scroll_to_cursor = false;
+                }
+            }
+            Action::ScrollTo { tab, y, x } => {
+                let max = self.max_scroll_line(tab);
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.scroll_y = y.clamp(0.0, max);
+                    view.scroll_x = x.max(0.0);
+                    view.scroll_to_cursor = false;
+                }
+            }
+            Action::GotoLine { tab, line } => {
+                let pos = self
+                    .views
+                    .get(&tab)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .map(|d| d.line_range(line).0);
+                if let (Some(pos), Some(view)) = (pos, self.views.get_mut(&tab)) {
+                    view.set_cursor(pos, false);
+                    view.goal_col = None;
+                }
+            }
+
+            // ---- file tree -----------------------------------------------
+            Action::ToggleDir(path) => {
+                if self.file_tree.expanded.contains(&path) {
+                    self.file_tree.expanded.remove(&path);
+                } else {
+                    self.file_tree.expanded.insert(path.clone());
+                    if !self.file_tree.listings.contains_key(&path) {
+                        self.file_tree.loading.insert(path.clone());
+                        w.fs.list_dir(path);
+                    }
+                }
+            }
+            Action::SelectPath(path) => self.file_tree.selected = Some(path),
+            Action::RefreshTree => {
+                let dirs: Vec<PathBuf> = self.file_tree.expanded.iter().cloned().collect();
+                for dir in dirs {
+                    w.fs.list_dir(dir);
+                }
+            }
+
+            // ---- search --------------------------------------------------
+            Action::SetSearchQuery(query) => self.search.query = query,
+            Action::ToggleSearchCase => {
+                self.search.case_sensitive = !self.search.case_sensitive
+            }
+            Action::RunSearch => {
+                if let Some(root) = self.workspace.clone() {
+                    self.search.generation += 1;
+                    self.search.results.clear();
+                    self.search.truncated = false;
+                    self.search.running = true;
+                    w.fs.search(
+                        root,
+                        self.search.query.clone(),
+                        self.search.case_sensitive,
+                        self.search.generation,
+                    );
+                } else {
+                    self.status = "open a folder first".into();
+                }
+            }
+
+            // ---- worker replies ------------------------------------------
+            Action::DirListed { path, listing } => {
+                self.file_tree.loading.remove(&path);
+                self.file_tree.listings.insert(path, listing);
+            }
+            Action::FileLoaded { path, text } => {
+                self.opening.remove(&path);
+                let doc = self
+                    .docs
+                    .insert(Document::new(Some(path.clone()), Rope::from_str(&text)));
+                self.open_doc_tab(doc);
+                self.request_highlight(doc, w);
+                self.notify_lsp_open(doc, w);
+                self.resolve_pending_goto();
+            }
+            Action::FileSaved { path } => {
+                if let Some(version) = self.saving.remove(&path) {
+                    if let Some(id) = self.doc_by_path(&path) {
+                        if let Some(doc) = self.docs.get_mut(id) {
+                            doc.saved_version = version;
+                            let language = doc.language;
+                            if doc.lsp_open {
+                                w.lsp.did_save(path.clone(), language);
+                            }
+                        }
+                    }
+                }
+                self.status = format!("saved {}", path.display());
+                // Editing your shortcuts should take effect when you save them.
+                if crate::keymap::config_path().as_deref() == Some(path.as_path()) {
+                    self.reload_keymap();
+                }
+            }
+            Action::FsChanged(paths) => {
+                let mut dirs: HashSet<PathBuf> = HashSet::new();
+                for path in &paths {
+                    if let Some(parent) = path.parent() {
+                        if self.file_tree.expanded.contains(parent) {
+                            dirs.insert(parent.to_path_buf());
+                        }
+                    }
+                    if self.file_tree.expanded.contains(path) {
+                        dirs.insert(path.clone());
+                    }
+                }
+                for dir in dirs {
+                    w.fs.list_dir(dir);
+                }
+            }
+            Action::SearchResults {
+                generation,
+                hits,
+                done,
+                truncated,
+            } => {
+                // A reply from a superseded query is dropped, not applied.
+                if generation == self.search.generation {
+                    self.search.results.extend(hits);
+                    self.search.truncated |= truncated;
+                    if done {
+                        self.search.running = false;
+                    }
+                }
+            }
+            Action::Highlights { doc, version, map } => {
+                let mut redispatch = false;
+                if let Some(document) = self.docs.get_mut(doc) {
+                    document.highlights.accept(version, map);
+                    document.highlights.inflight = false;
+                    if document.highlights.dirty {
+                        document.highlights.dirty = false;
+                        redispatch = true;
+                    }
+                }
+                if redispatch {
+                    self.request_highlight(doc, w);
+                }
+            }
+            Action::Diagnostics { path, items } => {
+                if let Some(id) = self.doc_by_path(&path) {
+                    if let Some(doc) = self.docs.get_mut(id) {
+                        let version = doc.version;
+                        doc.diagnostics.accept(version, items);
+                    }
+                }
+            }
+            Action::LspStatusChanged { language, status } => {
+                self.lsp.insert(language, status);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internals
+// ---------------------------------------------------------------------------
+
+impl AppState {
+    fn next_tab(&mut self) -> TabId {
+        let id = TabId(self.next_tab_id);
+        self.next_tab_id += 1;
+        id
+    }
+
+    /// One small read, at startup or when the user asks: never proportional to
+    /// anything, so it can stay on this thread.
+    fn reload_keymap(&mut self) {
+        self.keymap = Keymap::load();
+        self.status = match self.keymap.errors.first() {
+            Some(first) => format!("keymap: {first}"),
+            None => format!("keymap: {} bindings", self.keymap.bindings().len()),
+        };
+    }
+
+    pub fn open_welcome(&mut self) {
+        let id = self.next_tab();
+        self.tabs.push(Tab {
+            id,
+            content: Box::new(WelcomeTab),
+        });
+        self.active_tab = Some(self.tabs.len() - 1);
+    }
+
+    fn open_doc_tab(&mut self, doc: DocId) {
+        let id = self.next_tab();
+        self.views.insert(id, EditorView::new(doc));
+        self.tabs.push(Tab {
+            id,
+            content: Box::new(EditorTab { doc }),
+        });
+        self.active_tab = Some(self.tabs.len() - 1);
+    }
+
+    /// Apply a jump once the target file actually has a tab.
+    fn resolve_pending_goto(&mut self) {
+        let Some((path, line, col)) = self.pending_goto.clone() else {
+            return;
+        };
+        let Some(doc_id) = self.doc_by_path(&path) else { return };
+        let Some(index) = self.tab_of_doc(doc_id) else { return };
+        self.active_tab = Some(index);
+        let Some(tab) = self.tabs.get(index).map(|t| t.id) else { return };
+        let pos = self.docs.get(doc_id).map(|d| {
+            let (start, end) = d.line_range(line.min(d.len_lines().saturating_sub(1)));
+            (start + col).min(end)
+        });
+        if let (Some(pos), Some(view)) = (pos, self.views.get_mut(&tab)) {
+            view.set_cursor(pos, false);
+            view.goal_col = None;
+        }
+        self.pending_goto = None;
+    }
+
+    fn open_path(&mut self, path: PathBuf, w: &Workers) {
+        let path = path.canonicalize().unwrap_or(path);
+        if path.is_dir() {
+            // Cheap metadata call on a path the user just clicked; not a walk.
+            self.apply(Action::SetWorkspace(path), w);
+            return;
+        }
+        if let Some(doc) = self.doc_by_path(&path) {
+            if let Some(index) = self.tab_of_doc(doc) {
+                self.active_tab = Some(index);
+                return;
+            }
+            self.open_doc_tab(doc);
+            return;
+        }
+        if self.opening.insert(path.clone()) {
+            w.fs.read_file(path);
+        }
+    }
+
+    fn close_tab(&mut self, index: usize, w: &Workers) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(index);
+        let doc = self.views.remove(&tab.id).map(|v| v.doc);
+
+        if let Some(doc) = doc {
+            // Drop the document only when no other tab still views it.
+            let still_used = self.views.values().any(|v| v.doc == doc);
+            if !still_used {
+                if let Some(document) = self.docs.remove(doc) {
+                    if let (Some(path), true) = (document.path.clone(), document.lsp_open) {
+                        w.lsp.did_close(path, document.language);
+                    }
+                }
+                w.highlight.drop_doc(doc);
+            }
+        }
+
+        self.active_tab = if self.tabs.is_empty() {
+            None
+        } else {
+            Some(index.min(self.tabs.len() - 1))
+        };
+    }
+
+    fn save_active(&mut self, w: &Workers, force_dialog: bool) {
+        let Some(tab) = self.active_tab_id() else { return };
+        let Some(view) = self.views.get(&tab) else { return };
+        let doc_id = view.doc;
+        let Some(doc) = self.docs.get(doc_id) else { return };
+
+        let path = doc.path.clone();
+        if force_dialog || path.is_none() {
+            let tx = w.actions.clone();
+            let text = doc.text.clone();
+            let start = self.workspace.clone();
+            let suggested = doc.title();
+            std::thread::spawn(move || {
+                let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
+                if let Some(dir) = start {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(path) = dialog.save_file() {
+                    let _ = std::fs::write(&path, text.to_string());
+                    let _ = tx.send(Action::OpenPath(path));
+                }
+            });
+            return;
+        }
+
+        let path = path.expect("checked above");
+        self.saving.insert(path.clone(), doc.version);
+        w.fs.write_file(path, doc.text.clone());
+    }
+
+    /// Ship pending tree edits to the highlight worker, or mark for redispatch
+    /// if a parse is already running. At most one job per document is ever in
+    /// flight, so a slow parse can never build a backlog.
+    fn request_highlight(&mut self, doc: DocId, w: &Workers) {
+        let Some(document) = self.docs.get_mut(doc) else {
+            return;
+        };
+        if document.highlights.inflight {
+            document.highlights.dirty = true;
+            return;
+        }
+        document.highlights.inflight = true;
+        w.highlight.request(HighlightRequest {
+            doc,
+            version: document.version,
+            language: document.language,
+            text: document.text.clone(),
+            edits: std::mem::take(&mut document.pending_ts_edits),
+        });
+    }
+
+    fn notify_lsp_open(&mut self, doc: DocId, w: &Workers) {
+        let Some(document) = self.docs.get_mut(doc) else {
+            return;
+        };
+        let (Some(path), false) = (document.path.clone(), document.lsp_open) else {
+            return;
+        };
+        document.lsp_open = true;
+        w.lsp
+            .did_open(path, document.language, document.version, document.text.clone());
+    }
+
+    fn notify_lsp_change(&mut self, doc: DocId, w: &Workers) {
+        let Some(document) = self.docs.get(doc) else {
+            return;
+        };
+        if !document.lsp_open {
+            return;
+        }
+        let Some(path) = document.path.clone() else {
+            return;
+        };
+        w.lsp
+            .did_change(path, document.language, document.version, document.text.clone());
+    }
+
+    fn max_scroll_line(&self, tab: TabId) -> f32 {
+        self.views
+            .get(&tab)
+            .and_then(|v| self.docs.get(v.doc))
+            .map(|d| d.len_lines().saturating_sub(1) as f32)
+            .unwrap_or(0.0)
+    }
+
+    fn undo_redo(&mut self, tab: TabId, undo: bool, w: &Workers) {
+        let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
+            return;
+        };
+        let cursor = {
+            let Some(doc) = self.docs.get_mut(doc_id) else {
+                return;
+            };
+            if undo {
+                doc.undo()
+            } else {
+                doc.redo()
+            }
+        };
+        let Some(cursor) = cursor else { return };
+        let len = self.docs.get(doc_id).map(|d| d.len_chars()).unwrap_or(0);
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.set_cursor(cursor.min(len), false);
+            view.goal_col = None;
+        }
+        self.request_highlight(doc_id, w);
+        self.notify_lsp_change(doc_id, w);
+    }
+
+    fn edit(&mut self, tab: TabId, op: EditOp, w: &Workers) {
+        let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
+            return;
+        };
+        let Some(view) = self.views.get(&tab).cloned() else {
+            return;
+        };
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+
+        let Some((tx, cursor)) = build_transaction(doc, &view, &op, self.tab_width) else {
+            return;
+        };
+
+        if let Some(document) = self.docs.get_mut(doc_id) {
+            document.commit(tx);
+        }
+        let len = self.docs.get(doc_id).map(|d| d.len_chars()).unwrap_or(0);
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.set_cursor(cursor.min(len), false);
+            view.goal_col = None;
+        }
+
+        self.request_highlight(doc_id, w);
+        self.notify_lsp_change(doc_id, w);
+    }
+
+    fn move_cursor(&mut self, tab: TabId, motion: Motion, extend: bool) {
+        let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
+            return;
+        };
+        let Some(view) = self.views.get(&tab).cloned() else {
+            return;
+        };
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+
+        // Collapsing a selection with a plain arrow key moves to its edge.
+        if !extend && view.has_selection() {
+            let (start, end) = view.selection();
+            if matches!(motion, Motion::Left) {
+                if let Some(v) = self.views.get_mut(&tab) {
+                    v.set_cursor(start, false);
+                    v.goal_col = None;
+                }
+                return;
+            }
+            if matches!(motion, Motion::Right) {
+                if let Some(v) = self.views.get_mut(&tab) {
+                    v.set_cursor(end, false);
+                    v.goal_col = None;
+                }
+                return;
+            }
+        }
+
+        let (pos, goal) = resolve_motion(doc, &view, motion);
+        if let Some(v) = self.views.get_mut(&tab) {
+            v.set_cursor(pos, extend);
+            v.goal_col = goal;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers: motion resolution and transaction building.
+// ---------------------------------------------------------------------------
+
+fn char_class(c: char) -> u8 {
+    if c.is_alphanumeric() || c == '_' {
+        2
+    } else if c.is_whitespace() {
+        0
+    } else {
+        1
+    }
+}
+
+fn word_left(text: &Rope, mut pos: usize) -> usize {
+    if pos == 0 {
+        return 0;
+    }
+    let mut chars = text.chars_at(pos);
+    let mut prev = chars.prev();
+    while let Some(c) = prev {
+        if !c.is_whitespace() {
+            break;
+        }
+        pos -= 1;
+        prev = chars.prev();
+    }
+    let Some(c) = prev else { return pos };
+    let class = char_class(c);
+    while let Some(c) = prev {
+        if char_class(c) != class {
+            break;
+        }
+        pos -= 1;
+        prev = chars.prev();
+    }
+    pos
+}
+
+fn word_right(text: &Rope, mut pos: usize) -> usize {
+    let len = text.len_chars();
+    if pos >= len {
+        return len;
+    }
+    let mut chars = text.chars_at(pos);
+    let mut next = chars.next();
+    let Some(c) = next else { return len };
+    let class = char_class(c);
+    while let Some(c) = next {
+        if char_class(c) != class {
+            break;
+        }
+        pos += 1;
+        next = chars.next();
+    }
+    while let Some(c) = next {
+        if !c.is_whitespace() || c == '\n' {
+            break;
+        }
+        pos += 1;
+        next = chars.next();
+    }
+    pos.min(len)
+}
+
+fn resolve_motion(doc: &Document, view: &EditorView, motion: Motion) -> (usize, Option<usize>) {
+    let text = &doc.text;
+    let len = text.len_chars();
+    let pos = view.cursor.min(len);
+    let line = text.char_to_line(pos);
+
+    let vertical = |target_line: isize, goal: Option<usize>| -> (usize, Option<usize>) {
+        let last = doc.len_lines().saturating_sub(1) as isize;
+        let target = target_line.clamp(0, last) as usize;
+        let col = goal.unwrap_or_else(|| pos - text.line_to_char(line));
+        let (start, end) = doc.line_range(target);
+        ((start + col).min(end), Some(col))
+    };
+
+    match motion {
+        Motion::Left => (pos.saturating_sub(1), None),
+        Motion::Right => ((pos + 1).min(len), None),
+        Motion::Up => vertical(line as isize - 1, view.goal_col),
+        Motion::Down => vertical(line as isize + 1, view.goal_col),
+        Motion::PageUp(rows) => vertical(line as isize - rows as isize, view.goal_col),
+        Motion::PageDown(rows) => vertical(line as isize + rows as isize, view.goal_col),
+        Motion::WordLeft => (word_left(text, pos), None),
+        Motion::WordRight => (word_right(text, pos), None),
+        Motion::LineStart => {
+            let (start, end) = doc.line_range(line);
+            // Home toggles between the first non-blank and column zero.
+            let indent = text
+                .slice(start..end)
+                .chars()
+                .take_while(|c| c.is_whitespace())
+                .count();
+            let first = start + indent;
+            (if pos == first { start } else { first }, None)
+        }
+        Motion::LineEnd => (doc.line_range(line).1, None),
+        Motion::DocStart => (0, None),
+        Motion::DocEnd => (len, None),
+    }
+}
+
+fn line_indent(doc: &Document, line: usize) -> String {
+    let (start, end) = doc.line_range(line);
+    doc.text
+        .slice(start..end)
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect()
+}
+
+/// Build the edits for an operation plus the resulting cursor. Multi-line edits
+/// are emitted bottom-up so earlier offsets stay valid as they are applied.
+fn build_transaction(
+    doc: &Document,
+    view: &EditorView,
+    op: &EditOp,
+    tab_width: usize,
+) -> Option<(Transaction, usize)> {
+    let text = &doc.text;
+    let len = text.len_chars();
+    let (sel_start, sel_end) = view.selection();
+    let sel_start = sel_start.min(len);
+    let sel_end = sel_end.min(len);
+    let has_sel = sel_end > sel_start;
+    let cursor_before = view.cursor.min(len);
+
+    let slice = |a: usize, b: usize| -> String { text.slice(a..b).to_string() };
+
+    let (edits, cursor_after): (Vec<Edit>, usize) = match op {
+        EditOp::Insert(s) => {
+            let edit = Edit {
+                start: sel_start,
+                removed: slice(sel_start, sel_end),
+                inserted: s.clone(),
+            };
+            let after = sel_start + s.chars().count();
+            (vec![edit], after)
+        }
+
+        EditOp::DeleteSelection => {
+            if !has_sel {
+                return None;
+            }
+            (
+                vec![Edit {
+                    start: sel_start,
+                    removed: slice(sel_start, sel_end),
+                    inserted: String::new(),
+                }],
+                sel_start,
+            )
+        }
+
+        EditOp::Backspace => {
+            if has_sel {
+                (
+                    vec![Edit {
+                        start: sel_start,
+                        removed: slice(sel_start, sel_end),
+                        inserted: String::new(),
+                    }],
+                    sel_start,
+                )
+            } else {
+                if cursor_before == 0 {
+                    return None;
+                }
+                // Unindent by a whole tab stop when only spaces precede.
+                let line = text.char_to_line(cursor_before);
+                let line_start = text.line_to_char(line);
+                let col = cursor_before - line_start;
+                let only_spaces = col > 0
+                    && text
+                        .slice(line_start..cursor_before)
+                        .chars()
+                        .all(|c| c == ' ');
+                let back = if only_spaces && col % tab_width == 0 {
+                    tab_width
+                } else {
+                    let mut n = 1;
+                    // Never split a CRLF pair.
+                    if cursor_before >= 2
+                        && text.char(cursor_before - 1) == '\n'
+                        && text.char(cursor_before - 2) == '\r'
+                    {
+                        n = 2;
+                    }
+                    n
+                };
+                let start = cursor_before - back.min(cursor_before);
+                (
+                    vec![Edit {
+                        start,
+                        removed: slice(start, cursor_before),
+                        inserted: String::new(),
+                    }],
+                    start,
+                )
+            }
+        }
+
+        EditOp::Delete => {
+            if has_sel {
+                (
+                    vec![Edit {
+                        start: sel_start,
+                        removed: slice(sel_start, sel_end),
+                        inserted: String::new(),
+                    }],
+                    sel_start,
+                )
+            } else {
+                if cursor_before >= len {
+                    return None;
+                }
+                let mut end = cursor_before + 1;
+                if text.char(cursor_before) == '\r' && end < len && text.char(end) == '\n' {
+                    end += 1;
+                }
+                (
+                    vec![Edit {
+                        start: cursor_before,
+                        removed: slice(cursor_before, end),
+                        inserted: String::new(),
+                    }],
+                    cursor_before,
+                )
+            }
+        }
+
+        EditOp::DeleteWordBack => {
+            if has_sel {
+                (
+                    vec![Edit {
+                        start: sel_start,
+                        removed: slice(sel_start, sel_end),
+                        inserted: String::new(),
+                    }],
+                    sel_start,
+                )
+            } else {
+                let start = word_left(text, cursor_before);
+                if start == cursor_before {
+                    return None;
+                }
+                (
+                    vec![Edit {
+                        start,
+                        removed: slice(start, cursor_before),
+                        inserted: String::new(),
+                    }],
+                    start,
+                )
+            }
+        }
+
+        EditOp::Newline => {
+            let line = text.char_to_line(sel_start);
+            let mut inserted = String::from("\n");
+            inserted.push_str(&line_indent(doc, line));
+            let after = sel_start + inserted.chars().count();
+            (
+                vec![Edit {
+                    start: sel_start,
+                    removed: slice(sel_start, sel_end),
+                    inserted,
+                }],
+                after,
+            )
+        }
+
+        EditOp::Indent => {
+            let first = text.char_to_line(sel_start);
+            let last = text.char_to_line(sel_end);
+            if !has_sel || first == last {
+                // Tab to the next tab stop.
+                let line_start = text.line_to_char(first);
+                let col = sel_start - line_start;
+                let n = tab_width - (col % tab_width);
+                let inserted = " ".repeat(n);
+                (
+                    vec![Edit {
+                        start: sel_start,
+                        removed: slice(sel_start, sel_end),
+                        inserted,
+                    }],
+                    sel_start + n,
+                )
+            } else {
+                let pad = " ".repeat(tab_width);
+                let mut edits = Vec::new();
+                for line in (first..=last).rev() {
+                    let (start, end) = doc.line_range(line);
+                    if start == end && line == last {
+                        continue;
+                    }
+                    edits.push(Edit {
+                        start,
+                        removed: String::new(),
+                        inserted: pad.clone(),
+                    });
+                }
+                if edits.is_empty() {
+                    return None;
+                }
+                (edits, cursor_before + tab_width)
+            }
+        }
+
+        EditOp::Outdent => {
+            let first = text.char_to_line(sel_start);
+            let last = text.char_to_line(sel_end);
+            let mut edits = Vec::new();
+            let mut removed_at_cursor = 0;
+            for line in (first..=last).rev() {
+                let (start, end) = doc.line_range(line);
+                let n = text
+                    .slice(start..end)
+                    .chars()
+                    .take(tab_width)
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .count();
+                if n == 0 {
+                    continue;
+                }
+                if line == text.char_to_line(cursor_before) {
+                    removed_at_cursor = n;
+                }
+                edits.push(Edit {
+                    start,
+                    removed: slice(start, start + n),
+                    inserted: String::new(),
+                });
+            }
+            if edits.is_empty() {
+                return None;
+            }
+            (edits, cursor_before.saturating_sub(removed_at_cursor))
+        }
+
+        EditOp::ToggleComment => {
+            let prefix = doc.language.line_comment()?;
+            let first = text.char_to_line(sel_start);
+            let last = text.char_to_line(sel_end);
+
+            // Uncomment only if every non-blank line is already commented.
+            let mut all_commented = true;
+            let mut any = false;
+            for line in first..=last {
+                let (start, end) = doc.line_range(line);
+                let body: String = text.slice(start..end).chars().collect();
+                if body.trim().is_empty() {
+                    continue;
+                }
+                any = true;
+                if !body.trim_start().starts_with(prefix) {
+                    all_commented = false;
+                }
+            }
+            if !any {
+                return None;
+            }
+
+            let mut edits = Vec::new();
+            let mut delta = 0isize;
+            for line in (first..=last).rev() {
+                let (start, end) = doc.line_range(line);
+                let body: String = text.slice(start..end).chars().collect();
+                if body.trim().is_empty() {
+                    continue;
+                }
+                let indent = body.chars().take_while(|c| c.is_whitespace()).count();
+                if all_commented {
+                    let rest: String = body.chars().skip(indent).collect();
+                    let mut n = prefix.chars().count();
+                    if rest.chars().nth(n) == Some(' ') {
+                        n += 1;
+                    }
+                    edits.push(Edit {
+                        start: start + indent,
+                        removed: slice(start + indent, start + indent + n),
+                        inserted: String::new(),
+                    });
+                    if line == text.char_to_line(cursor_before) {
+                        delta = -(n as isize);
+                    }
+                } else {
+                    let inserted = format!("{prefix} ");
+                    let n = inserted.chars().count();
+                    edits.push(Edit {
+                        start: start + indent,
+                        removed: String::new(),
+                        inserted,
+                    });
+                    if line == text.char_to_line(cursor_before) {
+                        delta = n as isize;
+                    }
+                }
+            }
+            if edits.is_empty() {
+                return None;
+            }
+            let after = (cursor_before as isize + delta).max(0) as usize;
+            (edits, after)
+        }
+    };
+
+    Some((
+        Transaction {
+            edits,
+            cursor_before,
+            cursor_after,
+        },
+        cursor_after,
+    ))
+}

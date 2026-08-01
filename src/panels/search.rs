@@ -1,0 +1,106 @@
+use crate::state::action::Action;
+use crate::ui::Ctx;
+
+use super::{Panel, PanelId};
+
+pub struct SearchPanel;
+
+impl Panel for SearchPanel {
+    fn id(&self) -> PanelId {
+        PanelId::Search
+    }
+    fn title(&self) -> &'static str {
+        "Search"
+    }
+    fn icon(&self) -> &'static str {
+        "🔍"
+    }
+
+    fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let state = cx.state;
+        let theme = &state.theme;
+
+        // The widget edits a scratch copy; `state.search.query` stays the single
+        // source of truth and is updated through an action.
+        let mut query = state.search.query.clone();
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut query)
+                .hint_text("Search project…")
+                .desired_width(f32::INFINITY),
+        );
+        if response.changed() {
+            actions.push(Action::SetSearchQuery(query));
+        }
+        let submitted =
+            response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+        ui.horizontal(|ui| {
+            let mut case = state.search.case_sensitive;
+            if ui.checkbox(&mut case, "Aa").changed() {
+                actions.push(Action::ToggleSearchCase);
+            }
+            if ui.button("Search").clicked() || submitted {
+                actions.push(Action::RunSearch);
+            }
+            if state.search.running {
+                ui.spinner();
+            }
+        });
+
+        let count = state.search.results.len();
+        ui.label(
+            egui::RichText::new(if state.search.truncated {
+                format!("{count}+ results (truncated)")
+            } else {
+                format!("{count} results")
+            })
+            .size(11.0)
+            .color(theme.text_dim),
+        );
+        ui.separator();
+
+        let row_h = ui.text_style_height(&egui::TextStyle::Body) * 2.0 + 6.0;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, count, |ui, range| {
+                for index in range {
+                    let hit = &state.search.results[index];
+                    let name = hit
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let response = ui
+                        .allocate_ui(egui::vec2(ui.available_width(), row_h), |ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!("{name}:{}", hit.line + 1))
+                                        .size(11.0)
+                                        .color(theme.accent),
+                                );
+                                ui.label(
+                                    egui::RichText::new(hit.text.trim())
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(theme.text_dim),
+                                );
+                            });
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if response.clicked() {
+                        // Open, then jump. The goto lands on the tab the open
+                        // activates, resolved when the action is applied.
+                        actions.push(Action::RevealLocation {
+                            path: hit.path.clone(),
+                            line: hit.line,
+                            col: hit.col,
+                        });
+                    }
+                }
+            });
+
+        actions
+    }
+}

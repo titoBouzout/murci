@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=text-editor
+GenericName=Code Editor
+Comment=Edit code with syntax highlighting and language servers
+Exec=@BIN@ %F
+Icon=text-editor
+Terminal=false
+Categories=Development;TextEditor;
+Keywords=code;editor;text;programming;source;
+StartupNotify=true
+StartupWMClass=text-editor
+MimeType=text/plain;text/x-rust;text/x-python;text/javascript;application/json;text/html;text/css;text/markdown;text/x-toml;inode/directory;
+Actions=NewWindow;
+
+[Desktop Action NewWindow]
+Name=New Window
+Exec=@BIN@
