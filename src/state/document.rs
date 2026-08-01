@@ -144,8 +144,9 @@ pub struct Document {
     pub lsp_dirty: bool,
 
     /// Line runs with a grammar of their own — empty for a file, which is one
-    /// language throughout. A hover reply is not: its fenced signature is code
-    /// and the rest is prose.
+    /// language throughout, and for a hover, which is markdown throughout. The
+    /// install offer is not: its prose is markdown and the command it would run
+    /// is shell.
     pub segments: Vec<crate::syntax::Segment>,
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
@@ -178,9 +179,9 @@ impl Document {
     }
 
     /// A document built out of something a server said, rather than read from
-    /// disk: several grammars, no file, and read-only. Everything else about it
-    /// is an ordinary document, which is the point — it highlights, scrolls and
-    /// selects through exactly the same code.
+    /// disk: no file, and read-only. Everything else about it is an ordinary
+    /// document, which is the point — it highlights, scrolls and selects
+    /// through exactly the same code.
     pub fn composed(
         title: String,
         text: Rope,

@@ -1574,25 +1574,22 @@ impl AppState {
         if !self.views.contains_key(&ask.view) {
             return;
         }
-        let language = self
-            .docs
-            .get(ask.doc)
-            .map(|d| d.language)
-            .unwrap_or_default();
-
         match reply {
             LspReply::Hover(markdown) => {
-                let (text, segments) = crate::syntax::markdown::render(&markdown, language);
-                if text.trim().is_empty() {
+                if markdown.trim().is_empty() {
                     self.status = format!("no {}", ask.kind.label());
                     return;
                 }
+                // Exactly what the server said, fences and all. It is markdown
+                // — the protocol says so — so the markdown grammar colours it,
+                // and nothing between here and the screen rewrites a word of
+                // it.
                 let title = ask.kind.label().to_string();
                 let doc = self.docs.insert(Document::composed(
                     title.clone(),
-                    Rope::from_str(&text),
-                    language,
-                    segments,
+                    Rope::from_str(markdown.trim()),
+                    Language::Markdown,
+                    Vec::new(),
                 ));
                 let view = EditorView::new(doc);
                 // A hover nobody asked for stays out of the way: no keyboard,
@@ -3271,9 +3268,14 @@ mod tests {
         assert_eq!(state.focus(), Some(popup.id));
         let doc = &state.docs[state.views[&popup.id].doc];
         assert!(doc.read_only);
-        assert!(doc.text.to_string().starts_with("fn main()"));
-        assert_eq!(doc.segments[0].language, Language::Rust);
-        assert_eq!(doc.segments[1].language, Language::Markdown);
+        // Word for word what the server said — fences, blank line and all —
+        // coloured as the markdown it is.
+        assert_eq!(
+            doc.text.to_string(),
+            "```rust\nfn main()\n```\n\nThe entry point."
+        );
+        assert_eq!(doc.language, Language::Markdown);
+        assert!(doc.segments.is_empty());
         // And it is not a tab.
         assert_eq!(state.tabs.len(), 1);
     }

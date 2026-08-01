@@ -3,7 +3,6 @@
 //! Nothing here touches app state; it is pure data shared between the UI thread
 //! and the highlight worker.
 
-pub mod markdown;
 
 use std::path::Path;
 
@@ -100,9 +99,10 @@ pub struct Span {
 
 /// A run of lines highlighted with a grammar of its own.
 ///
-/// A file is one language, so an ordinary document has no segments at all. A
-/// *composed* document — the markdown of a hover reply, with a fenced
-/// signature in it — is several, and each is parsed with its own grammar.
+/// A file is one language, so an ordinary document has no segments at all, and
+/// neither does a hover reply — it is markdown from end to end. The install
+/// offer is several: its prose is markdown and the command it would run is
+/// shell, and each is parsed with its own grammar.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub start_line: usize,
