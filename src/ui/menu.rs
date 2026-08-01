@@ -14,6 +14,24 @@ fn item(state: &AppState, ui: &mut egui::Ui, label: &str, command: Command) -> O
     None
 }
 
+/// A menu entry for a command that flips a preference. It shows the setting as
+/// it is right now, so a toggle whose effect is invisible — word wrap on a file
+/// with no long lines — still reads as having done something.
+fn toggle(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    label: &str,
+    on: bool,
+    command: Command,
+) -> Option<Action> {
+    let mut on = on;
+    if ui.checkbox(&mut on, label).clicked() {
+        ui.close();
+        return command.to_action(state);
+    }
+    None
+}
+
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let active_tab = state.active_tab_id();
@@ -110,9 +128,27 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         });
 
         ui.menu_button("View", |ui| {
-            actions.extend(item(state, ui, "Toggle Sidebar", Command::ToggleSidebar));
-            actions.extend(item(state, ui, "Toggle Minimap", Command::ToggleMinimap));
-            actions.extend(item(state, ui, "Word Wrap", Command::ToggleWordWrap));
+            actions.extend(toggle(
+                state,
+                ui,
+                "Sidebar",
+                state.sidebar.visible,
+                Command::ToggleSidebar,
+            ));
+            actions.extend(toggle(
+                state,
+                ui,
+                "Minimap",
+                state.minimap,
+                Command::ToggleMinimap,
+            ));
+            actions.extend(toggle(
+                state,
+                ui,
+                "Word Wrap",
+                state.word_wrap,
+                Command::ToggleWordWrap,
+            ));
             ui.separator();
             let left = state.sidebar.side == Side::Left;
             if ui.radio(left, "Sidebar Left").clicked() {
