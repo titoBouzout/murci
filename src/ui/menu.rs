@@ -145,6 +145,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.extend(toggle(
                 state,
                 ui,
+                "Current Line",
+                state.current_line,
+                Command::ToggleCurrentLine,
+            ));
+            actions.extend(toggle(
+                state,
+                ui,
                 "Word Wrap",
                 state.word_wrap,
                 Command::ToggleWordWrap,

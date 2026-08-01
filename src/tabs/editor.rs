@@ -182,9 +182,6 @@ fn draw(
     // contiguous slice found by binary search: the paint pass stays
     // proportional to what is on screen even with a caret on every line.
     let carets = view.carets();
-    // The band marks the primary caret's line, so it is that caret's selection
-    // that decides whether there is one — not some other caret's.
-    let has_sel = view.primary().has_selection();
     let cursor = view.cursor().min(doc.len_chars());
     let cursor_line = doc.text.char_to_line(cursor);
     let highlights = doc.highlights.get();
@@ -212,8 +209,9 @@ fn draw(
         // Current-line band. On a wrapped line every one of its rows is the
         // current line, which is what makes the band read as one line. It is
         // the primary caret's line: banding every caret's line would paint a
-        // column of carets as a solid block.
-        if line.line == cursor_line && !has_sel {
+        // column of carets as a solid block. It stays up under a selection —
+        // the selection paints over it, so the caret's line never goes dark.
+        if state.current_line && line.line == cursor_line {
             painter.rect_filled(
                 Rect::from_min_size(
                     Pos2::new(rect.left() + gutter_w, y),

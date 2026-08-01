@@ -28,6 +28,8 @@ pub struct Settings {
     pub zoom: f32,
     pub word_wrap: bool,
     pub minimap: bool,
+    /// Band the line the caret is on, selection or not.
+    pub current_line: bool,
     pub sidebar_side: Side,
     pub sidebar_width: f32,
     pub sidebar_visible: bool,
@@ -42,6 +44,7 @@ impl Default for Settings {
             zoom: 1.0,
             word_wrap: false,
             minimap: true,
+            current_line: true,
             sidebar_side: Side::Left,
             sidebar_width: 260.0,
             sidebar_visible: true,
@@ -100,6 +103,7 @@ mod tests {
         assert_eq!(from_template.zoom, defaults.zoom);
         assert_eq!(from_template.word_wrap, defaults.word_wrap);
         assert_eq!(from_template.minimap, defaults.minimap);
+        assert_eq!(from_template.current_line, defaults.current_line);
         assert_eq!(from_template.sidebar_side, defaults.sidebar_side);
         assert_eq!(from_template.panel, defaults.panel);
     }

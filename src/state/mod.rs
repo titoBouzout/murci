@@ -78,6 +78,10 @@ pub struct AppState {
     pub font_size: f32,
     /// Whether editors draw the minimap instead of a plain scrollbar.
     pub minimap: bool,
+    /// Whether editors band the line the caret is on. The band stays up while
+    /// there is a selection: it marks where the caret is, and the caret does
+    /// not stop existing because it is dragging a selection behind it.
+    pub current_line: bool,
     /// Soft-wrap long lines instead of scrolling sideways.
     pub word_wrap: bool,
     /// UI zoom factor, applied by the frame loop as egui's points-per-pixel.
@@ -123,6 +127,7 @@ impl Default for AppState {
             clipboard: Vec::new(),
             font_size: 14.0,
             minimap: true,
+            current_line: true,
             word_wrap: false,
             zoom: 1.0,
             tab_width: 4,
@@ -198,6 +203,7 @@ impl AppState {
             // ---- shell ---------------------------------------------------
             Action::ToggleSidebar => self.sidebar.visible = !self.sidebar.visible,
             Action::ToggleMinimap => self.minimap = !self.minimap,
+            Action::ToggleCurrentLine => self.current_line = !self.current_line,
             Action::SetSidebarSide(side) => {
                 self.sidebar.side = side;
                 self.sidebar.visible = true;
@@ -970,6 +976,7 @@ impl AppState {
         self.zoom = settings.zoom;
         self.word_wrap = settings.word_wrap;
         self.minimap = settings.minimap;
+        self.current_line = settings.current_line;
         self.sidebar.side = settings.sidebar_side;
         self.sidebar.width = settings.sidebar_width;
         self.sidebar.visible = settings.sidebar_visible;
@@ -985,6 +992,7 @@ impl AppState {
             zoom: self.zoom,
             word_wrap: self.word_wrap,
             minimap: self.minimap,
+            current_line: self.current_line,
             sidebar_side: self.sidebar.side,
             sidebar_width: self.sidebar.width,
             sidebar_visible: self.sidebar.visible,

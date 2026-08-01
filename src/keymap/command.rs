@@ -91,6 +91,7 @@ pub enum Command {
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
     ToggleMinimap,
+    ToggleCurrentLine,
     ToggleWordWrap,
     ShowPanel(PanelId),
     SidebarSide(Side),
@@ -238,6 +239,7 @@ impl Command {
 
             "toggle_sidebar" => Command::ToggleSidebar,
             "toggle_minimap" => Command::ToggleMinimap,
+            "toggle_current_line" | "current_line" => Command::ToggleCurrentLine,
             "toggle_word_wrap" | "word_wrap" => Command::ToggleWordWrap,
             "find" | "find_and_replace" | "find_replace" => Command::Find { names: false },
             "find_files_named" | "find_files" => Command::Find { names: true },
@@ -438,6 +440,7 @@ impl Command {
 
             Command::ToggleSidebar => Action::ToggleSidebar,
             Command::ToggleMinimap => Action::ToggleMinimap,
+            Command::ToggleCurrentLine => Action::ToggleCurrentLine,
             Command::ToggleWordWrap => Action::ToggleWordWrap,
             Command::ShowPanel(id) => Action::ActivatePanel(*id),
             Command::SidebarSide(side) => Action::SetSidebarSide(*side),

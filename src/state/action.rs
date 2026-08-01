@@ -33,6 +33,8 @@ pub enum Action {
     ToggleSidebar,
     /// Show or hide the minimap strip in every editor tab.
     ToggleMinimap,
+    /// Show or hide the band marking the line the caret is on.
+    ToggleCurrentLine,
     SetSidebarSide(Side),
     SetSidebarWidth(f32),
     ActivatePanel(PanelId),
