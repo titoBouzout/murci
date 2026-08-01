@@ -744,8 +744,11 @@ fn draw(
 struct Rest {
     pos: Pos2,
     since: f64,
-    /// The character we have already asked about from this rest, if any.
-    asked: Option<usize>,
+    /// The *word* we have already asked about from this rest, if any. A word
+    /// and not a character: a hand resting on a mouse crosses a character
+    /// boundary without meaning anything by it, and a second question about
+    /// the same word is answered with a second popup — which is a flash.
+    asked: Option<(usize, usize)>,
 }
 
 /// Ask what is under the pointer once it has been still long enough.
@@ -833,24 +836,31 @@ fn hover_watch(
         }
     }
 
+    // Only over something a server could name. Whitespace and punctuation are
+    // not symbols, and asking about them is a round trip that can only come
+    // back empty.
+    let word = word_bounds(doc, at);
+    // The word the popup on screen is already the answer to. Asking again
+    // would replace that popup with the same popup.
+    let answered = transient
+        .map(|p| {
+            let (start, end) = word_bounds(doc, p.anchor);
+            at >= start && at <= end
+        })
+        .unwrap_or(false);
+
     let mut rest = rest;
-    if delay > 0 && rest.asked != Some(at) && !over_popup {
+    if delay > 0 && word.1 > word.0 && rest.asked != Some(word) && !answered && !over_popup {
         let waited = (now - rest.since) * 1000.0;
         if waited >= delay as f64 {
-            // Only over something a server could name. Whitespace and
-            // punctuation are not symbols, and asking about them is a round
-            // trip that can only come back empty.
-            let (start, end) = word_bounds(doc, at);
-            if end > start {
-                rest.asked = Some(at);
-                actions.push(Action::LspQuery {
-                    view: tab,
-                    kind: crate::workers::lsp::Ask::Hover,
-                    at: Some(at),
-                    peek: false,
-                    auto: true,
-                });
-            }
+            rest.asked = Some(word);
+            actions.push(Action::LspQuery {
+                view: tab,
+                kind: crate::workers::lsp::Ask::Hover,
+                at: Some(at),
+                peek: false,
+                auto: true,
+            });
         } else {
             // Nothing else would wake the frame loop: the pointer is still.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(

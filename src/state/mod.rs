@@ -3540,6 +3540,90 @@ mod tests {
         assert!(!state.lsp.contains_key(&Language::Rust));
     }
 
+    /// A hand resting on a mouse is never still, and a tremor of a pixel is
+    /// not a new question: it used to cross a character boundary, ask again,
+    /// and get a second popup for the word already on screen — a flash, every
+    /// frame, for as long as the pointer stayed put.
+    #[test]
+    fn a_resting_pointer_asks_once_however_much_the_hand_shakes() {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Rope::from_str("fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\n"),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        // The caret on one line, the pointer on another: they are different
+        // questions, and the popup belongs to the pointer.
+        state.apply(Action::GotoLine { tab, line: 2 }, &workers);
+
+        // Where line 4's word is on screen: a popup anchored to it hangs just
+        // under its row, which is geometry the editor computed rather than
+        // geometry this test guessed.
+        let anchor = state.docs[doc].line_range(3).0 + 4;
+        let request = state.next_ask;
+        state.next_ask += 1;
+        state.asks.insert(
+            request,
+            PendingAsk {
+                kind: Ask::Hover,
+                view: tab,
+                anchor,
+                doc,
+                version: state.docs[doc].version,
+                peek: false,
+                auto: true,
+            },
+        );
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Hover("what it is".into()),
+            },
+            &workers,
+        );
+        let ctx = egui::Context::default();
+        let frame = |state: &AppState, ctx: &egui::Context, time: f64, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let _ = ctx.run_ui(raw, |ui| actions = crate::ui::render(state, ui));
+            actions
+        };
+        frame(&state, &ctx, 0.0, Vec::new());
+        let area = ctx
+            .memory(|m| m.area_rect(egui::Id::new(("popup", state.popups[0].id))))
+            .expect("the popup was not drawn");
+        let point = egui::Pos2::new(area.left() + 4.0, area.top() - 8.0);
+        state.apply(Action::CloseAllPopups, &workers);
+
+        // The pointer arrives, and then shakes in place for a while.
+        let mut asked = Vec::new();
+        let mut time = 0.0;
+        for step in 0..12 {
+            time += 0.5;
+            let jitter = if step % 2 == 0 { 1.0 } else { -1.0 };
+            let events = vec![egui::Event::PointerMoved(
+                point + egui::vec2(if step == 0 { 0.0 } else { jitter }, 0.0),
+            )];
+            for action in frame(&state, &ctx, time, events) {
+                if let Action::LspQuery { at: Some(at), auto: true, .. } = &action {
+                    asked.push(*at);
+                }
+                state.apply(action, &workers);
+            }
+        }
+        assert_eq!(asked.len(), 1, "asked {asked:?} — one word, one question");
+    }
+
     /// A hover the pointer asked for stays out of the way: it never takes the
     /// keyboard, so typing goes on into the document underneath — and clicking
     /// it says you are reading it, which makes it an ordinary popup.
