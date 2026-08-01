@@ -9,6 +9,37 @@ and an LSP client.
 and known limitations. Read it before making structural changes, and keep it in
 sync when a change invalidates something it says.
 
+## The hard rule: fast, lazy, never stale
+
+Everything is written with performance in mind. Do the least work that can
+produce the answer, do it as late as possible — and never let "as late as
+possible" become "wrong for a frame".
+
+- **Cost is proportional to what is on screen, never to what exists.** Not
+  document length, not file count, not match count, not tree depth. Before
+  writing a loop, ask what bounds it; if the answer is "the size of the user's
+  project", it is the wrong loop.
+- **Be lazy by default.** List a directory when it is expanded, parse when the
+  text changes, highlight the visible lines. Never precompute a thing on the
+  chance it will be wanted.
+- **But never out of sync.** Lazy means *deferred*, not *stale*. Anything
+  derived carries the version it was computed from (`Derived<T>`), and a reply
+  whose version no longer matches is dropped, not shown. Authoritative
+  state — rope, cursor, tabs — is exact and synchronous, always. If a shortcut
+  would leave the screen disagreeing with the state, it is not a shortcut worth
+  taking; correctness wins, then find a cheaper way to be correct.
+- **Never block the UI thread.** No filesystem, no subprocess, no lock, no
+  dialog. Hand it to a worker and take the reply as an `Action`.
+- **Coalesce, don't queue.** One in-flight job per subject; work that arrives
+  mid-flight marks dirty and redispatches once, so a slow job cannot build a
+  backlog.
+- **Invalidate narrowly.** Recompute the line, the directory, the document that
+  actually changed — never "refresh everything" because it is easier to write.
+
+This rule outranks convenience. A simpler implementation that scans the whole
+document, walks the whole tree, or paints every row is not acceptable, and
+neither is a fast one that shows the user something that is no longer true.
+
 ## Workflow rules (apply to every change)
 
 1. **Rebuild and install after each change.** Run `make install` so the user
