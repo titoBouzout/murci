@@ -61,6 +61,46 @@ pub fn dir() -> Option<PathBuf> {
     Some(base.join("text-editor"))
 }
 
+/// Where language servers the editor installed for itself live.
+///
+/// Its own prefix, never the system's: installing a server must not need root,
+/// must not fight with what a project or a distribution already put on `PATH`,
+/// and must be undoable by deleting one directory. Data, not configuration, so
+/// it sits under `$XDG_DATA_HOME` rather than in the user folder —
+/// `$TEXTEDITOR_SERVERS_DIR` overrides it.
+pub fn servers_dir() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TEXTEDITOR_SERVERS_DIR") {
+        return Some(PathBuf::from(path));
+    }
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })
+    }?;
+    Some(base.join("text-editor").join("servers"))
+}
+
+/// Where an installed server's executable can end up: one directory per
+/// ecosystem's idea of where binaries go. Looked at in order when resolving a
+/// server's command, before falling back to `PATH`.
+pub fn server_bin_dirs() -> Vec<PathBuf> {
+    let Some(root) = servers_dir() else {
+        return Vec::new();
+    };
+    vec![
+        root.join("bin"),
+        root.join("venv").join("bin"),
+        root.join("venv").join("Scripts"),
+        root.join("gems").join("bin"),
+    ]
+}
+
 /// `$TEXTEDITOR_KEYMAP` still wins, so an existing override keeps working.
 pub fn keymap_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("TEXTEDITOR_KEYMAP") {

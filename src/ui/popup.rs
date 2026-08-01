@@ -107,14 +107,14 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     if focused {
         if let PopupKind::Install {
             language,
-            argv,
+            plan: Some(_),
             running: false,
         } = &popup.kind
         {
             let pressed = ui
                 .ctx()
                 .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-            if pressed && !argv.is_empty() {
+            if pressed {
                 actions.push(Action::RunInstall {
                     language: *language,
                 });
@@ -199,24 +199,22 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
                 // offers something it cannot do.
                 if let PopupKind::Install {
                     language,
-                    argv,
+                    plan: Some(plan),
                     running,
                 } = &popup.kind
                 {
-                    if !argv.is_empty() {
-                        let label = if *running { "installing…" } else { "install" };
-                        if ui
-                            .add_enabled(
-                                !*running,
-                                egui::Button::new(egui::RichText::new(label).size(10.0)),
-                            )
-                            .on_hover_text(argv.join(" "))
-                            .clicked()
-                        {
-                            actions.push(Action::RunInstall {
-                                language: *language,
-                            });
-                        }
+                    let label = if *running { "installing…" } else { "install" };
+                    if ui
+                        .add_enabled(
+                            !*running,
+                            egui::Button::new(egui::RichText::new(label).size(10.0)),
+                        )
+                        .on_hover_text(format!("into {}", plan.root.display()))
+                        .clicked()
+                    {
+                        actions.push(Action::RunInstall {
+                            language: *language,
+                        });
                     }
                 }
                 // A peek can be promoted to a tab, which is the one thing a

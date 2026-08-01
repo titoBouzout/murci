@@ -10,8 +10,15 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     ui.horizontal(|ui| {
         // The focused view, not the active tab: while a popup is up, that is
-        // where the caret the user is moving actually is.
-        if let (Some(doc), Some(view)) = (state.focused_doc(), state.focused_view()) {
+        // where the caret the user is moving actually is. Except when the
+        // focus is a *composed* document — a hover reply, an install offer —
+        // which has no file behind it: reporting "Markdown, no server" for one
+        // of those is noise, so the tab underneath keeps the line.
+        let focused = match (state.focused_doc(), state.focused_view()) {
+            (Some(doc), Some(view)) if doc.path.is_some() => Some((doc, view)),
+            _ => None,
+        };
+        if let Some((doc, view)) = focused.or_else(|| state.active_doc().zip(state.active_view())) {
             let pos = view.cursor().min(doc.len_chars());
             let line = doc.text.char_to_line(pos);
             let col = pos - doc.text.line_to_char(line);

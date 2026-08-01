@@ -188,9 +188,10 @@ even if it compiles.
   `src/syntax/mod.rs`.
 - **An LSP server:** one row in `candidates` in `src/workers/lsp.rs` — a list
   per language, best first, and the first one installed wins. The row carries
-  the argv that installs it without root (or a hint when there is none), which
-  is what the install offer shows and runs. Runtime override:
-  `TEXTEDITOR_LSP_<LANG>` (empty value disables).
+  the steps that install it into the editor's own prefix — `{root}` is
+  `$XDG_DATA_HOME/text-editor/servers`, `$TEXTEDITOR_SERVERS_DIR` overrides —
+  or a hint when the only way is a distro package. Never a global install,
+  never root. Runtime override: `TEXTEDITOR_LSP_<LANG>` (empty disables).
 - **A popup:** it is a view like a tab — `AppState::open_popup` with a
   `TabContent`; `src/ui/popup.rs` only draws the frame around it.
 

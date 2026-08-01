@@ -24,16 +24,34 @@ use crate::syntax::Language;
 pub struct ServerSpec {
     pub command: String,
     pub args: Vec<String>,
+    /// Environment the server needs to find what was installed with it — a
+    /// gem's `GEM_HOME`, and nothing else so far.
+    pub env: Vec<(String, String)>,
+}
+
+/// One command of an install, with the environment it needs.
+///
+/// `{root}` in either stands for the editor's own server directory, and is the
+/// only reason any of this is a template: every install writes *there*, never
+/// into a system prefix, so none of it needs root and all of it is undone by
+/// deleting one folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub argv: &'static [&'static str],
+    pub env: &'static [(&'static str, &'static str)],
 }
 
 /// One row of the registry: a server, how to run it, and how to get it.
 pub struct Known {
     pub command: &'static str,
     pub args: &'static [&'static str],
-    /// The exact argv that installs it *without root*, or empty when there is
-    /// no such thing — a distro package, an SDK — in which case `hint` says
-    /// what to do instead. Nothing here is ever run without being shown first.
-    pub install: &'static [&'static str],
+    /// What to run to install it into the editor's own prefix, or empty when
+    /// there is no such thing — a distro package, an SDK — in which case
+    /// `hint` says what to do instead. Nothing here is ever run without being
+    /// shown first.
+    pub install: &'static [Step],
+    /// Environment the installed server needs when it runs.
+    pub env: &'static [(&'static str, &'static str)],
     /// What the install needs, or how to get the server by hand.
     pub hint: &'static str,
 }
@@ -45,48 +63,52 @@ pub struct Known {
 /// know: `ensure` tries them in order and keeps the first that is actually
 /// installed. Adding a language is still data, and still one row.
 pub fn candidates(language: Language) -> &'static [Known] {
-    macro_rules! row {
-        ($command:expr, $args:expr, $install:expr, $hint:expr) => {
-            Known {
-                command: $command,
-                args: $args,
-                install: $install,
-                hint: $hint,
-            }
+    macro_rules! step {
+        ($argv:expr) => {
+            Step { argv: $argv, env: &[] }
+        };
+        ($argv:expr, $env:expr) => {
+            Step { argv: $argv, env: $env }
         };
     }
+    macro_rules! row {
+        ($command:expr, $args:expr, $install:expr, $hint:expr) => {
+            Known { command: $command, args: $args, install: $install, env: &[], hint: $hint }
+        };
+        ($command:expr, $args:expr, $install:expr, $env:expr, $hint:expr) => {
+            Known { command: $command, args: $args, install: $install, env: $env, hint: $hint }
+        };
+    }
+    // The npm packages all install the same way; so do the pip ones, into a
+    // virtualenv of our own so nothing lands in the system's python.
+    macro_rules! npm {
+        ($($package:expr),+) => {
+            &[step!(&["npm", "install", "--prefix", "{root}", "-g", $($package),+])]
+        };
+    }
+    macro_rules! pip {
+        ($package:expr) => {
+            &[
+                step!(&["python3", "-m", "venv", "{root}/venv"]),
+                step!(&["{root}/venv/bin/pip", "install", "--upgrade", $package]),
+            ]
+        };
+    }
+
     match language {
+        // The one exception to installing into our own prefix: a toolchain
+        // component belongs to the toolchain, and rustup is already per-user.
         Language::Rust => &[row!(
             "rust-analyzer",
             &[],
-            &["rustup", "component", "add", "rust-analyzer"],
-            "needs rustup"
+            &[step!(&["rustup", "component", "add", "rust-analyzer"])],
+            "needs rustup; installs into the rustup toolchain, not here"
         )],
         Language::Python => &[
-            row!(
-                "pyright-langserver",
-                &["--stdio"],
-                &["npm", "install", "-g", "pyright"],
-                "needs npm"
-            ),
-            row!(
-                "basedpyright-langserver",
-                &["--stdio"],
-                &["pip", "install", "--user", "basedpyright"],
-                "needs pip"
-            ),
-            row!(
-                "pylsp",
-                &[],
-                &["pip", "install", "--user", "python-lsp-server"],
-                "needs pip"
-            ),
-            row!(
-                "jedi-language-server",
-                &[],
-                &["pip", "install", "--user", "jedi-language-server"],
-                "needs pip"
-            ),
+            row!("pyright-langserver", &["--stdio"], npm!("pyright"), "needs npm"),
+            row!("basedpyright-langserver", &["--stdio"], pip!("basedpyright"), "needs python3"),
+            row!("pylsp", &[], pip!("python-lsp-server"), "needs python3"),
+            row!("jedi-language-server", &[], pip!("jedi-language-server"), "needs python3"),
         ],
         // One server for the whole JavaScript family; the `languageId` we send
         // is what tells it which dialect a file is.
@@ -94,28 +116,17 @@ pub fn candidates(language: Language) -> &'static [Known] {
             row!(
                 "typescript-language-server",
                 &["--stdio"],
-                &[
-                    "npm",
-                    "install",
-                    "-g",
-                    "typescript-language-server",
-                    "typescript"
-                ],
+                npm!("typescript-language-server", "typescript"),
                 "needs npm"
             ),
-            row!(
-                "vtsls",
-                &["--stdio"],
-                &["npm", "install", "-g", "@vtsls/language-server"],
-                "needs npm"
-            ),
+            row!("vtsls", &["--stdio"], npm!("@vtsls/language-server"), "needs npm"),
             row!("deno", &["lsp"], &[], "install Deno from deno.land"),
         ],
         Language::Json => &[
             row!(
                 "vscode-json-language-server",
                 &["--stdio"],
-                &["npm", "install", "-g", "vscode-langservers-extracted"],
+                npm!("vscode-langservers-extracted"),
                 "needs npm"
             ),
             row!("json-languageserver", &["--stdio"], &[], "needs npm"),
@@ -123,34 +134,32 @@ pub fn candidates(language: Language) -> &'static [Known] {
         Language::Html => &[row!(
             "vscode-html-language-server",
             &["--stdio"],
-            &["npm", "install", "-g", "vscode-langservers-extracted"],
+            npm!("vscode-langservers-extracted"),
             "needs npm"
         )],
         Language::Css => &[row!(
             "vscode-css-language-server",
             &["--stdio"],
-            &["npm", "install", "-g", "vscode-langservers-extracted"],
+            npm!("vscode-langservers-extracted"),
             "needs npm"
         )],
         Language::Toml => &[row!(
             "taplo",
             &["lsp", "stdio"],
-            &["cargo", "install", "taplo-cli", "--locked"],
-            "needs cargo"
+            &[step!(&["cargo", "install", "--root", "{root}", "taplo-cli", "--locked"])],
+            "needs cargo, and builds from source"
         )],
         Language::C | Language::Cpp => &[
-            row!(
-                "clangd",
-                &[],
-                &[],
-                "your distribution's clang-tools-extra package"
-            ),
+            row!("clangd", &[], &[], "your distribution's clang-tools-extra package"),
             row!("ccls", &[], &[], "your distribution's ccls package"),
         ],
         Language::Go => &[row!(
             "gopls",
             &[],
-            &["go", "install", "golang.org/x/tools/gopls@latest"],
+            &[step!(
+                &["go", "install", "golang.org/x/tools/gopls@latest"],
+                &[("GOBIN", "{root}/bin")]
+            )],
             "needs go"
         )],
         Language::Java => &[
@@ -161,28 +170,30 @@ pub fn candidates(language: Language) -> &'static [Known] {
             row!(
                 "csharp-ls",
                 &[],
-                &["dotnet", "tool", "install", "--global", "csharp-ls"],
+                &[step!(&["dotnet", "tool", "install", "--tool-path", "{root}/bin", "csharp-ls"])],
                 "needs the dotnet SDK"
             ),
             row!("omnisharp", &["-lsp"], &[], "install OmniSharp"),
         ],
         Language::Ruby => &[
-            row!("ruby-lsp", &[], &["gem", "install", "ruby-lsp"], "needs gem"),
+            row!(
+                "ruby-lsp",
+                &[],
+                &[step!(&["gem", "install", "--install-dir", "{root}/gems", "ruby-lsp"])],
+                &[("GEM_HOME", "{root}/gems"), ("GEM_PATH", "{root}/gems")],
+                "needs gem"
+            ),
             row!(
                 "solargraph",
                 &["stdio"],
-                &["gem", "install", "solargraph"],
+                &[step!(&["gem", "install", "--install-dir", "{root}/gems", "solargraph"])],
+                &[("GEM_HOME", "{root}/gems"), ("GEM_PATH", "{root}/gems")],
                 "needs gem"
             ),
             row!("srb", &["typecheck", "--lsp"], &[], "needs sorbet"),
         ],
         Language::Php => &[
-            row!(
-                "intelephense",
-                &["--stdio"],
-                &["npm", "install", "-g", "intelephense"],
-                "needs npm"
-            ),
+            row!("intelephense", &["--stdio"], npm!("intelephense"), "needs npm"),
             row!(
                 "phpactor",
                 &["language-server"],
@@ -199,13 +210,13 @@ pub fn candidates(language: Language) -> &'static [Known] {
         Language::Bash => &[row!(
             "bash-language-server",
             &["start"],
-            &["npm", "install", "-g", "bash-language-server"],
+            npm!("bash-language-server"),
             "needs npm"
         )],
         Language::Yaml => &[row!(
             "yaml-language-server",
             &["--stdio"],
-            &["npm", "install", "-g", "yaml-language-server"],
+            npm!("yaml-language-server"),
             "needs npm"
         )],
         Language::Markdown => &[row!(
@@ -216,6 +227,74 @@ pub fn candidates(language: Language) -> &'static [Known] {
         )],
         Language::PlainText => &[],
     }
+}
+
+/// `{root}` -> the editor's own server directory.
+fn expand(text: &str) -> String {
+    match crate::user::servers_dir() {
+        Some(root) => text.replace("{root}", &root.to_string_lossy()),
+        None => text.to_string(),
+    }
+}
+
+fn expand_env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), expand(value)))
+        .collect()
+}
+
+/// One command of an install, ready to run: no placeholders left, so what is
+/// shown to the user and what is executed are the same strings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanStep {
+    pub argv: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// How to install a server, and where it will land.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub command: String,
+    pub steps: Vec<PlanStep>,
+    pub root: PathBuf,
+}
+
+/// The first candidate for a language that we can actually install, expanded.
+/// `None` when every one of them needs a package manager we should not drive.
+pub fn install_plan(language: Language) -> Option<Plan> {
+    let known = candidates(language)
+        .iter()
+        .find(|known| !known.install.is_empty())?;
+    Some(Plan {
+        command: known.command.to_string(),
+        steps: known
+            .install
+            .iter()
+            .map(|step| PlanStep {
+                argv: step.argv.iter().map(|a| expand(a)).collect(),
+                env: expand_env(step.env),
+            })
+            .collect(),
+        root: crate::user::servers_dir()?,
+    })
+}
+
+/// Where a server's executable actually is: what we installed for ourselves
+/// first, then whatever `PATH` finds. Ours wins so that installing one from
+/// the editor makes the editor use *that* one, and a project or a
+/// distribution's copy is never shadowed by accident — it is simply second.
+fn resolve(command: &str) -> String {
+    if command.contains('/') || command.contains('\\') {
+        return command.to_string();
+    }
+    for dir in crate::user::server_bin_dirs() {
+        let path = dir.join(command);
+        if path.is_file() {
+            return path.to_string_lossy().into_owned();
+        }
+    }
+    command.to_string()
 }
 
 /// What to try for a language, in order. Overridable per language with e.g.
@@ -235,6 +314,7 @@ pub fn specs_for(language: Language) -> Vec<ServerSpec> {
         return vec![ServerSpec {
             command,
             args: parts.collect(),
+            env: Vec::new(),
         }];
     }
 
@@ -243,6 +323,7 @@ pub fn specs_for(language: Language) -> Vec<ServerSpec> {
         .map(|server| ServerSpec {
             command: server.command.to_string(),
             args: server.args.iter().map(|a| a.to_string()).collect(),
+            env: expand_env(server.env),
         })
         .collect()
 }
@@ -678,12 +759,22 @@ fn ensure<'a>(
     let mut spec_command = specs[0].command.clone();
     let mut last_error: Option<LspStatus> = None;
     for spec in &specs {
-        let mut command = Command::new(&spec.command);
+        // What we installed for ourselves, else what `PATH` has.
+        let mut command = Command::new(resolve(&spec.command));
         command
             .args(&spec.args)
+            .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Our own bin directories come first on the child's PATH, so a server
+        // that shells out to a sibling finds the one installed beside it.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = crate::user::server_bin_dirs();
+        if let Ok(joined) = std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&path)))
+        {
+            command.env("PATH", joined);
+        }
         if let Some(root) = workspace {
             command.current_dir(root);
         }
@@ -1249,6 +1340,57 @@ while True:
             other => panic!("expected hover, got {other:?}"),
         }
         handle.shutdown();
+    }
+
+    /// Installing a server must land in the editor's own folder and nowhere
+    /// else — no root, no system prefix, no fighting with what a project put
+    /// on `PATH` — and what we installed there has to be what then runs.
+    #[test]
+    fn installs_stay_inside_the_editors_own_folder() {
+        let root = std::env::temp_dir().join("text-editor-servers-test");
+        let _ = std::fs::create_dir_all(root.join("bin"));
+        unsafe {
+            std::env::set_var("TEXTEDITOR_SERVERS_DIR", &root);
+        }
+        let root_text = root.to_string_lossy().into_owned();
+
+        for language in Language::ALL {
+            let Some(plan) = install_plan(*language) else {
+                continue;
+            };
+            assert_eq!(plan.root, root);
+            // rustup is the one documented exception: a toolchain component
+            // belongs to the toolchain, and rustup is already per-user.
+            if plan.steps.iter().any(|s| s.argv[0] == "rustup") {
+                continue;
+            }
+            for step in &plan.steps {
+                let mentions = step
+                    .argv
+                    .iter()
+                    .chain(step.env.iter().map(|(_, value)| value))
+                    .any(|word| word.contains(&root_text));
+                assert!(
+                    mentions,
+                    "{}: `{}` does not write into {root_text}",
+                    language.name(),
+                    step.argv.join(" ")
+                );
+                // And no placeholder survives into something we would run.
+                assert!(!step.argv.iter().any(|a| a.contains('{')));
+            }
+        }
+
+        // A server sitting in our own bin directory is the one that runs, not
+        // whatever a bare name would have found on PATH.
+        let ours = root.join("bin").join("pretend-language-server");
+        std::fs::write(&ours, "#!/bin/sh\n").expect("write");
+        assert_eq!(resolve("pretend-language-server"), ours.to_string_lossy());
+        // Anything we did not install falls through to PATH, untouched.
+        assert_eq!(resolve("definitely-not-installed"), "definitely-not-installed");
+        unsafe {
+            std::env::remove_var("TEXTEDITOR_SERVERS_DIR");
+        }
     }
 
     /// A path with a space, a hash or an accent has to survive the trip to a

@@ -223,6 +223,10 @@ impl AppState {
         self.active_tab_id().and_then(|t| self.doc_of(t))
     }
 
+    pub fn active_view(&self) -> Option<&EditorView> {
+        self.active_tab_id().and_then(|t| self.view(t))
+    }
+
     /// The document and view the keyboard is in — the popup's while one is up.
     /// What the status bar reports, because it reports what you are typing in.
     pub fn focused_doc(&self) -> Option<&Document> {
@@ -1635,45 +1639,43 @@ impl AppState {
             self.status = format!("no language server exists for {}", language.name());
             return;
         }
-        // The first candidate that can be installed without root is the one
-        // offered; the rest are listed so the choice is visible, not hidden.
-        let offer = servers.iter().find(|s| !s.install.is_empty());
-        let argv: Vec<String> = offer
-            .map(|s| s.install.iter().map(|a| a.to_string()).collect())
-            .unwrap_or_default();
+        // The first candidate we can install is the one offered; the rest are
+        // listed so the choice is visible rather than hidden.
+        let plan = crate::workers::lsp::install_plan(language);
 
         let mut text = format!("# No language server for {}\n\n", language.name());
         text.push_str("Tried, in order:\n\n");
         for server in servers {
-            let how = if server.install.is_empty() {
-                server.hint.to_string()
-            } else {
-                format!("{} — {}", server.install.join(" "), server.hint)
-            };
-            text.push_str(&format!("- {} — {how}\n", server.command));
+            text.push_str(&format!("- {} — {}\n", server.command, server.hint));
         }
         let mut segments = vec![Segment {
             start_line: 0,
             end_line: text.lines().count(),
             language: Language::Markdown,
         }];
-        match &offer {
-            Some(server) => {
+        match &plan {
+            Some(plan) => {
                 text.push_str(&format!(
-                    "\nInstalling {} runs exactly this, and nothing else:\n\n",
-                    server.command
+                    "\nInstalling {} into the editor's own folder\n{}\nruns exactly this, and nothing else:\n\n",
+                    plan.command,
+                    plan.root.display(),
                 ));
+                // The commands are shell, and read as shell.
+                segments[0].end_line = text.lines().count();
                 let start = text.lines().count();
-                text.push_str(&format!("{}\n", argv.join(" ")));
-                // The command is shell, and reads as shell.
-                segments[0].end_line = start;
+                for step in &plan.steps {
+                    for (key, value) in &step.env {
+                        text.push_str(&format!("{key}={value} "));
+                    }
+                    text.push_str(&format!("{}\n", step.argv.join(" ")));
+                }
+                let after = text.lines().count();
                 segments.push(Segment {
                     start_line: start,
-                    end_line: start + 1,
+                    end_line: after,
                     language: Language::Bash,
                 });
-                let after = text.lines().count();
-                text.push_str("\nPress Enter, or the Install button, to run it.\n");
+                text.push_str("\nPress Enter, or the Install button, to run it. Nothing else on\nthis machine is touched, and removing that folder undoes it.\n");
                 segments.push(Segment {
                     start_line: after,
                     end_line: text.lines().count(),
@@ -1707,7 +1709,7 @@ impl AppState {
             title,
             PopupKind::Install {
                 language,
-                argv,
+                plan,
                 running: false,
             },
             editor,
@@ -1715,7 +1717,7 @@ impl AppState {
         );
     }
 
-    /// Run what the popup showed. The argv comes from the popup itself, so
+    /// Run what the popup showed. The plan comes from the popup itself, so
     /// what runs is what was on screen.
     fn run_install(&mut self, language: Language, w: &Workers) {
         let Some(index) = self.popups.iter().position(
@@ -1723,20 +1725,20 @@ impl AppState {
         ) else {
             return;
         };
-        let argv = match &mut self.popups[index].kind {
-            PopupKind::Install { argv, running, .. } => {
-                if *running || argv.is_empty() {
+        let plan = match &mut self.popups[index].kind {
+            PopupKind::Install { plan, running, .. } => {
+                let Some(plan) = plan else { return };
+                if *running {
                     return;
                 }
                 *running = true;
-                argv.clone()
+                plan.clone()
             }
             _ => return,
         };
         self.popups[index].title = format!("{}: installing…", language.name());
-        self.append_to_install(language, &format!("\n$ {}", argv.join(" ")), w);
-        self.status = format!("installing {}", argv.join(" "));
-        crate::workers::install::run(&w.actions, language, argv);
+        self.status = format!("installing {}", plan.command);
+        crate::workers::install::run(&w.actions, language, plan);
     }
 
     fn install_output(&mut self, language: Language, line: &str, w: &Workers) {
@@ -3319,26 +3321,29 @@ mod tests {
         );
 
         let popup = state.popups.first().expect("no offer");
-        let argv = match &popup.kind {
+        let plan = match &popup.kind {
             PopupKind::Install {
                 language,
-                argv,
+                plan,
                 running,
             } => {
                 assert_eq!(*language, Language::Rust);
                 assert!(!*running, "nothing may run before it is asked for");
-                argv.clone()
+                plan.clone().expect("rust-analyzer can be installed")
             }
             _ => panic!("expected an install offer"),
         };
-        assert_eq!(argv, ["rustup", "component", "add", "rust-analyzer"]);
+        assert_eq!(
+            plan.steps[0].argv,
+            ["rustup", "component", "add", "rust-analyzer"]
+        );
 
         let doc = &state.docs[state.views[&popup.id].doc];
         let text = doc.text.to_string();
         // Every candidate is named, and the command that would run is in the
         // document verbatim — what is on screen is what runs.
         assert!(text.contains("rust-analyzer"), "{text}");
-        assert!(text.contains(&argv.join(" ")), "{text}");
+        assert!(text.contains(&plan.steps[0].argv.join(" ")), "{text}");
         assert!(
             doc.segments.iter().any(|s| s.language == Language::Bash),
             "the command should read as shell"
