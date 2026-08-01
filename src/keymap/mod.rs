@@ -136,6 +136,8 @@ impl Keymap {
     pub fn dispatch(&self, state: &AppState, ctx: &egui::Context) -> Vec<Action> {
         let mut fired: Vec<&Command> = Vec::new();
         let mut scaled: Vec<Command> = Vec::new();
+        // Set when a fired chord is one the platform also spells as a character.
+        let mut also_text = false;
         // A focused text field owns bare keys; chorded ones still belong to us.
         let typing = ctx.egui_wants_keyboard_input();
 
@@ -149,8 +151,17 @@ impl Keymap {
                 }
                 // Key repeat can deliver the same chord more than once.
                 while input.consume_key(binding.modifiers, key) {
+                    also_text |= binding.modifiers.alt;
                     fired.push(&binding.command);
                 }
+            }
+
+            // Alt+letter arrives as a `Text` event as well as a key press —
+            // the backend drops those only for ctrl/cmd. Consuming the chord
+            // is not enough: without this, Alt+W toggles word wrap *and* types
+            // a `w` into the document.
+            if also_text {
+                input.events.retain(|e| !matches!(e, egui::Event::Text(_)));
             }
 
             if !self.has_wheel {
@@ -396,6 +407,44 @@ mod tests {
         });
         assert!(actions.is_empty());
         assert_eq!(leftover, 1);
+    }
+
+    /// Alt+W must toggle word wrap without also typing a `w`: the backend
+    /// hands us both a key press and the character it produces.
+    #[test]
+    fn an_alt_chord_eats_the_character_it_also_produces() {
+        let keymap = Keymap::default();
+        let state = AppState::default();
+        let ctx = egui::Context::default();
+
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::NONE
+        };
+        let mut input = egui::RawInput::default();
+        input.modifiers = alt;
+        input.events.push(egui::Event::Key {
+            key: Key::W,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: alt,
+        });
+        input.events.push(egui::Event::Text("w".into()));
+
+        let mut actions = Vec::new();
+        let mut leftover = Vec::new();
+        let _ = ctx.run_ui(input, |ui| {
+            actions = keymap.dispatch(&state, ui.ctx());
+            leftover = ui.ctx().input(|i| i.events.clone());
+        });
+        assert!(matches!(actions.as_slice(), [Action::ToggleWordWrap]));
+        assert!(
+            !leftover
+                .iter()
+                .any(|e| matches!(e, egui::Event::Text(_))),
+            "{leftover:?}"
+        );
     }
 
     #[test]
