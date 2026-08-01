@@ -8,7 +8,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let small = |text: String| egui::RichText::new(text).size(11.0).color(theme.text_dim);
 
     ui.horizontal(|ui| {
-        if let (Some(doc), Some(view)) = (state.active_doc(), state.active_view()) {
+        // The focused view, not the active tab: while a popup is up, that is
+        // where the caret the user is moving actually is.
+        if let (Some(doc), Some(view)) = (state.focused_doc(), state.focused_view()) {
             let pos = view.cursor().min(doc.len_chars());
             let line = doc.text.char_to_line(pos);
             let col = pos - doc.text.line_to_char(line);

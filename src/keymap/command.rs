@@ -18,6 +18,7 @@ use crate::state::tab::{Case, EditOp};
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
+use crate::workers::lsp::Ask;
 
 /// What a command was invoked *on*. A keyboard chord has no target and acts on
 /// whatever is active; a context menu entry acts on the row or tab that was
@@ -145,6 +146,16 @@ pub enum Command {
     CollapseCarets,
     /// Put the caret at a line number, 1-based; negative counts from the end.
     GotoLine(isize),
+
+    // ---- language server ---------------------------------------------------
+    /// Ask what is under the caret and show the answer in a popup.
+    Hover,
+    /// Where a symbol is defined, typed, implemented, declared, or used. With
+    /// `peek`, the answer opens in a popup over the text instead of taking a
+    /// tab; without it, one result is a jump and several are a list.
+    Goto { kind: Ask, peek: bool },
+    /// Take down the popup on top, or all of them.
+    ClosePopup { all: bool },
 
     // ---- the user folder ---------------------------------------------------
     OpenSettings,
@@ -284,6 +295,44 @@ impl Command {
             "add_caret_below" | "add_cursor_below" => Command::AddCaretVertical { down: true },
             "collapse_carets" | "single_caret" | "single_cursor" => Command::CollapseCarets,
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
+
+            // Every position query is the same command with a different name,
+            // and `"args": { "peek": true }` is what makes it a popup.
+            "hover" | "show_hover" | "show_type" => Command::Hover,
+            "goto_definition" | "go_to_definition" => Command::Goto {
+                kind: Ask::Definition,
+                peek: flag("peek")?,
+            },
+            "peek_definition" => Command::Goto {
+                kind: Ask::Definition,
+                peek: true,
+            },
+            "goto_type_definition" | "go_to_type" | "goto_type" => Command::Goto {
+                kind: Ask::TypeDefinition,
+                peek: flag("peek")?,
+            },
+            "peek_type_definition" | "peek_type" => Command::Goto {
+                kind: Ask::TypeDefinition,
+                peek: true,
+            },
+            "goto_implementation" | "go_to_implementation" => Command::Goto {
+                kind: Ask::Implementation,
+                peek: flag("peek")?,
+            },
+            "peek_implementation" => Command::Goto {
+                kind: Ask::Implementation,
+                peek: true,
+            },
+            "goto_declaration" | "go_to_declaration" => Command::Goto {
+                kind: Ask::Declaration,
+                peek: flag("peek")?,
+            },
+            "find_references" | "goto_references" | "references" => Command::Goto {
+                kind: Ask::References,
+                peek: flag("peek")?,
+            },
+            "close_popup" => Command::ClosePopup { all: false },
+            "close_popups" | "close_all_popups" => Command::ClosePopup { all: true },
             "uppercase" | "upper_case" => Command::Recase(Case::Upper),
             "lowercase" | "lower_case" => Command::Recase(Case::Lower),
             "title_case" | "titlecase" => Command::Recase(Case::Title),
@@ -331,7 +380,15 @@ impl Command {
             _ => state.active_tab,
         };
         let tab = index.and_then(|i| state.tabs.get(i)).map(|t| t.id);
-        let edit = |op: EditOp| tab.map(|tab| Action::Edit { tab, op });
+        // Which *view* an editing command acts on. Not the same question as
+        // which tab: a popup is an editor too, and while one is up it is what
+        // the keyboard belongs to. A command aimed at a named tab still means
+        // that tab.
+        let view = match target {
+            Target::Tab(_) => tab,
+            _ => state.focus(),
+        };
+        let edit = |op: EditOp| view.map(|tab| Action::Edit { tab, op });
         // The file a command acts on: the clicked row, else the clicked or
         // active tab's document.
         let path = || -> Option<PathBuf> {
@@ -461,9 +518,9 @@ impl Command {
             Command::AdjustFontSize(delta) => Action::AdjustFontSize(*delta),
             Command::SetFontSize(size) => Action::SetFontSize(*size),
 
-            Command::Undo => Action::Undo { tab: tab? },
-            Command::Redo => Action::Redo { tab: tab? },
-            Command::SelectAll => Action::SelectAll { tab: tab? },
+            Command::Undo => Action::Undo { tab: view? },
+            Command::Redo => Action::Redo { tab: view? },
+            Command::SelectAll => Action::SelectAll { tab: view? },
             Command::ToggleComment => edit(EditOp::ToggleComment)?,
             Command::Indent => edit(EditOp::Indent)?,
             Command::Outdent => edit(EditOp::Outdent)?,
@@ -475,34 +532,34 @@ impl Command {
             Command::DeleteLine => edit(EditOp::DeleteLines)?,
             Command::MoveLines { down } => edit(EditOp::MoveLines { down: *down })?,
             Command::SelectLine { add } => Action::SelectLine {
-                tab: tab?,
+                tab: view?,
                 pos: at(),
                 add: *add,
             },
             Command::SelectWord { add } => Action::SelectWord {
-                tab: tab?,
+                tab: view?,
                 pos: at(),
                 add: *add,
             },
             Command::PlaceCursor => Action::PlaceCursor {
-                tab: tab?,
+                tab: view?,
                 pos: at()?,
                 extend: false,
             },
             Command::ExtendCursor => Action::ExtendCursor {
-                tab: tab?,
+                tab: view?,
                 pos: at()?,
             },
             Command::AddCaret => Action::AddCaret {
-                tab: tab?,
+                tab: view?,
                 pos: at()?,
             },
             Command::AddCaretVertical { down } => Action::AddCaretVertical {
-                tab: tab?,
+                tab: view?,
                 down: *down,
             },
             Command::CollapseCarets => {
-                let tab = tab?;
+                let tab = view?;
                 // Nothing to collapse means nothing to do — and a chord with
                 // nothing to do leaves the key for whoever else wants it.
                 if state.view(tab).map(|v| v.carets().len()).unwrap_or(0) < 2 {
@@ -511,18 +568,45 @@ impl Command {
                 Action::CollapseCarets { tab }
             }
             Command::GotoLine(line) => Action::GotoLine {
-                tab: tab?,
+                tab: view?,
                 // Lines are 1-based to the user and 0-based inside; a negative
                 // number counts back from the end, so `-1` is the last line.
                 line: match line {
                     n if *n > 0 => *n as usize - 1,
                     n if *n < 0 => {
-                        let lines = state.doc_of(tab?).map(|d| d.len_lines()).unwrap_or(0);
+                        let lines = state.doc_of(view?).map(|d| d.len_lines()).unwrap_or(0);
                         lines.checked_sub(n.unsigned_abs())?
                     }
                     _ => return None,
                 },
             },
+
+            // Pointed at a character — a click — the question is about that
+            // character; from a chord it is about the caret.
+            Command::Hover => Action::LspQuery {
+                view: view?,
+                kind: Ask::Hover,
+                at: at(),
+                peek: false,
+            },
+            Command::Goto { kind, peek } => Action::LspQuery {
+                view: view?,
+                kind: *kind,
+                at: at(),
+                peek: *peek,
+            },
+            // Nothing to close means nothing to do, which leaves Escape for
+            // whoever else wants it — the extra carets, or a menu.
+            Command::ClosePopup { all } => {
+                if state.popups.is_empty() {
+                    return None;
+                }
+                if *all {
+                    Action::CloseAllPopups
+                } else {
+                    Action::ClosePopup
+                }
+            }
 
             Command::OpenSettings => Action::OpenUserFile(crate::user::SETTINGS),
             Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),

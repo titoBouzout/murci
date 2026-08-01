@@ -118,6 +118,8 @@ pub struct Diagnostic {
 
 pub struct Document {
     pub path: Option<PathBuf>,
+    /// What to call it when there is no file to name it after.
+    pub label: Option<String>,
     pub text: Rope,
     /// Bumped on every edit. Worker replies carrying a different version are stale.
     pub version: u64,
@@ -136,6 +138,14 @@ pub struct Document {
     pub lsp_open: bool,
     /// Edited since the last `didChange` was sent.
     pub lsp_dirty: bool,
+
+    /// Line runs with a grammar of their own — empty for a file, which is one
+    /// language throughout. A hover reply is not: its fenced signature is code
+    /// and the rest is prose.
+    pub segments: Vec<crate::syntax::Segment>,
+    /// Text we composed rather than read: there is nothing behind it to write
+    /// back to, so editing it would only lose it.
+    pub read_only: bool,
 }
 
 impl Document {
@@ -146,6 +156,7 @@ impl Document {
             .unwrap_or(Language::PlainText);
         Document {
             path,
+            label: None,
             text,
             version: 1,
             saved_version: 1,
@@ -157,6 +168,27 @@ impl Document {
             pending_ts_edits: Vec::new(),
             lsp_open: false,
             lsp_dirty: false,
+            segments: Vec::new(),
+            read_only: false,
+        }
+    }
+
+    /// A document built out of something a server said, rather than read from
+    /// disk: several grammars, no file, and read-only. Everything else about it
+    /// is an ordinary document, which is the point — it highlights, scrolls and
+    /// selects through exactly the same code.
+    pub fn composed(
+        title: String,
+        text: Rope,
+        language: Language,
+        segments: Vec<crate::syntax::Segment>,
+    ) -> Self {
+        Document {
+            language,
+            segments,
+            read_only: true,
+            label: Some(title),
+            ..Document::new(None, text)
         }
     }
 
@@ -169,6 +201,7 @@ impl Document {
             .as_ref()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
+            .or_else(|| self.label.clone())
             .unwrap_or_else(|| "untitled".to_string())
     }
 
@@ -196,6 +229,17 @@ impl Document {
         let target = self.text.char_to_utf16_cu(line_start) + u16_col;
         let clamped = target.min(self.text.len_utf16_cu());
         self.text.utf16_cu_to_char(clamped).clamp(line_start, line_end)
+    }
+
+    /// Inverse of [`Document::char_of_lsp`]: what a server calls a position.
+    pub fn lsp_position(&self, char_idx: usize) -> (usize, usize) {
+        let idx = char_idx.min(self.len_chars());
+        let line = self.text.char_to_line(idx);
+        let line_start = self.text.line_to_char(line);
+        (
+            line,
+            self.text.char_to_utf16_cu(idx) - self.text.char_to_utf16_cu(line_start),
+        )
     }
 
     /// Character range of a line, excluding its trailing newline.

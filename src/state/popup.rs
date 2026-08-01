@@ -1,0 +1,38 @@
+//! A popup is a tab that is not in the tab bar.
+//!
+//! It holds exactly what a tab holds — an id, a `TabContent`, and a view in
+//! `AppState.views` — so the editor widget, the keymap, multi-caret selection,
+//! highlighting and the context menu all work inside one without knowing it is
+//! not a tab. That is the whole design: there is no second editor.
+//!
+//! Popups hang off the view that opened them (`origin`) at the character they
+//! were asked about (`anchor`), which makes them a chain: a hover opened from a
+//! peeked file opens off *that* view, and the render pass walks down it.
+
+use std::path::PathBuf;
+
+use crate::state::tab::TabId;
+use crate::tabs::TabContent;
+use crate::workers::lsp::Loc;
+
+pub struct Popup {
+    /// Its own view id, exactly as a tab has one.
+    pub id: TabId,
+    /// The view it hangs off — a tab, or another popup.
+    pub origin: TabId,
+    /// Character index in the origin view's document: where it points.
+    pub anchor: usize,
+    pub title: String,
+    pub content: Box<dyn TabContent>,
+    pub kind: PopupKind,
+}
+
+pub enum PopupKind {
+    /// Composed text: a hover reply, or a message. Read-only.
+    Info,
+    /// A place per line. Enter opens the one the caret is on.
+    Locations(Vec<Loc>),
+    /// A live view onto a real document — the same rope the tab would show, so
+    /// an edit made in here is an edit to the file.
+    Peek(PathBuf),
+}

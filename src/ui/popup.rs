@@ -1,0 +1,215 @@
+//! Popups: the editor, in a window that is not a tab.
+//!
+//! This file is chrome and geometry only — a frame, a title, a close button —
+//! because the inside of a popup is [`TabContent::ui`], the same call the
+//! central panel makes for a tab. Which is why selection, multi-caret,
+//! highlighting, the wheel, the context menu and popups-within-popups all work
+//! in here without a line of their own.
+
+use egui::{Id, Order, Pos2, Rect, Stroke, Vec2};
+
+use crate::state::action::Action;
+use crate::state::popup::{Popup, PopupKind};
+use crate::ui::Ctx;
+
+/// Caps. A popup is a glance at something, not a second window: past this it
+/// scrolls, exactly as a tab does.
+const MAX_W: f32 = 760.0;
+const MAX_H: f32 = 300.0;
+const MIN_W: f32 = 260.0;
+/// Lines measured to size the box. A constant, not the document: the width of
+/// a popup must not cost a walk of what is in it.
+const MEASURED: usize = 40;
+
+/// Draw one popup over the view that opened it, anchored at `anchor` — the
+/// bottom-left of the character it was asked about.
+pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Action> {
+    let state = cx.state;
+    let theme = &state.theme;
+    let mut actions: Vec<Action> = Vec::new();
+    let focused = state.focus() == Some(popup.id);
+
+    let font = egui::FontId::monospace(state.font_size);
+    let (row_h, char_w) = ui.ctx().fonts_mut(|f| {
+        (
+            f.row_height(&font).max(1.0),
+            f.glyph_width(&font, 'M').max(1.0),
+        )
+    });
+
+    let doc = state
+        .view(popup.id)
+        .and_then(|v| state.docs.get(v.doc));
+    let (lines, cols) = match doc {
+        Some(doc) => {
+            let cols = doc
+                .text
+                .lines()
+                .take(MEASURED)
+                .map(|l| l.len_chars())
+                .max()
+                .unwrap_or(0);
+            (doc.len_lines(), cols)
+        }
+        None => (1, 0),
+    };
+    let title_h = row_h + 8.0;
+    // Room for the gutter and a little air, then clamped both ways.
+    let width = ((cols as f32 + 8.0) * char_w).clamp(MIN_W, MAX_W);
+    let height = (lines as f32 * row_h + title_h + 6.0).min(MAX_H);
+    let size = Vec2::new(width, height);
+
+    // Below the character it points at, flipped above when there is no room,
+    // and never off the side of the screen.
+    let screen = ui.ctx().content_rect();
+    let mut pos = anchor;
+    if pos.y + size.y > screen.bottom() {
+        pos.y = (anchor.y - row_h - size.y).max(screen.top());
+    }
+    pos.x = pos.x.min(screen.right() - size.x - 4.0).max(screen.left());
+
+    let border = if focused { theme.accent } else { theme.border };
+    egui::Area::new(Id::new(("popup", popup.id)))
+        .order(Order::Foreground)
+        .fixed_pos(pos)
+        .constrain_to(screen)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE
+                .fill(theme.chrome)
+                .stroke(Stroke::new(1.0, border))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 2],
+                    blur: 8,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(96),
+                })
+                .show(ui, |ui| {
+                    ui.set_min_size(size);
+                    ui.set_max_size(size);
+                    ui.vertical(|ui| {
+                        actions.extend(title_bar(cx, ui, popup, title_h));
+                        let body = Vec2::new(size.x, (size.y - title_h).max(row_h));
+                        ui.allocate_ui(body, |ui| {
+                            ui.set_min_size(body);
+                            let inner = Ctx {
+                                state,
+                                tab: Some(popup.id),
+                                is_active_tab: focused,
+                            };
+                            actions.extend(popup.content.ui(&inner, ui));
+                        });
+                    });
+                });
+        });
+
+    // Enter opens the place the caret is on, shift+Enter peeks at it without
+    // leaving. Only in a list — everywhere else Enter is a keystroke the
+    // document owns.
+    if focused {
+        if let PopupKind::Locations(locations) = &popup.kind {
+            let (open, peek) = ui.ctx().input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter),
+                )
+            });
+            let caret = state
+                .view(popup.id)
+                .and_then(|v| state.docs.get(v.doc).map(|d| (v.cursor(), d)))
+                .map(|(cursor, d)| {
+                    let pos = cursor.min(d.len_chars());
+                    (d.text.char_to_line(pos), pos)
+                });
+            if let (true, Some(loc), Some((_, anchor))) =
+                (open || peek, caret.and_then(|(line, _)| locations.get(line)), caret)
+            {
+                if peek {
+                    // Nested inside the list it came from: the list is still
+                    // the thing being read.
+                    actions.push(Action::PeekLocation {
+                        origin: popup.id,
+                        anchor,
+                        loc: loc.clone(),
+                    });
+                } else {
+                    actions.push(Action::RevealLocation {
+                        path: loc.path.clone(),
+                        line: loc.line,
+                        col: loc.character,
+                        utf16: true,
+                    });
+                    actions.push(Action::CloseAllPopups);
+                }
+            }
+        }
+    }
+
+    actions
+}
+
+fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let theme = &cx.state.theme;
+    let hint = match &popup.kind {
+        PopupKind::Locations(_) => Some("enter opens, shift+enter peeks"),
+        // A peek is a view onto the real file, so it says so: what is typed in
+        // there is typed into the file.
+        PopupKind::Peek(_) => Some("live"),
+        PopupKind::Info => None,
+    };
+    ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(&popup.title)
+                    .size(11.0)
+                    .color(theme.text_dim),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new(egui::RichText::new("✕").size(11.0)).frame(false))
+                    .clicked()
+                {
+                    actions.push(Action::ClosePopup);
+                }
+                // A peek can be promoted to a tab, which is the one thing a
+                // popup cannot do by being one.
+                if let PopupKind::Peek(path) = &popup.kind {
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("open").size(10.0)).frame(false))
+                        .on_hover_text(path.display().to_string())
+                        .clicked()
+                    {
+                        actions.push(Action::OpenPath(path.clone()));
+                        actions.push(Action::CloseAllPopups);
+                    }
+                }
+                if let Some(hint) = hint {
+                    ui.label(
+                        egui::RichText::new(hint)
+                            .size(10.0)
+                            .color(theme.text_dim),
+                    );
+                }
+            });
+        });
+    });
+    let line = ui.min_rect().bottom();
+    ui.painter().line_segment(
+        [
+            Pos2::new(ui.min_rect().left(), line),
+            Pos2::new(ui.min_rect().right(), line),
+        ],
+        Stroke::new(1.0, theme.border),
+    );
+    actions
+}
+
+/// Where a popup hangs: just under the character it was asked about, or the
+/// top-left of the view when that character is scrolled out of sight.
+pub fn anchor_at(view_rect: Rect, gutter: f32, caret: Option<(f32, f32)>, row_h: f32) -> Pos2 {
+    match caret {
+        Some((x, y)) => Pos2::new(x, y + row_h + 2.0),
+        None => Pos2::new(view_rect.left() + gutter, view_rect.top()),
+    }
+}

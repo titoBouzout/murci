@@ -14,7 +14,7 @@ use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator};
 
 use crate::state::action::Action;
 use crate::state::document::{DocId, TsEdit};
-use crate::syntax::{style_for_capture, HighlightMap, Language, Span, Style};
+use crate::syntax::{style_for_capture, HighlightMap, Language, Segment, Span, Style};
 
 pub struct HighlightRequest {
     pub doc: DocId,
@@ -22,6 +22,10 @@ pub struct HighlightRequest {
     pub language: Language,
     pub text: Rope,
     pub edits: Vec<TsEdit>,
+    /// Line runs with a grammar of their own. Empty for a file, which is one
+    /// language throughout; non-empty only for a composed document, where each
+    /// run is parsed separately and the maps are stacked back up.
+    pub segments: Vec<Segment>,
 }
 
 #[derive(Clone)]
@@ -74,7 +78,57 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                     language,
                     text,
                     edits,
+                    segments,
                 } = *req;
+
+                // A composed document: one parse per segment, each with its own
+                // grammar, stacked back into one line-indexed map. There is no
+                // incremental path because there are no edits — these documents
+                // are built once and read.
+                if !segments.is_empty() {
+                    docs.remove(&doc);
+                    let mut lines: Vec<Box<[Span]>> =
+                        vec![Box::from(Vec::new()); text.len_lines()];
+                    for segment in &segments {
+                        let Some((ts_language, query_src)) = segment.language.grammar() else {
+                            continue;
+                        };
+                        let query = queries
+                            .entry(segment.language)
+                            .or_insert_with(|| Query::new(&ts_language, query_src).ok());
+                        let Some(query) = query.as_ref() else { continue };
+                        if parser.set_language(&ts_language).is_err() {
+                            continue;
+                        }
+                        let line_count = text.len_lines();
+                        let start = text.line_to_char(segment.start_line.min(line_count));
+                        let end = if segment.end_line >= line_count {
+                            text.len_chars()
+                        } else {
+                            text.line_to_char(segment.end_line)
+                        };
+                        if end <= start {
+                            continue;
+                        }
+                        let slice = Rope::from_str(&text.slice(start..end).to_string());
+                        let Some(tree) = parser.parse(slice.to_string(), None) else {
+                            continue;
+                        };
+                        let map = build_map(&slice, &tree, query);
+                        for (offset, spans) in map.lines.into_iter().enumerate() {
+                            match lines.get_mut(segment.start_line + offset) {
+                                Some(slot) => *slot = spans,
+                                None => break,
+                            }
+                        }
+                    }
+                    let _ = actions.send(Action::Highlights {
+                        doc,
+                        version,
+                        map: HighlightMap { lines },
+                    });
+                    continue;
+                }
 
                 let Some((ts_language, query_src)) = language.grammar() else {
                     docs.remove(&doc);

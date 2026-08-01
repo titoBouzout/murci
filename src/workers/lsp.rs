@@ -26,38 +26,89 @@ pub struct ServerSpec {
     pub args: Vec<String>,
 }
 
-/// Registry lookup, overridable per language with e.g.
-/// `TEXTEDITOR_LSP_RUST="/path/to/rust-analyzer --flag"`. An empty value
-/// disables the server for that language.
-pub fn spec_for(language: Language) -> Option<ServerSpec> {
+/// Every server we know how to speak to for a language, best first.
+///
+/// A list rather than a single row because one language has several equally
+/// normal servers and which one a machine has is not something the editor can
+/// know: `ensure` tries them in order and keeps the first that is actually
+/// installed. Adding a language is still data, and still one line.
+fn candidates(language: Language) -> &'static [(&'static str, &'static [&'static str])] {
+    match language {
+        Language::Rust => &[("rust-analyzer", &[])],
+        Language::Python => &[
+            ("pyright-langserver", &["--stdio"]),
+            ("basedpyright-langserver", &["--stdio"]),
+            ("pylsp", &[]),
+            ("jedi-language-server", &[]),
+        ],
+        // One server for the whole JavaScript family; the `languageId` we send
+        // is what tells it which dialect a file is.
+        Language::JavaScript | Language::TypeScript | Language::Tsx => &[
+            ("typescript-language-server", &["--stdio"]),
+            ("vtsls", &["--stdio"]),
+            ("deno", &["lsp"]),
+        ],
+        Language::Json => &[
+            ("vscode-json-language-server", &["--stdio"]),
+            ("json-languageserver", &["--stdio"]),
+        ],
+        Language::Html => &[("vscode-html-language-server", &["--stdio"])],
+        Language::Css => &[("vscode-css-language-server", &["--stdio"])],
+        Language::Toml => &[("taplo", &["lsp", "stdio"])],
+        Language::C | Language::Cpp => &[("clangd", &[]), ("ccls", &[])],
+        Language::Go => &[("gopls", &[])],
+        Language::Java => &[("jdtls", &[]), ("java-language-server", &[])],
+        Language::CSharp => &[("csharp-ls", &[]), ("omnisharp", &["-lsp"])],
+        Language::Ruby => &[
+            ("ruby-lsp", &[]),
+            ("solargraph", &["stdio"]),
+            ("srb", &["typecheck", "--lsp"]),
+        ],
+        Language::Php => &[
+            ("intelephense", &["--stdio"]),
+            ("phpactor", &["language-server"]),
+        ],
+        Language::Lua => &[("lua-language-server", &[])],
+        Language::Bash => &[("bash-language-server", &["start"])],
+        Language::Yaml => &[("yaml-language-server", &["--stdio"])],
+        Language::Markdown => &[("marksman", &["server"])],
+        Language::PlainText => &[],
+    }
+}
+
+/// What to try for a language, in order. Overridable per language with e.g.
+/// `TEXTEDITOR_LSP_RUST="/path/to/rust-analyzer --flag"`, which replaces the
+/// list outright; an empty value disables the server for that language.
+pub fn specs_for(language: Language) -> Vec<ServerSpec> {
     let key = format!("TEXTEDITOR_LSP_{}", language.lsp_id().to_uppercase());
     if let Ok(value) = std::env::var(&key) {
         let value = value.trim();
         if value.is_empty() {
-            return None;
+            return Vec::new();
         }
         let mut parts = value.split_whitespace().map(str::to_string);
-        let command = parts.next()?;
-        return Some(ServerSpec {
+        let Some(command) = parts.next() else {
+            return Vec::new();
+        };
+        return vec![ServerSpec {
             command,
             args: parts.collect(),
-        });
+        }];
     }
 
-    let (command, args): (&str, &[&str]) = match language {
-        Language::Rust => ("rust-analyzer", &[]),
-        Language::Python => ("pyright-langserver", &["--stdio"]),
-        Language::JavaScript => ("typescript-language-server", &["--stdio"]),
-        Language::Json => ("vscode-json-language-server", &["--stdio"]),
-        Language::Html => ("vscode-html-language-server", &["--stdio"]),
-        Language::Css => ("vscode-css-language-server", &["--stdio"]),
-        Language::Toml => ("taplo", &["lsp", "stdio"]),
-        Language::Markdown | Language::PlainText => return None,
-    };
-    Some(ServerSpec {
-        command: command.to_string(),
-        args: args.iter().map(|a| a.to_string()).collect(),
-    })
+    candidates(language)
+        .iter()
+        .map(|(command, args)| ServerSpec {
+            command: command.to_string(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+        })
+        .collect()
+}
+
+/// The first thing we would try — what a status label names before anything
+/// has been spawned, and what tells a caller whether we know a server at all.
+pub fn spec_for(language: Language) -> Option<ServerSpec> {
+    specs_for(language).into_iter().next()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,8 +132,80 @@ impl LspStatus {
     }
 }
 
+/// A position query: one request/response round trip about one character.
+///
+/// The vocabulary is deliberately small and closed — every one of these takes a
+/// `TextDocumentPositionParams` and answers with either markup or locations, so
+/// the client needs exactly two response shapes.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Ask {
+    Hover,
+    Definition,
+    TypeDefinition,
+    Implementation,
+    Declaration,
+    References,
+}
+
+impl Ask {
+    pub fn method(self) -> &'static str {
+        match self {
+            Ask::Hover => "textDocument/hover",
+            Ask::Definition => "textDocument/definition",
+            Ask::TypeDefinition => "textDocument/typeDefinition",
+            Ask::Implementation => "textDocument/implementation",
+            Ask::Declaration => "textDocument/declaration",
+            Ask::References => "textDocument/references",
+        }
+    }
+
+    /// What to call the result when there is none, and what to title a popup.
+    pub fn label(self) -> &'static str {
+        match self {
+            Ask::Hover => "hover",
+            Ask::Definition => "definition",
+            Ask::TypeDefinition => "type definition",
+            Ask::Implementation => "implementation",
+            Ask::Declaration => "declaration",
+            Ask::References => "references",
+        }
+    }
+}
+
+/// A place in a file, as a server reported it. LSP-native coordinates: the line
+/// and the UTF-16 column, converted only when a document is at hand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loc {
+    pub path: PathBuf,
+    pub line: usize,
+    pub character: usize,
+}
+
+/// What came back. Versioned by the request id, not by content: the state that
+/// asked knows which document and which buffer version the answer belongs to,
+/// and drops it when that has moved on.
+#[derive(Clone, Debug)]
+pub enum LspReply {
+    /// Markdown, as the server wrote it.
+    Hover(String),
+    Locations(Vec<Loc>),
+    /// The server answered, and the answer was nothing.
+    Empty,
+    Failed(String),
+}
+
 pub enum LspMessage {
     SetWorkspace(PathBuf),
+    /// Ask about one position. `request` is ours, not the protocol's — it comes
+    /// back untouched so the reply can be matched to what asked for it.
+    Query {
+        request: u64,
+        kind: Ask,
+        path: PathBuf,
+        language: Language,
+        line: usize,
+        character: usize,
+    },
     DidOpen {
         path: PathBuf,
         language: Language,
@@ -143,6 +266,24 @@ impl LspHandle {
     pub fn did_close(&self, path: PathBuf, language: Language) {
         let _ = self.tx.send(LspMessage::DidClose { path, language });
     }
+    pub fn query(
+        &self,
+        request: u64,
+        kind: Ask,
+        path: PathBuf,
+        language: Language,
+        line: usize,
+        character: usize,
+    ) {
+        let _ = self.tx.send(LspMessage::Query {
+            request,
+            kind,
+            path,
+            language,
+            line,
+            character,
+        });
+    }
     pub fn shutdown(&self) {
         let _ = self.tx.send(LspMessage::Shutdown);
     }
@@ -158,13 +299,25 @@ pub fn spawn(actions: Sender<Action>) -> LspHandle {
     LspHandle { tx }
 }
 
+/// Requests we are waiting on, shared with the reader thread — the one thing
+/// the two sides both touch. Written by the supervisor when a query goes out,
+/// read and removed by the reader when the answer comes back; a lock held for
+/// one map operation, on neither the UI thread nor any hot path.
+type Pending = Arc<Mutex<HashMap<i64, (u64, Ask)>>>;
+
 struct Server {
     child: Child,
     writer: Sender<Value>,
+    /// The command that actually started, which is not always the first one we
+    /// would have tried.
+    command: String,
     initialized: bool,
     /// Notifications held back until `initialized` has been sent.
     queued: Vec<Value>,
     open: HashMap<PathBuf, u64>,
+    pending: Pending,
+    /// Protocol request ids. `1` is `initialize`, so queries start past it.
+    next_id: i64,
 }
 
 /// Coalesce `didChange` so a fast typist does not generate 60 full-document
@@ -211,6 +364,43 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         pending.insert(path, (language, version, text));
                     }
 
+                    LspMessage::Query { request, kind, path, language, line, character } => {
+                        // Whatever is queued for this file goes first: an
+                        // answer about text the server has not been told about
+                        // yet is an answer about the wrong file.
+                        flush_one(&mut servers, &mut pending, &path);
+                        let Some(server) = ensure(&mut servers, language, workspace.as_deref(), &self_tx, &actions) else {
+                            let _ = actions.send(Action::LspReply {
+                                request,
+                                reply: LspReply::Failed(format!("no server for {}", language.name())),
+                            });
+                            continue;
+                        };
+                        let id = server.next_id;
+                        server.next_id += 1;
+                        if let Ok(mut map) = server.pending.lock() {
+                            map.insert(id, (request, kind));
+                        }
+                        let mut params = json!({
+                            "textDocument": { "uri": file_uri(&path) },
+                            "position": { "line": line, "character": character },
+                        });
+                        if kind == Ask::References {
+                            params["context"] = json!({ "includeDeclaration": true });
+                        }
+                        let msg = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "method": kind.method(),
+                            "params": params,
+                        });
+                        if server.initialized {
+                            let _ = server.writer.send(msg);
+                        } else {
+                            server.queued.push(msg);
+                        }
+                    }
+
                     LspMessage::DidSave { path, language } => {
                         flush_one(&mut servers, &mut pending, &path);
                         if let Some(server) = servers.get_mut(&language) {
@@ -241,10 +431,9 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             for msg in std::mem::take(&mut server.queued) {
                                 let _ = server.writer.send(msg);
                             }
-                            let command = spec_for(language).map(|s| s.command).unwrap_or_default();
                             let _ = actions.send(Action::LspStatusChanged {
                                 language,
-                                status: LspStatus::Running(command),
+                                status: LspStatus::Running(server.command.clone()),
                             });
                         }
                     }
@@ -326,43 +515,55 @@ fn ensure<'a>(
     if servers.contains_key(&language) {
         return servers.get_mut(&language);
     }
-    let spec = match spec_for(language) {
-        Some(s) => s,
-        None => {
-            let _ = actions.send(Action::LspStatusChanged {
-                language,
-                status: LspStatus::NotConfigured,
-            });
-            return None;
-        }
-    };
+    let specs = specs_for(language);
+    if specs.is_empty() {
+        let _ = actions.send(Action::LspStatusChanged {
+            language,
+            status: LspStatus::NotConfigured,
+        });
+        return None;
+    }
 
     let _ = actions.send(Action::LspStatusChanged {
         language,
-        status: LspStatus::Starting(spec.command.clone()),
+        status: LspStatus::Starting(specs[0].command.clone()),
     });
 
-    let mut command = Command::new(&spec.command);
-    command
-        .args(&spec.args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(root) = workspace {
-        command.current_dir(root);
-    }
-
-    let mut child = match command.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let status = if e.kind() == std::io::ErrorKind::NotFound {
-                LspStatus::NotInstalled(spec.command.clone())
-            } else {
-                LspStatus::Failed(e.to_string())
-            };
-            let _ = actions.send(Action::LspStatusChanged { language, status });
-            return None;
+    // Down the list until one of them is installed. Only "not found" moves on:
+    // a server that exists and failed for its own reasons is the answer, and
+    // silently falling through to a different one would hide that.
+    let mut child = None;
+    let mut spec_command = specs[0].command.clone();
+    let mut last_error: Option<LspStatus> = None;
+    for spec in &specs {
+        let mut command = Command::new(&spec.command);
+        command
+            .args(&spec.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(root) = workspace {
+            command.current_dir(root);
         }
+        match command.spawn() {
+            Ok(c) => {
+                spec_command = spec.command.clone();
+                child = Some(c);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                last_error = Some(LspStatus::NotInstalled(specs[0].command.clone()));
+            }
+            Err(e) => {
+                last_error = Some(LspStatus::Failed(e.to_string()));
+                break;
+            }
+        }
+    }
+    let Some(mut child) = child else {
+        let status = last_error.unwrap_or(LspStatus::NotInstalled(specs[0].command.clone()));
+        let _ = actions.send(Action::LspStatusChanged { language, status });
+        return None;
     };
 
     let stdin = child.stdin.take()?;
@@ -392,10 +593,12 @@ fn ensure<'a>(
     }
 
     let writer = spawn_writer(stdin);
+    let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
     let reader_tx = self_tx.clone();
     let reader_actions = actions.clone();
     let reader_writer = writer.clone();
     let reader_tail = Arc::clone(&stderr_tail);
+    let reader_pending = Arc::clone(&pending);
     std::thread::Builder::new()
         .name(format!("lsp-reader-{}", language.name()))
         .spawn(move || {
@@ -406,6 +609,7 @@ fn ensure<'a>(
                 reader_actions,
                 reader_writer,
                 reader_tail,
+                reader_pending,
             )
         })
         .ok()?;
@@ -427,7 +631,16 @@ fn ensure<'a>(
                 "textDocument": {
                     "synchronization": { "didSave": true, "dynamicRegistration": false },
                     "publishDiagnostics": { "relatedInformation": false },
-                    "hover": { "contentFormat": ["plaintext"] },
+                    // Markdown, because the popup parses it: a signature in a
+                    // fenced block is what gets syntax highlighting.
+                    "hover": { "contentFormat": ["markdown", "plaintext"] },
+                    // `linkSupport` off: a plain `Location` is all the popup
+                    // needs, and it is the one shape every server can produce.
+                    "definition": { "linkSupport": false },
+                    "typeDefinition": { "linkSupport": false },
+                    "implementation": { "linkSupport": false },
+                    "declaration": { "linkSupport": false },
+                    "references": { "dynamicRegistration": false },
                 },
                 "workspace": { "workspaceFolders": true, "configuration": true },
             },
@@ -439,9 +652,12 @@ fn ensure<'a>(
         Server {
             child,
             writer,
+            command: spec_command,
             initialized: false,
             queued: Vec::new(),
             open: HashMap::new(),
+            pending,
+            next_id: 100,
         },
     );
     servers.get_mut(&language)
@@ -472,6 +688,7 @@ fn read_loop(
     actions: Sender<Action>,
     writer: Sender<Value>,
     stderr_tail: Arc<Mutex<String>>,
+    pending: Pending,
 ) {
     // Give the stderr drain a moment to catch a startup failure message.
     let why = |fallback: &str| -> String {
@@ -540,6 +757,42 @@ fn read_loop(
             (None, Some(id)) if id == &json!(1) => {
                 let _ = supervisor.send(LspMessage::Internal(Internal::Initialized(language)));
             }
+            // A response to a query of ours. Anything we did not ask for is
+            // not ours to answer, and the map is what tells the two apart.
+            (None, Some(id)) => {
+                let Some(id) = id.as_i64() else { continue };
+                let Some((request, kind)) = pending.lock().ok().and_then(|mut m| m.remove(&id))
+                else {
+                    continue;
+                };
+                let reply = match msg.get("error") {
+                    Some(error) => LspReply::Failed(
+                        error
+                            .get("message")
+                            .and_then(|m| m.as_str())
+                            .unwrap_or("request failed")
+                            .to_string(),
+                    ),
+                    None => {
+                        let result = msg.get("result").unwrap_or(&Value::Null);
+                        match kind {
+                            Ask::Hover => match parse_hover(result) {
+                                Some(text) => LspReply::Hover(text),
+                                None => LspReply::Empty,
+                            },
+                            _ => {
+                                let locations = parse_locations(result);
+                                if locations.is_empty() {
+                                    LspReply::Empty
+                                } else {
+                                    LspReply::Locations(locations)
+                                }
+                            }
+                        }
+                    }
+                };
+                let _ = actions.send(Action::LspReply { request, reply });
+            }
             (Some("textDocument/publishDiagnostics"), _) => {
                 if let Some(params) = msg.get("params") {
                     if let Some((path, items)) = parse_diagnostics(params) {
@@ -567,6 +820,98 @@ fn read_loop(
             _ => {}
         }
     }
+}
+
+/// `Hover.contents`, in all three shapes the protocol has accumulated:
+/// `MarkupContent`, a `MarkedString`, or an array of either. Everything is
+/// normalised to markdown, so the popup has one thing to parse — a plain
+/// `MarkedString` with a language becomes the fenced block it means.
+fn parse_hover(result: &Value) -> Option<String> {
+    fn one(value: &Value, out: &mut String) {
+        let piece = match value {
+            Value::String(s) => s.clone(),
+            Value::Object(map) => match (map.get("kind"), map.get("value"), map.get("language")) {
+                // MarkupContent: already markdown (or plain text, which reads
+                // as markdown well enough).
+                (Some(_), Some(Value::String(v)), _) => v.clone(),
+                (None, Some(Value::String(v)), Some(Value::String(lang))) => {
+                    format!("```{lang}\n{v}\n```")
+                }
+                (_, Some(Value::String(v)), _) => v.clone(),
+                _ => return,
+            },
+            _ => return,
+        };
+        if piece.trim().is_empty() {
+            return;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(piece.trim_end());
+    }
+
+    let contents = result.get("contents")?;
+    let mut out = String::new();
+    match contents {
+        Value::Array(items) => {
+            for item in items {
+                one(item, &mut out);
+            }
+        }
+        other => one(other, &mut out),
+    }
+    (!out.trim().is_empty()).then_some(out)
+}
+
+/// `Location`, `Location[]` or `LocationLink[]` — one list of places either way.
+fn parse_locations(result: &Value) -> Vec<Loc> {
+    fn one(value: &Value, out: &mut Vec<Loc>) {
+        // A LocationLink spells its target differently; prefer the selection
+        // range, which is the name rather than the whole body.
+        let (uri, range) = match value.get("targetUri") {
+            Some(uri) => (
+                uri,
+                value
+                    .get("targetSelectionRange")
+                    .or_else(|| value.get("targetRange")),
+            ),
+            None => (
+                match value.get("uri") {
+                    Some(uri) => uri,
+                    None => return,
+                },
+                value.get("range"),
+            ),
+        };
+        let Some(path) = uri.as_str().and_then(uri_to_path) else {
+            return;
+        };
+        let start = range.and_then(|r| r.get("start"));
+        out.push(Loc {
+            path,
+            line: start
+                .and_then(|s| s.get("line"))
+                .and_then(|l| l.as_u64())
+                .unwrap_or(0) as usize,
+            character: start
+                .and_then(|s| s.get("character"))
+                .and_then(|c| c.as_u64())
+                .unwrap_or(0) as usize,
+        });
+    }
+
+    let mut out = Vec::new();
+    match result {
+        Value::Array(items) => {
+            for item in items {
+                one(item, &mut out);
+            }
+        }
+        Value::Object(_) => one(result, &mut out),
+        _ => {}
+    }
+    out
 }
 
 fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
@@ -601,6 +946,162 @@ fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
         });
     }
     Some((path, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three shapes of `Hover.contents`, one markdown string out. Servers in
+    /// the wild send all three, and the popup parses one thing.
+    #[test]
+    fn hover_contents_normalise_to_markdown() {
+        let markup = json!({ "contents": { "kind": "markdown", "value": "# hi" } });
+        assert_eq!(parse_hover(&markup).unwrap(), "# hi");
+
+        let marked = json!({ "contents": { "language": "rust", "value": "fn f()" } });
+        assert_eq!(parse_hover(&marked).unwrap(), "```rust\nfn f()\n```");
+
+        let list = json!({ "contents": [
+            { "language": "go", "value": "func F()" },
+            "does a thing",
+        ] });
+        assert_eq!(
+            parse_hover(&list).unwrap(),
+            "```go\nfunc F()\n```\n\ndoes a thing"
+        );
+
+        // Nothing to say is not an empty popup.
+        assert!(parse_hover(&json!({ "contents": "" })).is_none());
+        assert!(parse_hover(&Value::Null).is_none());
+    }
+
+    /// `Location`, `Location[]` and `LocationLink[]` are one list of places.
+    /// A link's *selection* range is the name, which is what to jump to.
+    #[test]
+    fn locations_come_out_of_every_shape() {
+        let one = json!({
+            "uri": "file:///tmp/a.rs",
+            "range": { "start": { "line": 4, "character": 8 }, "end": { "line": 4, "character": 9 } }
+        });
+        assert_eq!(
+            parse_locations(&one),
+            vec![Loc {
+                path: PathBuf::from("/tmp/a.rs"),
+                line: 4,
+                character: 8
+            }]
+        );
+        assert_eq!(parse_locations(&json!([one.clone(), one])).len(), 2);
+
+        let link = json!([{
+            "targetUri": "file:///tmp/b%20c.rs",
+            "targetRange": { "start": { "line": 0, "character": 0 } },
+            "targetSelectionRange": { "start": { "line": 7, "character": 2 } },
+        }]);
+        assert_eq!(
+            parse_locations(&link),
+            vec![Loc {
+                path: PathBuf::from("/tmp/b c.rs"),
+                line: 7,
+                character: 2
+            }]
+        );
+
+        assert!(parse_locations(&Value::Null).is_empty());
+        assert!(parse_locations(&json!([])).is_empty());
+    }
+
+    /// Enough of a server to answer one question, spoken over real pipes.
+    const FAKE_SERVER: &str = r#"
+import sys, json
+def read():
+    length = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: sys.exit(0)
+        line = line.strip()
+        if not line: break
+        key, _, value = line.decode().partition(':')
+        if key.strip().lower() == 'content-length': length = int(value.strip())
+    return json.loads(sys.stdin.buffer.read(length))
+def send(msg):
+    body = json.dumps(msg).encode()
+    sys.stdout.buffer.write(b'Content-Length: %d\r\n\r\n' % len(body) + body)
+    sys.stdout.buffer.flush()
+while True:
+    msg = read()
+    method, id = msg.get('method'), msg.get('id')
+    if method == 'initialize':
+        send({'jsonrpc': '2.0', 'id': id, 'result': {'capabilities': {}}})
+    elif method == 'textDocument/hover':
+        send({'jsonrpc': '2.0', 'id': id,
+              'result': {'contents': {'kind': 'markdown', 'value': '```lua\nfunction f()\n```'}}})
+    elif method == 'shutdown':
+        send({'jsonrpc': '2.0', 'id': id, 'result': None})
+"#;
+
+    /// The whole round trip over a real subprocess: framing out, the request
+    /// held until `initialized`, the response matched back to the id we chose,
+    /// and the answer arriving as an `Action`. Skipped where there is no
+    /// python3 to play the server — it is the stand-in, not the thing tested.
+    #[test]
+    fn a_query_round_trips_through_a_real_subprocess() {
+        if Command::new("python3").arg("-V").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("text-editor-lsp-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("fake-server.py");
+        std::fs::write(&script, FAKE_SERVER).expect("write fake server");
+        // Lua, because nothing else in the tests goes near it.
+        unsafe {
+            std::env::set_var(
+                "TEXTEDITOR_LSP_LUA",
+                format!("python3 {}", script.display()),
+            );
+        }
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = spawn(tx);
+        let path = dir.join("x.lua");
+        handle.did_open(
+            path.clone(),
+            Language::Lua,
+            1,
+            Rope::from_str("function f() end\n"),
+        );
+        handle.query(42, Ask::Hover, path, Language::Lua, 0, 9);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let hover = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!left.is_zero(), "no reply from the server");
+            match rx.recv_timeout(left) {
+                Ok(Action::LspReply { request, reply }) => {
+                    assert_eq!(request, 42, "a reply carries the id that asked");
+                    break reply;
+                }
+                Ok(_) => continue,
+                Err(_) => panic!("no reply from the server"),
+            }
+        };
+        match hover {
+            LspReply::Hover(markdown) => assert!(markdown.contains("function f()"), "{markdown}"),
+            other => panic!("expected hover, got {other:?}"),
+        }
+        handle.shutdown();
+    }
+
+    /// A path with a space, a hash or an accent has to survive the trip to a
+    /// URI and back, or a jump lands nowhere.
+    #[test]
+    fn uris_round_trip() {
+        for path in ["/tmp/a b.rs", "/tmp/#weird/ünïcode.rs", "/tmp/plain.rs"] {
+            let uri = file_uri(Path::new(path));
+            assert_eq!(uri_to_path(&uri), Some(PathBuf::from(path)), "{uri}");
+        }
+    }
 }
 
 fn encode_path(path: &Path) -> String {

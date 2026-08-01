@@ -11,7 +11,7 @@ use crate::state::document::{DocId, Diagnostic};
 use crate::state::filetree::{DirListing, SearchHit};
 use crate::state::tab::{EditOp, Motion, TabId};
 use crate::syntax::{HighlightMap, Language};
-use crate::workers::lsp::LspStatus;
+use crate::workers::lsp::{Ask, Loc, LspReply, LspStatus};
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,8 +101,11 @@ pub enum Action {
     /// Show a path in the desktop's file manager — the containing folder for a
     /// file, the folder itself for a folder.
     RevealInFileManager(PathBuf),
-    /// Open (or focus) a file and put the caret at a location.
-    RevealLocation { path: PathBuf, line: usize, col: usize },
+    /// Open (or focus) a file and put the caret at a location. `utf16` says
+    /// which coordinate system `col` is in: a language server counts UTF-16
+    /// code units, everything of ours counts characters, and the file is the
+    /// only thing that can convert between them.
+    RevealLocation { path: PathBuf, line: usize, col: usize, utf16: bool },
     OpenFileDialog,
     OpenFolderDialog,
     SetWorkspace(PathBuf),
@@ -135,6 +138,20 @@ pub enum Action {
     SelectWord { tab: TabId, pos: Option<usize>, add: bool },
     Undo { tab: TabId },
     Redo { tab: TabId },
+    /// Ask the language server about a position: hover text, or where a
+    /// definition lives. `at` is the character that was pointed at, and the
+    /// caret when nothing was. With `peek`, the answer opens in a popup
+    /// instead of taking over a tab.
+    LspQuery { view: TabId, kind: Ask, at: Option<usize>, peek: bool },
+    /// Take down the popup on top — what Escape means while one is up.
+    ClosePopup,
+    CloseAllPopups,
+    /// Take down what a view opened, and everything opened from that: a click
+    /// back in the text is a click outside the answer it was given.
+    ClosePopupsOf { view: TabId },
+    /// Show a place in a popup rather than a tab: a live view onto the real
+    /// document, so everything that works in a tab works in there too.
+    PeekLocation { origin: TabId, anchor: usize, loc: Loc },
     Scroll { tab: TabId, dx: f32, dy: f32 },
     ScrollTo { tab: TabId, y: f32, x: f32 },
     GotoLine { tab: TabId, line: usize },
@@ -181,5 +198,9 @@ pub enum Action {
     Highlights { doc: DocId, version: u64, map: HighlightMap },
     Diagnostics { path: PathBuf, items: Vec<Diagnostic> },
     LspStatusChanged { language: Language, status: LspStatus },
+    /// A language server answered a query. The request id is what says which
+    /// document and which version it was about — an answer whose document has
+    /// moved on since is dropped, never shown.
+    LspReply { request: u64, reply: LspReply },
     Error(String),
 }

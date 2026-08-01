@@ -8,6 +8,9 @@
   { "keys": "ctrl+doubleclick", "command": "select_word", "args": { "add": true } },
   { "keys": "ctrl+tripleclick", "command": "select_line", "args": { "add": true } },
 
+  { "keys": "ctrl+shift+click", "command": "goto_definition" },
+  { "keys": "ctrl+shift+doubleclick", "command": "peek_definition" },
+
   { "keys": "ctrl+wheelup", "command": "adjust_zoom", "args": { "delta": 0.1 } },
   { "keys": "ctrl+wheeldown", "command": "adjust_zoom", "args": { "delta": -0.1 } },
 

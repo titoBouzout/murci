@@ -1,0 +1,253 @@
+//! Just enough markdown to render what a language server says.
+//!
+//! Hover replies are markdown: a fenced signature, a rule, then prose. The
+//! popup shows them in a real document, so this turns that markdown into
+//! *text plus segments* — the fenced blocks keep the language they were tagged
+//! with, everything else is markdown — and the highlight worker colours each
+//! segment with its own grammar. Nothing here renders; it only decides what
+//! text there is and which grammar covers which lines.
+//!
+//! Bounded on purpose: a document that is only ever read in a popup is capped
+//! at [`MAX_LINES`] lines and [`MAX_COLS`] columns, so an enthusiastic server
+//! cannot hand us a megabyte of prose to lay out.
+
+use super::{Language, Segment};
+
+/// Lines a hover document may hold. Past this it is cut, with a marker.
+pub const MAX_LINES: usize = 400;
+/// Characters a hover line may hold, before an ellipsis takes over.
+pub const MAX_COLS: usize = 200;
+
+/// Turn markdown into the text a popup shows and the segments that colour it.
+///
+/// `default` is the language of the file the hover came from: an untagged code
+/// fence in a Rust hover is Rust, which is exactly what most servers emit.
+pub fn render(markdown: &str, default: Language) -> (String, Vec<Segment>) {
+    let mut lines: Vec<String> = Vec::new();
+    let mut segments: Vec<Segment> = Vec::new();
+    // The language covering the run of lines being accumulated.
+    let mut run: Option<(usize, Language)> = None;
+
+    let mut close = |lines: &Vec<String>, run: &mut Option<(usize, Language)>| {
+        if let Some((start, language)) = run.take() {
+            if lines.len() > start {
+                segments.push(Segment {
+                    start_line: start,
+                    end_line: lines.len(),
+                    language,
+                });
+            }
+        }
+    };
+
+    let mut fence: Option<(String, Language)> = None;
+    for raw in markdown.lines() {
+        if lines.len() >= MAX_LINES {
+            lines.push("…".into());
+            break;
+        }
+        let trimmed = raw.trim_start();
+        match &fence {
+            // Inside a fence: everything is code until the same marker returns.
+            Some((marker, _)) => {
+                if trimmed.starts_with(marker.as_str()) {
+                    close(&lines, &mut run);
+                    fence = None;
+                    continue;
+                }
+                lines.push(clip(raw));
+            }
+            None => {
+                if let Some((marker, tag)) = fence_start(trimmed) {
+                    close(&lines, &mut run);
+                    let language = Language::from_id(&tag).unwrap_or(default);
+                    run = Some((lines.len(), language));
+                    fence = Some((marker, language));
+                    continue;
+                }
+                // A blank run of any length reads as one blank line.
+                let text = inline(raw);
+                if text.trim().is_empty() && lines.last().map(|l| l.trim().is_empty()) == Some(true)
+                {
+                    continue;
+                }
+                if run.is_none() {
+                    run = Some((lines.len(), Language::Markdown));
+                }
+                lines.push(clip(&text));
+            }
+        }
+    }
+    close(&lines, &mut run);
+
+    // Nothing but blank lines at either end: a popup sized around them would be
+    // mostly empty.
+    while lines.last().map(|l| l.trim().is_empty()) == Some(true) {
+        lines.pop();
+    }
+    let text = lines.join("\n");
+    // Trailing pops can leave a segment reaching past the end.
+    let count = lines.len();
+    segments.retain_mut(|s| {
+        s.end_line = s.end_line.min(count);
+        s.start_line < s.end_line
+    });
+    (text, segments)
+}
+
+/// ```` ```rust ```` -> the marker to look for and the tag it carried.
+fn fence_start(line: &str) -> Option<(String, String)> {
+    for marker in ["```", "~~~"] {
+        if let Some(rest) = line.strip_prefix(marker) {
+            // A tag is one word: ```rust,ignore is still Rust.
+            let tag = rest
+                .trim()
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .next()
+                .unwrap_or_default()
+                .to_string();
+            return Some((marker.to_string(), tag));
+        }
+    }
+    None
+}
+
+/// Strip the inline markup that has no meaning without a renderer, keeping the
+/// block markers (`#`, `-`, `>`) that the markdown grammar colours.
+fn inline(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            // `\*` is a literal asterisk, not emphasis.
+            '\\' if i + 1 < chars.len() && !chars[i + 1].is_alphanumeric() => {
+                out.push(chars[i + 1]);
+                i += 2;
+            }
+            '`' => {
+                let mut n = 0;
+                while i + n < chars.len() && chars[i + n] == '`' {
+                    n += 1;
+                }
+                i += n;
+            }
+            '*' | '_' => {
+                // Emphasis only when it hugs a word; `a_b` and a bullet's `*`
+                // are neither.
+                let doubled = chars.get(i + 1) == Some(&chars[i]);
+                let hugs = chars
+                    .get(i + if doubled { 2 } else { 1 })
+                    .map(|c| !c.is_whitespace())
+                    .unwrap_or(false)
+                    || i > 0 && !chars[i - 1].is_whitespace();
+                if hugs && (doubled || chars[i] == '*') {
+                    i += if doubled { 2 } else { 1 };
+                } else {
+                    out.push(chars[i]);
+                    i += 1;
+                }
+            }
+            // `[text](target)` keeps its text; the target is noise in a popup.
+            '[' => match link(&chars, i) {
+                Some((text, next)) => {
+                    out.push_str(&text);
+                    i = next;
+                }
+                None => {
+                    out.push('[');
+                    i += 1;
+                }
+            },
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The text of a link starting at `open`, and where to carry on from.
+fn link(chars: &[char], open: usize) -> Option<(String, usize)> {
+    let close = (open + 1..chars.len()).find(|&i| chars[i] == ']')?;
+    let text: String = chars[open + 1..close].iter().collect();
+    let mut next = close + 1;
+    // An inline `(target)` or a reference `[label]` after it is dropped.
+    if let Some(&opener) = chars.get(next) {
+        if opener == '(' || opener == '[' {
+            let closer = if opener == '(' { ')' } else { ']' };
+            if let Some(end) = (next + 1..chars.len()).find(|&i| chars[i] == closer) {
+                next = end + 1;
+            }
+        }
+    }
+    Some((text, next))
+}
+
+fn clip(line: &str) -> String {
+    let line = line.trim_end();
+    if line.chars().count() <= MAX_COLS {
+        return line.to_string();
+    }
+    let mut out: String = line.chars().take(MAX_COLS).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shape every server sends: a fenced signature, a rule, then prose.
+    /// The fence keeps its own language and the prose is markdown, or the
+    /// signature would be coloured as documentation.
+    #[test]
+    fn a_fenced_signature_keeps_its_language() {
+        let (text, segments) = render(
+            "```rust\npub fn open(path: &Path) -> Result<File>\n```\n\n---\n\nOpens a file.",
+            Language::PlainText,
+        );
+        assert!(text.starts_with("pub fn open"), "{text:?}");
+        assert!(!text.contains("```"));
+        assert_eq!(segments[0].language, Language::Rust);
+        assert_eq!((segments[0].start_line, segments[0].end_line), (0, 1));
+        assert_eq!(segments[1].language, Language::Markdown);
+        // Every line is covered exactly once, in order.
+        let lines = text.lines().count();
+        assert_eq!(segments.last().unwrap().end_line, lines);
+        for pair in segments.windows(2) {
+            assert_eq!(pair[0].end_line, pair[1].start_line);
+        }
+    }
+
+    /// An untagged fence is the language of the file that was hovered — which
+    /// is what pyright, gopls and half the others emit.
+    #[test]
+    fn an_untagged_fence_falls_back_to_the_file() {
+        let (_, segments) = render("```\ndef f(x): ...\n```", Language::Python);
+        assert_eq!(segments[0].language, Language::Python);
+    }
+
+    #[test]
+    fn inline_markup_is_stripped_and_block_markers_are_kept() {
+        assert_eq!(inline("a **bold** and `code` word"), "a bold and code word");
+        assert_eq!(inline("see [the docs](http://x/y) now"), "see the docs now");
+        assert_eq!(inline("# Heading"), "# Heading");
+        assert_eq!(inline("- a list *item*"), "- a list item");
+        assert_eq!(inline(r"a \* literal"), "a * literal");
+        // An underscore inside a word is part of the word.
+        assert_eq!(inline("call some_function()"), "call some_function()");
+    }
+
+    /// A server that answers with a novel must not cost a novel to lay out.
+    #[test]
+    fn the_document_is_bounded() {
+        let huge: String = std::iter::repeat_n("x".repeat(500), 5_000)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (text, _) = render(&huge, Language::PlainText);
+        assert!(text.lines().count() <= MAX_LINES + 1);
+        assert!(text.lines().all(|l| l.chars().count() <= MAX_COLS + 1));
+    }
+}

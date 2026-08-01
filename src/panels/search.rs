@@ -142,6 +142,9 @@ impl Panel for SearchPanel {
                             path: hit.path.clone(),
                             line: hit.line,
                             col: hit.col,
+                            // A search hit is counted in characters, the way
+                            // the rope counts.
+                            utf16: false,
                         });
                     }
                 }

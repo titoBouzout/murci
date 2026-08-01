@@ -1,5 +1,6 @@
 pub mod context_menu;
 pub mod menu;
+pub mod popup;
 pub mod sidebar;
 pub mod statusbar;
 pub mod tabbar;
@@ -58,7 +59,9 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 let cx = Ctx {
                     state,
                     tab: Some(tab.id),
-                    is_active_tab: true,
+                    // A popup on top has the keyboard: it is a view like any
+                    // other, and only one view can be typed into at a time.
+                    is_active_tab: state.popups.is_empty(),
                 };
                 actions.extend(tab.content.ui(&cx, ui));
             }

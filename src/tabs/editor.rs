@@ -534,6 +534,15 @@ fn draw(
                 }
             }
 
+            // A press in this view is a press *outside* whatever it opened:
+            // that popup answered a question about where the caret was, and
+            // the caret has just moved somewhere else.
+            if (response.clicked() || response.drag_started())
+                && state.popup_for(tab).is_some()
+            {
+                actions.push(Action::ClosePopupsOf { view: tab });
+            }
+
             // A drag continues whatever its press started — it is not a chord
             // of its own, so it stretches the caret that press left primary.
             // Only in the text: a drag down the gutter is not a gesture we
@@ -567,6 +576,17 @@ fn draw(
 
     if cx.is_active_tab {
         actions.extend(handle_keys(cx, ui, tab, view, doc, &m));
+    }
+
+    // Anything this view opened hangs off the character it was asked about,
+    // and draws through this very function: a popup is a view like any other,
+    // so one opened from inside a popup paints itself the same way.
+    if let Some(popup) = state.popup_for(tab) {
+        let caret = layout
+            .caret(&m, popup.anchor.min(doc.len_chars()))
+            .map(|(index, x)| (x, rect.top() + index as f32 * row_h - frac * row_h));
+        let anchor = crate::ui::popup::anchor_at(rect, gutter_w, caret, row_h);
+        actions.extend(crate::ui::popup::show(cx, ui, popup, anchor));
     }
 
     // Follow the caret. The editor cannot mutate scroll, so it asks.

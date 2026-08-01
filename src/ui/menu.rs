@@ -2,7 +2,9 @@ use crate::keymap::Command;
 use crate::state::action::{Action, Side};
 use crate::state::AppState;
 use crate::state::tab::Case;
+use crate::syntax::Language;
 use crate::user::menus::MenuId;
+use crate::workers::lsp::Ask;
 
 /// A menu entry for a keymap command. Just the caption: chords live in
 /// `keymap.json`, and repeating them here only makes the menu wider.
@@ -125,6 +127,93 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 "Find Files Named…",
                 Command::Find { names: true },
             ));
+        });
+
+        // Everything a language server can answer. Greyed out when there is no
+        // document to ask about, like the Edit menu.
+        ui.menu_button("Code", |ui| {
+            ui.add_enabled_ui(active_tab.is_some(), |ui| {
+                actions.extend(item(state, ui, "Show Type", Command::Hover));
+                ui.separator();
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Go to Definition",
+                    Command::Goto {
+                        kind: Ask::Definition,
+                        peek: false,
+                    },
+                ));
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Peek Definition",
+                    Command::Goto {
+                        kind: Ask::Definition,
+                        peek: true,
+                    },
+                ));
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Go to Type Definition",
+                    Command::Goto {
+                        kind: Ask::TypeDefinition,
+                        peek: false,
+                    },
+                ));
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Peek Type Definition",
+                    Command::Goto {
+                        kind: Ask::TypeDefinition,
+                        peek: true,
+                    },
+                ));
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Go to Implementation",
+                    Command::Goto {
+                        kind: Ask::Implementation,
+                        peek: false,
+                    },
+                ));
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Go to Declaration",
+                    Command::Goto {
+                        kind: Ask::Declaration,
+                        peek: false,
+                    },
+                ));
+                actions.extend(item(
+                    state,
+                    ui,
+                    "Find References",
+                    Command::Goto {
+                        kind: Ask::References,
+                        peek: false,
+                    },
+                ));
+            });
+            ui.separator();
+            // The language decides which server answers, so it belongs here
+            // rather than three menus away.
+            ui.menu_button("Language", |ui| {
+                let current = state.active_doc().map(|d| d.language);
+                for language in Language::ALL {
+                    if ui
+                        .radio(current == Some(*language), language.name())
+                        .clicked()
+                    {
+                        actions.push(Action::SetLanguage(*language));
+                        ui.close();
+                    }
+                }
+            });
         });
 
         ui.menu_button("View", |ui| {

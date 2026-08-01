@@ -186,8 +186,11 @@ even if it compiles.
   `src/tabs/mod.rs`.
 - **A language:** add the grammar to `Cargo.toml` and a row in the registry in
   `src/syntax/mod.rs`.
-- **An LSP server:** one row in `spec_for` in `src/workers/lsp.rs`. Runtime
-  override: `TEXTEDITOR_LSP_<LANG>` (empty value disables).
+- **An LSP server:** one row in `candidates` in `src/workers/lsp.rs` — a list
+  per language, best first, and the first one installed wins. Runtime override:
+  `TEXTEDITOR_LSP_<LANG>` (empty value disables).
+- **A popup:** it is a view like a tab — `AppState::open_popup` with a
+  `TabContent`; `src/ui/popup.rs` only draws the frame around it.
 
 ## Commands
 

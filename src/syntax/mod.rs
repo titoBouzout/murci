@@ -3,6 +3,8 @@
 //! Nothing here touches app state; it is pure data shared between the UI thread
 //! and the highlight worker.
 
+pub mod markdown;
+
 use std::path::Path;
 
 /// Semantic style slot. The theme maps these to colors; the highlight worker
@@ -96,6 +98,19 @@ pub struct Span {
     pub style: Style,
 }
 
+/// A run of lines highlighted with a grammar of its own.
+///
+/// A file is one language, so an ordinary document has no segments at all. A
+/// *composed* document — the markdown of a hover reply, with a fenced
+/// signature in it — is several, and each is parsed with its own grammar.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Segment {
+    pub start_line: usize,
+    /// Exclusive, like every other range here.
+    pub end_line: usize,
+    pub language: Language,
+}
+
 /// Highlights indexed by line so the editor can look up a visible line in O(1).
 #[derive(Default, Debug)]
 pub struct HighlightMap {
@@ -115,11 +130,23 @@ pub enum Language {
     Rust,
     Json,
     JavaScript,
+    TypeScript,
+    Tsx,
     Python,
     Toml,
     Html,
     Css,
     Markdown,
+    C,
+    Cpp,
+    Go,
+    Java,
+    CSharp,
+    Ruby,
+    Php,
+    Lua,
+    Bash,
+    Yaml,
 }
 
 impl Language {
@@ -128,11 +155,23 @@ impl Language {
         Language::Rust,
         Language::Json,
         Language::JavaScript,
+        Language::TypeScript,
+        Language::Tsx,
         Language::Python,
         Language::Toml,
         Language::Html,
         Language::Css,
         Language::Markdown,
+        Language::C,
+        Language::Cpp,
+        Language::Go,
+        Language::Java,
+        Language::CSharp,
+        Language::Ruby,
+        Language::Php,
+        Language::Lua,
+        Language::Bash,
+        Language::Yaml,
     ];
 
     pub fn from_path(path: &Path) -> Language {
@@ -144,14 +183,28 @@ impl Language {
         match ext.as_str() {
             "rs" => Language::Rust,
             "json" | "jsonc" => Language::Json,
-            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" => Language::JavaScript,
+            "js" | "jsx" | "mjs" | "cjs" => Language::JavaScript,
+            "ts" | "mts" | "cts" => Language::TypeScript,
+            "tsx" => Language::Tsx,
             "py" | "pyi" => Language::Python,
             "toml" => Language::Toml,
             "html" | "htm" => Language::Html,
             "css" | "scss" => Language::Css,
             "md" | "markdown" => Language::Markdown,
+            "c" | "h" => Language::C,
+            "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Language::Cpp,
+            "go" => Language::Go,
+            "java" => Language::Java,
+            "cs" => Language::CSharp,
+            "rb" | "rake" | "gemspec" => Language::Ruby,
+            "php" => Language::Php,
+            "lua" => Language::Lua,
+            "sh" | "bash" | "zsh" => Language::Bash,
+            "yml" | "yaml" => Language::Yaml,
             _ => match path.file_name().and_then(|n| n.to_str()) {
                 Some("Cargo.lock") => Language::Toml,
+                Some("Gemfile" | "Rakefile") => Language::Ruby,
+                Some(".bashrc" | ".bash_profile" | ".zshrc" | ".profile") => Language::Bash,
                 _ => Language::PlainText,
             },
         }
@@ -163,11 +216,23 @@ impl Language {
             Language::Rust => "Rust",
             Language::Json => "JSON",
             Language::JavaScript => "JavaScript",
+            Language::TypeScript => "TypeScript",
+            Language::Tsx => "TSX",
             Language::Python => "Python",
             Language::Toml => "TOML",
             Language::Html => "HTML",
             Language::Css => "CSS",
             Language::Markdown => "Markdown",
+            Language::C => "C",
+            Language::Cpp => "C++",
+            Language::Go => "Go",
+            Language::Java => "Java",
+            Language::CSharp => "C#",
+            Language::Ruby => "Ruby",
+            Language::Php => "PHP",
+            Language::Lua => "Lua",
+            Language::Bash => "Shell",
+            Language::Yaml => "YAML",
         }
     }
 
@@ -178,26 +243,72 @@ impl Language {
             Language::Rust => "rust",
             Language::Json => "json",
             Language::JavaScript => "javascript",
+            Language::TypeScript => "typescript",
+            Language::Tsx => "typescriptreact",
             Language::Python => "python",
             Language::Toml => "toml",
             Language::Html => "html",
             Language::Css => "css",
             Language::Markdown => "markdown",
+            Language::C => "c",
+            Language::Cpp => "cpp",
+            Language::Go => "go",
+            Language::Java => "java",
+            Language::CSharp => "csharp",
+            Language::Ruby => "ruby",
+            Language::Php => "php",
+            Language::Lua => "lua",
+            Language::Bash => "shellscript",
+            Language::Yaml => "yaml",
         }
     }
 
-    /// Inverse of [`Language::lsp_id`]: what a config file spells a language.
+    /// Inverse of [`Language::lsp_id`]: what a config file — or a markdown code
+    /// fence — spells a language. The aliases matter because a hover reply
+    /// labels its code block the way a human would (` ```ts `, ` ```sh `), and
+    /// a block we cannot name is a block we cannot colour.
     pub fn from_id(id: &str) -> Option<Language> {
-        Language::ALL
-            .iter()
-            .copied()
-            .find(|l| l.lsp_id() == id.to_ascii_lowercase())
+        let id = id.trim().to_ascii_lowercase();
+        let alias = match id.as_str() {
+            "js" | "jsx" | "node" | "javascriptreact" => Language::JavaScript,
+            "ts" => Language::TypeScript,
+            "tsx" => Language::Tsx,
+            "py" | "python3" => Language::Python,
+            "rs" => Language::Rust,
+            "md" => Language::Markdown,
+            "yml" => Language::Yaml,
+            "sh" | "bash" | "zsh" | "shell" | "console" => Language::Bash,
+            "c++" | "cxx" | "hpp" => Language::Cpp,
+            "h" => Language::C,
+            "cs" | "c#" => Language::CSharp,
+            "rb" => Language::Ruby,
+            "text" | "txt" => Language::PlainText,
+            _ => {
+                return Language::ALL.iter().copied().find(|l| l.lsp_id() == id);
+            }
+        };
+        Some(alias)
     }
 
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
-            Language::Rust | Language::JavaScript | Language::Css => Some("//"),
-            Language::Python | Language::Toml => Some("#"),
+            Language::Rust
+            | Language::JavaScript
+            | Language::TypeScript
+            | Language::Tsx
+            | Language::Css
+            | Language::C
+            | Language::Cpp
+            | Language::Go
+            | Language::Java
+            | Language::CSharp
+            | Language::Php => Some("//"),
+            Language::Python
+            | Language::Toml
+            | Language::Ruby
+            | Language::Bash
+            | Language::Yaml => Some("#"),
+            Language::Lua => Some("--"),
             _ => None,
         }
     }
@@ -238,6 +349,54 @@ impl Language {
             Language::Markdown => Some((
                 L::new(tree_sitter_md::LANGUAGE),
                 tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
+            )),
+            Language::TypeScript => Some((
+                L::new(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
+                tree_sitter_typescript::HIGHLIGHTS_QUERY,
+            )),
+            Language::Tsx => Some((
+                L::new(tree_sitter_typescript::LANGUAGE_TSX),
+                tree_sitter_typescript::HIGHLIGHTS_QUERY,
+            )),
+            Language::C => Some((
+                L::new(tree_sitter_c::LANGUAGE),
+                tree_sitter_c::HIGHLIGHT_QUERY,
+            )),
+            Language::Cpp => Some((
+                L::new(tree_sitter_cpp::LANGUAGE),
+                tree_sitter_cpp::HIGHLIGHT_QUERY,
+            )),
+            Language::Go => Some((
+                L::new(tree_sitter_go::LANGUAGE),
+                tree_sitter_go::HIGHLIGHTS_QUERY,
+            )),
+            Language::Java => Some((
+                L::new(tree_sitter_java::LANGUAGE),
+                tree_sitter_java::HIGHLIGHTS_QUERY,
+            )),
+            Language::CSharp => Some((
+                L::new(tree_sitter_c_sharp::LANGUAGE),
+                tree_sitter_c_sharp::HIGHLIGHTS_QUERY,
+            )),
+            Language::Ruby => Some((
+                L::new(tree_sitter_ruby::LANGUAGE),
+                tree_sitter_ruby::HIGHLIGHTS_QUERY,
+            )),
+            Language::Php => Some((
+                L::new(tree_sitter_php::LANGUAGE_PHP),
+                tree_sitter_php::HIGHLIGHTS_QUERY,
+            )),
+            Language::Lua => Some((
+                L::new(tree_sitter_lua::LANGUAGE),
+                tree_sitter_lua::HIGHLIGHTS_QUERY,
+            )),
+            Language::Bash => Some((
+                L::new(tree_sitter_bash::LANGUAGE),
+                tree_sitter_bash::HIGHLIGHT_QUERY,
+            )),
+            Language::Yaml => Some((
+                L::new(tree_sitter_yaml::LANGUAGE),
+                tree_sitter_yaml::HIGHLIGHTS_QUERY,
             )),
         }
     }

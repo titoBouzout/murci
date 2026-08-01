@@ -2,6 +2,7 @@ pub mod action;
 pub mod derived;
 pub mod document;
 pub mod filetree;
+pub mod popup;
 pub mod tab;
 
 use std::collections::{HashMap, HashSet};
@@ -30,13 +31,38 @@ pub enum ClipboardJob {
     Text(String),
 }
 use crate::workers::highlight::HighlightRequest;
-use crate::workers::lsp::LspStatus;
+use crate::workers::lsp::{Ask, Loc, LspReply, LspStatus};
 use crate::workers::Workers;
 
 use action::{Action, Side};
 use document::{DocId, Document, Edit, Transaction};
 use filetree::{FileTree, SearchState};
+use popup::{Popup, PopupKind};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Tab, TabId};
+
+/// A query in flight: what it was about, and what to do with the answer.
+struct PendingAsk {
+    kind: Ask,
+    /// The view that asked, and the character it asked about — where the popup
+    /// carrying the answer will hang.
+    view: TabId,
+    anchor: usize,
+    doc: DocId,
+    /// Buffer version at the moment of asking. The answer describes *that*
+    /// text; if the document has changed underneath, it is thrown away.
+    version: u64,
+    /// Whether a location comes back as a popup rather than as a jump.
+    peek: bool,
+}
+
+/// A peek whose file is still being read.
+struct PendingPeek {
+    path: PathBuf,
+    origin: TabId,
+    anchor: usize,
+    line: usize,
+    character: usize,
+}
 
 pub struct Sidebar {
     pub side: Side,
@@ -60,7 +86,11 @@ pub struct AppState {
     pub docs: SlotMap<DocId, Document>,
     pub tabs: Vec<Tab>,
     pub active_tab: Option<usize>,
+    /// Every view there is, tab or popup: a popup's view lives here too, which
+    /// is what lets an edit in a peeked file carry every other view of it along.
     pub views: HashMap<TabId, EditorView>,
+    /// The popup chain, innermost last. The last one is what has the keyboard.
+    pub popups: Vec<Popup>,
     next_tab_id: u64,
 
     pub panels: Vec<Box<dyn Panel>>,
@@ -97,10 +127,18 @@ pub struct AppState {
     opening: HashSet<PathBuf>,
     /// Tab a restored session wants focused, applied as its file arrives.
     pending_active: Option<usize>,
-    /// A jump requested before its file finished loading.
-    pending_goto: Option<(PathBuf, usize, usize)>,
+    /// A jump requested before its file finished loading: path, line, column
+    /// and whether that column counts UTF-16 units rather than characters.
+    pending_goto: Option<(PathBuf, usize, usize, bool)>,
     /// Version captured at the moment a save was dispatched.
     saving: HashMap<PathBuf, u64>,
+    /// Language-server queries waiting for an answer, by request id, with the
+    /// document and version they were asked about. A reply whose document has
+    /// moved on since is dropped — the same rule the derived layer lives by.
+    asks: HashMap<u64, PendingAsk>,
+    next_ask: u64,
+    /// A peek requested before its file finished loading.
+    pending_peek: Option<PendingPeek>,
     /// When we last wrote a file ourselves. The watcher reports our own saves
     /// like anyone else's, and reloading a file we just wrote would throw away
     /// its undo history for nothing.
@@ -114,6 +152,7 @@ impl Default for AppState {
             tabs: Vec::new(),
             active_tab: None,
             views: HashMap::new(),
+            popups: Vec::new(),
             next_tab_id: 1,
             panels: default_panels(),
             sidebar: Sidebar::default(),
@@ -138,6 +177,9 @@ impl Default for AppState {
             pending_active: None,
             pending_goto: None,
             saving: HashMap::new(),
+            asks: HashMap::new(),
+            next_ask: 1,
+            pending_peek: None,
             self_writes: HashMap::new(),
         }
     }
@@ -157,6 +199,22 @@ impl AppState {
         self.views.get(&tab)
     }
 
+    /// The view the keyboard belongs to: the innermost popup while one is up,
+    /// else the active tab. Every editing command resolves against this, which
+    /// is what makes a popup behave like the tab it is modelled on.
+    pub fn focus(&self) -> Option<TabId> {
+        self.popups
+            .last()
+            .map(|p| p.id)
+            .or_else(|| self.active_tab_id())
+    }
+
+    /// The popup hanging off a view, if any. At most one — opening a second
+    /// from the same place replaces the first rather than stacking on top.
+    pub fn popup_for(&self, view: TabId) -> Option<&Popup> {
+        self.popups.iter().find(|p| p.origin == view)
+    }
+
     pub fn doc_of(&self, tab: TabId) -> Option<&Document> {
         self.views.get(&tab).and_then(|v| self.docs.get(v.doc))
     }
@@ -165,8 +223,14 @@ impl AppState {
         self.active_tab_id().and_then(|t| self.doc_of(t))
     }
 
-    pub fn active_view(&self) -> Option<&EditorView> {
-        self.active_tab_id().and_then(|t| self.view(t))
+    /// The document and view the keyboard is in — the popup's while one is up.
+    /// What the status bar reports, because it reports what you are typing in.
+    pub fn focused_doc(&self) -> Option<&Document> {
+        self.focus().and_then(|t| self.doc_of(t))
+    }
+
+    pub fn focused_view(&self) -> Option<&EditorView> {
+        self.focus().and_then(|t| self.view(t))
     }
 
     fn doc_by_path(&self, path: &Path) -> Option<DocId> {
@@ -291,6 +355,11 @@ impl AppState {
             // ---- tabs ----------------------------------------------------
             Action::SelectTab(index) => {
                 if index < self.tabs.len() {
+                    // A popup hangs off a view in the tab being left; it would
+                    // still hold the keyboard while being nowhere on screen.
+                    if self.active_tab != Some(index) {
+                        self.close_popups_from(0, w);
+                    }
                     self.active_tab = Some(index);
                 }
             }
@@ -373,8 +442,8 @@ impl AppState {
             }
             Action::OsOpen(path) => crate::workers::os::open(&w.actions, path),
             Action::RevealInFileManager(path) => crate::workers::os::reveal(&w.actions, path),
-            Action::RevealLocation { path, line, col } => {
-                self.pending_goto = Some((path.clone(), line, col));
+            Action::RevealLocation { path, line, col, utf16 } => {
+                self.pending_goto = Some((path.clone(), line, col, utf16));
                 self.open_path(path, w);
                 self.resolve_pending_goto();
             }
@@ -597,6 +666,15 @@ impl AppState {
             }
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
+            Action::LspQuery { view, kind, at, peek } => self.lsp_query(view, kind, at, peek, w),
+            Action::ClosePopup => self.close_popup(w),
+            Action::CloseAllPopups => self.close_popups_from(0, w),
+            Action::ClosePopupsOf { view } => {
+                if let Some(index) = self.popups.iter().position(|p| p.origin == view) {
+                    self.close_popups_from(index, w);
+                }
+            }
+            Action::PeekLocation { origin, anchor, loc } => self.peek(origin, anchor, loc, w),
             // Scroll offsets are whole lines and whole columns, wherever they
             // come from: a fractional offset is a half-drawn row, and the
             // caret ends up a line off from where the pointer is.
@@ -801,9 +879,22 @@ impl AppState {
                 let doc = self
                     .docs
                     .insert(Document::new(Some(path.clone()), Rope::from_str(&text)));
-                self.open_doc_tab(doc);
+                // A file read to be peeked at gets a popup and no tab: peeking
+                // is exactly "show me this without taking over my screen".
+                let peeking = self
+                    .pending_peek
+                    .as_ref()
+                    .map(|p| p.path == path)
+                    .unwrap_or(false);
+                if !peeking {
+                    self.open_doc_tab(doc);
+                }
                 self.request_highlight(doc, w);
                 self.notify_lsp_open(doc, w);
+                if peeking {
+                    self.resolve_pending_peek(w);
+                    return;
+                }
                 self.resolve_pending_goto();
                 // Files come back in the order they were requested, so a
                 // restored session's focused tab lands once it exists.
@@ -937,6 +1028,7 @@ impl AppState {
             Action::LspStatusChanged { language, status } => {
                 self.lsp.insert(language, status);
             }
+            Action::LspReply { request, reply } => self.lsp_reply(request, reply, w),
         }
     }
 }
@@ -1143,7 +1235,7 @@ impl AppState {
 
     /// Apply a jump once the target file actually has a tab.
     fn resolve_pending_goto(&mut self) {
-        let Some((path, line, col)) = self.pending_goto.clone() else {
+        let Some((path, line, col, utf16)) = self.pending_goto.clone() else {
             return;
         };
         let Some(doc_id) = self.doc_by_path(&path) else { return };
@@ -1151,8 +1243,12 @@ impl AppState {
         self.active_tab = Some(index);
         let Some(tab) = self.tabs.get(index).map(|t| t.id) else { return };
         let pos = self.docs.get(doc_id).map(|d| {
-            let (start, end) = d.line_range(line.min(d.len_lines().saturating_sub(1)));
-            (start + col).min(end)
+            if utf16 {
+                d.char_of_lsp(line, col)
+            } else {
+                let (start, end) = d.line_range(line.min(d.len_lines().saturating_sub(1)));
+                (start + col).min(end)
+            }
         });
         if let (Some(pos), Some(view)) = (pos, self.views.get_mut(&tab)) {
             view.set_cursor(pos, false);
@@ -1183,6 +1279,14 @@ impl AppState {
     fn close_tab(&mut self, index: usize, w: &Workers) {
         if index >= self.tabs.len() {
             return;
+        }
+        // A popup hangs off a view; the view is going, so it goes too.
+        if let Some(popup) = self
+            .tabs
+            .get(index)
+            .and_then(|t| self.popups.iter().position(|p| p.origin == t.id))
+        {
+            self.close_popups_from(popup, w);
         }
         let tab = self.tabs.remove(index);
         let doc = self.views.remove(&tab.id).map(|v| v.doc);
@@ -1274,6 +1378,7 @@ impl AppState {
             language: document.language,
             text: document.text.clone(),
             edits: std::mem::take(&mut document.pending_ts_edits),
+            segments: document.segments.clone(),
         });
     }
 
@@ -1301,6 +1406,271 @@ impl AppState {
         };
         w.lsp
             .did_change(path, document.language, document.version, document.text.clone());
+    }
+
+    // ---- language-server queries and the popups that carry their answers ---
+
+    /// Ask a server about a view's caret.
+    ///
+    /// One caret, deliberately, and it is the primary one: a query is about a
+    /// single position and its answer is a single window pointing at a single
+    /// place. Running it at every caret would open a popup per caret on top of
+    /// each other, which is not a more multi-caret feature, only an unusable
+    /// one. `primary()` is defined as what the view follows and what gets
+    /// reported, and that is exactly what this is.
+    fn lsp_query(
+        &mut self,
+        view: TabId,
+        kind: Ask,
+        at: Option<usize>,
+        peek: bool,
+        w: &Workers,
+    ) {
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let doc_id = editor.doc;
+        let cursor = at.unwrap_or_else(|| editor.cursor());
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+        let Some(path) = doc.path.clone() else {
+            self.status = "no file: a language server has nothing to answer about".into();
+            return;
+        };
+        let pos = cursor.min(doc.len_chars());
+        let (line, character) = doc.lsp_position(pos);
+        let (language, version) = (doc.language, doc.version);
+        if crate::workers::lsp::spec_for(language).is_none() {
+            self.status = format!("no language server for {}", language.name());
+            return;
+        }
+
+        let request = self.next_ask;
+        self.next_ask += 1;
+        self.asks.insert(
+            request,
+            PendingAsk {
+                kind,
+                view,
+                anchor: pos,
+                doc: doc_id,
+                version,
+                peek,
+            },
+        );
+        // A server that never answers must not leave a growing map behind.
+        // Only the newest few can still be interesting.
+        self.asks.retain(|id, _| id + 32 > request);
+        w.lsp.query(request, kind, path, language, line, character);
+        self.status = format!("{}…", kind.label());
+    }
+
+    /// What a server said, if it is still about the text that was asked about.
+    fn lsp_reply(&mut self, request: u64, reply: LspReply, w: &Workers) {
+        let Some(ask) = self.asks.remove(&request) else {
+            return;
+        };
+        // Lazy, never stale: an answer describing text that has since been
+        // edited is dropped rather than shown against the text that is there.
+        if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
+            return;
+        }
+        if !self.views.contains_key(&ask.view) {
+            return;
+        }
+        let language = self
+            .docs
+            .get(ask.doc)
+            .map(|d| d.language)
+            .unwrap_or_default();
+
+        match reply {
+            LspReply::Hover(markdown) => {
+                let (text, segments) = crate::syntax::markdown::render(&markdown, language);
+                if text.trim().is_empty() {
+                    self.status = format!("no {}", ask.kind.label());
+                    return;
+                }
+                let title = ask.kind.label().to_string();
+                let doc = self.docs.insert(Document::composed(
+                    title.clone(),
+                    Rope::from_str(&text),
+                    language,
+                    segments,
+                ));
+                let view = EditorView::new(doc);
+                self.open_popup(ask.view, ask.anchor, title, PopupKind::Info, view, w);
+            }
+            LspReply::Locations(locations) => match locations.as_slice() {
+                // One place is not a list to choose from; go there.
+                [loc] if ask.peek => self.peek(ask.view, ask.anchor, loc.clone(), w),
+                [loc] => self.apply(
+                    Action::RevealLocation {
+                        path: loc.path.clone(),
+                        line: loc.line,
+                        col: loc.character,
+                        utf16: true,
+                    },
+                    w,
+                ),
+                _ => self.open_locations(&ask, locations, w),
+            },
+            LspReply::Empty => self.status = format!("no {} found", ask.kind.label()),
+            LspReply::Failed(err) => self.status = format!("{}: {err}", ask.kind.label()),
+        }
+    }
+
+    /// Several places: a popup listing them, one per line. It is an ordinary
+    /// read-only document, so it scrolls, selects and copies like anything else.
+    fn open_locations(&mut self, ask: &PendingAsk, locations: Vec<Loc>, w: &Workers) {
+        let root = self.workspace.clone();
+        let mut text = String::new();
+        for loc in &locations {
+            let shown = root
+                .as_ref()
+                .and_then(|r| loc.path.strip_prefix(r).ok())
+                .unwrap_or(loc.path.as_path());
+            text.push_str(&format!(
+                "{}:{}:{}\n",
+                shown.display(),
+                loc.line + 1,
+                loc.character + 1
+            ));
+        }
+        let title = format!("{} ({})", ask.kind.label(), locations.len());
+        let doc = self.docs.insert(Document::composed(
+            title.clone(),
+            Rope::from_str(text.trim_end_matches('\n')),
+            Language::PlainText,
+            Vec::new(),
+        ));
+        let view = EditorView::new(doc);
+        self.open_popup(
+            ask.view,
+            ask.anchor,
+            title,
+            PopupKind::Locations(locations),
+            view,
+            w,
+        );
+    }
+
+    /// A popup onto a real file, at a place in it. The document is *the* one —
+    /// the same rope a tab of that file would show — so an edit made in the
+    /// peek is an edit to the file, and every other view of it follows along.
+    fn peek(&mut self, origin: TabId, anchor: usize, loc: Loc, w: &Workers) {
+        let path = loc.path.canonicalize().unwrap_or_else(|_| loc.path.clone());
+        let Some(doc_id) = self.doc_by_path(&path) else {
+            // Not open yet: read it, and finish when it lands.
+            self.pending_peek = Some(PendingPeek {
+                path: path.clone(),
+                origin,
+                anchor,
+                line: loc.line,
+                character: loc.character,
+            });
+            if self.opening.insert(path.clone()) {
+                w.fs.read_file(path);
+            }
+            return;
+        };
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+        let name = doc.title();
+        let pos = doc.char_of_lsp(loc.line, loc.character);
+        let mut view = EditorView::new(doc_id);
+        view.set_cursor(pos, false);
+        // A line or two of context above the target, and no follow-the-caret
+        // scroll on the first frame — the popup is already looking at it.
+        view.scroll_y = loc.line.saturating_sub(2) as f32;
+        view.scroll_to_cursor = false;
+        let title = format!("{name}:{}", loc.line + 1);
+        self.open_popup(origin, anchor, title, PopupKind::Peek(path), view, w);
+    }
+
+    fn resolve_pending_peek(&mut self, w: &Workers) {
+        let Some(peek) = self.pending_peek.take() else {
+            return;
+        };
+        self.peek(
+            peek.origin,
+            peek.anchor,
+            Loc {
+                path: peek.path,
+                line: peek.line,
+                character: peek.character,
+            },
+            w,
+        );
+    }
+
+    /// Put a popup up, hanging off `origin` at `anchor`.
+    ///
+    /// A view has at most one popup: opening a second from the same place
+    /// replaces the first, and takes down everything that was opened from it —
+    /// a chain of stale windows pointing at a question nobody asked.
+    fn open_popup(
+        &mut self,
+        origin: TabId,
+        anchor: usize,
+        title: String,
+        kind: PopupKind,
+        view: EditorView,
+        w: &Workers,
+    ) {
+        if let Some(index) = self.popups.iter().position(|p| p.origin == origin) {
+            self.close_popups_from(index, w);
+        }
+        let id = self.next_tab();
+        let doc = view.doc;
+        self.views.insert(id, view);
+        self.popups.push(Popup {
+            id,
+            origin,
+            anchor,
+            title,
+            content: Box::new(EditorTab { doc }),
+            kind,
+        });
+        self.request_highlight(doc, w);
+    }
+
+    /// Take down the innermost popup.
+    fn close_popup(&mut self, w: &Workers) {
+        let last = self.popups.len().saturating_sub(1);
+        if !self.popups.is_empty() {
+            self.close_popups_from(last, w);
+        }
+    }
+
+    /// Take down a popup and everything opened from it. The chain is ordered
+    /// by depth, so that is a truncation.
+    fn close_popups_from(&mut self, index: usize, w: &Workers) {
+        if index >= self.popups.len() {
+            return;
+        }
+        for popup in self.popups.split_off(index) {
+            self.release_view(popup.id, w);
+        }
+    }
+
+    /// Drop a view, and the document with it when nothing else is looking at
+    /// it. Tabs and popups share this: they are the same thing.
+    fn release_view(&mut self, id: TabId, w: &Workers) {
+        let Some(view) = self.views.remove(&id) else {
+            return;
+        };
+        if self.views.values().any(|v| v.doc == view.doc) {
+            return;
+        }
+        if let Some(document) = self.docs.remove(view.doc) {
+            if let (Some(path), true) = (document.path.clone(), document.lsp_open) {
+                w.lsp.did_close(path, document.language);
+            }
+        }
+        w.highlight.drop_doc(view.doc);
     }
 
     fn max_scroll_line(&self, tab: TabId) -> f32 {
@@ -1348,6 +1718,12 @@ impl AppState {
         let Some(doc) = self.docs.get_mut(doc_id) else {
             return;
         };
+        // Composed text has nothing behind it to write back to; typing into it
+        // would only lose what a server said.
+        if doc.read_only {
+            self.status = "read-only".into();
+            return;
+        }
         let Some((edits, after)) = apply_at_carets(doc, &before, &op, tab_width) else {
             return;
         };
@@ -2474,6 +2850,265 @@ mod tests {
         assert_eq!(
             apply("a\r\nb\r\n", 3..3, EditOp::MoveLines { down: false }).unwrap(),
             "b\r\na\r\n"
+        );
+    }
+
+    // ---- popups ---------------------------------------------------------
+
+    /// A state with one tab holding one file, and the workers a reply needs to
+    /// be applied. Nothing here talks to a server: replies are fed in directly,
+    /// which is exactly what the supervisor thread would have sent.
+    fn with_a_file() -> (AppState, Workers, TabId) {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Rope::from_str("fn main() {}\n"),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        (state, workers, tab)
+    }
+
+    fn ask(state: &mut AppState, view: TabId, kind: Ask, peek: bool) -> u64 {
+        let doc = state.views[&view].doc;
+        let version = state.docs[doc].version;
+        let request = state.next_ask;
+        state.next_ask += 1;
+        state.asks.insert(
+            request,
+            PendingAsk {
+                kind,
+                view,
+                anchor: 3,
+                doc,
+                version,
+                peek,
+            },
+        );
+        request
+    }
+
+    /// A hover answer becomes a popup: a read-only document of its own, a view
+    /// of its own in the same map tabs use, and a fenced signature that kept
+    /// the language it was tagged with.
+    #[test]
+    fn a_hover_reply_opens_a_popup_that_is_an_editor() {
+        let (mut state, w, tab) = with_a_file();
+        let request = ask(&mut state, tab, Ask::Hover, false);
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Hover("```rust\nfn main()\n```\n\nThe entry point.".into()),
+            },
+            &w,
+        );
+
+        assert_eq!(state.popups.len(), 1);
+        let popup = &state.popups[0];
+        assert_eq!(popup.origin, tab);
+        assert_eq!(popup.anchor, 3);
+        // It is a view like any other: the keyboard follows it, and the editor
+        // widget finds it exactly where it finds a tab's.
+        assert_eq!(state.focus(), Some(popup.id));
+        let doc = &state.docs[state.views[&popup.id].doc];
+        assert!(doc.read_only);
+        assert!(doc.text.to_string().starts_with("fn main()"));
+        assert_eq!(doc.segments[0].language, Language::Rust);
+        assert_eq!(doc.segments[1].language, Language::Markdown);
+        // And it is not a tab.
+        assert_eq!(state.tabs.len(), 1);
+    }
+
+    /// Lazy, never stale: an answer about text that has been edited since is
+    /// dropped rather than shown against text it does not describe.
+    #[test]
+    fn a_reply_about_an_edited_document_is_dropped() {
+        let (mut state, w, tab) = with_a_file();
+        let request = ask(&mut state, tab, Ask::Hover, false);
+        state.apply(
+            Action::Edit {
+                tab,
+                op: EditOp::Insert("x".into()),
+            },
+            &w,
+        );
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Hover("stale".into()),
+            },
+            &w,
+        );
+        assert!(state.popups.is_empty());
+        // And the request is not left waiting forever either.
+        assert!(state.asks.is_empty());
+    }
+
+    /// Popups chain, and a chain is replaced from the point it forks: asking
+    /// again from the same view takes down what the old answer opened, and the
+    /// documents behind them go with it.
+    #[test]
+    fn asking_again_replaces_the_chain_below() {
+        let (mut state, w, tab) = with_a_file();
+        let docs_before = state.docs.len();
+
+        let first = ask(&mut state, tab, Ask::Hover, false);
+        state.apply(
+            Action::LspReply {
+                request: first,
+                reply: LspReply::Hover("one".into()),
+            },
+            &w,
+        );
+        let inner_origin = state.popups[0].id;
+        // A hover asked from inside the popup: the chain grows.
+        let nested = ask(&mut state, inner_origin, Ask::Hover, false);
+        state.apply(
+            Action::LspReply {
+                request: nested,
+                reply: LspReply::Hover("two".into()),
+            },
+            &w,
+        );
+        assert_eq!(state.popups.len(), 2);
+        assert_eq!(state.docs.len(), docs_before + 2);
+
+        // Asking the tab again replaces both.
+        let again = ask(&mut state, tab, Ask::Hover, false);
+        state.apply(
+            Action::LspReply {
+                request: again,
+                reply: LspReply::Hover("three".into()),
+            },
+            &w,
+        );
+        assert_eq!(state.popups.len(), 1);
+        assert_eq!(state.docs.len(), docs_before + 1);
+        assert_eq!(state.views.len(), 2);
+
+        // Closing it leaves nothing behind.
+        state.apply(Action::CloseAllPopups, &w);
+        assert!(state.popups.is_empty());
+        assert_eq!(state.docs.len(), docs_before);
+        assert_eq!(state.views.len(), 1);
+        assert_eq!(state.focus(), Some(tab));
+    }
+
+    /// One render pass, with a popup up.
+    ///
+    /// There is no window here — egui runs perfectly well against a `RawInput`
+    /// — so this is the whole UI pass: the menu bar, the tab bar, the editor,
+    /// and the popup drawn over it through the editor's own code. It is the
+    /// test that a popup is really just a view: if it were not, laying one out
+    /// inside the editor that owns it is where that would fall apart.
+    fn render_with(
+        state: &AppState,
+        events: Vec<egui::Event>,
+    ) -> (Vec<Action>, egui::Context) {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            // A window's worth of room, or everything lands in a 0×0 rect.
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let _ = ctx.run_ui(raw, |ui| {
+            actions = crate::ui::render(state, ui);
+        });
+        (actions, ctx)
+    }
+
+    #[test]
+    fn a_popup_draws_over_the_editor_and_escape_takes_it_down() {
+        let (mut state, w, tab) = with_a_file();
+        let request = ask(&mut state, tab, Ask::Hover, false);
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Hover("```rust\nfn main()\n```\n\nthe entry point".into()),
+            },
+            &w,
+        );
+        assert_eq!(state.popups.len(), 1);
+
+        // A frame with the popup up, and nothing else happening. It really is
+        // on screen: the editor laid it out where the text it points at is.
+        let (actions, ctx) = render_with(&state, Vec::new());
+        assert!(actions.is_empty());
+        let area = ctx
+            .memory(|m| m.area_rect(egui::Id::new(("popup", state.popups[0].id))))
+            .expect("the popup was not drawn");
+        assert!(area.width() > 100.0 && area.height() > 20.0, "{area:?}");
+
+        // Escape closes the popup rather than collapsing carets: both are bound
+        // to it, and the popup is what is in front.
+        let escape = vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let (actions, _) = render_with(&state, escape);
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::ClosePopup)),
+            "escape with a popup up should close it"
+        );
+        for action in actions {
+            state.apply(action, &w);
+        }
+        assert!(state.popups.is_empty());
+    }
+
+    /// Several places is a list to choose from, one place is a jump — and with
+    /// `peek`, one place is a popup onto the real file.
+    #[test]
+    fn locations_become_a_list_a_jump_or_a_peek() {
+        let (mut state, w, tab) = with_a_file();
+        let here = state.docs[state.views[&tab].doc].path.clone().unwrap();
+        let loc = |line: usize| Loc {
+            path: here.clone(),
+            line,
+            character: 0,
+        };
+
+        let many = ask(&mut state, tab, Ask::References, false);
+        state.apply(
+            Action::LspReply {
+                request: many,
+                reply: LspReply::Locations(vec![loc(0), loc(1)]),
+            },
+            &w,
+        );
+        assert!(matches!(
+            state.popups[0].kind,
+            PopupKind::Locations(ref l) if l.len() == 2
+        ));
+        let listed = state.docs[state.views[&state.popups[0].id].doc].text.to_string();
+        assert_eq!(listed.lines().count(), 2);
+        state.apply(Action::CloseAllPopups, &w);
+
+        // One place, peeked: a live view onto the same document, not a copy.
+        let one = ask(&mut state, tab, Ask::Definition, true);
+        state.apply(
+            Action::LspReply {
+                request: one,
+                reply: LspReply::Locations(vec![loc(0)]),
+            },
+            &w,
+        );
+        assert!(matches!(state.popups[0].kind, PopupKind::Peek(_)));
+        assert_eq!(
+            state.views[&state.popups[0].id].doc,
+            state.views[&tab].doc,
+            "a peek shows the document itself, not a second copy of it"
         );
     }
 }
