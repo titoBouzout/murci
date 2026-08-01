@@ -551,8 +551,16 @@ fn ensure<'a>(
                 child = Some(c);
                 break;
             }
+            // Name every server that was tried, not just the first: "install
+            // this one" is bad advice when any of three would have done.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                last_error = Some(LspStatus::NotInstalled(specs[0].command.clone()));
+                last_error = Some(LspStatus::NotInstalled(
+                    specs
+                        .iter()
+                        .map(|s| s.command.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ));
             }
             Err(e) => {
                 last_error = Some(LspStatus::Failed(e.to_string()));
@@ -561,7 +569,15 @@ fn ensure<'a>(
         }
     }
     let Some(mut child) = child else {
-        let status = last_error.unwrap_or(LspStatus::NotInstalled(specs[0].command.clone()));
+        let status = last_error.unwrap_or_else(|| {
+            LspStatus::NotInstalled(
+                specs
+                    .iter()
+                    .map(|s| s.command.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        });
         let _ = actions.send(Action::LspStatusChanged { language, status });
         return None;
     };
