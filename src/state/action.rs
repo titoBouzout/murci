@@ -42,8 +42,10 @@ pub enum Action {
     /// Whole-UI zoom factor: chrome, spacing and editor text together.
     SetZoom(f32),
     AdjustZoom(f32),
-    /// Re-read the keymap and mousemap from the user folder.
-    ReloadKeymap,
+    /// Soft-wrap long lines in every editor tab, instead of scrolling sideways.
+    ToggleWordWrap,
+    /// Re-read settings, keymap, mousemap and menus from the user folder.
+    ReloadSettings,
     /// Open a file from the user folder as a tab, creating the folder from the
     /// templates first if it is not there yet. Carries the file name.
     OpenUserFile(&'static str),
@@ -63,19 +65,40 @@ pub enum Action {
     Clipboard(ClipOp),
     /// Put text on the clipboard directly (a path, a name).
     CopyText(String),
+    /// Cut/copy/paste *files*, through the desktop's own clipboard so the
+    /// selection is shared with the file manager.
+    FileClipboard { op: ClipOp, path: PathBuf },
 
     // ---- tabs ------------------------------------------------------------
     SelectTab(usize),
     CloseTab(usize),
-    /// Close every tab but this one.
-    CloseOtherTabs(usize),
+    /// Close every tab but this one. `force` closes tabs with unsaved changes
+    /// too; without it a modified tab stays open.
+    CloseOtherTabs { keep: usize, force: bool },
     CloseAllTabs,
     /// Save one tab by index, not whichever happens to be active — a context
     /// menu acts on the thing that was right-clicked.
     SaveTab(usize),
+    /// Save every tab that has a file and unsaved changes.
+    SaveAllTabs,
+    /// A second tab onto the same document, with the same cursor and scroll.
+    CloneTab(usize),
+    /// Reopen the most recently closed file.
+    ReopenClosedTab,
+    /// Re-read one tab's file from disk, discarding unsaved changes and keeping
+    /// the cursor and scroll position.
+    ReloadTab(usize),
     MoveTab { from: usize, to: usize },
     NewFile,
     OpenPath(PathBuf),
+    /// Open a path (or nothing) in a second instance of the editor.
+    OpenInNewWindow(Option<PathBuf>),
+    /// Hand a path to the desktop: a file to its default application, a folder
+    /// to a terminal opened there.
+    OsOpen(PathBuf),
+    /// Show a path in the desktop's file manager — the containing folder for a
+    /// file, the folder itself for a folder.
+    RevealInFileManager(PathBuf),
     /// Open (or focus) a file and put the caret at a location.
     RevealLocation { path: PathBuf, line: usize, col: usize },
     OpenFileDialog,
@@ -107,21 +130,32 @@ pub enum Action {
     NewFileIn(PathBuf),
     NewFolderIn(PathBuf),
     RenamePath(PathBuf),
+    /// Ask for a name, then copy the path beside itself.
+    DuplicatePath(PathBuf),
     /// Ask for confirmation, then delete.
     DeletePath(PathBuf),
     /// The answers to the four above, once the user has replied.
     CreatePath { path: PathBuf, dir: bool },
     MovePath { from: PathBuf, to: PathBuf },
+    CopyPathTo { from: PathBuf, to: PathBuf },
     RemovePath(PathBuf),
 
     // ---- search ----------------------------------------------------------
     SetSearchQuery(String),
+    SetSearchReplacement(String),
     ToggleSearchCase,
+    /// Show the search panel, scoped to a folder (or the workspace), in either
+    /// contents or file-name mode.
+    StartSearch { scope: Option<PathBuf>, names: bool },
     RunSearch,
+    /// Rewrite every match in the current scope, on the fs worker.
+    ReplaceAll,
 
     // ---- worker replies --------------------------------------------------
     DirListed { path: PathBuf, listing: DirListing },
     FileLoaded { path: PathBuf, text: String },
+    /// A file re-read from disk for a document that is already open.
+    FileReloaded { path: PathBuf, text: String },
     FileSaved { path: PathBuf },
     FsChanged(Vec<PathBuf>),
     SearchResults { generation: u64, hits: Vec<SearchHit>, done: bool, truncated: bool },

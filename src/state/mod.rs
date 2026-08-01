@@ -17,6 +17,7 @@ use crate::tabs::{editor::EditorTab, welcome::WelcomeTab};
 use crate::ui::theme::Theme;
 use crate::user::menus::Menus;
 use crate::user::session::{self, Session};
+use crate::user::settings::Settings;
 
 use action::ClipOp;
 
@@ -35,7 +36,7 @@ use crate::workers::Workers;
 use action::{Action, Side};
 use document::{DocId, Document, Edit, Transaction};
 use filetree::{FileTree, SearchState};
-use tab::{EditOp, EditorView, Motion, Tab, TabId};
+use tab::{Case, EditOp, EditorView, Motion, Tab, TabId};
 
 pub struct Sidebar {
     pub side: Side,
@@ -77,12 +78,17 @@ pub struct AppState {
     pub font_size: f32,
     /// Whether editors draw the minimap instead of a plain scrollbar.
     pub minimap: bool,
+    /// Soft-wrap long lines instead of scrolling sideways.
+    pub word_wrap: bool,
     /// UI zoom factor, applied by the frame loop as egui's points-per-pixel.
     pub zoom: f32,
     pub tab_width: usize,
     pub status: String,
     pub should_quit: bool,
 
+    /// Files of recently closed tabs, newest last — what `undo_close_tab`
+    /// reopens. Bounded: a long session must not accumulate a list.
+    closed: Vec<PathBuf>,
     /// Reads already dispatched, so a double-click cannot queue two.
     opening: HashSet<PathBuf>,
     /// Tab a restored session wants focused, applied as its file arrives.
@@ -91,6 +97,10 @@ pub struct AppState {
     pending_goto: Option<(PathBuf, usize, usize)>,
     /// Version captured at the moment a save was dispatched.
     saving: HashMap<PathBuf, u64>,
+    /// When we last wrote a file ourselves. The watcher reports our own saves
+    /// like anyone else's, and reloading a file we just wrote would throw away
+    /// its undo history for nothing.
+    self_writes: HashMap<PathBuf, std::time::Instant>,
 }
 
 impl Default for AppState {
@@ -113,14 +123,17 @@ impl Default for AppState {
             clipboard: Vec::new(),
             font_size: 14.0,
             minimap: true,
+            word_wrap: false,
             zoom: 1.0,
             tab_width: 4,
             status: String::new(),
             should_quit: false,
+            closed: Vec::new(),
             opening: HashSet::new(),
             pending_active: None,
             pending_goto: None,
             saving: HashMap::new(),
+            self_writes: HashMap::new(),
         }
     }
 }
@@ -210,7 +223,20 @@ impl AppState {
                 self.zoom = (self.zoom + delta).clamp(0.4, 4.0);
                 self.status = format!("zoom {:.0}%", self.zoom * 100.0);
             }
-            Action::ReloadKeymap => self.reload_keymap(),
+            Action::ToggleWordWrap => {
+                self.word_wrap = !self.word_wrap;
+                self.status = format!(
+                    "word wrap {}",
+                    if self.word_wrap { "on" } else { "off" }
+                );
+                // Nothing is left scrolled sideways under a wrapped layout.
+                if self.word_wrap {
+                    for view in self.views.values_mut() {
+                        view.scroll_x = 0.0;
+                    }
+                }
+            }
+            Action::ReloadSettings => self.reload_settings(),
             Action::OpenUserFile(name) => {
                 // Creating the folder is filesystem work; not on this thread.
                 let tx = w.actions.clone();
@@ -251,6 +277,7 @@ impl AppState {
                 self.status = format!("copied {text}");
                 self.clipboard.push(ClipboardJob::Text(text));
             }
+            Action::FileClipboard { op, path } => crate::workers::os::clipboard(&w.actions, op, path),
             Action::Status(msg) => self.status = msg,
             Action::Quit => self.should_quit = true,
             Action::Error(msg) => self.status = format!("error: {msg}"),
@@ -262,14 +289,21 @@ impl AppState {
                 }
             }
             Action::CloseTab(index) => self.close_tab(index, w),
-            Action::CloseOtherTabs(keep) => {
-                // Back to front: closing shifts every later index.
+            Action::CloseOtherTabs { keep, force } => {
+                // Back to front: closing shifts every later index. Without
+                // `force` a tab with unsaved changes stays — "close others" is
+                // a tidying gesture, not a way to lose work.
+                let keep_id = self.tabs.get(keep).map(|t| t.id);
                 for index in (0..self.tabs.len()).rev() {
-                    if index != keep {
-                        self.close_tab(index, w);
+                    if Some(self.tabs[index].id) == keep_id {
+                        continue;
                     }
+                    if !force && self.is_tab_dirty(index) {
+                        continue;
+                    }
+                    self.close_tab(index, w);
                 }
-                self.active_tab = if self.tabs.is_empty() { None } else { Some(0) };
+                self.active_tab = keep_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
             }
             Action::CloseAllTabs => {
                 for index in (0..self.tabs.len()).rev() {
@@ -277,6 +311,45 @@ impl AppState {
                 }
             }
             Action::SaveTab(index) => self.save_tab(index, w, false),
+            Action::SaveAllTabs => {
+                // Only tabs that have a file and something to write: an
+                // untitled buffer would pop a dialog per tab.
+                for index in 0..self.tabs.len() {
+                    let has_file = self
+                        .tabs
+                        .get(index)
+                        .map(|t| t.id)
+                        .and_then(|t| self.doc_of(t))
+                        .map(|d| d.path.is_some() && d.is_dirty())
+                        .unwrap_or(false);
+                    if has_file {
+                        self.save_tab(index, w, false);
+                    }
+                }
+            }
+            Action::CloneTab(index) => {
+                let Some(view) = self
+                    .tabs
+                    .get(index)
+                    .map(|t| t.id)
+                    .and_then(|t| self.views.get(&t))
+                    .cloned()
+                else {
+                    return;
+                };
+                let doc = view.doc;
+                self.open_doc_tab(doc);
+                // Same place in the same document: a clone is a second window
+                // onto it, not a fresh open.
+                if let Some(id) = self.active_tab_id() {
+                    self.views.insert(id, view);
+                }
+            }
+            Action::ReopenClosedTab => match self.closed.pop() {
+                Some(path) => self.open_path(path, w),
+                None => self.status = "no recently closed file".into(),
+            },
+            Action::ReloadTab(index) => self.reload_tab(index, w),
             Action::MoveTab { from, to } => {
                 if from < self.tabs.len() && to < self.tabs.len() && from != to {
                     let tab = self.tabs.remove(from);
@@ -289,6 +362,11 @@ impl AppState {
                 self.open_doc_tab(doc);
             }
             Action::OpenPath(path) => self.open_path(path, w),
+            Action::OpenInNewWindow(path) => {
+                crate::workers::os::new_window(&w.actions, path.or_else(|| self.workspace.clone()))
+            }
+            Action::OsOpen(path) => crate::workers::os::open(&w.actions, path),
+            Action::RevealInFileManager(path) => crate::workers::os::reveal(&w.actions, path),
             Action::RevealLocation { path, line, col } => {
                 self.pending_goto = Some((path.clone(), line, col));
                 self.open_path(path, w);
@@ -479,6 +557,29 @@ impl AppState {
                     }
                 });
             }
+            Action::DuplicatePath(path) => {
+                let tx = w.actions.clone();
+                let dir = path.parent().map(|p| p.to_path_buf());
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                // Copies want a name of their own, so this asks for one the
+                // same way a rename does — off the UI thread.
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new()
+                        .set_title(format!("Duplicate {name}"))
+                        .set_file_name(suggest_copy_name(&name));
+                    if let Some(dir) = dir {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    if let Some(to) = dialog.save_file() {
+                        if to != path {
+                            let _ = tx.send(Action::CopyPathTo { from: path, to });
+                        }
+                    }
+                });
+            }
             Action::DeletePath(path) => {
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
@@ -497,6 +598,7 @@ impl AppState {
             }
             Action::CreatePath { path, dir } => w.fs.create(path, dir),
             Action::MovePath { from, to } => w.fs.rename(from, to),
+            Action::CopyPathTo { from, to } => w.fs.copy(from, to),
             Action::RemovePath(path) => w.fs.remove(path),
             Action::RefreshTree => {
                 // Re-arm the watches too: a directory that was deleted and
@@ -509,25 +611,57 @@ impl AppState {
 
             // ---- search --------------------------------------------------
             Action::SetSearchQuery(query) => self.search.query = query,
+            Action::SetSearchReplacement(text) => self.search.replacement = text,
             Action::ToggleSearchCase => {
                 self.search.case_sensitive = !self.search.case_sensitive
             }
+            Action::StartSearch { scope, names } => {
+                // A folder from the tree scopes the search to itself; a chord
+                // with nothing right-clicked searches the workspace.
+                self.search.scope = scope.map(|path| {
+                    if path.is_dir() {
+                        path
+                    } else {
+                        path.parent().map(|p| p.to_path_buf()).unwrap_or(path)
+                    }
+                });
+                self.search.names = names;
+                self.search.results.clear();
+                self.search.truncated = false;
+                self.sidebar.active = PanelId::Search;
+                self.sidebar.visible = true;
+            }
             Action::RunSearch => {
-                if let Some(root) = self.workspace.clone() {
-                    self.search.generation += 1;
-                    self.search.results.clear();
-                    self.search.truncated = false;
-                    self.search.running = true;
-                    w.fs.search(
-                        root,
-                        self.search.query.clone(),
-                        self.search.case_sensitive,
-                        self.search.generation,
-                    );
-                } else {
-                    self.status = "open a folder first".into();
+                match self.search_root() {
+                    Some(root) => {
+                        self.search.generation += 1;
+                        self.search.results.clear();
+                        self.search.truncated = false;
+                        self.search.running = true;
+                        w.fs.search(
+                            root,
+                            self.search.query.clone(),
+                            self.search.case_sensitive,
+                            self.search.names,
+                            self.search.generation,
+                        );
+                    }
+                    None => self.status = "open a folder first".into(),
                 }
             }
+            Action::ReplaceAll => match self.search_root() {
+                Some(root) if !self.search.query.is_empty() && !self.search.names => {
+                    w.fs.replace(
+                        root,
+                        self.search.query.clone(),
+                        self.search.replacement.clone(),
+                        self.search.case_sensitive,
+                    );
+                    self.status = "replacing…".into();
+                }
+                Some(_) => self.status = "nothing to replace".into(),
+                None => self.status = "open a folder first".into(),
+            },
 
             // ---- worker replies ------------------------------------------
             Action::DirListed { path, listing } => {
@@ -552,6 +686,39 @@ impl AppState {
                     }
                 }
             }
+            Action::FileReloaded { path, text } => {
+                let Some(id) = self.doc_by_path(&path) else { return };
+                let Some(doc) = self.docs.get_mut(id) else { return };
+                // A reload is not an edit: the undo history described a file
+                // that no longer exists, and keeping it would let one Ctrl+Z
+                // reinstate text that was never on disk.
+                doc.text = Rope::from_str(&text);
+                doc.version += 1;
+                doc.saved_version = doc.version;
+                doc.undo.clear();
+                doc.redo.clear();
+                doc.pending_ts_edits.clear();
+                doc.highlights.clear();
+                let len = doc.len_chars();
+                // The caret and the scroll stay where they were, clamped to
+                // whatever the file is now.
+                for view in self.views.values_mut().filter(|v| v.doc == id) {
+                    view.cursor = view.cursor.min(len);
+                    view.anchor = view.anchor.min(len);
+                    view.goal_col = None;
+                }
+                let max = self
+                    .docs
+                    .get(id)
+                    .map(|d| d.len_lines().saturating_sub(1) as f32)
+                    .unwrap_or(0.0);
+                for view in self.views.values_mut().filter(|v| v.doc == id) {
+                    view.scroll_y = view.scroll_y.min(max);
+                }
+                self.request_highlight(id, w);
+                self.notify_lsp_change(id, w);
+                self.status = format!("reloaded {}", path.display());
+            }
             Action::FileSaved { path } => {
                 if let Some(version) = self.saving.remove(&path) {
                     if let Some(id) = self.doc_by_path(&path) {
@@ -567,14 +734,28 @@ impl AppState {
                 self.status = format!("saved {}", path.display());
                 // Editing your shortcuts should take effect when you save them.
                 if crate::user::is_settings_file(&path) {
-                    self.reload_keymap();
+                    self.reload_settings();
                 }
             }
             Action::FsChanged(paths) => {
                 let mut dirs: HashSet<PathBuf> = HashSet::new();
                 // A map edited outside the editor still takes effect.
                 if paths.iter().any(|p| crate::user::is_settings_file(p)) {
-                    self.reload_keymap();
+                    self.reload_settings();
+                }
+                for path in &paths {
+                    // A file we have open and have not touched follows what is
+                    // on disk — lazy, but never stale. One that *has* unsaved
+                    // edits is left alone: they are the user's.
+                    let reload = self
+                        .doc_by_path(path)
+                        .and_then(|id| self.docs.get(id))
+                        .map(|d| !d.is_dirty())
+                        .unwrap_or(false)
+                        && !self.was_written_here(path);
+                    if reload && path.is_file() {
+                        w.fs.reload_file(path.clone());
+                    }
                 }
                 for path in &paths {
                     if let Some(parent) = path.parent() {
@@ -647,9 +828,10 @@ impl AppState {
 
     /// A handful of small reads, at startup or when the user asks: never
     /// proportional to anything, so they can stay on this thread.
-    fn reload_keymap(&mut self) {
+    fn reload_settings(&mut self) {
         self.keymap = Keymap::load();
         self.menus = Menus::load();
+        self.apply_settings(Settings::load());
         let first_error = self
             .keymap
             .errors
@@ -659,6 +841,76 @@ impl AppState {
             Some(first) => format!("settings: {first}"),
             None => format!("settings: {} bindings", self.keymap.bindings().len()),
         };
+    }
+
+    fn apply_settings(&mut self, settings: Settings) {
+        let settings = settings.clamped();
+        self.font_size = settings.font_size;
+        self.tab_width = settings.tab_width;
+        self.zoom = settings.zoom;
+        self.word_wrap = settings.word_wrap;
+        self.minimap = settings.minimap;
+        self.sidebar.side = settings.sidebar_side;
+        self.sidebar.width = settings.sidebar_width;
+        self.sidebar.visible = settings.sidebar_visible;
+        self.sidebar.active = settings.panel;
+    }
+
+    /// What to write back to `settings.json`: preferences only, nothing about
+    /// what happened to be open.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            font_size: self.font_size,
+            tab_width: self.tab_width,
+            zoom: self.zoom,
+            word_wrap: self.word_wrap,
+            minimap: self.minimap,
+            sidebar_side: self.sidebar.side,
+            sidebar_width: self.sidebar.width,
+            sidebar_visible: self.sidebar.visible,
+            panel: self.sidebar.active,
+        }
+    }
+
+    /// Where a search runs: the folder that was right-clicked, else the
+    /// workspace.
+    fn search_root(&self) -> Option<PathBuf> {
+        self.search.scope.clone().or_else(|| self.workspace.clone())
+    }
+
+    fn is_tab_dirty(&self, index: usize) -> bool {
+        self.tabs
+            .get(index)
+            .map(|t| t.id)
+            .and_then(|t| self.doc_of(t))
+            .map(|d| d.is_dirty())
+            .unwrap_or(false)
+    }
+
+    /// True when a change notification for this path is the echo of our own
+    /// save. Self-healing: the mark expires, so a real outside change a moment
+    /// later is still seen.
+    fn was_written_here(&mut self, path: &Path) -> bool {
+        let Some(at) = self.self_writes.get(path).copied() else {
+            return false;
+        };
+        self.self_writes.remove(path);
+        at.elapsed() < std::time::Duration::from_secs(2)
+    }
+
+    /// Re-read one tab's file from disk. What both `revert` and `reload` do:
+    /// unsaved changes go, the caret and the scroll stay.
+    fn reload_tab(&mut self, index: usize, w: &Workers) {
+        let path = self
+            .tabs
+            .get(index)
+            .map(|t| t.id)
+            .and_then(|t| self.doc_of(t))
+            .and_then(|d| d.path.clone());
+        match path {
+            Some(path) => w.fs.reload_file(path),
+            None => self.status = "nothing to reload: this buffer has no file".into(),
+        }
     }
 
     /// Ask for a name in the given folder, then create a file or a directory.
@@ -710,13 +962,6 @@ impl AppState {
             active,
             tree_roots: self.file_tree.extra_roots.clone(),
             expanded,
-            sidebar_side: self.sidebar.side,
-            sidebar_width: self.sidebar.width,
-            sidebar_visible: self.sidebar.visible,
-            panel: self.sidebar.active,
-            font_size: self.font_size,
-            minimap: self.minimap,
-            zoom: self.zoom,
         }
     }
 
@@ -728,14 +973,6 @@ impl AppState {
                 self.apply(Action::SetWorkspace(root), w);
             }
         }
-        self.sidebar.side = session.sidebar_side;
-        self.sidebar.width = session.sidebar_width.clamp(140.0, 800.0);
-        self.sidebar.visible = session.sidebar_visible;
-        self.sidebar.active = session.panel;
-        self.font_size = session.font_size.clamp(6.0, 48.0);
-        self.minimap = session.minimap;
-        self.zoom = session.zoom.clamp(0.4, 4.0);
-
         for root in session.tree_roots.into_iter().take(8) {
             self.apply(Action::AddTreeRoot(root), w);
         }
@@ -823,6 +1060,16 @@ impl AppState {
         let tab = self.tabs.remove(index);
         let doc = self.views.remove(&tab.id).map(|v| v.doc);
 
+        // Remembered so `undo_close_tab` has something to reopen. Bounded, and
+        // only files: an untitled buffer has nothing to reopen from.
+        if let Some(path) = doc.and_then(|d| self.docs.get(d)).and_then(|d| d.path.clone()) {
+            self.closed.retain(|p| *p != path);
+            self.closed.push(path);
+            if self.closed.len() > 32 {
+                self.closed.remove(0);
+            }
+        }
+
         if let Some(doc) = doc {
             // Drop the document only when no other tab still views it.
             let still_used = self.views.values().any(|v| v.doc == doc);
@@ -877,6 +1124,8 @@ impl AppState {
 
         let path = path.expect("checked above");
         self.saving.insert(path.clone(), doc.version);
+        self.self_writes
+            .insert(path.clone(), std::time::Instant::now());
         w.fs.write_file(path, doc.text.clone());
     }
 
@@ -1029,6 +1278,37 @@ impl AppState {
 // Pure helpers: motion resolution and transaction building.
 // ---------------------------------------------------------------------------
 
+/// `"notes.txt"` -> `"notes copy.txt"`. The suffix is kept because a copy of a
+/// `.rs` file is still a `.rs` file.
+fn suggest_copy_name(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} copy.{ext}"),
+        _ => format!("{name} copy"),
+    }
+}
+
+/// Recase a run of text. Title case starts a word at any non-alphanumeric
+/// boundary, so `foo_bar-baz` becomes `Foo_Bar-Baz`.
+fn recase(text: &str, case: Case) -> String {
+    match case {
+        Case::Upper => text.to_uppercase(),
+        Case::Lower => text.to_lowercase(),
+        Case::Title => {
+            let mut out = String::with_capacity(text.len());
+            let mut at_start = true;
+            for ch in text.chars() {
+                if at_start {
+                    out.extend(ch.to_uppercase());
+                } else {
+                    out.extend(ch.to_lowercase());
+                }
+                at_start = !ch.is_alphanumeric();
+            }
+            out
+        }
+    }
+}
+
 fn char_class(c: char) -> u8 {
     if c.is_alphanumeric() || c == '_' {
         2
@@ -1088,6 +1368,33 @@ fn word_right(text: &Rope, mut pos: usize) -> usize {
         next = chars.next();
     }
     pos.min(len)
+}
+
+/// The word the caret sits in or beside: the run of identifier characters
+/// around it, with no trailing whitespace. Unlike `word_right`, which is a
+/// *motion* and skips the gap to the next word.
+fn word_at(text: &Rope, pos: usize) -> (usize, usize) {
+    let len = text.len_chars();
+    let pos = pos.min(len);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+
+    let mut start = pos;
+    let mut chars = text.chars_at(pos);
+    while let Some(c) = chars.prev() {
+        if !is_word(c) {
+            break;
+        }
+        start -= 1;
+    }
+    let mut end = pos;
+    let mut chars = text.chars_at(pos);
+    while let Some(c) = chars.next() {
+        if !is_word(c) {
+            break;
+        }
+        end += 1;
+    }
+    (start, end)
 }
 
 fn resolve_motion(doc: &Document, view: &EditorView, motion: Motion) -> (usize, Option<usize>) {
@@ -1367,6 +1674,34 @@ fn build_transaction(
                 return None;
             }
             (edits, cursor_before.saturating_sub(removed_at_cursor))
+        }
+
+        EditOp::Case(case) => {
+            // With no selection the word under the caret is what you meant —
+            // recasing an empty range would be a no-op nobody asked for.
+            let (start, end) = if has_sel {
+                (sel_start, sel_end)
+            } else {
+                word_at(text, cursor_before)
+            };
+            if end <= start {
+                return None;
+            }
+            let removed = slice(start, end);
+            let inserted = recase(&removed, *case);
+            if inserted == removed {
+                return None;
+            }
+            // The caret ends where it was: recasing does not move text around.
+            let after = cursor_before.min(start + inserted.chars().count());
+            (
+                vec![Edit {
+                    start,
+                    removed,
+                    inserted,
+                }],
+                after,
+            )
         }
 
         EditOp::ToggleComment => {

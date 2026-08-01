@@ -1,29 +1,25 @@
 [
-  { "caption": "Open", "command": "open" },
-  { "caption": "-" },
   { "caption": "New File…", "command": "new_file_here" },
   { "caption": "New Folder…", "command": "new_folder_here" },
   { "caption": "-" },
+  { "caption": "Open / Run", "command": "os_open" },
+  { "caption": "Open in New Window", "command": "open_in_new_window" },
+  { "caption": "-" },
+  { "caption": "Find and Replace…", "command": "find_and_replace" },
+  { "caption": "Find Files Named…", "command": "find_files_named" },
+  { "caption": "-" },
+  { "caption": "Cut", "command": "cut_files" },
+  { "caption": "Copy", "command": "copy_files" },
+  { "caption": "Paste", "command": "paste_files" },
+  { "caption": "-" },
+  { "caption": "Copy Name", "command": "copy_name" },
+  { "caption": "Copy Path", "command": "copy_path" },
+  { "caption": "-" },
+  { "caption": "Duplicate…", "command": "duplicate" },
+  { "caption": "-" },
   { "caption": "Rename…", "command": "rename" },
+  { "caption": "-" },
   { "caption": "Delete…", "command": "delete" },
   { "caption": "-" },
-  { "caption": "Copy Path", "command": "copy_path" },
-  { "caption": "Copy Name", "command": "copy_name" },
-  { "caption": "-" },
-  { "caption": "Open Folder as Workspace", "command": "set_workspace_here" },
-  { "caption": "Refresh", "command": "refresh_tree" },
-  {
-    "caption": "User",
-    "children": [
-      { "caption": "Open User Folder", "command": "open_user_folder" },
-      { "caption": "Edit Keymap…", "command": "open_keymap" },
-      { "caption": "Edit Mousemap…", "command": "open_mousemap" },
-      { "caption": "-" },
-      { "caption": "Edit Tab Menu…", "command": "open_menu", "args": { "menu": "tab" } },
-      { "caption": "Edit Editor Menu…", "command": "open_menu", "args": { "menu": "editor" } },
-      { "caption": "Edit Tree Menu…", "command": "open_menu", "args": { "menu": "tree" } },
-      { "caption": "-" },
-      { "caption": "Reload Settings", "command": "reload_settings" }
-    ]
-  }
+  { "caption": "Reveal", "command": "reveal" }
 ]

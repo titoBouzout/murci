@@ -40,6 +40,29 @@ This rule outranks convenience. A simpler implementation that scans the whole
 document, walks the whole tree, or paints every row is not acceptable, and
 neither is a fast one that shows the user something that is no longer true.
 
+## The other hard rule: everything is a command
+
+Anything the user can invoke — from a menu, a button, a right-click, a
+keystroke, the wheel — is a `Command` first and a piece of UI second. If a
+feature could plausibly be triggered from more than one place, it does not get
+a private code path in the widget that happens to expose it; it gets a
+`Command` variant, a `parse` name, a `to_action` arm, and then the menu entry
+or the button *resolves that command*.
+
+Concretely, adding behaviour means:
+
+- one `Command` variant + one `parse` arm + one `to_action_for` arm in
+  `src/keymap/command.rs`, so it is bindable in `keymap.json` **and**
+  `mousemap.json` without touching Rust;
+- a default binding in `assets/keymap.json` when it deserves a chord;
+- a line in the relevant `assets/menu-*.json` when it deserves a menu entry.
+
+Never hardcode a shortcut label, never call an `Action` constructor from a
+menu when a command already resolves to it, and never build a feature that can
+only be reached by clicking one specific pixel. A command that acts on
+something the user pointed at reads `Target` (a tab, a path) and falls back to
+what is active, so the same name works from a chord and from a right-click.
+
 ## Workflow rules (apply to every change)
 
 1. **Rebuild and install after each change.** Run `make install` so the user
@@ -75,13 +98,14 @@ src/
   app.rs          App: drains the action channel, renders the shell
   state/          AppState, Action, Document (rope), Tab, Derived<T>, file tree state
   keymap/         keymap/mousemap parsing, chord dispatch, Command vocabulary
-  user/           the user folder (settings + session), template creation
+  user/           the user folder: settings, keymap, menus, session
   ui/             menu bar, tab bar, sidebar host, status bar, theme
   panels/         Panel trait + registry: filetree, search, diagnostics
   tabs/           TabContent trait + registry: editor, welcome
-  workers/        fs walk/watch, tree-sitter highlight, LSP subprocess client
+  workers/        fs walk/watch, tree-sitter highlight, LSP client, desktop
   syntax/         language registry, extension -> grammar, capture -> color
 assets/
+  settings.json   compiled-in default preferences, and the user template
   keymap.json     compiled-in default key bindings, and the user template
   mousemap.json   compiled-in default wheel bindings, and the user template
   text-editor.{desktop,svg}   Linux desktop integration
@@ -89,9 +113,11 @@ assets/
 
 ## The user folder
 
-`~/.config/text-editor/` (`$TEXTEDITOR_USER_DIR` overrides) holds `keymap.json`,
-`mousemap.json`, `menu-tab.json`, `menu-editor.json`, `menu-tree.json` and
-`session.json`. It is created on demand from the compiled-in
+`~/.config/text-editor/` (`$TEXTEDITOR_USER_DIR` overrides) holds
+`settings.json`, `keymap.json`, `mousemap.json`, `menu-tab.json`,
+`menu-editor.json`, `menu-tree.json` and `session.json`. Preferences
+(zoom, font size, word wrap, the sidebar's shape) live in `settings.json`;
+`session.json` holds only what was open. It is created on demand from the compiled-in
 templates in `assets/`, and existing files are never rewritten. Anything new the
 user should be able to configure belongs here, as a template in `assets/` plus a
 loader in `src/user/`.

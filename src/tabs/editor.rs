@@ -146,7 +146,10 @@ fn draw(
     let visible_rows = ((rect.height() / row_h).ceil() as usize).saturating_add(1);
     let first_line = view.scroll_y.floor().max(0.0) as usize;
     let frac = view.scroll_y - first_line as f32;
-    let text_x0 = rect.left() + gutter_w - view.scroll_x * char_w;
+    // Wrapped text has nowhere to go sideways, so it always starts at the
+    // gutter regardless of what `scroll_x` last was.
+    let scroll_x = if state.word_wrap { 0.0 } else { view.scroll_x };
+    let text_x0 = rect.left() + gutter_w - scroll_x * char_w;
 
     let m = Metrics {
         row_h,
@@ -166,27 +169,41 @@ fn draw(
     let painter =
         full_painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(text_right, rect.bottom())));
 
+    // How many columns the text area is worth — the wrap width, and the
+    // window the horizontal scrollbar represents.
+    let view_cols = ((text_right - rect.left() - gutter_w) / char_w).floor().max(4.0);
+    let wrap = state.word_wrap.then(|| view_cols as usize);
+
+    // Everything on screen, laid out once: the paint pass, the caret and hit
+    // testing all read this, and it is bounded by the rows that fit.
+    let layout = Layout::visible(doc, state.tab_width, first_line, visible_rows, wrap);
+
     let (sel_start, sel_end) = view.selection();
     let has_sel = view.has_selection();
-    let cursor_line = doc.text.char_to_line(view.cursor.min(doc.len_chars()));
+    let cursor = view.cursor.min(doc.len_chars());
+    let cursor_line = doc.text.char_to_line(cursor);
     let highlights = doc.highlights.get();
     let diagnostics = doc.diagnostics.get();
 
-    let last_line = (first_line + visible_rows).min(line_count);
     let mut hover_message: Option<(Pos2, String)> = None;
 
-    for line in first_line..last_line {
-        let y = rect.top() + (line - first_line) as f32 * row_h - frac * row_h;
+    for (index, row) in layout.rows.iter().enumerate() {
+        let y = rect.top() + index as f32 * row_h - frac * row_h;
         if y > rect.bottom() {
             break;
         }
-        let (line_start, line_end) = doc.line_range(line);
-        let raw: String = doc.text.slice(line_start..line_end).to_string();
-        let (chars, cols) = expand(&raw, state.tab_width);
-        let n = line_end - line_start;
+        let line = &layout.lines[row.line];
+        let (row_start, row_end) = row.range;
+        // Absolute character range of this visual row.
+        let (abs_start, abs_end) = (line.start + row_start, line.start + row_end);
+        let n = line.end - line.start;
+        let cols = &line.cols;
+        let base = cols[row_start.min(n)] as f32;
+        let x_of = |offset: usize| m.text_x0 + (cols[offset.min(n)] as f32 - base) * char_w;
 
-        // Current-line band.
-        if line == cursor_line && !has_sel {
+        // Current-line band. On a wrapped line every one of its rows is the
+        // current line, which is what makes the band read as one line.
+        if line.line == cursor_line && !has_sel {
             painter.rect_filled(
                 Rect::from_min_size(
                     Pos2::new(rect.left() + gutter_w, y),
@@ -197,14 +214,14 @@ fn draw(
             );
         }
 
-        // Selection band. A selection that continues past this line covers the
-        // trailing newline, so extend it by one cell for a continuous look.
-        if has_sel && sel_end > line_start && sel_start <= line_end {
-            let s = sel_start.clamp(line_start, line_end) - line_start;
-            let e = sel_end.clamp(line_start, line_end) - line_start;
-            let x1 = m.text_x0 + cols[s.min(n)] as f32 * char_w;
-            let mut x2 = m.text_x0 + cols[e.min(n)] as f32 * char_w;
-            if sel_end > line_end {
+        // Selection band. A selection that continues past this row covers the
+        // break, so extend it by one cell for a continuous look.
+        if has_sel && sel_end > abs_start && sel_start <= abs_end {
+            let s = sel_start.clamp(abs_start, abs_end) - line.start;
+            let e = sel_end.clamp(abs_start, abs_end) - line.start;
+            let x1 = x_of(s);
+            let mut x2 = x_of(e);
+            if sel_end > abs_end {
                 x2 += char_w * 0.5;
             }
             if x2 > x1 {
@@ -216,10 +233,12 @@ fn draw(
             }
         }
 
-        // Text, one draw call per contiguous style run.
-        let spans = highlights.map(|h| h.line(line)).unwrap_or(&[]);
-        let mut col = 0usize;
+        // Text, one draw call per contiguous style run, clipped to this row.
+        let spans = highlights.map(|h| h.line(line.line)).unwrap_or(&[]);
+        let chars = &line.chars;
         let emit = |from: usize, to: usize, style: Style, painter: &egui::Painter| {
+            let from = from.clamp(row_start, row_end);
+            let to = to.clamp(row_start, row_end);
             let (a, b) = (cols[from.min(n)] as usize, cols[to.min(n)] as usize);
             if b <= a || a >= chars.len() {
                 return;
@@ -229,16 +248,20 @@ fn draw(
                 return;
             }
             painter.text(
-                Pos2::new(m.text_x0 + a as f32 * char_w, y),
+                Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y),
                 Align2::LEFT_TOP,
                 text,
                 font.clone(),
                 theme.style(style),
             );
         };
+        let mut col = row_start;
         for span in spans {
-            let s = span.start as usize;
-            let e = (span.end as usize).min(n);
+            let s = (span.start as usize).max(row_start);
+            let e = (span.end as usize).min(row_end);
+            if e <= row_start || (span.start as usize) >= row_end {
+                continue;
+            }
             if s > col {
                 emit(col, s, Style::Default, &painter);
             }
@@ -247,23 +270,26 @@ fn draw(
             }
             col = e.max(col);
         }
-        if col < n {
-            emit(col, n, Style::Default, &painter);
+        if col < row_end {
+            emit(col, row_end, Style::Default, &painter);
         }
 
-        // Diagnostic underlines for this line only.
+        // Diagnostic underlines, for the part of the range on this row.
         if let Some(items) = diagnostics {
-            for item in items.iter().filter(|d| d.line == line) {
-                let s = doc.char_of_lsp(item.line, item.start_u16) - line_start;
-                let e = if item.end_line == line {
-                    doc.char_of_lsp(item.end_line, item.end_u16) - line_start
+            for item in items.iter().filter(|d| d.line == line.line) {
+                let s = doc.char_of_lsp(item.line, item.start_u16) - line.start;
+                let e = if item.end_line == line.line {
+                    doc.char_of_lsp(item.end_line, item.end_u16) - line.start
                 } else {
                     n
                 };
-                let s = s.min(n);
-                let e = e.min(n).max(s + 1);
-                let x1 = m.text_x0 + cols[s] as f32 * char_w;
-                let x2 = m.text_x0 + cols[e.min(n)] as f32 * char_w;
+                let s = s.min(n).clamp(row_start, row_end);
+                let e = e.min(n).max(s + 1).clamp(row_start, row_end);
+                if e <= s {
+                    continue;
+                }
+                let x1 = x_of(s);
+                let x2 = x_of(e);
                 let color = theme.severity(item.severity);
                 painter.line_segment(
                     [
@@ -295,8 +321,14 @@ fn draw(
         0.0,
         theme.gutter,
     );
-    for line in first_line..last_line {
-        let y = rect.top() + (line - first_line) as f32 * row_h - frac * row_h;
+    for (index, row) in layout.rows.iter().enumerate() {
+        // A wrapped line is numbered once: continuation rows carry no number,
+        // exactly as they carry no new line.
+        if row.range.0 != 0 {
+            continue;
+        }
+        let line = layout.lines[row.line].line;
+        let y = rect.top() + index as f32 * row_h - frac * row_h;
         let color = if line == cursor_line {
             theme.gutter_text_active
         } else {
@@ -318,15 +350,10 @@ fn draw(
         Stroke::new(1.0, theme.border),
     );
 
-    // Caret.
+    // Caret, on whichever visual row holds it.
     let focused = cx.is_active_tab;
-    if focused && cursor_line >= first_line && cursor_line < last_line {
-        let (line_start, line_end) = doc.line_range(cursor_line);
-        let raw: String = doc.text.slice(line_start..line_end).to_string();
-        let (_, cols) = expand(&raw, state.tab_width);
-        let col = view.cursor.clamp(line_start, line_end) - line_start;
-        let x = m.text_x0 + cols[col.min(cols.len() - 1)] as f32 * char_w;
-        let y = rect.top() + (cursor_line - first_line) as f32 * row_h - frac * row_h;
+    if let (true, Some((index, x))) = (focused, layout.caret(&m, cursor)) {
+        let y = rect.top() + index as f32 * row_h - frac * row_h;
         let t = ui.input(|i| i.time);
         let on = (t * 1.6).fract() < 0.6;
         if x >= rect.left() + gutter_w - 1.0 && on {
@@ -354,6 +381,16 @@ fn draw(
         } else {
             draw_scrollbar(&full_painter, theme, rail);
         }
+    }
+
+    // The horizontal scrollbar, overlaid on the bottom of the text rather than
+    // taking height from it: the content width is measured from the lines that
+    // are on screen, so a bar that changed the layout would change what it was
+    // measuring.
+    let hrail = HRail::layout(&m, gutter_w, text_right, scroll_x, view_cols, &layout)
+        .filter(|_| !state.word_wrap);
+    if let Some(hrail) = &hrail {
+        draw_hscrollbar(&full_painter, theme, hrail);
     }
 
     // ---- input ----------------------------------------------------------
@@ -395,9 +432,9 @@ fn draw(
         }
     }
 
-    // The rail gets first refusal on a press: a drag that started on it keeps
+    // The rails get first refusal on a press: a drag that started on one keeps
     // scrolling even when the pointer wanders back over the text.
-    let on_rail = match &rail {
+    let mut on_rail = match &rail {
         Some(rail) => match rail_input(ui, &response, rail, tab, view) {
             Some(action) => {
                 actions.push(action);
@@ -407,13 +444,19 @@ fn draw(
         },
         None => false,
     };
+    if let Some(hrail) = &hrail {
+        if let Some(action) = hrail_input(ui, &response, hrail, tab, view) {
+            actions.push(action);
+            on_rail = true;
+        }
+    }
 
     if let Some(pos) = response.interact_pointer_pos().filter(|_| !on_rail) {
         if pos.x >= rect.left() + gutter_w {
             // A selection dragged out over the rail keeps selecting: the
             // pointer is clamped back into the text rather than ignored.
             let pos = Pos2::new(pos.x.min(text_right - 1.0), pos.y);
-            let target = pos_to_char(doc, state.tab_width, &m, pos);
+            let target = layout.char_at(&m, pos);
             if response.drag_started() || (response.clicked() && !ui.input(|i| i.modifiers.shift)) {
                 actions.push(Action::PlaceCursor {
                     tab,
@@ -428,8 +471,19 @@ fn draw(
                 });
             }
         } else if response.clicked() {
-            let line = pos_to_line(&m, pos, line_count);
+            let line = layout.line_at(&m, pos);
             actions.push(Action::GotoLine { tab, line });
+        }
+    }
+
+    // An I-beam over the text, an arrow over the gutter and the rails: the
+    // pointer says what a press would do.
+    if let Some(pos) = response.hover_pos() {
+        let over_text = pos.x >= rect.left() + gutter_w
+            && pos.x < text_right
+            && !hrail.as_ref().map(|h| h.rect.contains(pos)).unwrap_or(false);
+        if over_text {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
     }
 
@@ -459,23 +513,213 @@ fn draw(
             y = (cursor_line + margin + 1).saturating_sub(rows) as f32;
         }
 
-        let (line_start, line_end) = doc.line_range(cursor_line);
-        let raw: String = doc.text.slice(line_start..line_end).to_string();
-        let (_, cols) = expand(&raw, state.tab_width);
-        let col = cols[(view.cursor.clamp(line_start, line_end) - line_start).min(cols.len() - 1)]
-            as f32;
-        let width_cols = ((text_right - rect.left() - gutter_w) / char_w).floor().max(4.0);
-        let mut x = view.scroll_x;
-        if col < x + 2.0 {
-            x = (col - 2.0).max(0.0);
-        } else if col > x + width_cols - 3.0 {
-            x = col - width_cols + 3.0;
+        // Wrapped text never scrolls sideways, so following the caret across
+        // is only a question when it does not.
+        let mut x = 0.0;
+        if !state.word_wrap {
+            let (line_start, line_end) = doc.line_range(cursor_line);
+            let raw: String = doc.text.slice(line_start..line_end).to_string();
+            let (_, cols) = expand(&raw, state.tab_width);
+            let col = cols[(cursor.clamp(line_start, line_end) - line_start).min(cols.len() - 1)]
+                as f32;
+            x = view.scroll_x;
+            if col < x + 2.0 {
+                x = (col - 2.0).max(0.0);
+            } else if col > x + view_cols - 3.0 {
+                x = col - view_cols + 3.0;
+            }
         }
 
         actions.push(Action::ScrollTo { tab, y, x });
     }
 
     actions
+}
+
+/// One logical line, laid out for the screen.
+///
+/// `chars`/`cols` are the tab-expanded form and the display column of each
+/// character; `rows` are the character ranges of the visual rows it occupies —
+/// exactly one unless word wrap broke it up.
+struct LineLayout {
+    line: usize,
+    start: usize,
+    end: usize,
+    chars: Vec<char>,
+    cols: Vec<u32>,
+}
+
+struct VisualRow {
+    /// Index into `Layout::lines`.
+    line: usize,
+    /// Character offsets within that line.
+    range: (usize, usize),
+}
+
+/// Everything on screen, laid out once per frame.
+///
+/// Bounded by the rows that fit in the rect, never by the document: a wrapped
+/// 5000-column line still costs the rows it occupies on screen, because the
+/// walk stops as soon as the rect is full. Painting, the caret and hit testing
+/// all read this one structure, so they cannot disagree about where a
+/// character was drawn.
+struct Layout {
+    lines: Vec<LineLayout>,
+    rows: Vec<VisualRow>,
+}
+
+impl Layout {
+    fn visible(
+        doc: &Document,
+        tab_width: usize,
+        first_line: usize,
+        max_rows: usize,
+        wrap: Option<usize>,
+    ) -> Layout {
+        let mut layout = Layout {
+            lines: Vec::new(),
+            rows: Vec::new(),
+        };
+        let line_count = doc.len_lines();
+        let mut line = first_line;
+        while line < line_count && layout.rows.len() < max_rows {
+            let (start, end) = doc.line_range(line);
+            let raw: String = doc.text.slice(start..end).to_string();
+            let (chars, cols) = expand(&raw, tab_width);
+            let n = end - start;
+            let ranges = match wrap {
+                Some(width) => wrap_rows(&raw, &cols, n, width.max(1)),
+                None => vec![(0, n)],
+            };
+            let index = layout.lines.len();
+            layout.lines.push(LineLayout {
+                line,
+                start,
+                end,
+                chars,
+                cols,
+            });
+            for range in ranges {
+                if layout.rows.len() >= max_rows {
+                    break;
+                }
+                layout.rows.push(VisualRow { line: index, range });
+            }
+            line += 1;
+        }
+        layout
+    }
+
+    /// Widest laid-out line, in display columns. What is on screen is all we
+    /// may look at: measuring the document would be a scan of the document.
+    fn widest(&self) -> f32 {
+        self.lines
+            .iter()
+            .map(|l| *l.cols.last().unwrap_or(&0) as f32)
+            .fold(0.0, f32::max)
+    }
+
+    /// Visual row under a point, as an index into `rows`.
+    fn row_at(&self, m: &Metrics, pos: Pos2) -> usize {
+        let rel = (pos.y - m.rect.top()) / m.row_h + m.frac;
+        (rel.floor().max(0.0) as usize).min(self.rows.len().saturating_sub(1))
+    }
+
+    /// Document line under a point.
+    fn line_at(&self, m: &Metrics, pos: Pos2) -> usize {
+        match self.rows.get(self.row_at(m, pos)) {
+            Some(row) => self.lines[row.line].line,
+            None => m.first_line,
+        }
+    }
+
+    /// Character index under a point — the inverse of where painting put it.
+    fn char_at(&self, m: &Metrics, pos: Pos2) -> usize {
+        let Some(row) = self.rows.get(self.row_at(m, pos)) else {
+            return 0;
+        };
+        let line = &self.lines[row.line];
+        let (row_start, row_end) = row.range;
+        let n = line.end - line.start;
+        let cols = &line.cols;
+        let base = cols[row_start.min(n)];
+        let want = ((pos.x - m.text_x0) / m.char_w).round().max(0.0) as u32 + base;
+
+        // cols is non-decreasing: find the character whose column is nearest,
+        // and never leave this row.
+        let idx = match cols.binary_search(&want) {
+            Ok(i) => i,
+            Err(i) => {
+                if i == 0 {
+                    0
+                } else if i >= cols.len() {
+                    cols.len() - 1
+                } else if want - cols[i - 1] <= cols[i] - want {
+                    i - 1
+                } else {
+                    i
+                }
+            }
+        };
+        line.start + idx.clamp(row_start, row_end)
+    }
+
+    /// Which row the caret is on and where across it, or `None` when it is not
+    /// on screen at all.
+    fn caret(&self, m: &Metrics, cursor: usize) -> Option<(usize, f32)> {
+        for (index, row) in self.rows.iter().enumerate() {
+            let line = &self.lines[row.line];
+            let (row_start, row_end) = row.range;
+            let (abs_start, abs_end) = (line.start + row_start, line.start + row_end);
+            if cursor < abs_start {
+                continue;
+            }
+            // The caret at a wrap point belongs to the row that ends there
+            // only when nothing follows: otherwise it sits at the start of the
+            // next row, where typing would continue.
+            let last = index + 1 == self.rows.len()
+                || self.rows[index + 1].line != row.line;
+            if cursor > abs_end || (cursor == abs_end && !last && row_end != line.end - line.start)
+            {
+                continue;
+            }
+            let n = line.end - line.start;
+            let cols = &line.cols;
+            let base = cols[row_start.min(n)] as f32;
+            let offset = (cursor - line.start).min(n);
+            return Some((index, m.text_x0 + (cols[offset] as f32 - base) * m.char_w));
+        }
+        None
+    }
+}
+
+/// Break one line into rows no wider than `width` display columns, preferring
+/// to break after a space so words stay whole. A word longer than the width is
+/// cut, because the alternative is a row wider than the window.
+fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize) -> Vec<(usize, usize)> {
+    if n == 0 || (cols[n] as usize) <= width {
+        return vec![(0, n)];
+    }
+    let chars: Vec<char> = raw.chars().collect();
+    let mut rows = Vec::new();
+    let mut start = 0usize;
+    let mut last_break: Option<usize> = None;
+    let mut i = 0usize;
+    while i < n {
+        if (cols[i + 1] - cols[start]) as usize > width && i > start {
+            let cut = last_break.filter(|b| *b > start && *b <= i).unwrap_or(i);
+            rows.push((start, cut));
+            start = cut;
+            last_break = None;
+            continue;
+        }
+        if matches!(chars.get(i), Some(' ') | Some('\t')) {
+            last_break = Some(i + 1);
+        }
+        i += 1;
+    }
+    rows.push((start, n));
+    rows
 }
 
 /// The strip on the right that shows where the viewport is and can be dragged
@@ -713,41 +957,115 @@ fn rail_input(
     })
 }
 
-/// Exact inverse of the row placement in `draw`: line L is painted at
-/// `top + (L - first_line - frac) * row_h`, so a click at `y` is on line
-/// `first_line + frac + (y - top) / row_h`. Dropping `frac` here is what used
-/// to put the caret a line above the one clicked.
-fn pos_to_line(m: &Metrics, pos: Pos2, line_count: usize) -> usize {
-    let rel = (pos.y - m.rect.top()) / m.row_h + m.frac;
-    ((m.first_line as f32 + rel).floor().max(0.0) as usize).min(line_count.saturating_sub(1))
+/// The horizontal scrollbar, along the bottom of the text.
+///
+/// Its range is the widest line *on screen*, not in the document: finding the
+/// longest line of a file is a scan of the file, and this editor does not scan
+/// files to draw a frame. The consequence is honest — the range grows as
+/// longer lines scroll into view — and the thumb still tracks the pointer
+/// exactly, which is what dragging one is for.
+struct HRail {
+    rect: Rect,
+    thumb: Rect,
+    span: f32,
+    max_scroll: f32,
 }
 
-fn pos_to_char(doc: &Document, tab_width: usize, m: &Metrics, pos: Pos2) -> usize {
-    let line = pos_to_line(m, pos, doc.len_lines());
-    let (line_start, line_end) = doc.line_range(line);
-    let raw: String = doc.text.slice(line_start..line_end).to_string();
-    let (_, cols) = expand(&raw, tab_width);
-    let want = ((pos.x - m.text_x0) / m.char_w).round().max(0.0) as u32;
-    // cols is non-decreasing: find the character whose column is nearest.
-    let idx = match cols.binary_search(&want) {
-        Ok(i) => i,
-        Err(i) => {
-            if i == 0 {
-                0
-            } else if i >= cols.len() {
-                cols.len() - 1
-            } else {
-                let before = want - cols[i - 1];
-                let after = cols[i] - want;
-                if before <= after {
-                    i - 1
-                } else {
-                    i
-                }
-            }
+/// Height of the horizontal bar, in points.
+const HBAR_H: f32 = 9.0;
+
+impl HRail {
+    fn layout(
+        m: &Metrics,
+        gutter_w: f32,
+        text_right: f32,
+        scroll_x: f32,
+        view_cols: f32,
+        layout: &Layout,
+    ) -> Option<HRail> {
+        // Where we already are counts as content: scrolling right must not
+        // shrink the range out from under the thumb.
+        let content_cols = layout.widest().max(scroll_x + view_cols);
+        let max_scroll = content_cols - view_cols;
+        if max_scroll <= 0.5 {
+            return None;
         }
-    };
-    (line_start + idx).min(line_end)
+        let rect = Rect::from_min_max(
+            Pos2::new(m.rect.left() + gutter_w, m.rect.bottom() - HBAR_H),
+            Pos2::new(text_right, m.rect.bottom()),
+        );
+        if rect.width() <= 0.0 {
+            return None;
+        }
+        let thumb_w = (rect.width() * (view_cols / content_cols).clamp(0.02, 1.0)).max(24.0);
+        let span = (rect.width() - thumb_w).max(1.0);
+        let t = (scroll_x / max_scroll).clamp(0.0, 1.0);
+        Some(HRail {
+            rect,
+            thumb: Rect::from_min_size(
+                Pos2::new(rect.left() + t * span, rect.top()),
+                Vec2::new(thumb_w, rect.height()),
+            ),
+            span,
+            max_scroll,
+        })
+    }
+
+    fn scroll_at(&self, x: f32) -> f32 {
+        ((x - self.rect.left()) / self.span).clamp(0.0, 1.0) * self.max_scroll
+    }
+}
+
+fn draw_hscrollbar(painter: &egui::Painter, theme: &Theme, rail: &HRail) {
+    painter.rect_filled(
+        Rect::from_min_size(
+            Pos2::new(rail.thumb.left(), rail.rect.top() + 2.0),
+            Vec2::new(rail.thumb.width(), 5.0),
+        ),
+        2.5,
+        theme.text_dim.gamma_multiply(0.5),
+    );
+}
+
+/// Same gesture as the vertical rail, along the other axis.
+fn hrail_input(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    rail: &HRail,
+    tab: TabId,
+    view: &EditorView,
+) -> Option<Action> {
+    let id = response.id.with("hrail_grab");
+    let pos = response.interact_pointer_pos()?;
+
+    if ui.input(|i| i.pointer.any_pressed()) {
+        let grab = if rail.rect.contains(pos) {
+            Some(if rail.thumb.contains(pos) {
+                pos.x - rail.thumb.left()
+            } else {
+                // Off the thumb: centre it on the press, then continue the
+                // drag from where it actually landed.
+                let target = rail.scroll_at(pos.x - rail.thumb.width() * 0.5);
+                let t = (target / rail.max_scroll).clamp(0.0, 1.0);
+                pos.x - (rail.rect.left() + t * rail.span)
+            })
+        } else {
+            None
+        };
+        ui.data_mut(|d| match grab {
+            Some(grab) => {
+                d.insert_temp(id, grab);
+            }
+            None => d.remove::<f32>(id),
+        });
+    }
+
+    let grab: f32 = ui.data(|d| d.get_temp(id))?;
+    Some(Action::ScrollTo {
+        tab,
+        y: view.scroll_y,
+        x: rail.scroll_at(pos.x - grab),
+    })
 }
 
 #[cfg(test)]
@@ -765,12 +1083,36 @@ mod tests {
         }
     }
 
+    /// A layout of plain one-row lines, which is what an unwrapped document
+    /// produces — enough to test the geometry without a `Document`.
+    fn flat_layout(first_line: usize, count: usize) -> Layout {
+        let mut layout = Layout {
+            lines: Vec::new(),
+            rows: Vec::new(),
+        };
+        for i in 0..count {
+            layout.lines.push(LineLayout {
+                line: first_line + i,
+                start: i * 10,
+                end: i * 10 + 4,
+                chars: "abcd".chars().collect(),
+                cols: vec![0, 1, 2, 3, 4],
+            });
+            layout.rows.push(VisualRow {
+                line: i,
+                range: (0, 4),
+            });
+        }
+        layout
+    }
+
     /// Hit testing must invert the row placement exactly, at any scroll
     /// offset: click the pixels a line was painted on, get that line back.
     #[test]
     fn clicks_land_on_the_line_that_was_painted_there() {
         for (first_line, frac) in [(0usize, 0.0f32), (0, 0.5), (12, 0.25), (12, 0.9)] {
             let m = metrics(first_line, frac);
+            let layout = flat_layout(first_line, 40);
             for line in first_line..first_line + 10 {
                 let top = m.rect.top() + (line - first_line) as f32 * m.row_h - frac * m.row_h;
                 if top < m.rect.top() {
@@ -779,13 +1121,77 @@ mod tests {
                 for offset in [0.1f32, 0.5, 0.9] {
                     let pos = Pos2::new(200.0, top + offset * m.row_h);
                     assert_eq!(
-                        pos_to_line(&m, pos, 10_000),
+                        layout.line_at(&m, pos),
                         line,
                         "first_line {first_line}, frac {frac}, offset {offset}"
                     );
                 }
             }
         }
+    }
+
+    /// Wrapping breaks after a space when it can, cuts a too-long word when it
+    /// cannot, and always covers the whole line exactly once.
+    #[test]
+    fn wrapping_breaks_on_words_and_loses_nothing() {
+        let check = |text: &str, width: usize| -> Vec<String> {
+            let chars: Vec<char> = text.chars().collect();
+            let (_, cols) = expand(text, 4);
+            let rows = wrap_rows(text, &cols, chars.len(), width);
+            // Contiguous, in order, covering the line.
+            assert_eq!(rows.first().unwrap().0, 0);
+            assert_eq!(rows.last().unwrap().1, chars.len());
+            for pair in rows.windows(2) {
+                assert_eq!(pair[0].1, pair[1].0);
+            }
+            rows.iter()
+                .map(|(s, e)| chars[*s..*e].iter().collect())
+                .collect()
+        };
+
+        assert_eq!(check("the quick brown fox", 10), ["the quick ", "brown fox"]);
+        assert_eq!(check("short", 10), ["short"]);
+        // No break opportunity: cut rather than overflow the window.
+        assert_eq!(check("aaaaaaaaaaaa", 5), ["aaaaa", "aaaaa", "aa"]);
+        // Every row fits.
+        for row in check("some reasonably long line of prose here", 12) {
+            assert!(row.chars().count() <= 12, "{row:?}");
+        }
+    }
+
+    /// A wrapped line still hit-tests to the character that was painted: the
+    /// second row starts where the first one stopped, not at the line's start.
+    #[test]
+    fn clicks_on_a_wrapped_row_land_in_the_right_half() {
+        let m = metrics(0, 0.0);
+        let text = "the quick brown fox";
+        let (chars, cols) = expand(text, 4);
+        let rows = wrap_rows(text, &cols, chars.len(), 10);
+        let layout = Layout {
+            lines: vec![LineLayout {
+                line: 0,
+                start: 100,
+                end: 100 + chars.len(),
+                chars,
+                cols,
+            }],
+            rows: rows
+                .into_iter()
+                .map(|range| VisualRow { line: 0, range })
+                .collect(),
+        };
+        assert_eq!(layout.rows.len(), 2);
+
+        // First character of the second row: "brown fox" starts at offset 10.
+        let y = m.rect.top() + m.row_h * 1.5;
+        let pos = Pos2::new(m.text_x0 + 0.1, y);
+        assert_eq!(layout.char_at(&m, pos), 110);
+        // Three characters into it.
+        let pos = Pos2::new(m.text_x0 + 3.0 * m.char_w, y);
+        assert_eq!(layout.char_at(&m, pos), 113);
+        // Past the end of the row clamps to the row, not to the line.
+        let pos = Pos2::new(m.text_x0 + 400.0, y);
+        assert_eq!(layout.char_at(&m, pos), 100 + 19);
     }
 
     /// Grabbing the thumb must not move the view: the scroll position the drag
@@ -839,8 +1245,28 @@ mod tests {
     #[test]
     fn clicks_above_the_first_row_clamp_rather_than_wrap() {
         let m = metrics(0, 0.0);
+        let layout = flat_layout(0, 10);
         let pos = Pos2::new(200.0, m.rect.top() - 50.0);
-        assert_eq!(pos_to_line(&m, pos, 10), 0);
+        assert_eq!(layout.line_at(&m, pos), 0);
+    }
+
+    /// Grabbing the horizontal thumb must not move the view either.
+    #[test]
+    fn dragging_the_horizontal_rail_lands_where_the_thumb_already_is() {
+        let m = metrics(0, 0.0);
+        let mut layout = flat_layout(0, 3);
+        // One very long line, so there is something to scroll across.
+        layout.lines[0].cols = (0..=600).collect();
+        let view_cols = 80.0;
+        for scroll in [0.0f32, 100.0, 520.0] {
+            let rail =
+                HRail::layout(&m, 40.0, m.rect.right(), scroll, view_cols, &layout).unwrap();
+            let back = rail.scroll_at(rail.thumb.left());
+            assert!((back - scroll).abs() <= 1.0, "scroll {scroll} -> {back}");
+        }
+        // Nothing wider than the window means no bar at all.
+        let short = flat_layout(0, 3);
+        assert!(HRail::layout(&m, 40.0, m.rect.right(), 0.0, view_cols, &short).is_none());
     }
 }
 

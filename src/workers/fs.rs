@@ -19,18 +19,29 @@ use crate::state::filetree::{DirListing, FsEntry, SearchHit};
 pub enum FsRequest {
     ListDir(PathBuf),
     ReadFile(PathBuf),
+    /// Re-read a file that is already open, for a revert or an outside change.
+    ReloadFile(PathBuf),
     WriteFile(PathBuf, Rope),
     Watch(PathBuf),
     Unwatch(PathBuf),
     UnwatchAll,
     Create { path: PathBuf, dir: bool },
     Rename { from: PathBuf, to: PathBuf },
+    Copy { from: PathBuf, to: PathBuf },
     Remove(PathBuf),
     Search {
         root: PathBuf,
         query: String,
         case_sensitive: bool,
+        /// Match file names instead of file contents.
+        names: bool,
         generation: u64,
+    },
+    Replace {
+        root: PathBuf,
+        query: String,
+        replacement: String,
+        case_sensitive: bool,
     },
 }
 
@@ -45,6 +56,9 @@ impl FsHandle {
     }
     pub fn read_file(&self, path: PathBuf) {
         let _ = self.tx.send(FsRequest::ReadFile(path));
+    }
+    pub fn reload_file(&self, path: PathBuf) {
+        let _ = self.tx.send(FsRequest::ReloadFile(path));
     }
     pub fn write_file(&self, path: PathBuf, text: Rope) {
         let _ = self.tx.send(FsRequest::WriteFile(path, text));
@@ -68,15 +82,40 @@ impl FsHandle {
     pub fn rename(&self, from: PathBuf, to: PathBuf) {
         let _ = self.tx.send(FsRequest::Rename { from, to });
     }
+    pub fn copy(&self, from: PathBuf, to: PathBuf) {
+        let _ = self.tx.send(FsRequest::Copy { from, to });
+    }
     pub fn remove(&self, path: PathBuf) {
         let _ = self.tx.send(FsRequest::Remove(path));
     }
-    pub fn search(&self, root: PathBuf, query: String, case_sensitive: bool, generation: u64) {
+    pub fn search(
+        &self,
+        root: PathBuf,
+        query: String,
+        case_sensitive: bool,
+        names: bool,
+        generation: u64,
+    ) {
         let _ = self.tx.send(FsRequest::Search {
             root,
             query,
             case_sensitive,
+            names,
             generation,
+        });
+    }
+    pub fn replace(
+        &self,
+        root: PathBuf,
+        query: String,
+        replacement: String,
+        case_sensitive: bool,
+    ) {
+        let _ = self.tx.send(FsRequest::Replace {
+            root,
+            query,
+            replacement,
+            case_sensitive,
         });
     }
 }
@@ -123,6 +162,14 @@ fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
             FsRequest::ReadFile(path) => match read_file(&path) {
                 Ok(text) => {
                     let _ = actions.send(Action::FileLoaded { path, text });
+                }
+                Err(e) => {
+                    let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
+                }
+            },
+            FsRequest::ReloadFile(path) => match read_file(&path) {
+                Ok(text) => {
+                    let _ = actions.send(Action::FileReloaded { path, text });
                 }
                 Err(e) => {
                     let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
@@ -220,6 +267,18 @@ fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     let _ = actions.send(Action::Error(format!("rename {}: {e}", from.display())));
                 }
             },
+            FsRequest::Copy { from, to } => match copy_path(&from, &to) {
+                Ok(()) => {
+                    notify_parent(&actions, &to);
+                    let _ = actions.send(Action::Status(format!(
+                        "copied to {}",
+                        to.file_name().unwrap_or_default().to_string_lossy()
+                    )));
+                }
+                Err(e) => {
+                    let _ = actions.send(Action::Error(format!("copy {}: {e}", from.display())));
+                }
+            },
             FsRequest::Remove(path) => {
                 let is_dir = path.is_dir();
                 let result = if is_dir {
@@ -242,12 +301,28 @@ fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 root,
                 query,
                 case_sensitive,
+                names,
                 generation,
             } => {
                 // A dedicated thread per search: a slow walk over a huge tree
                 // must not delay directory listings or file opens.
                 let actions = actions.clone();
-                std::thread::spawn(move || search(&root, &query, case_sensitive, generation, actions));
+                std::thread::spawn(move || {
+                    search(&root, &query, case_sensitive, names, generation, actions)
+                });
+            }
+            FsRequest::Replace {
+                root,
+                query,
+                replacement,
+                case_sensitive,
+            } => {
+                // Same reasoning as search, and it rewrites files: a long one
+                // must not hold up the tree.
+                let actions = actions.clone();
+                std::thread::spawn(move || {
+                    replace_all(&root, &query, &replacement, case_sensitive, actions)
+                });
             }
         }
     }
@@ -315,10 +390,35 @@ fn read_file(path: &Path) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Copy a file, or a directory and everything under it. A recursive walk, but
+/// on a worker and only because the user asked for exactly this.
+fn copy_path(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(from, to)?;
+        return Ok(());
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        copy_path(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
 const MAX_HITS: usize = 2000;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-fn search(root: &Path, query: &str, case_sensitive: bool, generation: u64, actions: Sender<Action>) {
+fn search(
+    root: &Path,
+    query: &str,
+    case_sensitive: bool,
+    names: bool,
+    generation: u64,
+    actions: Sender<Action>,
+) {
     if query.is_empty() {
         let _ = actions.send(Action::SearchResults {
             generation,
@@ -340,6 +440,49 @@ fn search(root: &Path, query: &str, case_sensitive: bool, generation: u64, actio
 
     'walk: for result in WalkBuilder::new(root).hidden(false).build() {
         let Ok(entry) = result else { continue };
+        // Matching names is a walk and a string compare: no file is opened, so
+        // it stays fast on a tree where a content search would not be.
+        if names {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let haystack = if case_sensitive {
+                name.clone()
+            } else {
+                name.to_lowercase()
+            };
+            if !haystack.contains(&needle) {
+                continue;
+            }
+            batch.push(SearchHit {
+                path: entry.path().to_path_buf(),
+                line: 0,
+                col: 0,
+                text: entry
+                    .path()
+                    .strip_prefix(root)
+                    .unwrap_or(entry.path())
+                    .display()
+                    .to_string(),
+            });
+            total += 1;
+            if total >= MAX_HITS {
+                truncated = true;
+                break 'walk;
+            }
+            if batch.len() >= 200 {
+                if actions
+                    .send(Action::SearchResults {
+                        generation,
+                        hits: std::mem::take(&mut batch),
+                        done: false,
+                        truncated: false,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            continue;
+        }
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
         }
@@ -402,4 +545,123 @@ fn search(root: &Path, query: &str, case_sensitive: bool, generation: u64, actio
         done: true,
         truncated,
     });
+}
+
+/// Rewrite every match under `root`. Only files that actually change are
+/// written, and each one is reported so an open tab showing it reloads.
+fn replace_all(
+    root: &Path,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    actions: Sender<Action>,
+) {
+    if query.is_empty() {
+        let _ = actions.send(Action::Status("nothing to replace".into()));
+        return;
+    }
+    let mut files = 0usize;
+    let mut hits = 0usize;
+    let mut changed: Vec<PathBuf> = Vec::new();
+
+    for result in WalkBuilder::new(root).hidden(false).build() {
+        let Ok(entry) = result else { continue };
+        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            continue;
+        }
+        if entry.metadata().map(|m| m.len()).unwrap_or(0) > MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        if bytes.iter().take(8192).any(|b| *b == 0) {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            // Replacing inside a file we cannot decode would corrupt it.
+            continue;
+        };
+        let Some((rewritten, count)) = replace_in(&text, query, replacement, case_sensitive) else {
+            continue;
+        };
+        match std::fs::write(entry.path(), rewritten) {
+            Ok(()) => {
+                files += 1;
+                hits += count;
+                changed.push(entry.path().to_path_buf());
+            }
+            Err(e) => {
+                let _ = actions.send(Action::Error(format!(
+                    "replace {}: {e}",
+                    entry.path().display()
+                )));
+            }
+        }
+        if changed.len() >= 64 {
+            let _ = actions.send(Action::FsChanged(std::mem::take(&mut changed)));
+        }
+    }
+
+    if !changed.is_empty() {
+        let _ = actions.send(Action::FsChanged(changed));
+    }
+    let _ = actions.send(Action::Status(format!(
+        "replaced {hits} occurrence(s) in {files} file(s)"
+    )));
+}
+
+/// `None` when nothing matched, so an untouched file is never rewritten.
+fn replace_in(
+    text: &str,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+) -> Option<(String, usize)> {
+    if case_sensitive {
+        let count = text.matches(query).count();
+        if count == 0 {
+            return None;
+        }
+        return Some((text.replace(query, replacement), count));
+    }
+    // Case-insensitive: match on a lowered copy, but splice from the original
+    // so everything around the match keeps its own case.
+    let haystack = text.to_lowercase();
+    let needle = query.to_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0usize;
+    let mut at = 0usize;
+    while let Some(idx) = haystack[at..].find(&needle) {
+        let start = at + idx;
+        out.push_str(&text[at..start]);
+        out.push_str(replacement);
+        at = start + needle.len();
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    out.push_str(&text[at..]);
+    Some((out, count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Case-insensitive replacement must not also rewrite the case of the text
+    /// it did not match.
+    #[test]
+    fn replacement_keeps_the_surrounding_case() {
+        let (out, count) = replace_in("Foo BAR foo Baz", "foo", "qux", false).unwrap();
+        assert_eq!(out, "qux BAR qux Baz");
+        assert_eq!(count, 2);
+
+        let (out, count) = replace_in("Foo foo", "foo", "x", true).unwrap();
+        assert_eq!(out, "Foo x");
+        assert_eq!(count, 1);
+
+        assert!(replace_in("nothing here", "zzz", "x", false).is_none());
+    }
 }

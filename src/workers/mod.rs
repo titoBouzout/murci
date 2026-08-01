@@ -1,6 +1,7 @@
 pub mod fs;
 pub mod highlight;
 pub mod lsp;
+pub mod os;
 
 use crossbeam_channel::{Receiver, Sender};
 

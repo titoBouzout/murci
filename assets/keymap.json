@@ -2,14 +2,22 @@
   { "keys": "ctrl+n", "command": "new_file" },
   { "keys": "ctrl+o", "command": "open_file" },
   { "keys": "ctrl+shift+o", "command": "open_folder" },
+  { "keys": "ctrl+shift+n", "command": "open_in_new_window" },
   { "keys": "ctrl+s", "command": "save" },
   { "keys": "ctrl+shift+s", "command": "save_as" },
+  { "keys": "ctrl+alt+s", "command": "save_all" },
   { "keys": "ctrl+w", "command": "close_tab" },
+  { "keys": "ctrl+shift+t", "command": "undo_close_tab" },
   { "keys": "ctrl+q", "command": "quit" },
+
+  { "keys": "f5", "command": "reload" },
+  { "keys": "shift+f5", "command": "refresh_tree" },
 
   { "keys": "ctrl+b", "command": "toggle_sidebar" },
   { "keys": "ctrl+m", "command": "toggle_minimap" },
-  { "keys": "ctrl+f", "command": "show_panel", "args": { "panel": "search" } },
+  { "keys": "alt+w", "command": "toggle_word_wrap" },
+  { "keys": "ctrl+f", "command": "find_and_replace" },
+  { "keys": "ctrl+shift+f", "command": "find_files_named" },
   { "keys": "ctrl+shift+e", "command": "show_panel", "args": { "panel": "files" } },
   { "keys": "ctrl+shift+m", "command": "show_panel", "args": { "panel": "diagnostics" } },
 
@@ -19,7 +27,6 @@
   { "keys": "ctrl+0", "command": "set_zoom", "args": { "zoom": 1.0 } },
   { "keys": "ctrl+alt+0", "command": "set_font_size", "args": { "size": 14 } },
 
-  { "keys": "f5", "command": "refresh_tree" },
   { "keys": "ctrl+k", "command": "open_keymap" },
   { "keys": "ctrl+shift+u", "command": "open_user_folder" }
 ]

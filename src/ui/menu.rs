@@ -1,7 +1,7 @@
 use crate::keymap::Command;
 use crate::state::action::{Action, Side};
 use crate::state::AppState;
-use crate::syntax::Language;
+use crate::state::tab::Case;
 use crate::user::menus::MenuId;
 
 /// A menu entry for a keymap command. The shortcut it shows is whatever the
@@ -27,11 +27,28 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.extend(item(state, ui, "New File", Command::NewFile));
             actions.extend(item(state, ui, "Open File…", Command::OpenFile));
             actions.extend(item(state, ui, "Open Folder…", Command::OpenFolder));
+            actions.extend(item(
+                state,
+                ui,
+                "Open in New Window",
+                Command::OpenInNewWindow,
+            ));
             ui.separator();
             actions.extend(item(state, ui, "Save", Command::Save));
             actions.extend(item(state, ui, "Save As…", Command::SaveAs));
+            actions.extend(item(state, ui, "Save All", Command::SaveAll));
+            actions.extend(item(state, ui, "Revert", Command::Reload));
+            ui.separator();
+            actions.extend(item(state, ui, "Reveal", Command::Reveal));
+            actions.extend(item(state, ui, "Locate in Sidebar", Command::Locate));
             ui.separator();
             actions.extend(item(state, ui, "Close Tab", Command::CloseTab));
+            actions.extend(item(
+                state,
+                ui,
+                "Reopen Closed Tab",
+                Command::ReopenClosedTab,
+            ));
             actions.extend(item(state, ui, "Quit", Command::Quit));
         });
 
@@ -40,16 +57,38 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 actions.extend(item(state, ui, "Undo", Command::Undo));
                 actions.extend(item(state, ui, "Redo", Command::Redo));
                 ui.separator();
+                actions.extend(item(state, ui, "Cut", Command::Cut));
+                actions.extend(item(state, ui, "Copy", Command::Copy));
+                actions.extend(item(state, ui, "Paste", Command::Paste));
+                ui.separator();
                 actions.extend(item(state, ui, "Select All", Command::SelectAll));
                 actions.extend(item(state, ui, "Toggle Comment", Command::ToggleComment));
                 actions.extend(item(state, ui, "Indent", Command::Indent));
                 actions.extend(item(state, ui, "Outdent", Command::Outdent));
+                ui.separator();
+                actions.extend(item(state, ui, "Title Case", Command::Recase(Case::Title)));
+                actions.extend(item(state, ui, "lowercase", Command::Recase(Case::Lower)));
+                actions.extend(item(state, ui, "UPPERCASE", Command::Recase(Case::Upper)));
             });
+            ui.separator();
+            actions.extend(item(
+                state,
+                ui,
+                "Find and Replace…",
+                Command::Find { names: false },
+            ));
+            actions.extend(item(
+                state,
+                ui,
+                "Find Files Named…",
+                Command::Find { names: true },
+            ));
         });
 
         ui.menu_button("View", |ui| {
             actions.extend(item(state, ui, "Toggle Sidebar", Command::ToggleSidebar));
             actions.extend(item(state, ui, "Toggle Minimap", Command::ToggleMinimap));
+            actions.extend(item(state, ui, "Word Wrap", Command::ToggleWordWrap));
             ui.separator();
             let left = state.sidebar.side == Side::Left;
             if ui.radio(left, "Sidebar Left").clicked() {
@@ -93,19 +132,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             ));
         });
 
-        ui.menu_button("Language", |ui| {
-            let current = state.active_doc().map(|d| d.language);
-            ui.add_enabled_ui(current.is_some(), |ui| {
-                for language in Language::ALL {
-                    let selected = current == Some(*language);
-                    if ui.radio(selected, language.name()).clicked() {
-                        actions.push(Action::SetLanguage(*language));
-                        ui.close();
-                    }
-                }
-            });
-        });
-
         ui.menu_button("User", |ui| {
             actions.extend(item(
                 state,
@@ -114,6 +140,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 Command::OpenUserFolder,
             ));
             ui.separator();
+            actions.extend(item(state, ui, "Edit Settings…", Command::OpenSettings));
             actions.extend(item(state, ui, "Edit Keymap…", Command::OpenKeymap));
             actions.extend(item(state, ui, "Edit Mousemap…", Command::OpenMousemap));
             ui.menu_button("Edit Context Menus", |ui| {
@@ -136,7 +163,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     Command::OpenMenu(MenuId::Tree),
                 ));
             });
-            actions.extend(item(state, ui, "Reload Settings", Command::ReloadKeymap));
+            actions.extend(item(state, ui, "Reload Settings", Command::ReloadSettings));
             ui.separator();
             let folder = match crate::user::dir() {
                 Some(dir) => dir.display().to_string(),
@@ -178,15 +205,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         .color(state.theme.error),
                 );
             }
-        });
-
-        ui.menu_button("Help", |ui| {
-            ui.label("text-editor");
-            ui.label(
-                egui::RichText::new("A single AppState. One apply(). Workers reply with actions.")
-                    .size(11.0)
-                    .color(state.theme.text_dim),
-            );
         });
     });
 

@@ -21,12 +21,30 @@ impl Panel for SearchPanel {
         let state = cx.state;
         let theme = &state.theme;
 
+        let names = state.search.names;
+
+        // Whatever the search is scoped to, said plainly: a search that only
+        // covers one folder must not look like a search of the project.
+        let scope = match (&state.search.scope, &state.workspace) {
+            (Some(scope), _) => scope.display().to_string(),
+            (None, Some(root)) => root.display().to_string(),
+            (None, None) => "no folder open".to_string(),
+        };
+        ui.label(
+            egui::RichText::new(format!(
+                "{} in {scope}",
+                if names { "file names" } else { "contents" }
+            ))
+            .size(11.0)
+            .color(theme.text_dim),
+        );
+
         // The widget edits a scratch copy; `state.search.query` stays the single
         // source of truth and is updated through an action.
         let mut query = state.search.query.clone();
         let response = ui.add(
             egui::TextEdit::singleline(&mut query)
-                .hint_text("Search project…")
+                .hint_text(if names { "File name…" } else { "Find…" })
                 .desired_width(f32::INFINITY),
         );
         if response.changed() {
@@ -35,6 +53,22 @@ impl Panel for SearchPanel {
         let submitted =
             response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 
+        // Replacing a file name is a rename, not a search-and-replace, so the
+        // field is only there in contents mode.
+        if !names {
+            let mut replacement = state.search.replacement.clone();
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut replacement)
+                        .hint_text("Replace with…")
+                        .desired_width(f32::INFINITY),
+                )
+                .changed()
+            {
+                actions.push(Action::SetSearchReplacement(replacement));
+            }
+        }
+
         ui.horizontal(|ui| {
             let mut case = state.search.case_sensitive;
             if ui.checkbox(&mut case, "Aa").changed() {
@@ -42,6 +76,14 @@ impl Panel for SearchPanel {
             }
             if ui.button("Search").clicked() || submitted {
                 actions.push(Action::RunSearch);
+            }
+            if !names
+                && ui
+                    .button("Replace All")
+                    .on_hover_text("Rewrite every match on disk")
+                    .clicked()
+            {
+                actions.push(Action::ReplaceAll);
             }
             if state.search.running {
                 ui.spinner();
@@ -75,9 +117,13 @@ impl Panel for SearchPanel {
                         .allocate_ui(egui::vec2(ui.available_width(), row_h), |ui| {
                             ui.vertical(|ui| {
                                 ui.label(
-                                    egui::RichText::new(format!("{name}:{}", hit.line + 1))
-                                        .size(11.0)
-                                        .color(theme.accent),
+                                    egui::RichText::new(if names {
+                                        name.clone()
+                                    } else {
+                                        format!("{name}:{}", hit.line + 1)
+                                    })
+                                    .size(11.0)
+                                    .color(theme.accent),
                                 );
                                 ui.label(
                                     egui::RichText::new(hit.text.trim())

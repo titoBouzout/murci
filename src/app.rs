@@ -37,7 +37,7 @@ impl App {
         };
 
         // The user's maps, layered over the built-in ones.
-        app.state.apply(Action::ReloadKeymap, &app.workers);
+        app.state.apply(Action::ReloadSettings, &app.workers);
 
         let args: Vec<std::path::PathBuf> = std::env::args()
             .skip(1)
@@ -152,6 +152,11 @@ impl eframe::App for App {
         // would lose the file it was asked to write.
         if let Err(err) = self.state.session().save() {
             eprintln!("session: {err}");
+        }
+        // Preferences changed with a chord (zoom, font size, word wrap) are
+        // still preferences, so they go back to the file they came from.
+        if let Err(err) = self.state.settings().save() {
+            eprintln!("settings: {err}");
         }
         self.workers.lsp.shutdown();
     }

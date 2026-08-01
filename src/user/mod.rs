@@ -1,5 +1,6 @@
 //! The user folder: one directory holding everything the editor reads that the
-//! user owns — `keymap.json`, `mousemap.json` and `session.json`.
+//! user owns — `settings.json`, `keymap.json`, `mousemap.json`, the context
+//! menus, and `session.json`.
 //!
 //! It is created on demand, and created *from the built-in templates*, so the
 //! defaults are the documentation: the first time you open it you are looking
@@ -12,6 +13,7 @@
 
 pub mod menus;
 pub mod session;
+pub mod settings;
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +21,7 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_KEYMAP: &str = include_str!("../../assets/keymap.json");
 pub const DEFAULT_MOUSEMAP: &str = include_str!("../../assets/mousemap.json");
 
+pub const SETTINGS: &str = "settings.json";
 pub const KEYMAP: &str = "keymap.json";
 pub const MOUSEMAP: &str = "mousemap.json";
 pub const SESSION: &str = "session.json";
@@ -27,6 +30,7 @@ pub const SESSION: &str = "session.json";
 /// context menus are here too, so every one of them is visible and editable
 /// from the moment the folder exists.
 const TEMPLATES: &[(&str, &str)] = &[
+    (SETTINGS, settings::DEFAULT_SETTINGS),
     (KEYMAP, DEFAULT_KEYMAP),
     (MOUSEMAP, DEFAULT_MOUSEMAP),
     (
@@ -69,6 +73,10 @@ pub fn mousemap_path() -> Option<PathBuf> {
     dir().map(|d| d.join(MOUSEMAP))
 }
 
+pub fn settings_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(SETTINGS))
+}
+
 pub fn session_path() -> Option<PathBuf> {
     dir().map(|d| d.join(SESSION))
 }
@@ -79,7 +87,7 @@ pub fn is_settings_file(path: &Path) -> bool {
     let menu_files = menus::MenuId::ALL
         .iter()
         .map(|id| dir().map(|d| d.join(id.file_name())));
-    [keymap_path(), mousemap_path()]
+    [settings_path(), keymap_path(), mousemap_path()]
         .into_iter()
         .chain(menu_files)
         .flatten()
@@ -154,6 +162,7 @@ mod tests {
 
 fn path_for(name: &str) -> Option<PathBuf> {
     match name {
+        SETTINGS => settings_path(),
         KEYMAP => keymap_path(),
         MOUSEMAP => mousemap_path(),
         SESSION => session_path(),

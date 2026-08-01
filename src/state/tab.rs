@@ -78,6 +78,14 @@ pub enum Motion {
     PageDown(usize),
 }
 
+/// How `EditOp::Case` rewrites the text it is given.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Case {
+    Upper,
+    Lower,
+    Title,
+}
+
 #[derive(Clone, Debug)]
 pub enum EditOp {
     Insert(String),
@@ -89,4 +97,6 @@ pub enum EditOp {
     Outdent,
     ToggleComment,
     DeleteSelection,
+    /// Recase the selection, or the word under the caret when there is none.
+    Case(Case),
 }

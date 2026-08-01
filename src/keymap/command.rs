@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::panels::PanelId;
 use crate::state::action::{Action, ClipOp, Side};
-use crate::state::tab::EditOp;
+use crate::state::tab::{Case, EditOp};
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
@@ -39,33 +39,56 @@ pub enum Command {
     NewFile,
     OpenFile,
     OpenFolder,
+    /// Open the target — or the workspace — in a second window.
+    OpenInNewWindow,
     Save,
     SaveAs,
+    SaveAll,
     CloseTab,
-    CloseOtherTabs,
+    /// Close the other tabs; `force` closes the modified ones too.
+    CloseOtherTabs { force: bool },
     CloseAllTabs,
+    /// Reopen the file of the tab closed most recently.
+    ReopenClosedTab,
+    /// A second tab onto the same document.
+    CloneTab,
+    /// Re-read the file from disk, discarding unsaved changes.
+    Reload,
     NextTab,
     PrevTab,
     Quit,
     /// Open the target: a file in a tab, a folder by expanding it.
     Open,
+    /// Hand the target to the desktop: a file to its application, a folder to
+    /// a terminal.
+    OsOpen,
+    /// Show the target in the desktop's file manager.
+    Reveal,
     /// Make the target folder (or a file's folder) the workspace.
     SetWorkspaceHere,
     CopyPath,
     CopyName,
-    RevealInTree,
+    /// Expand the tree down to the target and select it.
+    Locate,
     NewFileHere,
     NewFolderHere,
     Rename,
+    Duplicate,
     Delete,
+    /// Cut/copy/paste files, through the desktop's clipboard.
+    ClipboardFiles(ClipOp),
     SetLanguage(Language),
 
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
     ToggleMinimap,
+    ToggleWordWrap,
     ShowPanel(PanelId),
     SidebarSide(Side),
     RefreshTree,
+    /// Show the search panel, scoped to the target folder.
+    Find { names: bool },
+    ReplaceAll,
 
     // ---- zoom ------------------------------------------------------------
     /// Whole-UI zoom: editor text, chrome, spacing, everything.
@@ -85,15 +108,18 @@ pub enum Command {
     Cut,
     Copy,
     Paste,
+    /// Recase the selection, or the word under the caret.
+    Recase(Case),
 
     // ---- the user folder ---------------------------------------------------
+    OpenSettings,
     OpenKeymap,
     OpenMousemap,
     /// Open one of the context menu files.
     OpenMenu(MenuId),
     /// Show the user folder in the file tree.
     OpenUserFolder,
-    ReloadKeymap,
+    ReloadSettings,
 }
 
 impl Command {
@@ -119,24 +145,38 @@ impl Command {
             "new_file" => Command::NewFile,
             "open_file" => Command::OpenFile,
             "open_folder" => Command::OpenFolder,
+            "open_in_new_window" | "new_window" => Command::OpenInNewWindow,
             "save" => Command::Save,
             "save_as" => Command::SaveAs,
+            "save_all" => Command::SaveAll,
             "close_tab" => Command::CloseTab,
-            "close_other_tabs" => Command::CloseOtherTabs,
+            "close_other_tabs" => Command::CloseOtherTabs { force: false },
+            "close_other_tabs_forced" => Command::CloseOtherTabs { force: true },
             "close_all_tabs" => Command::CloseAllTabs,
+            "undo_close_tab" | "reopen_closed_tab" => Command::ReopenClosedTab,
+            "clone_tab" | "clone" => Command::CloneTab,
+            // Two names, one operation: you *revert* a file you edited and
+            // *reload* one that changed under you, and both re-read the disk.
+            "reload" | "revert" => Command::Reload,
             "next_tab" => Command::NextTab,
             "prev_tab" => Command::PrevTab,
             "quit" => Command::Quit,
 
             "open" => Command::Open,
+            "os_open" | "open_with_os" | "run" => Command::OsOpen,
+            "reveal" => Command::Reveal,
             "set_workspace_here" | "open_folder_here" => Command::SetWorkspaceHere,
             "copy_path" => Command::CopyPath,
             "copy_name" => Command::CopyName,
-            "reveal_in_tree" => Command::RevealInTree,
+            "locate" | "reveal_in_tree" => Command::Locate,
             "new_file_here" => Command::NewFileHere,
             "new_folder_here" => Command::NewFolderHere,
             "rename" => Command::Rename,
+            "duplicate" => Command::Duplicate,
             "delete" => Command::Delete,
+            "cut_files" => Command::ClipboardFiles(ClipOp::Cut),
+            "copy_files" => Command::ClipboardFiles(ClipOp::Copy),
+            "paste_files" => Command::ClipboardFiles(ClipOp::Paste),
             "set_language" => {
                 let id = string("language")?;
                 Command::SetLanguage(
@@ -146,6 +186,10 @@ impl Command {
 
             "toggle_sidebar" => Command::ToggleSidebar,
             "toggle_minimap" => Command::ToggleMinimap,
+            "toggle_word_wrap" | "word_wrap" => Command::ToggleWordWrap,
+            "find" | "find_and_replace" | "find_replace" => Command::Find { names: false },
+            "find_files_named" | "find_files" => Command::Find { names: true },
+            "replace_all" => Command::ReplaceAll,
             "show_panel" => Command::ShowPanel(match string("panel")?.as_str() {
                 "files" | "filetree" | "explorer" => PanelId::Files,
                 "search" | "find" => PanelId::Search,
@@ -173,7 +217,11 @@ impl Command {
             "cut" => Command::Cut,
             "copy" => Command::Copy,
             "paste" => Command::Paste,
+            "uppercase" | "upper_case" => Command::Recase(Case::Upper),
+            "lowercase" | "lower_case" => Command::Recase(Case::Lower),
+            "title_case" | "titlecase" => Command::Recase(Case::Title),
 
+            "open_settings" => Command::OpenSettings,
             "open_keymap" => Command::OpenKeymap,
             "open_mousemap" => Command::OpenMousemap,
             "open_menu" => Command::OpenMenu(match string("menu")?.as_str() {
@@ -183,7 +231,7 @@ impl Command {
                 other => return Err(format!("unknown menu `{other}`")),
             }),
             "open_user_folder" => Command::OpenUserFolder,
-            "reload_keymap" | "reload_settings" => Command::ReloadKeymap,
+            "reload_keymap" | "reload_settings" => Command::ReloadSettings,
 
             other => return Err(format!("unknown command `{other}`")),
         })
@@ -242,16 +290,26 @@ impl Command {
             Command::NewFile => Action::NewFile,
             Command::OpenFile => Action::OpenFileDialog,
             Command::OpenFolder => Action::OpenFolderDialog,
+            Command::OpenInNewWindow => Action::OpenInNewWindow(path()),
             Command::Save => match target {
                 Target::Tab(_) => Action::SaveTab(index?),
                 _ => Action::Save,
             },
             Command::SaveAs => Action::SaveAs,
+            Command::SaveAll => Action::SaveAllTabs,
             Command::CloseTab => Action::CloseTab(index?),
-            Command::CloseOtherTabs => Action::CloseOtherTabs(index?),
+            Command::CloseOtherTabs { force } => Action::CloseOtherTabs {
+                keep: index?,
+                force: *force,
+            },
             Command::CloseAllTabs => Action::CloseAllTabs,
+            Command::ReopenClosedTab => Action::ReopenClosedTab,
+            Command::CloneTab => Action::CloneTab(index?),
+            Command::Reload => Action::ReloadTab(index?),
 
             Command::Open => Action::OpenPath(path()?),
+            Command::OsOpen => Action::OsOpen(path()?),
+            Command::Reveal => Action::RevealInFileManager(path()?),
             Command::SetWorkspaceHere => Action::SetWorkspace(dir()?),
             Command::CopyPath => Action::CopyText(path()?.display().to_string()),
             Command::CopyName => Action::CopyText(
@@ -259,11 +317,16 @@ impl Command {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())?,
             ),
-            Command::RevealInTree => Action::RevealInTree(path()?),
+            Command::Locate => Action::RevealInTree(path()?),
             Command::NewFileHere => Action::NewFileIn(dir()?),
             Command::NewFolderHere => Action::NewFolderIn(dir()?),
             Command::Rename => Action::RenamePath(path()?),
+            Command::Duplicate => Action::DuplicatePath(path()?),
             Command::Delete => Action::DeletePath(path()?),
+            Command::ClipboardFiles(op) => Action::FileClipboard {
+                op: *op,
+                path: path()?,
+            },
             Command::SetLanguage(language) => Action::SetLanguage(*language),
             Command::NextTab => {
                 let index = state.active_tab?;
@@ -278,9 +341,20 @@ impl Command {
 
             Command::ToggleSidebar => Action::ToggleSidebar,
             Command::ToggleMinimap => Action::ToggleMinimap,
+            Command::ToggleWordWrap => Action::ToggleWordWrap,
             Command::ShowPanel(id) => Action::ActivatePanel(*id),
             Command::SidebarSide(side) => Action::SetSidebarSide(*side),
             Command::RefreshTree => Action::RefreshTree,
+            // Scoped to the folder that was right-clicked, and to the whole
+            // workspace when the chord was pressed with nothing under it.
+            Command::Find { names } => Action::StartSearch {
+                scope: match target {
+                    Target::Path(path) => Some(path.clone()),
+                    _ => None,
+                },
+                names: *names,
+            },
+            Command::ReplaceAll => Action::ReplaceAll,
 
             Command::AdjustZoom(delta) => Action::AdjustZoom(*delta),
             Command::SetZoom(zoom) => Action::SetZoom(*zoom),
@@ -296,12 +370,14 @@ impl Command {
             Command::Cut => Action::Clipboard(ClipOp::Cut),
             Command::Copy => Action::Clipboard(ClipOp::Copy),
             Command::Paste => Action::Clipboard(ClipOp::Paste),
+            Command::Recase(case) => edit(EditOp::Case(*case))?,
 
+            Command::OpenSettings => Action::OpenUserFile(crate::user::SETTINGS),
             Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),
             Command::OpenMousemap => Action::OpenUserFile(crate::user::MOUSEMAP),
             Command::OpenMenu(id) => Action::OpenUserFile(id.file_name()),
             Command::OpenUserFolder => Action::OpenUserFolder,
-            Command::ReloadKeymap => Action::ReloadKeymap,
+            Command::ReloadSettings => Action::ReloadSettings,
         })
     }
 }

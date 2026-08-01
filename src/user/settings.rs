@@ -1,0 +1,123 @@
+//! Preferences: how the editor looks and behaves, as opposed to what happened
+//! to be open last time.
+//!
+//! `settings.json` is the user's file — hand-editable, layered over the
+//! compiled-in template, reloaded when it is saved or changed outside. The
+//! split from `session.json` is deliberate: zoom, font size and word wrap are
+//! *choices* and belong in a file you would put under version control, while
+//! the open tabs and the expanded folders are the shape of one work session and
+//! get rewritten every time the editor exits.
+//!
+//! Like the session, every field is optional: a file that mentions one setting
+//! keeps the defaults for the rest.
+
+use serde::{Deserialize, Serialize};
+
+use crate::panels::PanelId;
+use crate::state::action::Side;
+
+pub const DEFAULT_SETTINGS: &str = include_str!("../../assets/settings.json");
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Editor text size, in points.
+    pub font_size: f32,
+    pub tab_width: usize,
+    /// Whole-UI zoom factor.
+    pub zoom: f32,
+    pub word_wrap: bool,
+    pub minimap: bool,
+    pub sidebar_side: Side,
+    pub sidebar_width: f32,
+    pub sidebar_visible: bool,
+    pub panel: PanelId,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            font_size: 14.0,
+            tab_width: 4,
+            zoom: 1.0,
+            word_wrap: false,
+            minimap: true,
+            sidebar_side: Side::Left,
+            sidebar_width: 260.0,
+            sidebar_visible: true,
+            panel: PanelId::Files,
+        }
+    }
+}
+
+impl Settings {
+    /// The template, then the user's file on top of it. A file that will not
+    /// parse loses only itself: the built-in defaults still stand.
+    pub fn load() -> Settings {
+        let mut settings: Settings =
+            serde_json::from_str(DEFAULT_SETTINGS).unwrap_or_default();
+        if let Some(path) = super::settings_path() {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(user) = serde_json::from_str(&text) {
+                    settings = user;
+                }
+            }
+        }
+        settings.clamped()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let path = super::settings_path().ok_or("no config directory")?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Hand-edited numbers are not to be trusted with the layout.
+    pub fn clamped(mut self) -> Settings {
+        self.font_size = self.font_size.clamp(6.0, 48.0);
+        self.tab_width = self.tab_width.clamp(1, 16);
+        self.zoom = self.zoom.clamp(0.4, 4.0);
+        self.sidebar_width = self.sidebar_width.clamp(140.0, 800.0);
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The template is the documentation, so it has to parse into exactly the
+    /// defaults the code would use anyway.
+    #[test]
+    fn the_template_matches_the_defaults() {
+        let from_template: Settings = serde_json::from_str(DEFAULT_SETTINGS).unwrap();
+        let defaults = Settings::default();
+        assert_eq!(from_template.font_size, defaults.font_size);
+        assert_eq!(from_template.tab_width, defaults.tab_width);
+        assert_eq!(from_template.zoom, defaults.zoom);
+        assert_eq!(from_template.word_wrap, defaults.word_wrap);
+        assert_eq!(from_template.minimap, defaults.minimap);
+        assert_eq!(from_template.sidebar_side, defaults.sidebar_side);
+        assert_eq!(from_template.panel, defaults.panel);
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_defaults() {
+        let settings: Settings = serde_json::from_str(r#"{ "zoom": 1.5 }"#).unwrap();
+        assert_eq!(settings.zoom, 1.5);
+        assert_eq!(settings.font_size, 14.0);
+        assert!(!settings.word_wrap);
+    }
+
+    #[test]
+    fn nonsense_values_are_clamped_not_obeyed() {
+        let settings: Settings = serde_json::from_str(r#"{ "zoom": 900, "font_size": 0 }"#)
+            .unwrap();
+        let settings = settings.clamped();
+        assert_eq!(settings.zoom, 4.0);
+        assert_eq!(settings.font_size, 6.0);
+    }
+}

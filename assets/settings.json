@@ -1,0 +1,11 @@
+{
+  "font_size": 14.0,
+  "tab_width": 4,
+  "zoom": 1.0,
+  "word_wrap": false,
+  "minimap": true,
+  "sidebar_side": "left",
+  "sidebar_width": 260.0,
+  "sidebar_visible": true,
+  "panel": "files"
+}

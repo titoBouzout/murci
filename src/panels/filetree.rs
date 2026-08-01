@@ -144,12 +144,13 @@ impl Panel for FileTreePanel {
                         &mut actions,
                     );
 
+                    // A click selects — opening a file is a double click, so
+                    // walking the tree with the mouse does not litter the tab
+                    // bar with files you were only looking at.
                     if response.clicked() {
                         actions.push(Action::SelectPath(row.entry.path.clone()));
                         if row.entry.is_dir {
                             actions.push(Action::ToggleDir(row.entry.path.clone()));
-                        } else {
-                            actions.push(Action::OpenPath(row.entry.path.clone()));
                         }
                     }
                     if response.double_clicked() && !row.entry.is_dir {

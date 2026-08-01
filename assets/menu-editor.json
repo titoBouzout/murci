@@ -4,43 +4,12 @@
   { "caption": "Paste", "command": "paste" },
   { "caption": "-" },
   { "caption": "Undo", "command": "undo" },
-  { "caption": "Redo", "command": "redo" },
+  { "caption": "-" },
   { "caption": "Select All", "command": "select_all" },
   { "caption": "-" },
-  { "caption": "Toggle Comment", "command": "toggle_comment" },
-  { "caption": "Indent", "command": "indent" },
-  { "caption": "Outdent", "command": "outdent" },
+  { "caption": "Comment", "command": "toggle_comment" },
   { "caption": "-" },
-  { "caption": "Save", "command": "save" },
-  { "caption": "Copy File Path", "command": "copy_path" },
-  { "caption": "Reveal in File Tree", "command": "reveal_in_tree" },
-  { "caption": "-" },
-  {
-    "caption": "Set Language",
-    "children": [
-      { "caption": "Plain Text", "command": "set_language", "args": { "language": "plaintext" } },
-      { "caption": "Rust", "command": "set_language", "args": { "language": "rust" } },
-      { "caption": "JSON", "command": "set_language", "args": { "language": "json" } },
-      { "caption": "JavaScript", "command": "set_language", "args": { "language": "javascript" } },
-      { "caption": "Python", "command": "set_language", "args": { "language": "python" } },
-      { "caption": "TOML", "command": "set_language", "args": { "language": "toml" } },
-      { "caption": "HTML", "command": "set_language", "args": { "language": "html" } },
-      { "caption": "CSS", "command": "set_language", "args": { "language": "css" } },
-      { "caption": "Markdown", "command": "set_language", "args": { "language": "markdown" } }
-    ]
-  },
-  {
-    "caption": "View",
-    "children": [
-      { "caption": "Bigger Font", "command": "adjust_font_size", "args": { "delta": 1 } },
-      { "caption": "Smaller Font", "command": "adjust_font_size", "args": { "delta": -1 } },
-      { "caption": "Reset Font", "command": "set_font_size", "args": { "size": 14 } },
-      { "caption": "-" },
-      { "caption": "Zoom In", "command": "adjust_zoom", "args": { "delta": 0.1 } },
-      { "caption": "Zoom Out", "command": "adjust_zoom", "args": { "delta": -0.1 } },
-      { "caption": "Reset Zoom", "command": "set_zoom", "args": { "zoom": 1.0 } },
-      { "caption": "-" },
-      { "caption": "Toggle Sidebar", "command": "toggle_sidebar" }
-    ]
-  }
+  { "caption": "Title Case", "command": "title_case" },
+  { "caption": "lowercase", "command": "lowercase" },
+  { "caption": "UPPERCASE", "command": "uppercase" }
 ]

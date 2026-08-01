@@ -1,14 +1,19 @@
 [
+  { "caption": "New File", "command": "new_file" },
+  { "caption": "-" },
+  { "caption": "Undo Close Tab", "command": "undo_close_tab" },
+  { "caption": "-" },
   { "caption": "Save", "command": "save" },
   { "caption": "Save As…", "command": "save_as" },
+  { "caption": "Save All", "command": "save_all" },
   { "caption": "-" },
-  { "caption": "Close", "command": "close_tab" },
   { "caption": "Close Others", "command": "close_other_tabs" },
-  { "caption": "Close All", "command": "close_all_tabs" },
+  { "caption": "Close Others Even If Dirty", "command": "close_other_tabs_forced" },
   { "caption": "-" },
-  { "caption": "Copy File Path", "command": "copy_path" },
-  { "caption": "Reveal in File Tree", "command": "reveal_in_tree" },
+  { "caption": "Clone", "command": "clone_tab" },
   { "caption": "-" },
-  { "caption": "New File", "command": "new_file" },
-  { "caption": "Open File…", "command": "open_file" }
+  { "caption": "Reveal", "command": "reveal" },
+  { "caption": "Locate", "command": "locate" },
+  { "caption": "-" },
+  { "caption": "Revert", "command": "revert" }
 ]
