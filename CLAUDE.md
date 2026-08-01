@@ -11,10 +11,14 @@ sync when a change invalidates something it says.
 
 ## Workflow rules (apply to every change)
 
-1. **Rebuild after each change.** Run `make` (release build) so the user never
-   has to build manually. If the change is in the app itself, `cargo build`
-   (debug) is fine as a fast check, but finish with `make` so
-   `target/release/text-editor` is current.
+1. **Rebuild and install after each change.** Run `make install` so the user
+   never has to build manually — a plain `make` only refreshes
+   `target/release/text-editor`, and the user runs the *installed* binary at
+   `~/.local/bin/text-editor`, so skipping the install means the change is
+   invisible to them. `cargo build` (debug) is fine as a fast check mid-work,
+   but finish with `make install`.
+   Note: `cargo` may not be on `PATH` in a non-login shell; it lives in
+   `~/.cargo/bin`, so use `PATH="$HOME/.cargo/bin:$PATH" make install`.
 2. **Commit after each change.** One logical change per commit, with a message
    describing what changed and why. Don't batch unrelated changes into one
    commit, and don't leave work uncommitted at the end of a task.
