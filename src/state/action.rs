@@ -152,6 +152,14 @@ pub enum Action {
     /// Show a place in a popup rather than a tab: a live view onto the real
     /// document, so everything that works in a tab works in there too.
     PeekLocation { origin: TabId, anchor: usize, loc: Loc },
+    /// Offer to install the language server this view's file would use: a
+    /// popup saying what is missing and exactly what would be run.
+    OfferInstall { view: TabId },
+    /// Run it. Only ever reached from the popup that showed the command.
+    RunInstall { language: Language },
+    /// A line the installer printed, and how it ended.
+    InstallOutput { language: Language, line: String },
+    InstallFinished { language: Language, ok: bool, detail: String },
     Scroll { tab: TabId, dx: f32, dy: f32 },
     ScrollTo { tab: TabId, y: f32, x: f32 },
     GotoLine { tab: TabId, line: usize },

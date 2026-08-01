@@ -156,6 +156,9 @@ pub enum Command {
     Goto { kind: Ask, peek: bool },
     /// Take down the popup on top, or all of them.
     ClosePopup { all: bool },
+    /// Offer to install the language server for what is being edited: a popup
+    /// naming what was looked for and what would be run.
+    InstallLanguageServer,
 
     // ---- the user folder ---------------------------------------------------
     OpenSettings,
@@ -331,6 +334,7 @@ impl Command {
                 kind: Ask::References,
                 peek: flag("peek")?,
             },
+            "install_language_server" | "install_lsp" => Command::InstallLanguageServer,
             "close_popup" => Command::ClosePopup { all: false },
             "close_popups" | "close_all_popups" => Command::ClosePopup { all: true },
             "uppercase" | "upper_case" => Command::Recase(Case::Upper),
@@ -595,6 +599,7 @@ impl Command {
                 at: at(),
                 peek: *peek,
             },
+            Command::InstallLanguageServer => Action::OfferInstall { view: view? },
             // Nothing to close means nothing to do, which leaves Escape for
             // whoever else wants it — the extra carets, or a menu.
             Command::ClosePopup { all } => {

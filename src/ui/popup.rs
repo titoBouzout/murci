@@ -102,6 +102,26 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                 });
         });
 
+    // Enter runs the install the popup is showing — the same command the
+    // button runs, and the same one the document has on screen.
+    if focused {
+        if let PopupKind::Install {
+            language,
+            argv,
+            running: false,
+        } = &popup.kind
+        {
+            let pressed = ui
+                .ctx()
+                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            if pressed && !argv.is_empty() {
+                actions.push(Action::RunInstall {
+                    language: *language,
+                });
+            }
+        }
+    }
+
     // Enter opens the place the caret is on, shift+Enter peeks at it without
     // leaving. Only in a list — everywhere else Enter is a keystroke the
     // document owns.
@@ -155,6 +175,8 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
         // A peek is a view onto the real file, so it says so: what is typed in
         // there is typed into the file.
         PopupKind::Peek(_) => Some("live"),
+        PopupKind::Install { running: true, .. } => Some("running"),
+        PopupKind::Install { .. } => Some("nothing runs until you say so"),
         PopupKind::Info => None,
     };
     ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
@@ -171,6 +193,31 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
                     .clicked()
                 {
                     actions.push(Action::ClosePopup);
+                }
+                // The button that runs the command the document is showing.
+                // Absent when there is nothing we can run, so the popup never
+                // offers something it cannot do.
+                if let PopupKind::Install {
+                    language,
+                    argv,
+                    running,
+                } = &popup.kind
+                {
+                    if !argv.is_empty() {
+                        let label = if *running { "installing…" } else { "install" };
+                        if ui
+                            .add_enabled(
+                                !*running,
+                                egui::Button::new(egui::RichText::new(label).size(10.0)),
+                            )
+                            .on_hover_text(argv.join(" "))
+                            .clicked()
+                        {
+                            actions.push(Action::RunInstall {
+                                language: *language,
+                            });
+                        }
+                    }
                 }
                 // A peek can be promoted to a tab, which is the one thing a
                 // popup cannot do by being one.

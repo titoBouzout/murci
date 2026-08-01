@@ -26,52 +26,194 @@ pub struct ServerSpec {
     pub args: Vec<String>,
 }
 
+/// One row of the registry: a server, how to run it, and how to get it.
+pub struct Known {
+    pub command: &'static str,
+    pub args: &'static [&'static str],
+    /// The exact argv that installs it *without root*, or empty when there is
+    /// no such thing — a distro package, an SDK — in which case `hint` says
+    /// what to do instead. Nothing here is ever run without being shown first.
+    pub install: &'static [&'static str],
+    /// What the install needs, or how to get the server by hand.
+    pub hint: &'static str,
+}
+
 /// Every server we know how to speak to for a language, best first.
 ///
 /// A list rather than a single row because one language has several equally
 /// normal servers and which one a machine has is not something the editor can
 /// know: `ensure` tries them in order and keeps the first that is actually
-/// installed. Adding a language is still data, and still one line.
-fn candidates(language: Language) -> &'static [(&'static str, &'static [&'static str])] {
+/// installed. Adding a language is still data, and still one row.
+pub fn candidates(language: Language) -> &'static [Known] {
+    macro_rules! row {
+        ($command:expr, $args:expr, $install:expr, $hint:expr) => {
+            Known {
+                command: $command,
+                args: $args,
+                install: $install,
+                hint: $hint,
+            }
+        };
+    }
     match language {
-        Language::Rust => &[("rust-analyzer", &[])],
+        Language::Rust => &[row!(
+            "rust-analyzer",
+            &[],
+            &["rustup", "component", "add", "rust-analyzer"],
+            "needs rustup"
+        )],
         Language::Python => &[
-            ("pyright-langserver", &["--stdio"]),
-            ("basedpyright-langserver", &["--stdio"]),
-            ("pylsp", &[]),
-            ("jedi-language-server", &[]),
+            row!(
+                "pyright-langserver",
+                &["--stdio"],
+                &["npm", "install", "-g", "pyright"],
+                "needs npm"
+            ),
+            row!(
+                "basedpyright-langserver",
+                &["--stdio"],
+                &["pip", "install", "--user", "basedpyright"],
+                "needs pip"
+            ),
+            row!(
+                "pylsp",
+                &[],
+                &["pip", "install", "--user", "python-lsp-server"],
+                "needs pip"
+            ),
+            row!(
+                "jedi-language-server",
+                &[],
+                &["pip", "install", "--user", "jedi-language-server"],
+                "needs pip"
+            ),
         ],
         // One server for the whole JavaScript family; the `languageId` we send
         // is what tells it which dialect a file is.
         Language::JavaScript | Language::TypeScript | Language::Tsx => &[
-            ("typescript-language-server", &["--stdio"]),
-            ("vtsls", &["--stdio"]),
-            ("deno", &["lsp"]),
+            row!(
+                "typescript-language-server",
+                &["--stdio"],
+                &[
+                    "npm",
+                    "install",
+                    "-g",
+                    "typescript-language-server",
+                    "typescript"
+                ],
+                "needs npm"
+            ),
+            row!(
+                "vtsls",
+                &["--stdio"],
+                &["npm", "install", "-g", "@vtsls/language-server"],
+                "needs npm"
+            ),
+            row!("deno", &["lsp"], &[], "install Deno from deno.land"),
         ],
         Language::Json => &[
-            ("vscode-json-language-server", &["--stdio"]),
-            ("json-languageserver", &["--stdio"]),
+            row!(
+                "vscode-json-language-server",
+                &["--stdio"],
+                &["npm", "install", "-g", "vscode-langservers-extracted"],
+                "needs npm"
+            ),
+            row!("json-languageserver", &["--stdio"], &[], "needs npm"),
         ],
-        Language::Html => &[("vscode-html-language-server", &["--stdio"])],
-        Language::Css => &[("vscode-css-language-server", &["--stdio"])],
-        Language::Toml => &[("taplo", &["lsp", "stdio"])],
-        Language::C | Language::Cpp => &[("clangd", &[]), ("ccls", &[])],
-        Language::Go => &[("gopls", &[])],
-        Language::Java => &[("jdtls", &[]), ("java-language-server", &[])],
-        Language::CSharp => &[("csharp-ls", &[]), ("omnisharp", &["-lsp"])],
+        Language::Html => &[row!(
+            "vscode-html-language-server",
+            &["--stdio"],
+            &["npm", "install", "-g", "vscode-langservers-extracted"],
+            "needs npm"
+        )],
+        Language::Css => &[row!(
+            "vscode-css-language-server",
+            &["--stdio"],
+            &["npm", "install", "-g", "vscode-langservers-extracted"],
+            "needs npm"
+        )],
+        Language::Toml => &[row!(
+            "taplo",
+            &["lsp", "stdio"],
+            &["cargo", "install", "taplo-cli", "--locked"],
+            "needs cargo"
+        )],
+        Language::C | Language::Cpp => &[
+            row!(
+                "clangd",
+                &[],
+                &[],
+                "your distribution's clang-tools-extra package"
+            ),
+            row!("ccls", &[], &[], "your distribution's ccls package"),
+        ],
+        Language::Go => &[row!(
+            "gopls",
+            &[],
+            &["go", "install", "golang.org/x/tools/gopls@latest"],
+            "needs go"
+        )],
+        Language::Java => &[
+            row!("jdtls", &[], &[], "the Eclipse JDT language server"),
+            row!("java-language-server", &[], &[], "needs a JDK"),
+        ],
+        Language::CSharp => &[
+            row!(
+                "csharp-ls",
+                &[],
+                &["dotnet", "tool", "install", "--global", "csharp-ls"],
+                "needs the dotnet SDK"
+            ),
+            row!("omnisharp", &["-lsp"], &[], "install OmniSharp"),
+        ],
         Language::Ruby => &[
-            ("ruby-lsp", &[]),
-            ("solargraph", &["stdio"]),
-            ("srb", &["typecheck", "--lsp"]),
+            row!("ruby-lsp", &[], &["gem", "install", "ruby-lsp"], "needs gem"),
+            row!(
+                "solargraph",
+                &["stdio"],
+                &["gem", "install", "solargraph"],
+                "needs gem"
+            ),
+            row!("srb", &["typecheck", "--lsp"], &[], "needs sorbet"),
         ],
         Language::Php => &[
-            ("intelephense", &["--stdio"]),
-            ("phpactor", &["language-server"]),
+            row!(
+                "intelephense",
+                &["--stdio"],
+                &["npm", "install", "-g", "intelephense"],
+                "needs npm"
+            ),
+            row!(
+                "phpactor",
+                &["language-server"],
+                &[],
+                "install Phpactor from phpactor.readthedocs.io"
+            ),
         ],
-        Language::Lua => &[("lua-language-server", &[])],
-        Language::Bash => &[("bash-language-server", &["start"])],
-        Language::Yaml => &[("yaml-language-server", &["--stdio"])],
-        Language::Markdown => &[("marksman", &["server"])],
+        Language::Lua => &[row!(
+            "lua-language-server",
+            &[],
+            &[],
+            "your distribution's lua-language-server package"
+        )],
+        Language::Bash => &[row!(
+            "bash-language-server",
+            &["start"],
+            &["npm", "install", "-g", "bash-language-server"],
+            "needs npm"
+        )],
+        Language::Yaml => &[row!(
+            "yaml-language-server",
+            &["--stdio"],
+            &["npm", "install", "-g", "yaml-language-server"],
+            "needs npm"
+        )],
+        Language::Markdown => &[row!(
+            "marksman",
+            &["server"],
+            &[],
+            "download marksman from its releases page"
+        )],
         Language::PlainText => &[],
     }
 }
@@ -98,9 +240,9 @@ pub fn specs_for(language: Language) -> Vec<ServerSpec> {
 
     candidates(language)
         .iter()
-        .map(|(command, args)| ServerSpec {
-            command: command.to_string(),
-            args: args.iter().map(|a| a.to_string()).collect(),
+        .map(|server| ServerSpec {
+            command: server.command.to_string(),
+            args: server.args.iter().map(|a| a.to_string()).collect(),
         })
         .collect()
 }

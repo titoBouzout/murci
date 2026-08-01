@@ -13,7 +13,7 @@ use slotmap::SlotMap;
 
 use crate::keymap::Keymap;
 use crate::panels::{default_panels, Panel, PanelId};
-use crate::syntax::Language;
+use crate::syntax::{Language, Segment};
 use crate::tabs::{editor::EditorTab, welcome::WelcomeTab};
 use crate::ui::theme::Theme;
 use crate::user::menus::Menus;
@@ -675,6 +675,12 @@ impl AppState {
                 }
             }
             Action::PeekLocation { origin, anchor, loc } => self.peek(origin, anchor, loc, w),
+            Action::OfferInstall { view } => self.offer_install(view, w),
+            Action::RunInstall { language } => self.run_install(language, w),
+            Action::InstallOutput { language, line } => self.install_output(language, &line, w),
+            Action::InstallFinished { language, ok, detail } => {
+                self.install_finished(language, ok, &detail, w)
+            }
             // Scroll offsets are whole lines and whole columns, wherever they
             // come from: a fractional offset is a half-drawn row, and the
             // caret ends up a line off from where the pointer is.
@@ -1445,6 +1451,12 @@ impl AppState {
             self.status = format!("no language server for {}", language.name());
             return;
         }
+        // Asking a server that was never installed can only ever fail, so the
+        // answer to the question is the offer to install one.
+        if matches!(self.lsp_status(language), LspStatus::NotInstalled(_)) {
+            self.offer_install(view, w);
+            return;
+        }
 
         let request = self.next_ask;
         self.next_ask += 1;
@@ -1604,6 +1616,221 @@ impl AppState {
             },
             w,
         );
+    }
+
+    // ---- offering to install a missing server ------------------------------
+
+    /// A popup saying which servers were looked for, and the exact command
+    /// that would install one. Nothing is run by opening this — the command is
+    /// there to be read first, which is the whole point of showing it.
+    fn offer_install(&mut self, view: TabId, w: &Workers) {
+        let Some(language) = self.views.get(&view).and_then(|v| {
+            self.docs.get(v.doc).map(|d| d.language)
+        }) else {
+            return;
+        };
+        let anchor = self.views.get(&view).map(|v| v.cursor()).unwrap_or(0);
+        let servers = crate::workers::lsp::candidates(language);
+        if servers.is_empty() {
+            self.status = format!("no language server exists for {}", language.name());
+            return;
+        }
+        // The first candidate that can be installed without root is the one
+        // offered; the rest are listed so the choice is visible, not hidden.
+        let offer = servers.iter().find(|s| !s.install.is_empty());
+        let argv: Vec<String> = offer
+            .map(|s| s.install.iter().map(|a| a.to_string()).collect())
+            .unwrap_or_default();
+
+        let mut text = format!("# No language server for {}\n\n", language.name());
+        text.push_str("Tried, in order:\n\n");
+        for server in servers {
+            let how = if server.install.is_empty() {
+                server.hint.to_string()
+            } else {
+                format!("{} — {}", server.install.join(" "), server.hint)
+            };
+            text.push_str(&format!("- {} — {how}\n", server.command));
+        }
+        let mut segments = vec![Segment {
+            start_line: 0,
+            end_line: text.lines().count(),
+            language: Language::Markdown,
+        }];
+        match &offer {
+            Some(server) => {
+                text.push_str(&format!(
+                    "\nInstalling {} runs exactly this, and nothing else:\n\n",
+                    server.command
+                ));
+                let start = text.lines().count();
+                text.push_str(&format!("{}\n", argv.join(" ")));
+                // The command is shell, and reads as shell.
+                segments[0].end_line = start;
+                segments.push(Segment {
+                    start_line: start,
+                    end_line: start + 1,
+                    language: Language::Bash,
+                });
+                let after = text.lines().count();
+                text.push_str("\nPress Enter, or the Install button, to run it.\n");
+                segments.push(Segment {
+                    start_line: after,
+                    end_line: text.lines().count(),
+                    language: Language::Markdown,
+                });
+            }
+            None => {
+                let start = text.lines().count();
+                text.push_str("\nNone of these can be installed from here: get one by hand, or point `TEXTEDITOR_LSP_");
+                text.push_str(&language.lsp_id().to_uppercase());
+                text.push_str("` at a server you already have.\n");
+                segments.push(Segment {
+                    start_line: start,
+                    end_line: text.lines().count(),
+                    language: Language::Markdown,
+                });
+            }
+        }
+
+        let title = format!("{}: no language server", language.name());
+        let doc = self.docs.insert(Document::composed(
+            title.clone(),
+            Rope::from_str(&text),
+            Language::Markdown,
+            segments,
+        ));
+        let editor = EditorView::new(doc);
+        self.open_popup(
+            view,
+            anchor,
+            title,
+            PopupKind::Install {
+                language,
+                argv,
+                running: false,
+            },
+            editor,
+            w,
+        );
+    }
+
+    /// Run what the popup showed. The argv comes from the popup itself, so
+    /// what runs is what was on screen.
+    fn run_install(&mut self, language: Language, w: &Workers) {
+        let Some(index) = self.popups.iter().position(
+            |p| matches!(&p.kind, PopupKind::Install { language: l, .. } if *l == language),
+        ) else {
+            return;
+        };
+        let argv = match &mut self.popups[index].kind {
+            PopupKind::Install { argv, running, .. } => {
+                if *running || argv.is_empty() {
+                    return;
+                }
+                *running = true;
+                argv.clone()
+            }
+            _ => return,
+        };
+        self.popups[index].title = format!("{}: installing…", language.name());
+        self.append_to_install(language, &format!("\n$ {}", argv.join(" ")), w);
+        self.status = format!("installing {}", argv.join(" "));
+        crate::workers::install::run(&w.actions, language, argv);
+    }
+
+    fn install_output(&mut self, language: Language, line: &str, w: &Workers) {
+        self.append_to_install(language, line, w);
+    }
+
+    /// The install ended. On success the server is retried straight away —
+    /// the whole point was to make it work now, not after a restart.
+    fn install_finished(&mut self, language: Language, ok: bool, detail: &str, w: &Workers) {
+        let note = if ok {
+            "\ndone — starting the server".to_string()
+        } else {
+            format!("\nfailed: {detail}")
+        };
+        self.append_to_install(language, &note, w);
+        if let Some(popup) = self.popups.iter_mut().find(
+            |p| matches!(&p.kind, PopupKind::Install { language: l, .. } if *l == language),
+        ) {
+            popup.title = format!(
+                "{}: {}",
+                language.name(),
+                if ok { "installed" } else { "install failed" }
+            );
+            if let PopupKind::Install { running, .. } = &mut popup.kind {
+                *running = false;
+            }
+        }
+        self.status = if ok {
+            format!("installed the {} language server", language.name())
+        } else {
+            format!("install failed: {detail}")
+        };
+        if !ok {
+            return;
+        }
+        // Announce every open document of that language again: the previous
+        // `didOpen` went to a server that could not be spawned.
+        self.lsp.remove(&language);
+        let docs: Vec<DocId> = self
+            .docs
+            .iter()
+            .filter(|(_, d)| d.language == language && d.path.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        for id in docs {
+            if let Some(doc) = self.docs.get_mut(id) {
+                doc.lsp_open = false;
+            }
+            self.notify_lsp_open(id, w);
+        }
+    }
+
+    /// Append a line to the install popup's document, if it is still up.
+    ///
+    /// The document is read-only to the *user*; this is the program writing
+    /// what it is doing into it, which is the only reason it exists.
+    fn append_to_install(&mut self, language: Language, line: &str, w: &Workers) {
+        let Some(popup) = self.popups.iter().find(
+            |p| matches!(&p.kind, PopupKind::Install { language: l, .. } if *l == language),
+        ) else {
+            return;
+        };
+        let Some(view) = self.views.get(&popup.id) else {
+            return;
+        };
+        let doc_id = view.doc;
+        let Some(doc) = self.docs.get_mut(doc_id) else {
+            return;
+        };
+        let at = doc.len_chars();
+        doc.apply_edit(&Edit {
+            start: at,
+            removed: String::new(),
+            inserted: format!("\n{line}"),
+        });
+        // Output is output: plain, and not pretending to be markdown.
+        let from = doc.text.char_to_line(at);
+        doc.segments.retain_mut(|s| {
+            s.end_line = s.end_line.min(from);
+            s.start_line < s.end_line
+        });
+        doc.segments.push(Segment {
+            start_line: from,
+            end_line: doc.len_lines(),
+            language: Language::PlainText,
+        });
+        // Follow the output the way a console does — through the caret, which
+        // is what the editor already knows how to scroll to.
+        let end = doc.len_chars();
+        let popup_id = popup.id;
+        if let Some(view) = self.views.get_mut(&popup_id) {
+            view.set_cursor(end, false);
+        }
+        self.request_highlight(doc_id, w);
     }
 
     /// Put a popup up, hanging off `origin` at `anchor`.
@@ -3065,6 +3292,108 @@ mod tests {
             state.apply(action, &w);
         }
         assert!(state.popups.is_empty());
+    }
+
+    /// The offer names what was looked for and shows the exact argv, as shell,
+    /// and running it is a separate step the user has to take.
+    #[test]
+    fn a_missing_server_is_offered_as_a_command_to_read_first() {
+        let (mut state, w, tab) = with_a_file();
+        state.apply(
+            Action::LspStatusChanged {
+                language: Language::Rust,
+                status: LspStatus::NotInstalled("rust-analyzer".into()),
+            },
+            &w,
+        );
+        // Asking a server that was never installed offers the install instead
+        // of failing quietly.
+        state.apply(
+            Action::LspQuery {
+                view: tab,
+                kind: Ask::Hover,
+                at: None,
+                peek: false,
+            },
+            &w,
+        );
+
+        let popup = state.popups.first().expect("no offer");
+        let argv = match &popup.kind {
+            PopupKind::Install {
+                language,
+                argv,
+                running,
+            } => {
+                assert_eq!(*language, Language::Rust);
+                assert!(!*running, "nothing may run before it is asked for");
+                argv.clone()
+            }
+            _ => panic!("expected an install offer"),
+        };
+        assert_eq!(argv, ["rustup", "component", "add", "rust-analyzer"]);
+
+        let doc = &state.docs[state.views[&popup.id].doc];
+        let text = doc.text.to_string();
+        // Every candidate is named, and the command that would run is in the
+        // document verbatim — what is on screen is what runs.
+        assert!(text.contains("rust-analyzer"), "{text}");
+        assert!(text.contains(&argv.join(" ")), "{text}");
+        assert!(
+            doc.segments.iter().any(|s| s.language == Language::Bash),
+            "the command should read as shell"
+        );
+
+        // It draws, chrome and all, and nothing runs from drawing it.
+        let (actions, ctx) = render_with(&state, Vec::new());
+        assert!(!actions.iter().any(|a| matches!(a, Action::RunInstall { .. })));
+        assert!(
+            ctx.memory(|m| m.area_rect(egui::Id::new(("popup", popup.id))))
+                .is_some(),
+            "the offer was not drawn"
+        );
+    }
+
+    /// Output lands in the same document, and a successful install re-announces
+    /// the open files — the point was to make it work now.
+    #[test]
+    fn install_output_streams_into_the_popup_and_success_retries_the_server() {
+        let (mut state, w, tab) = with_a_file();
+        state.apply(Action::OfferInstall { view: tab }, &w);
+        let popup = state.popups[0].id;
+        let doc = state.views[&popup].doc;
+
+        state.apply(
+            Action::InstallOutput {
+                language: Language::Rust,
+                line: "downloading…".into(),
+            },
+            &w,
+        );
+        assert!(state.docs[doc].text.to_string().contains("downloading…"));
+
+        // The file was announced to a server that could not start — that is
+        // what `lsp_open` records — and after a successful install it has to
+        // be announced again, or nothing would ever reach the new server.
+        state
+            .docs
+            .get_mut(state.views[&tab].doc)
+            .unwrap()
+            .lsp_open = true;
+        state.apply(
+            Action::InstallFinished {
+                language: Language::Rust,
+                ok: true,
+                detail: String::new(),
+            },
+            &w,
+        );
+        assert!(
+            state.docs[state.views[&tab].doc].lsp_open,
+            "the document is open with the server again"
+        );
+        assert!(state.docs[doc].text.to_string().contains("starting the server"));
+        assert!(!state.lsp.contains_key(&Language::Rust));
     }
 
     /// Several places is a list to choose from, one place is a jump — and with

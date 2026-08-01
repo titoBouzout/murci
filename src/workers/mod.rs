@@ -1,5 +1,6 @@
 pub mod fs;
 pub mod highlight;
+pub mod install;
 pub mod lsp;
 pub mod os;
 

@@ -12,6 +12,7 @@
 use std::path::PathBuf;
 
 use crate::state::tab::TabId;
+use crate::syntax::Language;
 use crate::tabs::TabContent;
 use crate::workers::lsp::Loc;
 
@@ -35,4 +36,11 @@ pub enum PopupKind {
     /// A live view onto a real document — the same rope the tab would show, so
     /// an edit made in here is an edit to the file.
     Peek(PathBuf),
+    /// An offer to install a missing language server. The argv is the one
+    /// shown in the document: what is on screen is what runs, exactly.
+    Install {
+        language: Language,
+        argv: Vec<String>,
+        running: bool,
+    },
 }

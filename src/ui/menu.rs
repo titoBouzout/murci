@@ -200,6 +200,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 ));
             });
             ui.separator();
+            actions.extend(item(
+                state,
+                ui,
+                "Install Language Server…",
+                Command::InstallLanguageServer,
+            ));
             // The language decides which server answers, so it belongs here
             // rather than three menus away.
             ui.menu_button("Language", |ui| {

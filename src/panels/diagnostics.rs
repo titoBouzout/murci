@@ -1,4 +1,5 @@
 use crate::state::action::Action;
+use crate::workers::lsp::LspStatus;
 use crate::ui::Ctx;
 
 use super::{Panel, PanelId};
@@ -43,6 +44,19 @@ impl Panel for DiagnosticsPanel {
                         .size(11.0)
                         .color(theme.text_dim),
                 );
+                // The one status worth a button. It opens the same offer the
+                // status bar and the Code menu do: what is missing, and the
+                // exact command that would fetch it.
+                if matches!(status, LspStatus::NotInstalled(_)) {
+                    if let Some(view) = state.focus() {
+                        if ui
+                            .add(egui::Button::new(egui::RichText::new("install").size(10.0)))
+                            .clicked()
+                        {
+                            actions.push(Action::OfferInstall { view });
+                        }
+                    }
+                }
             });
         }
         ui.separator();

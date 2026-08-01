@@ -1,6 +1,7 @@
 use crate::state::action::Action;
 use crate::state::document::Severity;
 use crate::state::AppState;
+use crate::workers::lsp::LspStatus;
 
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -47,7 +48,26 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
             ui.separator();
             let status = state.lsp_status(doc.language);
-            ui.label(small(format!("LSP: {}", status.label())));
+            let label = small(format!("LSP: {}", status.label()));
+            // A missing server is the one status you can do something about,
+            // so it is a button: it resolves the same command the Code menu
+            // does, and shows what would run before running anything.
+            match status {
+                LspStatus::NotInstalled(_) => {
+                    if ui
+                        .selectable_label(false, label)
+                        .on_hover_text("no server: click to install one")
+                        .clicked()
+                    {
+                        if let Some(view) = state.focus() {
+                            actions.push(Action::OfferInstall { view });
+                        }
+                    }
+                }
+                _ => {
+                    ui.label(label);
+                }
+            }
 
             if let Some(items) = doc.diagnostics.get() {
                 let errors = items
