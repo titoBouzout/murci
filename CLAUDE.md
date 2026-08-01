@@ -22,7 +22,18 @@ sync when a change invalidates something it says.
 2. **Commit after each change.** One logical change per commit, with a message
    describing what changed and why. Don't batch unrelated changes into one
    commit, and don't leave work uncommitted at the end of a task.
-3. Build must be clean — no warnings introduced. `make check` runs a debug build
+3. **A change to a template in `assets/` must reach the user folder.** The user
+   folder's copies are layered *on top of* the built-in defaults and are only
+   written when absent, so a user who already has `keymap.json` will never see
+   a new default binding. Whenever you add or change a file in `assets/` that
+   has a user-folder counterpart, update `~/.config/text-editor/<file>` in the
+   same change so the user can see it and edit it.
+   Never clobber their edits: compare their copy against the *previous*
+   template (`git show HEAD:assets/<file>`). Identical means it is an untouched
+   copy — rewrite it freely. Different means they customised it — leave it
+   alone, and tell them what changed so they can merge it themselves.
+   Adding a brand-new template file means creating it in their folder too.
+4. Build must be clean — no warnings introduced. `make check` runs a debug build
    plus clippy.
 
 ## Layout
