@@ -182,7 +182,9 @@ fn draw(
     // contiguous slice found by binary search: the paint pass stays
     // proportional to what is on screen even with a caret on every line.
     let carets = view.carets();
-    let has_sel = view.has_selection();
+    // The band marks the primary caret's line, so it is that caret's selection
+    // that decides whether there is one — not some other caret's.
+    let has_sel = view.primary().has_selection();
     let cursor = view.cursor().min(doc.len_chars());
     let cursor_line = doc.text.char_to_line(cursor);
     let highlights = doc.highlights.get();
@@ -481,11 +483,20 @@ fn draw(
     }
 
     if let Some(pos) = response.interact_pointer_pos().filter(|_| !on_rail) {
-        if pos.x >= rect.left() + gutter_w {
-            // A selection dragged out over the rail keeps selecting: the
-            // pointer is clamped back into the text rather than ignored.
-            let pos = Pos2::new(pos.x.min(text_right - 1.0), pos.y);
-            let target = layout.char_at(&m, pos);
+        let on_text = pos.x >= rect.left() + gutter_w;
+        {
+            // Over the gutter a click means the start of the line pressed on,
+            // and over the text the character pressed on. Either way it is one
+            // character index resolved through the same bindings — so ctrl on
+            // the gutter adds a caret per line exactly as it does in the text.
+            let target = if on_text {
+                // A selection dragged out over the rail keeps selecting: the
+                // pointer is clamped back into the text rather than ignored.
+                let pos = Pos2::new(pos.x.min(text_right - 1.0), pos.y);
+                layout.char_at(&m, pos)
+            } else {
+                doc.line_range(layout.line_at(&m, pos)).0
+            };
             let modifiers = ui.input(|i| i.modifiers);
 
             // What a click does is a binding, not a rule written here: the
@@ -522,12 +533,11 @@ fn draw(
 
             // A drag continues whatever its press started — it is not a chord
             // of its own, so it stretches the caret that press left primary.
-            if response.dragged() && !response.drag_started() {
+            // Only in the text: a drag down the gutter is not a gesture we
+            // have anything to say about.
+            if on_text && response.dragged() && !response.drag_started() {
                 actions.push(Action::ExtendCursor { tab, pos: target });
             }
-        } else if response.clicked() {
-            let line = layout.line_at(&m, pos);
-            actions.push(Action::GotoLine { tab, line });
         }
     }
 

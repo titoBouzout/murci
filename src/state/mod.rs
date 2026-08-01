@@ -1317,13 +1317,14 @@ impl AppState {
                 doc.redo()
             }
         };
-        let Some(carets) = carets else { return };
+        let Some((carets, edits)) = carets else { return };
         let len = self.docs.get(doc_id).map(|d| d.len_chars()).unwrap_or(0);
         if let Some(view) = self.views.get_mut(&tab) {
             // Undo puts the carets back where they were, all of them: a
             // multi-caret edit is undone as the one action it was.
             view.set_carets(carets.iter().map(|c| c.clamped(len)).collect());
         }
+        self.follow_edits(tab, doc_id, &edits);
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
     }
@@ -1342,17 +1343,53 @@ impl AppState {
         let Some((edits, after)) = apply_at_carets(doc, &before, &op, tab_width) else {
             return;
         };
-        doc.record(Transaction {
-            edits,
-            before,
-            after: after.clone(),
-        });
         if let Some(view) = self.views.get_mut(&tab) {
-            view.set_carets(after);
+            view.set_carets(after.clone());
+        }
+        self.follow_edits(tab, doc_id, &edits);
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            doc.record(Transaction {
+                edits,
+                before,
+                after,
+            });
         }
 
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
+    }
+
+    /// Carry every *other* view of this document along with an edit.
+    ///
+    /// Two tabs can show one file, and the one that was not typed in still has
+    /// carets pointing at absolute positions that just moved. They are mapped
+    /// through the edits rather than left where they were — a caret that is
+    /// silently a hundred characters off is exactly the "lazy became stale"
+    /// failure. Bounded by carets times edits in the other views of this one
+    /// document; nothing here walks the document.
+    fn follow_edits(&mut self, edited: TabId, doc: DocId, edits: &[Edit]) {
+        let len = self.docs.get(doc).map(|d| d.len_chars()).unwrap_or(0);
+        for (id, view) in self.views.iter_mut() {
+            if *id == edited || view.doc != doc {
+                continue;
+            }
+            let carets = view
+                .carets()
+                .iter()
+                .map(|caret| {
+                    Caret {
+                        cursor: document::map_position(caret.cursor, edits).min(len),
+                        anchor: document::map_position(caret.anchor, edits).min(len),
+                        goal_col: None,
+                        primary: caret.primary,
+                    }
+                })
+                .collect();
+            view.set_carets(carets);
+            // Following an edit is not a reason to scroll a tab the user is
+            // not looking at.
+            view.scroll_to_cursor = false;
+        }
     }
 
     fn move_cursor(&mut self, tab: TabId, motion: Motion, extend: bool) {
@@ -1643,13 +1680,9 @@ fn apply_at_carets(
     // A whole-line operation acts on the block of lines a caret touches, so two
     // carets in one block would run it twice — comment a line out and comment
     // it straight back in. They are fused into one first.
-    let targets = if line_scoped(op, carets) {
-        // Moving lines is the one case where neighbouring blocks also fuse:
-        // shifted independently, the first would land on top of the second.
-        line_blocks(doc, carets, matches!(op, EditOp::MoveLines { .. }))
-    } else {
-        carets.to_vec()
-    };
+    // Moving lines is the one case where neighbouring blocks also fuse:
+    // shifted independently, the first would land on top of the second.
+    let targets = line_blocks(doc, carets, op, matches!(op, EditOp::MoveLines { .. }));
 
     // A paste of exactly one line per caret is a multi-caret copy coming home:
     // each caret takes its own line back. Anything else — one line, or a count
@@ -1688,13 +1721,25 @@ fn apply_at_carets(
         for edit in &built {
             doc.apply_edit(edit);
         }
+        // Recasing does not move text around, so the selection survives it —
+        // otherwise a Title Case over six carets would leave six bare carets
+        // and nothing to press lowercase on next.
+        let next = match (op, built.first()) {
+            (EditOp::Case(_), Some(edit)) if caret.has_selection() => Caret {
+                anchor: edit.start,
+                cursor: edit.start + edit.inserted.chars().count(),
+                goal_col: None,
+                primary: caret.primary,
+            },
+            _ => Caret {
+                cursor,
+                anchor: cursor,
+                goal_col: None,
+                primary: caret.primary,
+            },
+        };
         edits.extend(built);
-        after.push(Caret {
-            cursor,
-            anchor: cursor,
-            goal_col: None,
-            primary: caret.primary,
-        });
+        after.push(next);
     }
 
     if edits.is_empty() {
@@ -1717,33 +1762,51 @@ fn added(view: &EditorView, add: bool, caret: Caret) -> Vec<Caret> {
     carets
 }
 
-/// Whether an operation rewrites whole lines rather than acting at the caret.
-/// Indent is both: with a selection it shifts the lines, without one it types a
-/// tab stop where the caret is, and two carets on a line each get their own.
-fn line_scoped(op: &EditOp, carets: &[Caret]) -> bool {
+/// Whether an operation rewrites whole lines *for this caret*, rather than
+/// acting at the caret itself.
+///
+/// Per caret, not per operation, because Indent is both: a selection spanning
+/// lines shifts them, and anything else types a tab stop where the caret is. A
+/// view holding one multi-line selection and four bare carets has to do both
+/// things at once, so the question is asked of each caret separately.
+fn line_scoped(op: &EditOp, doc: &Document, caret: &Caret) -> bool {
     match op {
         EditOp::Outdent
         | EditOp::ToggleComment
         | EditOp::DuplicateLines
         | EditOp::DeleteLines
         | EditOp::MoveLines { .. } => true,
-        EditOp::Indent => carets.iter().any(|c| c.has_selection()),
+        EditOp::Indent => {
+            let len = doc.len_chars();
+            let (start, end) = caret.range();
+            doc.text.char_to_line(start.min(len)) != doc.text.char_to_line(end.min(len))
+        }
         _ => false,
     }
 }
 
-/// Fuse carets that share a line into one caret spanning the block of lines
-/// they cover, so a per-line operation runs once per line. With `adjacent`,
-/// blocks that merely neighbour each other fuse too.
-fn line_blocks(doc: &Document, carets: &[Caret], adjacent: bool) -> Vec<Caret> {
+/// Fuse line-scoped carets that share a line into one caret spanning the block
+/// they cover, so a per-line operation runs once per line rather than once per
+/// caret. With `adjacent`, blocks that merely neighbour each other fuse too.
+///
+/// Carets the operation is *not* line-scoped for pass through untouched: two
+/// bare carets on one line each type their own tab, and fusing them would turn
+/// the text between them into a selection nobody made.
+fn line_blocks(doc: &Document, carets: &[Caret], op: &EditOp, adjacent: bool) -> Vec<Caret> {
     let len = doc.len_chars();
     let line_of = |pos: usize| doc.text.char_to_line(pos.min(len));
     let reach = usize::from(adjacent);
     let mut out: Vec<Caret> = Vec::with_capacity(carets.len());
+    let mut fusable = false;
     for caret in carets {
+        if !line_scoped(op, doc, caret) {
+            out.push(*caret);
+            fusable = false;
+            continue;
+        }
         let (start, end) = caret.range();
         match out.last_mut() {
-            Some(prev) if line_of(prev.range().1) + reach >= line_of(start) => {
+            Some(prev) if fusable && line_of(prev.range().1) + reach >= line_of(start) => {
                 prev.anchor = prev.range().0;
                 prev.cursor = prev.range().1.max(end);
                 prev.primary |= caret.primary;
@@ -1755,6 +1818,7 @@ fn line_blocks(doc: &Document, carets: &[Caret], adjacent: bool) -> Vec<Caret> {
                 primary: caret.primary,
             }),
         }
+        fusable = true;
     }
     out
 }
@@ -2307,6 +2371,50 @@ mod tests {
         // One caret always takes the whole thing.
         let (text, _) = at_carets("..\n", &[(0, 0)], EditOp::Paste("a\nb".into()));
         assert_eq!(text, "a\nb..\n");
+    }
+
+    /// Tab means two different things at once when the carets disagree: a
+    /// multi-line selection shifts its lines, a bare caret types a tab stop.
+    /// Deciding per operation instead of per caret fused the bare carets into
+    /// a selection nobody made.
+    #[test]
+    fn indent_is_line_scoped_per_caret_not_per_operation() {
+        // Two bare carets on one line each get their own tab stop, even with
+        // a multi-line selection elsewhere in the view.
+        // The second caret tabs to the next stop from where it now sits, which
+        // is three columns on, not four.
+        let (text, _) = at_carets("ab\ncd\nef\n", &[(0, 0), (1, 1), (3, 8)], EditOp::Indent);
+        assert_eq!(text, "    a   b\n    cd\n    ef\n");
+        // On its own, a bare caret still types rather than indenting.
+        let (text, _) = at_carets("ab\n", &[(1, 1)], EditOp::Indent);
+        assert_eq!(text, "a   b\n");
+    }
+
+    /// Recasing rewrites text in place, so the selections have to survive it —
+    /// otherwise one Title Case leaves nothing to press lowercase on.
+    #[test]
+    fn recasing_keeps_every_selection() {
+        let (text, carets) = at_carets("aa bb cc", &[(0, 2), (3, 5)], EditOp::Case(Case::Upper));
+        assert_eq!(text, "AA BB cc");
+        assert_eq!(carets, [(0, 2), (3, 5)]);
+    }
+
+    /// A position inside text an edit removed has nowhere of its own to be, so
+    /// it collapses to where that text began.
+    #[test]
+    fn positions_map_through_the_edits_that_moved_them() {
+        let edits = vec![
+            Edit { start: 0, removed: String::new(), inserted: "xy".into() },
+            Edit { start: 6, removed: "abc".into(), inserted: "-".into() },
+        ];
+        // Text inserted exactly at the position does not push it along.
+        assert_eq!(document::map_position(0, &edits), 0);
+        // After the insertion, before the replacement: shifted by two.
+        assert_eq!(document::map_position(3, &edits), 5);
+        // Inside the removed run: back to where that run started.
+        assert_eq!(document::map_position(5, &edits), 6);
+        // Past both: shifted by the net of the two.
+        assert_eq!(document::map_position(10, &edits), 10);
     }
 
     #[test]

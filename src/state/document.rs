@@ -43,6 +43,33 @@ pub struct Transaction {
     pub after: Vec<Caret>,
 }
 
+/// Where a character index ends up after a run of edits has been applied.
+///
+/// The edits must be in the order they were applied, because each one's `start`
+/// is in the coordinates that existed at the moment it ran — that is exactly
+/// how they are recorded.
+///
+/// Text arriving exactly *at* the position leaves it alone rather than pushing
+/// it along: a caret at the top of a file that someone else typed into stays at
+/// the top of the file. A position inside text an edit removed collapses to
+/// where that text began, which is the only answer that cannot end up pointing
+/// into the middle of something that no longer exists.
+pub fn map_position(mut pos: usize, edits: &[Edit]) -> usize {
+    for edit in edits {
+        let removed = edit.removed.chars().count();
+        let inserted = edit.inserted.chars().count();
+        if pos <= edit.start {
+            continue;
+        }
+        if pos >= edit.start + removed {
+            pos = pos + inserted - removed;
+        } else {
+            pos = edit.start;
+        }
+    }
+    pos
+}
+
 /// A tree-sitter `InputEdit` in plain data, so it can cross a channel.
 #[derive(Copy, Clone, Debug)]
 pub struct TsEdit {
@@ -242,24 +269,30 @@ impl Document {
         }
     }
 
-    /// Returns the carets to restore.
-    pub fn undo(&mut self) -> Option<Vec<Caret>> {
+    /// Returns the carets to restore and the edits that were applied, in the
+    /// order they ran — other views onto this document map their own carets
+    /// through them.
+    pub fn undo(&mut self) -> Option<(Vec<Caret>, Vec<Edit>)> {
         let tx = self.undo.pop()?;
-        for edit in tx.edits.iter().rev() {
-            self.apply_edit(&edit.inverse());
+        // Undoing runs the inverses backwards: the last edit applied is the
+        // first one taken back, or the offsets underneath it have moved.
+        let undone: Vec<Edit> = tx.edits.iter().rev().map(|e| e.inverse()).collect();
+        for edit in &undone {
+            self.apply_edit(edit);
         }
         let carets = tx.before.clone();
         self.redo.push(tx);
-        Some(carets)
+        Some((carets, undone))
     }
 
-    pub fn redo(&mut self) -> Option<Vec<Caret>> {
+    pub fn redo(&mut self) -> Option<(Vec<Caret>, Vec<Edit>)> {
         let tx = self.redo.pop()?;
         for edit in &tx.edits {
             self.apply_edit(edit);
         }
         let carets = tx.after.clone();
+        let edits = tx.edits.clone();
         self.undo.push(tx);
-        Some(carets)
+        Some((carets, edits))
     }
 }

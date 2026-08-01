@@ -159,16 +159,16 @@ impl EditorView {
         self.scroll_to_cursor = true;
     }
 
-    /// Add a caret, or remove the one already there: a modified click on an
-    /// existing caret takes it away, which is how every editor spells "undo
-    /// that one".
+    /// Add a caret, or take away the one that is already there: a modified
+    /// click on an existing caret — or anywhere inside its selection — removes
+    /// it, which is how every editor spells "not that one". Never the last one,
+    /// which would leave nowhere to type.
     pub fn toggle_caret(&mut self, pos: usize) {
         if self.carets.len() > 1 {
-            if let Some(index) = self
-                .carets
-                .iter()
-                .position(|c| !c.has_selection() && c.cursor == pos)
-            {
+            if let Some(index) = self.carets.iter().position(|c| {
+                let (start, end) = c.range();
+                (start..=end).contains(&pos)
+            }) {
                 self.carets.remove(index);
                 if !self.carets.iter().any(|c| c.primary) {
                     let last = self.carets.len() - 1;
