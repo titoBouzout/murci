@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 use ignore::WalkBuilder;
-use notify::RecursiveMode;
+use notify::event::{AccessKind, AccessMode};
+use notify::{EventKind, RecursiveMode};
 use ropey::Rope;
 use notify_debouncer_full::{new_debouncer, DebounceEventResult};
 
@@ -129,6 +130,20 @@ pub fn spawn(actions: Sender<Action>) -> FsHandle {
     FsHandle { tx }
 }
 
+/// Whether a watcher event means the file or directory actually changed.
+/// inotify reports plain *reads* too (`Access(Open)` fires when we open a file
+/// to read it), and taking those as changes is a loop: reloading an open file
+/// reads it, the read is reported, the report reloads it again, forever. Only
+/// `Access(Close(Write))` is a real change — it is how some platforms announce
+/// a finished write.
+fn changes_content(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        EventKind::Access(_) => false,
+        _ => true,
+    }
+}
+
 fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
     // Held for the life of the thread so watching keeps working.
     let watch_actions = actions.clone();
@@ -139,6 +154,7 @@ fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
             if let Ok(events) = res {
                 let mut paths: Vec<PathBuf> = events
                     .into_iter()
+                    .filter(|e| changes_content(&e.event.kind))
                     .flat_map(|e| e.event.paths.clone())
                     .collect();
                 paths.sort();
