@@ -505,14 +505,18 @@ fn draw(
                 (crate::keymap::Button::Middle, egui::PointerButton::Middle),
                 (crate::keymap::Button::Right, egui::PointerButton::Secondary),
             ] {
-                if response.triple_clicked_by(egui_button) {
-                    resolve(button, 3);
+                // A double click is *also* a click as far as egui is
+                // concerned, and a triple is all three. So they resolve
+                // narrowest-last: the word selection has to land after the
+                // plain click that would otherwise collapse it.
+                if response.clicked_by(egui_button) || response.drag_started_by(egui_button) {
+                    resolve(button, 1);
                 }
                 if response.double_clicked_by(egui_button) {
                     resolve(button, 2);
                 }
-                if response.clicked_by(egui_button) || response.drag_started_by(egui_button) {
-                    resolve(button, 1);
+                if response.triple_clicked_by(egui_button) {
+                    resolve(button, 3);
                 }
             }
 
