@@ -125,11 +125,12 @@ pub enum Action {
     CollapseCarets { tab: TabId },
     SelectAll { tab: TabId },
     /// Select the lines the selection touches, terminator included. With a
-    /// character index, the line holding it and nothing else.
-    SelectLine { tab: TabId, pos: Option<usize> },
+    /// character index, the line holding it — added to the carets already
+    /// there when `add`, replacing them otherwise.
+    SelectLine { tab: TabId, pos: Option<usize>, add: bool },
     /// Select the word each caret sits in, or the one holding a character
-    /// index — what a double click means.
-    SelectWord { tab: TabId, pos: Option<usize> },
+    /// index — what a double click means. `add` as above.
+    SelectWord { tab: TabId, pos: Option<usize>, add: bool },
     Undo { tab: TabId },
     Redo { tab: TabId },
     Scroll { tab: TabId, dx: f32, dy: f32 },

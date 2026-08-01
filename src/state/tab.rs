@@ -248,6 +248,10 @@ pub enum Case {
 #[derive(Clone, Debug)]
 pub enum EditOp {
     Insert(String),
+    /// Text arriving from the clipboard. Distinct from `Insert` because it is
+    /// the one insertion that may be *split* across the carets: text with one
+    /// line per caret goes back the way a multi-caret copy took it.
+    Paste(String),
     Backspace,
     Delete,
     DeleteWordBack,

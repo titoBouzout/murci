@@ -1392,7 +1392,7 @@ fn handle_keys(
             egui::Event::Paste(text) => {
                 actions.push(Action::Edit {
                     tab,
-                    op: EditOp::Insert(text),
+                    op: EditOp::Paste(text),
                 });
             }
             egui::Event::Copy => {

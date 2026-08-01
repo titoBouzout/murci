@@ -88,7 +88,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 actions.extend(item(state, ui, "Paste", Command::Paste));
                 ui.separator();
                 actions.extend(item(state, ui, "Select All", Command::SelectAll));
-                actions.extend(item(state, ui, "Select Line", Command::SelectLine));
+                actions.extend(item(state, ui, "Select Line", Command::SelectLine { add: false }));
                 actions.extend(item(state, ui, "Toggle Comment", Command::ToggleComment));
                 actions.extend(item(state, ui, "Indent", Command::Indent));
                 actions.extend(item(state, ui, "Outdent", Command::Outdent));

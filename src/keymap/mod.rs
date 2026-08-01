@@ -567,7 +567,17 @@ mod tests {
         assert_eq!(ctrl, Some(&Command::AddCaret));
         assert_eq!(
             keymap.click(Modifiers::NONE, Button::Left, 2),
-            Some(&Command::SelectWord)
+            Some(&Command::SelectWord { add: false })
+        );
+        // The modified double click adds a word rather than replacing — the
+        // `add` argument is what makes it multi-caret, and it is a binding.
+        assert_eq!(
+            keymap.click(Modifiers::COMMAND, Button::Left, 2),
+            Some(&Command::SelectWord { add: true })
+        );
+        assert_eq!(
+            keymap.click(Modifiers::COMMAND, Button::Left, 3),
+            Some(&Command::SelectLine { add: true })
         );
         // Nothing is bound to the middle button by default, and an unbound
         // chord is silence rather than a fallback to some other binding.

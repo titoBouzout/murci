@@ -522,7 +522,7 @@ impl AppState {
             }
             // Pointed at a character, the word there and only there; otherwise
             // every caret takes the word it sits in.
-            Action::SelectWord { tab, pos } => {
+            Action::SelectWord { tab, pos, add } => {
                 let carets = self.views.get(&tab).and_then(|view| {
                     let doc = self.docs.get(view.doc)?;
                     let pick = |pos: usize, primary: bool| {
@@ -535,7 +535,7 @@ impl AppState {
                         }
                     };
                     Some(match pos {
-                        Some(pos) => vec![pick(pos, true)],
+                        Some(pos) => added(view, add, pick(pos, true)),
                         None => view
                             .carets()
                             .iter()
@@ -547,7 +547,7 @@ impl AppState {
                     view.set_carets(carets);
                 }
             }
-            Action::SelectLine { tab, pos } => {
+            Action::SelectLine { tab, pos, add } => {
                 let carets = self.views.get(&tab).and_then(|view| {
                     let doc = self.docs.get(view.doc)?;
                     let len = doc.len_chars();
@@ -558,30 +558,32 @@ impl AppState {
                         Some(caret) => std::slice::from_ref(caret),
                         None => view.carets(),
                     };
-                    Some(
-                        carets
-                            .iter()
-                            .map(|caret| {
-                                let (start, end) = caret.range();
-                                let first = doc.text.char_to_line(start.min(len));
-                                let last = doc.text.char_to_line(end.min(len));
-                                let from = doc.text.line_to_char(first);
-                                // Ending at the next line's start is what makes
-                                // a repeated chord take one more line each time.
-                                let to = if last + 1 < doc.text.len_lines() {
-                                    doc.text.line_to_char(last + 1)
-                                } else {
-                                    len
-                                };
-                                Caret {
-                                    anchor: from,
-                                    cursor: to,
-                                    goal_col: None,
-                                    primary: caret.primary,
-                                }
-                            })
-                            .collect::<Vec<_>>(),
-                    )
+                    let grown: Vec<Caret> = carets
+                        .iter()
+                        .map(|caret| {
+                            let (start, end) = caret.range();
+                            let first = doc.text.char_to_line(start.min(len));
+                            let last = doc.text.char_to_line(end.min(len));
+                            let from = doc.text.line_to_char(first);
+                            // Ending at the next line's start is what makes
+                            // a repeated chord take one more line each time.
+                            let to = if last + 1 < doc.text.len_lines() {
+                                doc.text.line_to_char(last + 1)
+                            } else {
+                                len
+                            };
+                            Caret {
+                                anchor: from,
+                                cursor: to,
+                                goal_col: None,
+                                primary: caret.primary,
+                            }
+                        })
+                        .collect();
+                    Some(match (pos, grown.first()) {
+                        (Some(_), Some(one)) => added(view, add, *one),
+                        _ => grown,
+                    })
                 });
                 if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
                     view.set_carets(carets);
@@ -1649,11 +1651,31 @@ fn apply_at_carets(
         carets.to_vec()
     };
 
+    // A paste of exactly one line per caret is a multi-caret copy coming home:
+    // each caret takes its own line back. Anything else — one line, or a count
+    // that does not line up — goes in whole at every caret, which is what
+    // pasting a block into a column is for.
+    let split: Option<Vec<&str>> = match op {
+        EditOp::Paste(text) if targets.len() > 1 => {
+            let parts: Vec<&str> = text.split('\n').collect();
+            (parts.len() == targets.len()).then_some(parts)
+        }
+        _ => None,
+    };
+
     let mut edits: Vec<Edit> = Vec::new();
     let mut after: Vec<Caret> = Vec::new();
     let mut delta: isize = 0;
-    for caret in targets {
+    for (index, caret) in targets.iter().enumerate() {
         let caret = caret.shifted(delta);
+        let own;
+        let op = match &split {
+            Some(parts) => {
+                own = EditOp::Insert(parts[index].to_string());
+                &own
+            }
+            None => op,
+        };
         let Some((built, cursor)) = build_edits(doc, &caret, op, tab_width) else {
             // Nothing to do at this caret — the others still act.
             after.push(caret);
@@ -1680,6 +1702,19 @@ fn apply_at_carets(
     }
     let len = doc.len_chars();
     Some((edits, after.iter().map(|c| c.clamped(len)).collect()))
+}
+
+/// A pointed-at selection, either on its own or as one more caret beside the
+/// ones already there. Which of the two is a *binding*, not a rule: the same
+/// command with `"args": { "add": true }` is what makes ctrl+double-click pick
+/// up a second word instead of replacing the first.
+fn added(view: &EditorView, add: bool, caret: Caret) -> Vec<Caret> {
+    if !add {
+        return vec![caret];
+    }
+    let mut carets: Vec<Caret> = view.carets().iter().map(|c| Caret { primary: false, ..*c }).collect();
+    carets.push(caret);
+    carets
 }
 
 /// Whether an operation rewrites whole lines rather than acting at the caret.
@@ -1744,7 +1779,7 @@ fn build_edits(
     let slice = |a: usize, b: usize| -> String { text.slice(a..b).to_string() };
 
     let (edits, cursor_after): (Vec<Edit>, usize) = match op {
-        EditOp::Insert(s) => {
+        EditOp::Insert(s) | EditOp::Paste(s) => {
             let edit = Edit {
                 start: sel_start,
                 removed: slice(sel_start, sel_end),
@@ -2249,6 +2284,29 @@ mod tests {
     fn moving_adjacent_lines_down_does_not_lose_one() {
         let (text, _) = at_carets("a\nb\nc\n", &[(0, 0), (2, 2)], EditOp::MoveLines { down: true });
         assert_eq!(text, "c\na\nb\n");
+    }
+
+    /// A multi-caret copy joins the selections with newlines; pasting it back
+    /// has to hand each caret its own line, not the whole block to all of them.
+    #[test]
+    fn a_paste_with_one_line_per_caret_is_split_between_them() {
+        let (text, _) = at_carets(
+            "..\n..\n",
+            &[(0, 0), (3, 3)],
+            EditOp::Paste("a\nb".into()),
+        );
+        assert_eq!(text, "a..\nb..\n");
+        // A count that does not line up goes in whole at every caret — that is
+        // what pasting a block into a column means.
+        let (text, _) = at_carets(
+            "..\n..\n",
+            &[(0, 0), (3, 3)],
+            EditOp::Paste("a\nb\nc".into()),
+        );
+        assert_eq!(text, "a\nb\nc..\na\nb\nc..\n");
+        // One caret always takes the whole thing.
+        let (text, _) = at_carets("..\n", &[(0, 0)], EditOp::Paste("a\nb".into()));
+        assert_eq!(text, "a\nb..\n");
     }
 
     #[test]

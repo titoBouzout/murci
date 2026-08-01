@@ -126,10 +126,11 @@ pub enum Command {
     /// Swap them with the line above or below.
     MoveLines { down: bool },
     /// Select the lines the selection touches, terminator included. Pointed at
-    /// a character, the line that holds it.
-    SelectLine,
-    /// Select the word each caret sits in — or the one that was clicked.
-    SelectWord,
+    /// a character, the line that holds it — as another caret when `add`.
+    SelectLine { add: bool },
+    /// Select the word each caret sits in — or the one that was pointed at,
+    /// as another caret when `add`.
+    SelectWord { add: bool },
     /// Put the caret where it was pointed, dropping every other caret.
     PlaceCursor,
     /// Stretch the selection to where it was pointed, leaving other carets be.
@@ -169,6 +170,13 @@ impl Command {
                 None => Ok(default as isize),
                 Some(Value::Number(n)) => Ok(n.as_i64().unwrap_or(default) as isize),
                 Some(other) => Err(format!("`{key}` must be a number, got {other}")),
+            }
+        };
+        let flag = |key: &str| -> Result<bool, String> {
+            match args.get(key) {
+                None => Ok(false),
+                Some(Value::Bool(b)) => Ok(*b),
+                Some(other) => Err(format!("`{key}` must be true or false, got {other}")),
             }
         };
         let string = |key: &str| -> Result<String, String> {
@@ -265,8 +273,8 @@ impl Command {
             "delete_line" | "delete_lines" => Command::DeleteLine,
             "move_line_up" | "move_lines_up" => Command::MoveLines { down: false },
             "move_line_down" | "move_lines_down" => Command::MoveLines { down: true },
-            "select_line" | "select_lines" => Command::SelectLine,
-            "select_word" => Command::SelectWord,
+            "select_line" | "select_lines" => Command::SelectLine { add: flag("add")? },
+            "select_word" => Command::SelectWord { add: flag("add")? },
             "place_cursor" | "move_cursor_to" => Command::PlaceCursor,
             "extend_cursor" | "extend_selection" => Command::ExtendCursor,
             "add_caret" | "add_cursor" | "toggle_caret" => Command::AddCaret,
@@ -463,13 +471,15 @@ impl Command {
             Command::DuplicateLine => edit(EditOp::DuplicateLines)?,
             Command::DeleteLine => edit(EditOp::DeleteLines)?,
             Command::MoveLines { down } => edit(EditOp::MoveLines { down: *down })?,
-            Command::SelectLine => Action::SelectLine {
+            Command::SelectLine { add } => Action::SelectLine {
                 tab: tab?,
                 pos: at(),
+                add: *add,
             },
-            Command::SelectWord => Action::SelectWord {
+            Command::SelectWord { add } => Action::SelectWord {
                 tab: tab?,
                 pos: at(),
+                add: *add,
             },
             Command::PlaceCursor => Action::PlaceCursor {
                 tab: tab?,

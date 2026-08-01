@@ -3,7 +3,10 @@
   { "keys": "shift+click", "command": "extend_cursor" },
   { "keys": "doubleclick", "command": "select_word" },
   { "keys": "tripleclick", "command": "select_line" },
+
   { "keys": "ctrl+click", "command": "add_caret" },
+  { "keys": "ctrl+doubleclick", "command": "select_word", "args": { "add": true } },
+  { "keys": "ctrl+tripleclick", "command": "select_line", "args": { "add": true } },
 
   { "keys": "ctrl+wheelup", "command": "adjust_zoom", "args": { "delta": 0.1 } },
   { "keys": "ctrl+wheeldown", "command": "adjust_zoom", "args": { "delta": -0.1 } },
