@@ -44,6 +44,9 @@ pub struct Settings {
     pub scroll_past_end: bool,
     /// Air between a popup's frame and the text inside it, in points.
     pub popup_padding: f32,
+    /// Whether a popup bands the line its caret is on, the way `current_line`
+    /// does for a tab. Off by default: a popup is read rather than edited.
+    pub popup_current_line: bool,
 }
 
 impl Default for Settings {
@@ -62,6 +65,7 @@ impl Default for Settings {
             hover_delay_ms: 450,
             scroll_past_end: false,
             popup_padding: 6.0,
+            popup_current_line: false,
         }
     }
 }
@@ -129,6 +133,10 @@ mod tests {
         assert_eq!(from_template.hover_delay_ms, defaults.hover_delay_ms);
         assert_eq!(from_template.scroll_past_end, defaults.scroll_past_end);
         assert_eq!(from_template.popup_padding, defaults.popup_padding);
+        assert_eq!(
+            from_template.popup_current_line,
+            defaults.popup_current_line
+        );
     }
 
     #[test]

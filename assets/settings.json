@@ -11,5 +11,6 @@
   "panel": "files",
   "hover_delay_ms": 450,
   "scroll_past_end": false,
-  "popup_padding": 6.0
+  "popup_padding": 6.0,
+  "popup_current_line": false
 }

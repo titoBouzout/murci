@@ -244,6 +244,14 @@ fn draw(
     let cursor_line = doc.text.char_to_line(cursor);
     let highlights = doc.highlights.get();
     let diagnostics = doc.diagnostics.get();
+    // A popup answers what its own preference says, because what it shows is
+    // read rather than edited: a band across a hover is a caret nobody put
+    // there.
+    let banding = if state.is_popup(tab) {
+        state.popup_current_line
+    } else {
+        state.current_line
+    };
 
     let mut hover_message: Option<(Pos2, String)> = None;
 
@@ -274,7 +282,7 @@ fn draw(
             carets_touching(carets, line.start, line.end)
                 .any(|c| c.cursor >= line.start && c.cursor <= line.end)
         };
-        if state.current_line && on_current_line() {
+        if banding && on_current_line() {
             painter.rect_filled(
                 Rect::from_min_size(
                     Pos2::new(rect.left() + gutter_w, y),

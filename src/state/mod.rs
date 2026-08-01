@@ -128,6 +128,10 @@ pub struct AppState {
     pub scroll_past_end: bool,
     /// Air between a popup's frame and what it shows, in points.
     pub popup_padding: f32,
+    /// Whether a popup bands the line its caret is on, as a tab does. Off: a
+    /// hover is read, not edited, and a band across it is a caret nobody put
+    /// there.
+    pub popup_current_line: bool,
     pub status: String,
     pub should_quit: bool,
 
@@ -184,6 +188,7 @@ impl Default for AppState {
             hover_delay_ms: 450,
             scroll_past_end: false,
             popup_padding: 6.0,
+            popup_current_line: false,
             status: String::new(),
             should_quit: false,
             closed: Vec::new(),
@@ -226,6 +231,13 @@ impl AppState {
             .find(|p| !p.transient)
             .map(|p| p.id)
             .or_else(|| self.active_tab_id())
+    }
+
+    /// Whether a view is a popup rather than a tab. What a popup shows is a
+    /// glance at something, so some of what an editor draws for a file it does
+    /// not draw for one.
+    pub fn is_popup(&self, view: TabId) -> bool {
+        self.popups.iter().any(|p| p.id == view)
     }
 
     /// Whether a view is a popup that the pointer opened and can dismiss.
@@ -1128,6 +1140,7 @@ impl AppState {
         self.hover_delay_ms = settings.hover_delay_ms;
         self.scroll_past_end = settings.scroll_past_end;
         self.popup_padding = settings.popup_padding;
+        self.popup_current_line = settings.popup_current_line;
         self.zoom = settings.zoom;
         self.word_wrap = settings.word_wrap;
         self.minimap = settings.minimap;
@@ -1147,6 +1160,7 @@ impl AppState {
             hover_delay_ms: self.hover_delay_ms,
             scroll_past_end: self.scroll_past_end,
             popup_padding: self.popup_padding,
+            popup_current_line: self.popup_current_line,
             zoom: self.zoom,
             word_wrap: self.word_wrap,
             minimap: self.minimap,
