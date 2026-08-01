@@ -81,6 +81,9 @@ pub struct EditorView {
     carets: Vec<Caret>,
     pub scroll_y: f32,
     pub scroll_x: f32,
+    /// Whole rows of text the view showed last frame. Zero until it has been
+    /// drawn once — a view that has never been on screen has no height.
+    pub rows: usize,
     /// Set when a caret moved; the next frame scrolls it into view.
     pub scroll_to_cursor: bool,
 }
@@ -92,6 +95,7 @@ impl EditorView {
             carets: vec![Caret::at(0)],
             scroll_y: 0.0,
             scroll_x: 0.0,
+            rows: 0,
             scroll_to_cursor: false,
         }
     }

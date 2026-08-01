@@ -38,6 +38,12 @@ pub struct Settings {
     /// language server what it is, in milliseconds. `0` turns it off, and
     /// nothing else about hover changes: the chord still works.
     pub hover_delay_ms: u64,
+    /// Whether a view may scroll past the last line, leaving the end of the
+    /// file above the bottom of the window. Off means the last line stops at
+    /// the bottom, which is where scrolling ends.
+    pub scroll_past_end: bool,
+    /// Air between a popup's frame and the text inside it, in points.
+    pub popup_padding: f32,
 }
 
 impl Default for Settings {
@@ -54,6 +60,8 @@ impl Default for Settings {
             sidebar_visible: true,
             panel: PanelId::Files,
             hover_delay_ms: 450,
+            scroll_past_end: false,
+            popup_padding: 6.0,
         }
     }
 }
@@ -89,6 +97,8 @@ impl Settings {
         self.tab_width = self.tab_width.clamp(1, 16);
         self.zoom = self.zoom.clamp(0.4, 4.0);
         self.sidebar_width = self.sidebar_width.clamp(140.0, 800.0);
+        // Past this a popup is more margin than answer.
+        self.popup_padding = self.popup_padding.clamp(0.0, 40.0);
         // Below a tenth of a second a hover fires while the pointer is still
         // travelling; past a few seconds nobody waits for it.
         if self.hover_delay_ms > 0 {
@@ -117,6 +127,8 @@ mod tests {
         assert_eq!(from_template.sidebar_side, defaults.sidebar_side);
         assert_eq!(from_template.panel, defaults.panel);
         assert_eq!(from_template.hover_delay_ms, defaults.hover_delay_ms);
+        assert_eq!(from_template.scroll_past_end, defaults.scroll_past_end);
+        assert_eq!(from_template.popup_padding, defaults.popup_padding);
     }
 
     #[test]

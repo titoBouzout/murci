@@ -155,6 +155,9 @@ pub enum Action {
     /// Keep a popup the pointer opened: clicking in one means it is being
     /// read, not passed over.
     PinPopup { view: TabId },
+    /// The size a popup was dragged to by its corner. From then on it is that
+    /// size, whatever it holds.
+    ResizePopup { view: TabId, w: f32, h: f32 },
     /// Show a place in a popup rather than a tab: a live view onto the real
     /// document, so everything that works in a tab works in there too.
     PeekLocation { origin: TabId, anchor: usize, loc: Loc },
@@ -166,6 +169,10 @@ pub enum Action {
     /// A line the installer printed, and how it ended.
     InstallOutput { language: Language, line: String },
     InstallFinished { language: Language, ok: bool, detail: String },
+    /// How many whole rows of text the view can show, reported by the editor
+    /// when it changes. It is what "the last line at the bottom" is measured
+    /// against, and nothing else knows it.
+    ViewportRows { tab: TabId, rows: usize },
     Scroll { tab: TabId, dx: f32, dy: f32 },
     ScrollTo { tab: TabId, y: f32, x: f32 },
     GotoLine { tab: TabId, line: usize },

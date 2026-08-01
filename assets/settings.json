@@ -9,5 +9,7 @@
   "sidebar_width": 260.0,
   "sidebar_visible": true,
   "panel": "files",
-  "hover_delay_ms": 450
+  "hover_delay_ms": 450,
+  "scroll_past_end": false,
+  "popup_padding": 6.0
 }

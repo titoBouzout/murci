@@ -17,6 +17,8 @@ use crate::ui::Ctx;
 const MAX_W: f32 = 760.0;
 const MAX_H: f32 = 300.0;
 const MIN_W: f32 = 260.0;
+/// The draggable corner, in points.
+const GRIP: f32 = 12.0;
 /// Lines measured to size the box. A constant, not the document: the width of
 /// a popup must not cost a walk of what is in it.
 const MEASURED: usize = 40;
@@ -53,6 +55,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         }
         None => (1, 0),
     };
+    let pad = state.popup_padding;
     let title_h = row_h + 8.0;
     // Hover text carries no title bar: it says what is under the pointer, and
     // a strip saying "hover" over the top of that is a label on a label. The
@@ -60,14 +63,23 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // a peek — keep theirs, because that is where the doing lives.
     let titled = !matches!(popup.kind, PopupKind::Info);
     let chrome_h = if titled { title_h } else { 4.0 };
-    // Room for the gutter and a little air, then clamped both ways.
-    let width = ((cols as f32 + 8.0) * char_w).clamp(MIN_W, MAX_W);
-    let height = (lines as f32 * row_h + chrome_h + 6.0).min(MAX_H);
-    let size = Vec2::new(width, height);
+    // Room for the gutter and a little air, then clamped both ways. A popup
+    // dragged by its corner keeps what it was dragged to instead: measuring it
+    // again would undo the drag every frame.
+    let screen = ui.ctx().content_rect();
+    let size = match popup.size {
+        Some((w, h)) => Vec2::new(
+            w.clamp(MIN_W, screen.width()),
+            h.clamp(row_h + chrome_h, screen.height()),
+        ),
+        None => Vec2::new(
+            ((cols as f32 + 8.0) * char_w + pad * 2.0).clamp(MIN_W, MAX_W),
+            (lines as f32 * row_h + chrome_h + pad * 2.0).min(MAX_H),
+        ),
+    };
 
     // Below the character it points at, flipped above when there is no room,
     // and never off the side of the screen.
-    let screen = ui.ctx().content_rect();
     let mut pos = anchor;
     if pos.y + size.y > screen.bottom() {
         pos.y = (anchor.y - row_h - size.y).max(screen.top());
@@ -93,21 +105,33 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                     ui.set_min_size(size);
                     ui.set_max_size(size);
                     ui.vertical(|ui| {
+                        // The title bar goes edge to edge — it is chrome, and
+                        // chrome inset from the border reads as floating. The
+                        // padding is around the *text*, which is what it is
+                        // for.
                         if titled {
                             actions.extend(title_bar(cx, ui, popup, title_h));
                         }
-                        let body = Vec2::new(size.x, (size.y - chrome_h).max(row_h));
-                        ui.allocate_ui(body, |ui| {
-                            ui.set_min_size(body);
-                            let inner = Ctx {
-                                state,
-                                tab: Some(popup.id),
-                                is_active_tab: focused,
-                            };
-                            actions.extend(popup.content.ui(&inner, ui));
-                        });
+                        let body = Vec2::new(
+                            (size.x - pad * 2.0).max(char_w),
+                            (size.y - chrome_h - pad * 2.0).max(row_h),
+                        );
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin::same(pad as i8))
+                            .show(ui, |ui| {
+                                ui.allocate_ui(body, |ui| {
+                                    ui.set_min_size(body);
+                                    let inner = Ctx {
+                                        state,
+                                        tab: Some(popup.id),
+                                        is_active_tab: focused,
+                                    };
+                                    actions.extend(popup.content.ui(&inner, ui));
+                                });
+                            });
                     });
                 });
+            actions.extend(resize_grip(ui, popup, size));
         });
 
     // Enter runs the install the popup is showing — the same command the
@@ -172,6 +196,52 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         }
     }
 
+    actions
+}
+
+/// The corner you drag to make a popup bigger.
+///
+/// The size it produces is state, not a widget's memory: the popup is redrawn
+/// from `AppState` every frame like everything else, so a size kept in egui
+/// would be forgotten the moment the popup was reopened — and a size the frame
+/// measured would undo the drag as fast as it was made.
+fn resize_grip(ui: &egui::Ui, popup: &Popup, size: Vec2) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let frame = ui.min_rect();
+    let grip = Rect::from_min_max(frame.max - Vec2::splat(GRIP), frame.max);
+    let response = ui.interact(
+        grip,
+        Id::new(("popup_grip", popup.id)),
+        egui::Sense::drag(),
+    );
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+    }
+    // Two strokes across the corner: enough to say "drag me", and nothing to
+    // lay out.
+    let color = ui.style().visuals.weak_text_color();
+    for inset in [3.0, 7.0] {
+        ui.painter().line_segment(
+            [
+                Pos2::new(frame.right() - inset, frame.bottom() - 2.0),
+                Pos2::new(frame.right() - 2.0, frame.bottom() - inset),
+            ],
+            Stroke::new(1.0, color),
+        );
+    }
+    if response.drag_started() {
+        // Resizing one is using it: it stops being something that vanishes
+        // when the pointer moves on.
+        actions.push(Action::PinPopup { view: popup.id });
+    }
+    if response.dragged() {
+        let delta = response.drag_delta();
+        actions.push(Action::ResizePopup {
+            view: popup.id,
+            w: size.x + delta.x,
+            h: size.y + delta.y,
+        });
+    }
     actions
 }
 

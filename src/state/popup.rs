@@ -33,6 +33,10 @@ pub struct Popup {
     /// its own — and it goes away when the pointer moves off. Clicking in it
     /// pins it, and from then on it is an ordinary popup.
     pub transient: bool,
+    /// The size the user dragged it to, in points. `None` until then: a popup
+    /// sizes itself around what it shows, and stops doing so the moment
+    /// somebody says otherwise.
+    pub size: Option<(f32, f32)>,
 }
 
 pub enum PopupKind {

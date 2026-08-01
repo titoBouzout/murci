@@ -185,6 +185,13 @@ fn draw(
     let full_painter = full_painter.with_clip_rect(rect);
 
     let visible_rows = ((rect.height() / row_h).ceil() as usize).saturating_add(1);
+    // Whole rows, which is a different number: what fits *completely* is what
+    // "the last line at the bottom" means. Reported only when it changes, so a
+    // resize costs one action and a still frame costs none.
+    let rows_fit = (rect.height() / row_h).floor().max(1.0) as usize;
+    if view.rows != rows_fit {
+        actions.push(Action::ViewportRows { tab, rows: rows_fit });
+    }
     let first_line = view.scroll_y.floor().max(0.0) as usize;
     let frac = view.scroll_y - first_line as f32;
     // Wrapped text has nowhere to go sideways, so it always starts at the
@@ -203,11 +210,19 @@ fn draw(
 
     full_painter.rect_filled(rect, 0.0, theme.bg);
 
+    // How far this view may scroll, decided here because it is the height of
+    // *this* window that says where the end of the file lands — the same
+    // number `AppState` clamps with, from the rows reported just above.
+    let max_scroll = if state.scroll_past_end {
+        (line_count as f32).max(1.0) - 1.0
+    } else {
+        (line_count.saturating_sub(rows_fit) as f32).max(0.0)
+    };
     // The rail owns the right edge; the text never runs under it, so the text
     // is painted through a painter clipped short of it.
     // Without the minimap a popup still gets the plain scrollbar when there is
     // more text than fits: it is the only thing that says so.
-    let rail = Rail::layout(&m, view, line_count, state.minimap && chrome.minimap);
+    let rail = Rail::layout(&m, view, line_count, max_scroll, state.minimap && chrome.minimap);
     let text_right = rail.as_ref().map(|r| r.rect.left()).unwrap_or(rect.right());
     let painter =
         full_painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(text_right, rect.bottom())));
@@ -1060,9 +1075,14 @@ struct Rail {
 
 impl Rail {
     /// `None` when there is nothing to scroll and no minimap to show.
-    fn layout(m: &Metrics, view: &EditorView, line_count: usize, minimap: bool) -> Option<Rail> {
+    fn layout(
+        m: &Metrics,
+        view: &EditorView,
+        line_count: usize,
+        max_scroll: f32,
+        minimap: bool,
+    ) -> Option<Rail> {
         let rows = (m.rect.height() / m.row_h).max(1.0);
-        let max_scroll = (line_count as f32).max(1.0) - 1.0;
         if !minimap && (line_count as f32 <= rows || max_scroll <= 0.0) {
             return None;
         }
@@ -1523,7 +1543,7 @@ mod tests {
                     let m = metrics(0, 0.0);
                     let mut view = EditorView::new(DocId::default());
                     view.scroll_y = scroll;
-                    let rail = Rail::layout(&m, &view, line_count, minimap).unwrap();
+                    let rail = Rail::layout(&m, &view, line_count, (line_count - 1) as f32, minimap).unwrap();
                     let back = rail.scroll_at(rail.thumb.top());
                     assert!(
                         (back - scroll).abs() <= 1.0,
@@ -1544,7 +1564,7 @@ mod tests {
             for scroll in [0.0f32, 17.0, (line_count - 1) as f32] {
                 let mut view = EditorView::new(DocId::default());
                 view.scroll_y = scroll;
-                let rail = Rail::layout(&m, &view, line_count, true).unwrap();
+                let rail = Rail::layout(&m, &view, line_count, (line_count - 1) as f32, true).unwrap();
                 for row in [0usize, 5, 40, 100] {
                     let line = rail.map_first + row;
                     if line >= line_count {

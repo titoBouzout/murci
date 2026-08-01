@@ -123,6 +123,11 @@ pub struct AppState {
     /// How long the pointer rests on a word before the editor asks what it is.
     /// Zero turns automatic hover off; the chord still works.
     pub hover_delay_ms: u64,
+    /// Whether a view may scroll past its last line. Off, the end of the file
+    /// stops at the bottom of the window.
+    pub scroll_past_end: bool,
+    /// Air between a popup's frame and what it shows, in points.
+    pub popup_padding: f32,
     pub status: String,
     pub should_quit: bool,
 
@@ -177,6 +182,8 @@ impl Default for AppState {
             zoom: 1.0,
             tab_width: 4,
             hover_delay_ms: 450,
+            scroll_past_end: false,
+            popup_padding: 6.0,
             status: String::new(),
             should_quit: false,
             closed: Vec::new(),
@@ -699,6 +706,11 @@ impl AppState {
                     popup.transient = false;
                 }
             }
+            Action::ResizePopup { view, w, h } => {
+                if let Some(popup) = self.popups.iter_mut().find(|p| p.id == view) {
+                    popup.size = Some((w, h));
+                }
+            }
             Action::ClosePopupsOf { view } => {
                 if let Some(index) = self.popups.iter().position(|p| p.origin == view) {
                     self.close_popups_from(index, w);
@@ -728,6 +740,17 @@ impl AppState {
                     view.scroll_y = y.round().clamp(0.0, max);
                     view.scroll_x = x.round().max(0.0);
                     view.scroll_to_cursor = false;
+                }
+            }
+            // The window changed shape: the end of the file may now be closer
+            // than the view is scrolled, so the clamp runs again.
+            Action::ViewportRows { tab, rows } => {
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.rows = rows;
+                }
+                let max = self.max_scroll_line(tab);
+                if let Some(view) = self.views.get_mut(&tab) {
+                    view.scroll_y = view.scroll_y.min(max);
                 }
             }
             Action::GotoLine { tab, line } => {
@@ -1102,6 +1125,8 @@ impl AppState {
         self.font_size = settings.font_size;
         self.tab_width = settings.tab_width;
         self.hover_delay_ms = settings.hover_delay_ms;
+        self.scroll_past_end = settings.scroll_past_end;
+        self.popup_padding = settings.popup_padding;
         self.zoom = settings.zoom;
         self.word_wrap = settings.word_wrap;
         self.minimap = settings.minimap;
@@ -1119,6 +1144,8 @@ impl AppState {
             font_size: self.font_size,
             tab_width: self.tab_width,
             hover_delay_ms: self.hover_delay_ms,
+            scroll_past_end: self.scroll_past_end,
+            popup_padding: self.popup_padding,
             zoom: self.zoom,
             word_wrap: self.word_wrap,
             minimap: self.minimap,
@@ -1915,6 +1942,7 @@ impl AppState {
             content: Box::new(EditorTab { doc, chrome }),
             kind,
             transient,
+            size: None,
         });
         self.request_highlight(doc, w);
     }
@@ -1955,12 +1983,21 @@ impl AppState {
         w.highlight.drop_doc(view.doc);
     }
 
-    fn max_scroll_line(&self, tab: TabId) -> f32 {
-        self.views
-            .get(&tab)
-            .and_then(|v| self.docs.get(v.doc))
-            .map(|d| d.len_lines().saturating_sub(1) as f32)
-            .unwrap_or(0.0)
+    /// The furthest first-line a view may scroll to.
+    ///
+    /// With `scroll_past_end` off that is the last line at the *bottom* of the
+    /// window rather than at the top, which is why it needs the height of the
+    /// window — kept in the view, reported by the editor whenever it changes.
+    pub fn max_scroll_line(&self, tab: TabId) -> f32 {
+        let Some(view) = self.views.get(&tab) else {
+            return 0.0;
+        };
+        let lines = self.docs.get(view.doc).map(|d| d.len_lines()).unwrap_or(0);
+        if self.scroll_past_end {
+            lines.saturating_sub(1) as f32
+        } else {
+            lines.saturating_sub(view.rows.max(1)) as f32
+        }
     }
 
     fn undo_redo(&mut self, tab: TabId, undo: bool, w: &Workers) {
@@ -3152,6 +3189,29 @@ mod tests {
         (state, workers, tab)
     }
 
+    /// The wheel stops with the last line at the bottom of the window, not at
+    /// the top of it — and says so again when the window changes shape.
+    #[test]
+    fn scrolling_stops_at_the_end_of_the_file() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str(&"x\n".repeat(100));
+
+        state.apply(Action::ViewportRows { tab, rows: 30 }, &w);
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 9_999.0 }, &w);
+        assert_eq!(state.views[&tab].scroll_y, 71.0);
+
+        // A taller window shows more, so there is less left to scroll to, and
+        // the view is pulled back rather than left past the end.
+        state.apply(Action::ViewportRows { tab, rows: 90 }, &w);
+        assert_eq!(state.views[&tab].scroll_y, 11.0);
+
+        // Off, the last line may sit at the top like any other.
+        state.scroll_past_end = true;
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 9_999.0 }, &w);
+        assert_eq!(state.views[&tab].scroll_y, 100.0);
+    }
+
     fn ask(state: &mut AppState, view: TabId, kind: Ask, peek: bool) -> u64 {
         let doc = state.views[&view].doc;
         let version = state.docs[doc].version;
@@ -3322,7 +3382,14 @@ mod tests {
         // A frame with the popup up, and nothing else happening. It really is
         // on screen: the editor laid it out where the text it points at is.
         let (actions, ctx) = render_with(&state, Vec::new());
-        assert!(actions.is_empty());
+        // A view that has never been drawn does not know how many rows it
+        // fits, so the first frame says so. Nothing else happens.
+        assert!(
+            actions
+                .iter()
+                .all(|a| matches!(a, Action::ViewportRows { .. })),
+            "an idle frame did something"
+        );
         let area = ctx
             .memory(|m| m.area_rect(egui::Id::new(("popup", state.popups[0].id))))
             .expect("the popup was not drawn");
