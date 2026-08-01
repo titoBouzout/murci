@@ -10,6 +10,8 @@
   { "caption": "Go to Implementation", "command": "goto_implementation" },
   { "caption": "Find References", "command": "find_references" },
   { "caption": "-" },
+  { "caption": "Open Link", "command": "open_link" },
+  { "caption": "-" },
   { "caption": "Undo", "command": "undo" },
   { "caption": "-" },
   { "caption": "Select All", "command": "select_all" },

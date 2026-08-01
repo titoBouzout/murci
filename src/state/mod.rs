@@ -471,6 +471,7 @@ impl AppState {
                 crate::workers::os::new_window(&w.actions, path.or_else(|| self.workspace.clone()))
             }
             Action::OsOpen(path) => crate::workers::os::open(&w.actions, path),
+            Action::OsOpenUrl(url) => crate::workers::os::open_url(&w.actions, url),
             Action::RevealInFileManager(path) => crate::workers::os::reveal(&w.actions, path),
             Action::RevealLocation { path, line, col, utf16 } => {
                 self.pending_goto = Some((path.clone(), line, col, utf16));

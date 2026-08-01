@@ -116,6 +116,10 @@ pub struct Diagnostic {
     pub source: Option<String>,
 }
 
+/// Characters looked at either side of the pointer when hunting for a link.
+/// A URL longer than this is not one anybody meant to click.
+const MAX_LINK: usize = 512;
+
 pub struct Document {
     pub path: Option<PathBuf>,
     /// What to call it when there is no file to name it after.
@@ -262,6 +266,76 @@ impl Document {
         (start, end)
     }
 
+    /// The link a character sits in: where it starts, where it ends, and the
+    /// URL it means.
+    ///
+    /// Bounded by [`MAX_LINK`] characters either way and stopped by the line
+    /// ends, so asking about a character costs the same in a one-line 10MB
+    /// file as anywhere else — it is asked every frame the modifier is held.
+    pub fn link_at(&self, at: usize) -> Option<(usize, usize, String)> {
+        let (line_start, line_end) = self.line_range(self.text.char_to_line(at.min(self.len_chars())));
+        let at = at.clamp(line_start, line_end);
+        let is_url = |c: char| {
+            !c.is_whitespace() && !c.is_control() && !"()<>\"'`{}|\\^[]".contains(c)
+        };
+        let mut start = at;
+        let floor = line_start.max(at.saturating_sub(MAX_LINK));
+        let mut back = self.text.chars_at(at);
+        while start > floor {
+            match back.prev() {
+                Some(c) if is_url(c) => start -= 1,
+                _ => break,
+            }
+        }
+        let ceiling = line_end.min(at + MAX_LINK);
+        let mut end = at;
+        let mut forward = self.text.chars_at(at);
+        while end < ceiling {
+            match forward.next() {
+                Some(c) if is_url(c) => end += 1,
+                _ => break,
+            }
+        }
+        if end <= start {
+            return None;
+        }
+        let run: String = self.text.slice(start..end).to_string();
+
+        // A URL is what follows a scheme, so the run is cut back to where the
+        // scheme begins: `see(https://x` is a link to `https://x`, not to the
+        // whole run.
+        let (offset, url) = match run.find("://") {
+            Some(colon) => {
+                let scheme: String = run[..colon]
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '+' || *c == '-' || *c == '.')
+                    .collect();
+                if scheme.is_empty() {
+                    return None;
+                }
+                let begin = colon - scheme.len();
+                (begin, run[begin..].to_string())
+            }
+            // `www.example.com` is what everybody means by a link, written
+            // without the part nobody types any more.
+            None => match run.find("www.") {
+                Some(begin) => (begin, format!("https://{}", &run[begin..])),
+                None => return None,
+            },
+        };
+
+        // Prose puts punctuation after a link; the link does not include it.
+        let trimmed = url.trim_end_matches(|c| ".,;:!?'\"".contains(c));
+        let cut = url.chars().count() - trimmed.chars().count();
+        let start = start + run[..offset].chars().count();
+        let end = end - cut;
+        if end <= start || at < start || at >= end {
+            return None;
+        }
+        Some((start, end, trimmed.to_string()))
+    }
+
     /// Apply one splice, returning the tree-sitter edit describing it.
     ///
     /// Old-side coordinates must be read before mutating, new-side after.
@@ -338,5 +412,56 @@ impl Document {
         let edits = tx.edits.clone();
         self.undo.push(tx);
         Some((carets, edits))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(text: &str) -> Document {
+        Document::new(None, Rope::from_str(text))
+    }
+
+    /// What ctrl held over the text underlines, and what a click on it opens.
+    #[test]
+    fn a_link_is_what_the_pointer_is_inside_of() {
+        let d = doc("see https://example.com/a_b?c=1 for more");
+        let (start, end, url) = d.link_at(10).unwrap();
+        assert_eq!(url, "https://example.com/a_b?c=1");
+        assert_eq!((start, end), (4, 31));
+        // Every character of it is the same link, and nothing outside it is.
+        for at in start..end {
+            assert_eq!(d.link_at(at).map(|l| l.2), Some(url.clone()), "at {at}");
+        }
+        assert!(d.link_at(2).is_none());
+        assert!(d.link_at(end + 1).is_none());
+    }
+
+    #[test]
+    fn prose_around_a_link_is_not_part_of_it() {
+        // A sentence's full stop, a comment's markers, a bare host.
+        assert_eq!(
+            doc("Go to https://example.com.").link_at(8).unwrap().2,
+            "https://example.com"
+        );
+        assert_eq!(
+            doc("// (see http://x.test/y) below").link_at(12).unwrap().2,
+            "http://x.test/y"
+        );
+        assert_eq!(
+            doc("docs at www.example.com today").link_at(10).unwrap().2,
+            "https://www.example.com"
+        );
+        // Not a link: no scheme, and a word that merely contains a colon.
+        assert!(doc("example.com").link_at(3).is_none());
+        assert!(doc("foo::bar").link_at(2).is_none());
+    }
+
+    /// The hunt is bounded, so one absurd line costs no more than any other.
+    #[test]
+    fn the_hunt_for_a_link_is_bounded() {
+        let d = doc(&"x".repeat(200_000));
+        assert!(d.link_at(100_000).is_none());
     }
 }

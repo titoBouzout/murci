@@ -527,6 +527,15 @@ fn draw(
         }
     }
 
+    // A link the pointer is on with the modifier held: underlined, and a
+    // pointing hand, because it is about to behave like a link and the text
+    // has to say so before the click rather than after it.
+    let link = link_under(ui, &response, doc, &layout, &m, gutter_w);
+    if let Some((start, end, _)) = &link {
+        underline(&painter, &m, &layout, (*start, *end), theme.accent);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
     // The rails get first refusal on a press: a drag that started on one keeps
     // scrolling even when the pointer wanders back over the text.
     let mut on_rail = match &rail {
@@ -563,6 +572,26 @@ fn draw(
             };
             let modifiers = ui.input(|i| i.modifiers);
 
+            // A press on a link is the link's, whatever the mousemap has to
+            // say about that chord: the text underlined itself and grew a
+            // pointing hand, so a click landing anywhere else would be the
+            // editor going back on what it just showed. It resolves as a
+            // command like everything else, so `open_link` is bindable too.
+            let opened = link.is_some()
+                && (response.clicked_by(egui::PointerButton::Primary)
+                    || response.drag_started_by(egui::PointerButton::Primary));
+            if opened {
+                let clicked = crate::keymap::command::Target::Char {
+                    view: tab,
+                    pos: target,
+                };
+                if let Some(action) =
+                    crate::keymap::command::Command::OpenLink.to_action_for(state, &clicked)
+                {
+                    actions.push(action);
+                }
+            }
+
             // What a click does is a binding, not a rule written here: the
             // chord resolves through the mousemap exactly like a keystroke,
             // carrying the character it landed on as its target.
@@ -582,6 +611,10 @@ fn draw(
                 (crate::keymap::Button::Middle, egui::PointerButton::Middle),
                 (crate::keymap::Button::Right, egui::PointerButton::Secondary),
             ] {
+                // The link took this press.
+                if opened && button == crate::keymap::Button::Left {
+                    continue;
+                }
                 // A double click is *also* a click as far as egui is
                 // concerned, and a triple is all three. So they resolve
                 // narrowest-last: the word selection has to land after the
@@ -627,7 +660,7 @@ fn draw(
         let over_text = pos.x >= rect.left() + gutter_w
             && pos.x < text_right
             && !hrail.as_ref().map(|h| h.rect.contains(pos)).unwrap_or(false);
-        if over_text {
+        if over_text && link.is_none() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
         }
     }
@@ -822,6 +855,55 @@ fn hover_watch(
     actions
 }
 
+/// The link the pointer is over, while the modifier that follows links is
+/// held. `None` the rest of the time, which is most of the time: nothing is
+/// looked at unless the key is down and the pointer is on the text.
+fn link_under(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    doc: &Document,
+    layout: &Layout,
+    m: &Metrics,
+    gutter_w: f32,
+) -> Option<(usize, usize, String)> {
+    if !ui.input(|i| i.modifiers.command) {
+        return None;
+    }
+    let pos = response
+        .hover_pos()
+        .filter(|p| p.x >= m.rect.left() + gutter_w)?;
+    doc.link_at(layout.char_at(m, pos))
+}
+
+/// Underline a character range, one segment per visual row it covers — a
+/// wrapped link is still one link. Bounded by the rows on screen, like
+/// everything else here.
+fn underline(
+    painter: &egui::Painter,
+    m: &Metrics,
+    layout: &Layout,
+    range: (usize, usize),
+    color: egui::Color32,
+) {
+    for (index, row) in layout.rows.iter().enumerate() {
+        let line = &layout.lines[row.line];
+        let (row_start, row_end) = (line.start + row.range.0, line.start + row.range.1);
+        let from = range.0.max(row_start);
+        let to = range.1.min(row_end);
+        if from >= to {
+            continue;
+        }
+        let y = m.rect.top() + (index + 1) as f32 * m.row_h - m.frac * m.row_h - 1.5;
+        painter.line_segment(
+            [
+                Pos2::new(layout.x_of(m, row, from), y),
+                Pos2::new(layout.x_of(m, row, to), y),
+            ],
+            Stroke::new(1.0, color),
+        );
+    }
+}
+
 /// The run of identifier characters around a character index.
 fn word_bounds(doc: &Document, at: usize) -> (usize, usize) {
     let len = doc.len_chars();
@@ -995,6 +1077,17 @@ impl Layout {
             }
         };
         line.start + idx.clamp(row_start, row_end)
+    }
+
+    /// Where a character sits across a given row. Only ever asked about a
+    /// character that row holds, which the caller establishes from the row's
+    /// own range — so it is arithmetic, not a search.
+    fn x_of(&self, m: &Metrics, row: &VisualRow, abs: usize) -> f32 {
+        let line = &self.lines[row.line];
+        let n = line.end - line.start;
+        let base = line.cols[row.range.0.min(n)] as f32;
+        let offset = abs.saturating_sub(line.start).min(n);
+        m.text_x0 + (line.cols[offset] as f32 - base) * m.char_w
     }
 
     /// Which row the caret is on and where across it, or `None` when it is not

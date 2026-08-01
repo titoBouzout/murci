@@ -148,6 +148,10 @@ pub enum Command {
     CollapseCarets,
     /// Put the caret at a line number, 1-based; negative counts from the end.
     GotoLine(isize),
+    /// Open the link the pointer is on with whatever the desktop opens links
+    /// with. Nothing at all when what was pointed at is not one, which is what
+    /// leaves the click to whoever else wants it.
+    OpenLink,
 
     // ---- language server ---------------------------------------------------
     /// Ask what is under the caret and show the answer in a popup.
@@ -300,6 +304,7 @@ impl Command {
             "add_caret_below" | "add_cursor_below" => Command::AddCaretVertical { down: true },
             "collapse_carets" | "single_caret" | "single_cursor" => Command::CollapseCarets,
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
+            "open_link" | "open_url" => Command::OpenLink,
 
             // Every position query is the same command with a different name,
             // and `"args": { "peek": true }` is what makes it a popup.
@@ -590,6 +595,16 @@ impl Command {
                     _ => return None,
                 },
             },
+
+            // A link is a property of the text, not of the view: pointed at
+            // one it opens, pointed at anything else it does nothing.
+            Command::OpenLink => {
+                let doc = state.doc_of(view?)?;
+                let at = at().unwrap_or_else(|| {
+                    state.view(view.unwrap()).map(|v| v.cursor()).unwrap_or(0)
+                });
+                Action::OsOpenUrl(doc.link_at(at)?.2)
+            }
 
             // Pointed at a character — a click — the question is about that
             // character; from a chord it is about the caret.

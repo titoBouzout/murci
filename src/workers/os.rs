@@ -160,6 +160,26 @@ pub fn open(actions: &Sender<Action>, path: PathBuf) {
     });
 }
 
+/// Hand a URL to whatever the desktop opens URLs with — a browser, nearly
+/// always. The same opener a file goes to: `xdg-open`, `open`, `start` all take
+/// a URL exactly as they take a path.
+pub fn open_url(actions: &Sender<Action>, url: String) {
+    let actions = actions.clone();
+    std::thread::spawn(move || {
+        let mut command = if cfg!(target_os = "macos") {
+            Command::new("open")
+        } else if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "start", ""]);
+            c
+        } else {
+            Command::new("xdg-open")
+        };
+        command.arg(&url);
+        spawn(&actions, command, "open link");
+    });
+}
+
 /// A second instance of this editor, showing a path.
 pub fn new_window(actions: &Sender<Action>, path: Option<PathBuf>) {
     let actions = actions.clone();

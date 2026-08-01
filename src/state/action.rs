@@ -98,6 +98,8 @@ pub enum Action {
     /// Hand a path to the desktop: a file to its default application, a folder
     /// to a terminal opened there.
     OsOpen(PathBuf),
+    /// Hand a URL to the desktop — what ctrl-clicking a link in the text does.
+    OsOpenUrl(String),
     /// Show a path in the desktop's file manager — the containing folder for a
     /// file, the folder itself for a folder.
     RevealInFileManager(PathBuf),
