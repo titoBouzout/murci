@@ -948,8 +948,14 @@ fn hover_watch(
     let moved = previous
         .map(|rest| rest.pos.distance(pos) > 2.0)
         .unwrap_or(true);
+    let here = word_bounds(doc, at);
     let rest = match previous {
         Some(rest) if !moved => rest,
+        // Moved, but not off the word it already asked about: the question
+        // stays asked. Forgetting it would ask again — and the answer is on
+        // its way, or being formatted, or already on screen, so asking again
+        // is a second popup for the word that has one.
+        Some(rest) if rest.asked == Some(here) => Rest { pos, since: now, ..rest },
         _ => Rest {
             pos,
             since: now,
@@ -976,7 +982,7 @@ fn hover_watch(
     // Only over something a server could name. Whitespace and punctuation are
     // not symbols, and asking about them is a round trip that can only come
     // back empty.
-    let word = word_bounds(doc, at);
+    let word = here;
     // The word the popup on screen is already the answer to. Asking again
     // would replace that popup with the same popup.
     let answered = transient

@@ -149,15 +149,12 @@ pub enum Action {
     /// word — whose answer appears without taking the keyboard and goes away
     /// on its own.
     LspQuery { view: TabId, kind: Ask, at: Option<usize>, peek: bool, auto: bool },
-    /// A composed document, built again: the same popup, with its fenced code
-    /// run through the formatter that language already has. Dropped when the
-    /// document it names has gone.
-    Recompose {
-        doc: DocId,
-        text: String,
-        segments: Vec<crate::syntax::Segment>,
-        emphasis: Vec<crate::syntax::Emphasis>,
-    },
+    /// A hover reply with its fenced code run through the formatter that
+    /// language already has — the same markdown when nothing was installed or
+    /// nothing changed. The popup for `request` is waiting on this: it is
+    /// built once, from this text, rather than built from what the server sent
+    /// and composed a second time underneath the reader.
+    Formatted { request: u64, markdown: String },
     /// Take down the popup on top — what Escape means while one is up.
     ClosePopup,
     CloseAllPopups,
