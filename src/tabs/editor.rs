@@ -836,6 +836,23 @@ struct Rest {
     asked: Option<(usize, usize)>,
 }
 
+/// When the pointer stopped being over the thing a transient popup answers
+/// about. Kept beside [`Rest`], in egui's memory, for the same reason.
+#[derive(Copy, Clone)]
+struct Leaving {
+    since: f64,
+}
+
+/// How long a hover survives the pointer leaving the word, in milliseconds.
+///
+/// Leaving the word is how you dismiss a hover, and it is also the only way to
+/// *reach* one: the popup hangs under the character it is about, so the pointer
+/// has to cross the gap to get there. Closing the instant the word is behind it
+/// makes the popup unreachable — you watch it vanish on the way. Long enough to
+/// cross a line of text, short enough that a hover left behind still reads as
+/// gone.
+const GRACE_MS: f64 = 400.0;
+
 /// Ask what is under the pointer once it has been still long enough.
 ///
 /// The whole feature, and it is small because the popup it produces is the one
@@ -868,8 +885,27 @@ fn hover_watch(
         .unwrap_or(false);
 
     let id = response.id.with("hover_rest");
+    let leave_id = response.id.with("hover_leave");
     let now = ui.input(|i| i.time);
     let delay = state.hover_delay_ms;
+
+    // Take down what the pointer opened, once it has been away long enough to
+    // mean it. Called every frame the pointer is off the word, and the clock
+    // starts on the first of them.
+    let close_after_grace = |actions: &mut Vec<Action>| {
+        let since = ui.data_mut(|d| d.get_temp_mut_or(leave_id, Leaving { since: now }).since);
+        let left = GRACE_MS - (now - since) * 1000.0;
+        if left <= 0.0 {
+            ui.data_mut(|d| d.remove::<Leaving>(leave_id));
+            actions.push(Action::ClosePopupsOf { view: tab });
+        } else {
+            // The pointer may well have stopped moving; nothing else would
+            // wake the frame loop in time to close it.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(left.max(16.0) as u64));
+        }
+    };
+    let stay = || ui.data_mut(|d| d.remove::<Leaving>(leave_id));
 
     // Over the gutter, off the widget, or dragging: not a question.
     let target = response
@@ -886,11 +922,13 @@ fn hover_watch(
         // moment the popup stops covering the pointer. Forgetting it here is
         // what made a hover open, close and reopen forever.
         if over_popup {
+            stay();
             return actions;
         }
-        // The pointer left the text. Anything it opened by resting goes with it.
+        // The pointer left the text. Anything it opened by resting goes with
+        // it — after the grace, which is what makes a popup reachable at all.
         if transient.is_some() {
-            actions.push(Action::ClosePopupsOf { view: tab });
+            close_after_grace(&mut actions);
         }
         ui.data_mut(|d| d.remove::<Rest>(id));
         return actions;
@@ -910,15 +948,20 @@ fn hover_watch(
         },
     };
 
-    // A transient popup answers about one word; the pointer wandering to
-    // another one makes it an answer to nothing.
-    if moved && !over_popup {
-        if let Some(popup) = transient {
-            let (start, end) = word_bounds(doc, popup.anchor);
-            if at < start || at > end {
-                actions.push(Action::ClosePopupsOf { view: tab });
-            }
-        }
+    // A transient popup answers about one word; the pointer wandering off it
+    // makes the answer an answer to nothing. Asked every frame rather than
+    // only on the ones where the pointer moved, because the grace has to keep
+    // running while the pointer sits still one word to the left.
+    let off_word = transient
+        .map(|p| {
+            let (start, end) = word_bounds(doc, p.anchor);
+            at < start || at > end
+        })
+        .unwrap_or(false);
+    if off_word && !over_popup {
+        close_after_grace(&mut actions);
+    } else {
+        stay();
     }
 
     // Only over something a server could name. Whitespace and punctuation are

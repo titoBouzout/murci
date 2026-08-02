@@ -66,21 +66,25 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // Room for the gutter and a little air, then clamped both ways. A popup
     // dragged by its corner keeps what it was dragged to instead: measuring it
     // again would undo the drag every frame.
+    //
+    // What a drag leaves behind for the *next* popup is a ceiling, not a size:
+    // dragging one out says how big a popup may get, and a popup with three
+    // lines in it that opened at the size of one with fifty would be mostly
+    // blank. So the content is measured either way and the remembered size
+    // only ever holds it back.
     let screen = ui.ctx().content_rect();
     let size = match popup.size {
         Some((w, h)) => Vec2::new(
             w.clamp(MIN_W, screen.width()),
             h.clamp(row_h + chrome_h, screen.height()),
         ),
-        // Never dragged: as wide as the width the user last dragged *a* popup
-        // to, because that is their answer to how wide a hover should be, and
-        // measured around the content only until they have given one.
         None => Vec2::new(
-            state
-                .popup_width
-                .unwrap_or(((cols as f32 + 8.0) * char_w + pad * 2.0).min(MAX_W))
+            ((cols as f32 + 8.0) * char_w + pad * 2.0)
+                .min(state.popup_width.unwrap_or(MAX_W))
                 .clamp(MIN_W, screen.width()),
-            (lines as f32 * row_h + chrome_h + pad * 2.0).min(MAX_H),
+            (lines as f32 * row_h + chrome_h + pad * 2.0)
+                .min(state.popup_height.unwrap_or(MAX_H))
+                .clamp(row_h + chrome_h, screen.height()),
         ),
     };
 
@@ -98,8 +102,12 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         .fixed_pos(pos)
         .constrain_to(screen)
         .show(ui.ctx(), |ui| {
+            // The body is the editor's own background, padding included: the
+            // padding is air around the text, and air of a different colour
+            // than the text sits on is a border nobody asked for. The title
+            // bar paints its own chrome over the top of it.
             egui::Frame::NONE
-                .fill(theme.chrome)
+                .fill(theme.bg)
                 .stroke(Stroke::new(1.0, border))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 2],
@@ -266,6 +274,7 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
         PopupKind::Info => None,
     };
     ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
+        ui.painter().rect_filled(ui.max_rect(), 0.0, theme.chrome);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             ui.label(

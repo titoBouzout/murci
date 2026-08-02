@@ -16,5 +16,6 @@
   "format_code": true,
   "popup_code_width": 60,
   "popup_width": null,
+  "popup_height": null,
   "syntax_source": "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master"
 }

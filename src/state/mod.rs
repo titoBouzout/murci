@@ -136,11 +136,12 @@ pub struct AppState {
     /// formatter, and how wide it is told the popup is.
     pub format_code: bool,
     pub popup_code_width: usize,
-    /// The width a popup opens at, once one has been dragged by its corner:
-    /// the last width the user chose, kept as a preference so the next hover
-    /// is the width they said hovers should be. `None` until then, and a
-    /// popup that has never been resized measures itself around its content.
+    /// The largest a popup may open, once one has been dragged by its corner:
+    /// the size the user last chose, kept as a preference and read as a
+    /// ceiling. A popup always measures itself around what it shows; these
+    /// only stop it growing past what the user said was too big.
     pub popup_width: Option<f32>,
+    pub popup_height: Option<f32>,
     /// Where "Update Sublime Syntaxes" fetches definitions from.
     pub syntax_source: String,
     pub status: String,
@@ -203,6 +204,7 @@ impl Default for AppState {
             format_code: true,
             popup_code_width: 60,
             popup_width: None,
+            popup_height: None,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             status: String::new(),
             should_quit: false,
@@ -758,11 +760,12 @@ impl AppState {
                 if let Some(popup) = self.popups.iter_mut().find(|p| p.id == view) {
                     popup.size = Some((w, h));
                 }
-                // How wide a popup should be is a preference, not a property
-                // of the one that happened to be dragged: the next hover opens
-                // at it, and `settings.json` remembers it. The height is not —
-                // that belongs to what this particular popup has to show.
+                // How big a popup may get is a preference, not a property of
+                // the one that happened to be dragged: `settings.json`
+                // remembers it, and the next hover opens no bigger than this —
+                // smaller whenever it has less to show.
                 self.popup_width = Some(w);
+                self.popup_height = Some(h);
             }
             Action::ClosePopupsOf { view } => {
                 if let Some(index) = self.popups.iter().position(|p| p.origin == view) {
@@ -1199,6 +1202,7 @@ impl AppState {
         self.syntax_source = settings.syntax_source;
         self.popup_code_width = settings.popup_code_width;
         self.popup_width = settings.popup_width;
+        self.popup_height = settings.popup_height;
         self.zoom = settings.zoom;
         self.word_wrap = settings.word_wrap;
         self.minimap = settings.minimap;
@@ -1222,6 +1226,7 @@ impl AppState {
             format_code: self.format_code,
             popup_code_width: self.popup_code_width,
             popup_width: self.popup_width,
+            popup_height: self.popup_height,
             syntax_source: self.syntax_source.clone(),
             zoom: self.zoom,
             word_wrap: self.word_wrap,
