@@ -1,0 +1,321 @@
+//! The Sublime Text syntax engine: the set of `.sublime-syntax` definitions,
+//! how a document is matched to one, and how a scope stack becomes a [`Style`].
+//!
+//! Nothing here touches app state. The set is built once on the highlight
+//! worker and read from there — it is immutable after construction, so there is
+//! no lock and nothing to keep in sync.
+//!
+//! Why Sublime definitions rather than grammars: they are line-oriented state
+//! machines. Highlighting a line needs only the state the previous line left
+//! behind, so the worker can checkpoint that state every few lines and colour a
+//! viewport without looking at the rest of the file — which is exactly the rule
+//! the rest of this editor is written to. They also carry their own embedding
+//! (`<script>` inside HTML, a fenced block inside markdown, HTML around
+//! `<?php`), so a composed file costs no extra machinery here.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use syntect::parsing::{Scope, ScopeStack, SyntaxReference, SyntaxSet};
+
+use super::{Language, Style};
+
+/// Every syntax the editor can colour with: the definitions curated by the
+/// `bat` project, plus anything the user dropped in their own folder.
+pub struct Syntaxes {
+    set: SyntaxSet,
+}
+
+impl Syntaxes {
+    /// Built once, on the worker. Loading is parsing a compressed dump, plus a
+    /// YAML parse per user syntax — tens of milliseconds, and never on the UI
+    /// thread.
+    pub fn load() -> Syntaxes {
+        let set = two_face::syntax::extra_newlines();
+        let set = match user_syntaxes_dir() {
+            Some(dir) if dir.is_dir() => {
+                let mut builder = set.into_builder();
+                match builder.add_from_folder(&dir, true) {
+                    Ok(()) => builder.build(),
+                    Err(e) => {
+                        eprintln!("syntaxes in {}: {e}", dir.display());
+                        // A broken user file must not cost the built-in set.
+                        two_face::syntax::extra_newlines()
+                    }
+                }
+            }
+            _ => set,
+        };
+        Syntaxes { set }
+    }
+
+    pub fn set(&self) -> &SyntaxSet {
+        &self.set
+    }
+
+    /// Which syntax colours this document.
+    ///
+    /// A language the user *chose* wins — the Language menu picked it, or a
+    /// hover reply tagged its code fence — because either is a statement
+    /// rather than a guess. A language merely read back off the file name is
+    /// not a choice, and there the file name is the more specific of the two:
+    /// `.scss` is CSS to the language server and SCSS to the colourer. Then
+    /// the first line, which is how `#!/usr/bin/env python` with no extension
+    /// gets coloured. Falling through all of it is plain text, never nothing.
+    pub fn resolve(
+        &self,
+        language: Language,
+        path: Option<&Path>,
+        first_line: &str,
+    ) -> &SyntaxReference {
+        let by_name = || {
+            language
+                .syntax_name()
+                .and_then(|name| self.set.find_syntax_by_name(name))
+        };
+        let chosen = path.map(Language::from_path) != Some(language);
+        if chosen && language != Language::PlainText {
+            if let Some(syntax) = by_name() {
+                return syntax;
+            }
+        }
+        if let Some(path) = path {
+            // The whole file name first, so `Cargo.lock` and `.bashrc` are
+            // matched by name rather than by a suffix that means nothing.
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if let Some(syntax) = self
+                .set
+                .find_syntax_by_extension(name)
+                .or_else(|| self.set.find_syntax_by_extension(ext))
+            {
+                return syntax;
+            }
+        }
+        if let Some(syntax) = by_name() {
+            return syntax;
+        }
+        self.set
+            .find_syntax_by_first_line(first_line)
+            .unwrap_or_else(|| self.set.find_syntax_plain_text())
+    }
+}
+
+/// Where a user drops `.sublime-syntax` files of their own. A language the
+/// editor has never heard of is a file copied into a folder, not a rebuild.
+pub fn user_syntaxes_dir() -> Option<std::path::PathBuf> {
+    crate::user::dir().map(|d| d.join("syntaxes"))
+}
+
+/// A scope selector and the style slot it claims.
+///
+/// Read as TextMate reads them: the most specific selector that matches the
+/// token's scope stack wins, measured by [`ScopeStack::does_match`], so order
+/// in this table is documentation rather than precedence.
+const RULES: &[(&str, Style)] = &[
+    // Prose and literals.
+    ("comment", Style::Comment),
+    // The `//` and the `/*` belong to the comment they open, not to the pile
+    // of punctuation — a comment reads as one thing or it reads as noise.
+    ("comment punctuation", Style::Comment),
+    ("string", Style::String),
+    ("string punctuation", Style::String),
+    ("constant.character.escape", Style::Escape),
+    ("constant.other.placeholder", Style::Escape),
+    ("string.regexp", Style::Escape),
+    ("constant.numeric", Style::Number),
+    ("constant", Style::Constant),
+    ("support.constant", Style::Constant),
+    ("entity.name.constant", Style::Constant),
+    // `self`, `this`, `super`: spelled like a variable, meant like a keyword.
+    ("variable.language", Style::Constant),
+    // Keywords and operators.
+    ("keyword", Style::Keyword),
+    ("keyword.operator", Style::Operator),
+    // `function`, `var`, `class`, `const` are all `storage.type` in Sublime's
+    // vocabulary, so storage reads as a keyword — except where it names a
+    // primitive, which reads as a type.
+    ("storage", Style::Keyword),
+    ("storage.type.primitive", Style::Type),
+    // Types.
+    ("entity.name.type", Style::Type),
+    ("entity.name.class", Style::Type),
+    ("entity.name.struct", Style::Type),
+    ("entity.name.enum", Style::Type),
+    ("entity.name.interface", Style::Type),
+    ("entity.name.trait", Style::Type),
+    ("entity.name.union", Style::Type),
+    ("entity.other.inherited-class", Style::Type),
+    ("support.type", Style::Type),
+    ("support.class", Style::Type),
+    ("entity.name.tag", Style::Type),
+    // Callables.
+    ("entity.name.function", Style::Function),
+    ("entity.name.method", Style::Function),
+    ("support.function", Style::Function),
+    ("variable.function", Style::Function),
+    ("meta.function-call variable.function", Style::Function),
+    // Names.
+    ("entity.name.namespace", Style::Namespace),
+    ("support.module", Style::Namespace),
+    ("entity.name.label", Style::Label),
+    ("entity.name.impl", Style::Constructor),
+    ("entity.other.attribute-name", Style::Attribute),
+    ("variable.annotation", Style::Attribute),
+    ("meta.annotation", Style::Attribute),
+    ("variable.parameter", Style::Variable),
+    ("variable.other.member", Style::Property),
+    ("support.variable", Style::Variable),
+    ("variable", Style::Variable),
+    // A key is a key, even when the format spells it with quotes around it.
+    ("meta.mapping.key string", Style::Property),
+    ("meta.mapping.key", Style::Property),
+    // Structure.
+    ("punctuation", Style::Punctuation),
+];
+
+/// Turns a token's scope stack into a style slot.
+///
+/// The same handful of stacks recur on every line of a file, so the answer is
+/// memoised: the cost of a line is its tokens, and the cost of a token is
+/// usually a hash lookup rather than a walk of the whole table.
+pub struct Styler {
+    rules: Vec<(ScopeStack, Style)>,
+    cache: HashMap<Box<[Scope]>, Style>,
+}
+
+/// Distinct scope stacks remembered before the cache is dropped and rebuilt.
+/// Far more than a file needs; a bound so a long session cannot grow one.
+const CACHE_MAX: usize = 4096;
+
+impl Styler {
+    pub fn new() -> Styler {
+        let rules = RULES
+            .iter()
+            .filter_map(|(selector, style)| {
+                match selector.parse::<ScopeStack>() {
+                    Ok(stack) => Some((stack, *style)),
+                    // A typo in the table above, caught by the test below.
+                    Err(e) => {
+                        eprintln!("scope selector {selector:?}: {e}");
+                        None
+                    }
+                }
+            })
+            .collect();
+        Styler {
+            rules,
+            cache: HashMap::new(),
+        }
+    }
+
+    pub fn style(&mut self, stack: &[Scope]) -> Style {
+        if stack.is_empty() {
+            return Style::Default;
+        }
+        if let Some(style) = self.cache.get(stack) {
+            return *style;
+        }
+        let mut best = Style::Default;
+        let mut best_power = None;
+        for (selector, style) in &self.rules {
+            if let Some(power) = selector.does_match(stack) {
+                if best_power.is_none_or(|previous| power > previous) {
+                    best_power = Some(power);
+                    best = *style;
+                }
+            }
+        }
+        if self.cache.len() >= CACHE_MAX {
+            self.cache.clear();
+        }
+        self.cache.insert(Box::from(stack), best);
+        best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn syntaxes() -> Syntaxes {
+        Syntaxes {
+            set: two_face::syntax::extra_newlines(),
+        }
+    }
+
+    /// Every selector in the table has to parse, or it silently colours
+    /// nothing for the life of the binary.
+    #[test]
+    fn every_selector_parses() {
+        for (selector, _) in RULES {
+            assert!(
+                selector.parse::<ScopeStack>().is_ok(),
+                "selector {selector:?} does not parse"
+            );
+        }
+        assert_eq!(Styler::new().rules.len(), RULES.len());
+    }
+
+    /// Every language the editor names has to exist in the set — a rename
+    /// upstream would otherwise quietly downgrade that language to plain text.
+    #[test]
+    fn every_language_names_a_syntax_that_exists() {
+        let set = two_face::syntax::extra_newlines();
+        for language in Language::ALL {
+            let Some(name) = language.syntax_name() else {
+                continue;
+            };
+            assert!(
+                set.find_syntax_by_name(name).is_some(),
+                "{} claims syntax {name:?}, which is not in the set",
+                language.name()
+            );
+        }
+    }
+
+    /// The gap that started all this: a TypeScript file is a real TypeScript
+    /// file, not a handful of type names on an uncoloured page.
+    #[test]
+    fn typescript_is_a_first_class_syntax() {
+        let syntaxes = syntaxes();
+        let syntax = syntaxes.resolve(Language::TypeScript, None, "");
+        assert_eq!(syntax.name, "TypeScript");
+    }
+
+    /// Resolution walks explicit language, then name, then first line.
+    #[test]
+    fn resolution_falls_through_to_the_first_line() {
+        let syntaxes = syntaxes();
+        assert_eq!(
+            syntaxes.resolve(Language::PlainText, Some(Path::new("x.rs")), "").name,
+            "Rust"
+        );
+        assert_eq!(
+            syntaxes
+                .resolve(Language::PlainText, Some(Path::new("Cargo.lock")), "")
+                .name,
+            "TOML"
+        );
+        let shebang = "#!/usr/bin/env python3\n";
+        assert_eq!(
+            syntaxes.resolve(Language::PlainText, Some(Path::new("run")), shebang).name,
+            "Python"
+        );
+        assert_eq!(
+            syntaxes.resolve(Language::PlainText, None, "").name,
+            "Plain Text"
+        );
+    }
+
+    /// A file with no extension the editor knows still gets coloured, because
+    /// the syntax set is far wider than the `Language` menu.
+    #[test]
+    fn a_language_the_enum_never_heard_of_still_colours() {
+        let syntaxes = syntaxes();
+        for (file, expected) in [("main.zig", "Zig"), ("flake.nix", "Nix"), ("a.kt", "Kotlin")] {
+            let syntax = syntaxes.resolve(Language::PlainText, Some(Path::new(file)), "");
+            assert_eq!(syntax.name, expected, "{file}");
+        }
+    }
+}

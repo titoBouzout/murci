@@ -1,28 +1,61 @@
-//! Incremental tree-sitter highlighting, off the UI thread.
+//! Sublime-syntax highlighting of the visible window, off the UI thread.
 //!
-//! The UI applies a cheap `InputEdit` bookkeeping entry per keystroke and ships
-//! it here with an O(1) rope clone. The worker reparses incrementally and
-//! returns a line-indexed map. Between the edit and the reply the editor draws
-//! slightly stale colors for a frame or two — that is exactly the staleness the
-//! derived layer exists to absorb.
+//! A `.sublime-syntax` is a line-oriented state machine: what line *n* looks
+//! like depends only on the state line *n-1* left behind. That is what makes
+//! this cheap. The worker keeps a checkpoint of that state every
+//! [`STRIDE`] lines, so colouring a window means resuming from the nearest
+//! checkpoint below it and running forward — at most a stride of lines nobody
+//! can see, then the rows that are on screen.
+//!
+//! So an edit costs a stride plus a viewport no matter how long the file is,
+//! and scrolling costs the same. Nothing here is ever proportional to the
+//! document; the one exception is the *first* jump into a region no checkpoint
+//! covers yet, which has to run the machine down to it. That is inherent to a
+//! line-state machine — there is no way to know what line 40,000 is inside of
+//! without reading what came before — and it is paid once, off the UI thread,
+//! because the checkpoints it lays down on the way stay.
+//!
+//! Between an edit and the reply the editor draws slightly stale colors for a
+//! frame or two: exactly the staleness the derived layer exists to absorb.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use crossbeam_channel::{Receiver, Sender};
 use ropey::Rope;
-use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator};
+use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
 use crate::state::action::Action;
-use crate::state::document::{DocId, TsEdit};
-use crate::syntax::{style_for_capture, HighlightMap, Language, Segment, Span, Style};
+use crate::state::document::DocId;
+use crate::syntax::sublime::{Styler, Syntaxes};
+use crate::syntax::{HighlightMap, Language, Segment, Span, Style};
+
+/// Lines between saved parse states. Small enough that an edit re-runs a
+/// trivial amount of text, large enough that a long file's checkpoints stay a
+/// rounding error against the rope itself.
+const STRIDE: usize = 128;
+
+/// Rows added above and below the window that was asked for, so scrolling by a
+/// line or two is answered by the map already in hand rather than by a round
+/// trip to the worker.
+const MARGIN: usize = 64;
 
 pub struct HighlightRequest {
     pub doc: DocId,
     pub version: u64,
     pub language: Language,
+    /// What the document is called on disk, when it is a file: the extension
+    /// is how a language the `Language` menu never heard of still gets a
+    /// syntax.
+    pub path: Option<PathBuf>,
     pub text: Rope,
-    pub edits: Vec<TsEdit>,
-    /// Line runs with a grammar of their own. Empty for a file, which is one
+    /// First line whose text changed since the last request. Checkpoints at or
+    /// before it survive — an edit on line 900 cannot change what line 100 is
+    /// inside of — so only the tail is thrown away.
+    pub dirty_from: usize,
+    /// Lines the editor wants coloured, end exclusive.
+    pub window: (usize, usize),
+    /// Line runs with a syntax of their own. Empty for a file, which is one
     /// language throughout; non-empty only for a composed document, where each
     /// run is parsed separately and the maps are stacked back up.
     pub segments: Vec<Segment>,
@@ -56,15 +89,29 @@ pub fn spawn(actions: Sender<Action>) -> HighlightHandle {
     HighlightHandle { tx }
 }
 
-struct DocState {
-    tree: tree_sitter::Tree,
-    language: Language,
+/// The parse state as it stood *before* a line, and the scope stack with it.
+#[derive(Clone)]
+struct Checkpoint {
+    state: ParseState,
+    stack: ScopeStack,
+}
+
+/// What the worker remembers about one document between requests.
+struct DocCache {
+    /// The syntax these checkpoints were produced by. A document whose
+    /// language changed keeps none of them.
+    syntax: String,
+    /// Checkpoint `i` is the state before line `i * STRIDE`. Contiguous from
+    /// zero, always — a gap would be a state nobody can reconstruct.
+    checkpoints: Vec<Checkpoint>,
 }
 
 fn run(rx: Receiver<Message>, actions: Sender<Action>) {
-    let mut parser = Parser::new();
-    let mut queries: HashMap<Language, Option<Query>> = HashMap::new();
-    let mut docs: HashMap<DocId, DocState> = HashMap::new();
+    // Built once, here, and never mutated: the UI thread neither waits for it
+    // nor shares it.
+    let syntaxes = Syntaxes::load();
+    let mut styler = Styler::new();
+    let mut docs: HashMap<DocId, DocCache> = HashMap::new();
 
     while let Ok(msg) = rx.recv() {
         match msg {
@@ -72,124 +119,16 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 docs.remove(&doc);
             }
             Message::Request(req) => {
-                let HighlightRequest {
-                    doc,
-                    version,
-                    language,
-                    text,
-                    edits,
-                    segments,
-                } = *req;
-
-                // A composed document: one parse per segment, each with its own
-                // grammar, stacked back into one line-indexed map. There is no
-                // incremental path because there are no edits — these documents
-                // are built once and read.
-                if !segments.is_empty() {
-                    docs.remove(&doc);
-                    let mut lines: Vec<Box<[Span]>> =
-                        vec![Box::from(Vec::new()); text.len_lines()];
-                    for segment in &segments {
-                        let Some((ts_language, query_src)) = segment.language.grammar() else {
-                            continue;
-                        };
-                        let query = queries
-                            .entry(segment.language)
-                            .or_insert_with(|| Query::new(&ts_language, query_src).ok());
-                        let Some(query) = query.as_ref() else { continue };
-                        if parser.set_language(&ts_language).is_err() {
-                            continue;
-                        }
-                        let line_count = text.len_lines();
-                        let start = text.line_to_char(segment.start_line.min(line_count));
-                        let end = if segment.end_line >= line_count {
-                            text.len_chars()
-                        } else {
-                            text.line_to_char(segment.end_line)
-                        };
-                        if end <= start {
-                            continue;
-                        }
-                        let slice = Rope::from_str(&text.slice(start..end).to_string());
-                        let Some(tree) = parser.parse(slice.to_string(), None) else {
-                            continue;
-                        };
-                        let map = build_map(&slice, &tree, query);
-                        for (offset, spans) in map.lines.into_iter().enumerate() {
-                            match lines.get_mut(segment.start_line + offset) {
-                                Some(slot) => *slot = spans,
-                                None => break,
-                            }
-                        }
-                    }
-                    let _ = actions.send(Action::Highlights {
-                        doc,
-                        version,
-                        map: HighlightMap { lines },
-                    });
-                    continue;
-                }
-
-                let Some((ts_language, query_src)) = language.grammar() else {
-                    docs.remove(&doc);
-                    let _ = actions.send(Action::Highlights {
-                        doc,
-                        version,
-                        map: HighlightMap::default(),
-                    });
-                    continue;
-                };
-
-                let query = queries.entry(language).or_insert_with(|| {
-                    match Query::new(&ts_language, query_src) {
-                        Ok(q) => Some(q),
-                        Err(e) => {
-                            eprintln!("highlight query for {} failed: {e}", language.name());
-                            None
-                        }
-                    }
-                });
-                let Some(query) = query.as_ref() else {
-                    let _ = actions.send(Action::Highlights {
-                        doc,
-                        version,
-                        map: HighlightMap::default(),
-                    });
-                    continue;
-                };
-
-                if parser.set_language(&ts_language).is_err() {
-                    continue;
-                }
-
-                // Reuse the previous tree when the language still matches.
-                let old = match docs.get_mut(&doc) {
-                    Some(state) if state.language == language => {
-                        for edit in &edits {
-                            state.tree.edit(&(*edit).into());
-                        }
-                        Some(&state.tree)
-                    }
-                    _ => None,
-                };
-
-                let mut callback = |byte: usize, _: tree_sitter::Point| -> &[u8] {
-                    if byte >= text.len_bytes() {
-                        return &[];
-                    }
-                    let (chunk, chunk_start, _, _) = text.chunk_at_byte(byte);
-                    &chunk.as_bytes()[byte - chunk_start..]
-                };
-
-                let Some(tree) = parser.parse_with_options(&mut callback, old, None) else {
-                    continue;
-                };
-
-                let map = build_map(&text, &tree, query);
-                docs.insert(doc, DocState { tree, language });
-
+                let doc = req.doc;
+                let version = req.version;
+                let (map, syntax) = highlight(&syntaxes, &mut styler, &mut docs, *req);
                 if actions
-                    .send(Action::Highlights { doc, version, map })
+                    .send(Action::Highlights {
+                        doc,
+                        version,
+                        syntax,
+                        map,
+                    })
                     .is_err()
                 {
                     return;
@@ -199,114 +138,431 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     }
 }
 
-struct RopeText<'a>(&'a Rope);
-
-impl<'a> tree_sitter::TextProvider<Vec<u8>> for RopeText<'a> {
-    type I = std::iter::Once<Vec<u8>>;
-    fn text(&mut self, node: tree_sitter::Node) -> Self::I {
-        let len = self.0.len_bytes();
-        let range = node.byte_range();
-        let slice = self.0.byte_slice(range.start.min(len)..range.end.min(len));
-        std::iter::once(slice.to_string().into_bytes())
-    }
-}
-
-/// Collect captures, resolve overlaps, and bucket them per line so the editor
-/// can look up a visible line in O(1).
-fn build_map(text: &Rope, tree: &tree_sitter::Tree, query: &Query) -> HighlightMap {
-    let names = query.capture_names();
-    let styles: Vec<Style> = names.iter().map(|n| style_for_capture(n)).collect();
-
-    let mut cursor = QueryCursor::new();
-    let mut raw: Vec<(usize, usize, Style)> = Vec::new();
-    let mut captures = cursor.captures(query, tree.root_node(), RopeText(text));
-    while let Some((m, _)) = captures.next() {
-        for cap in m.captures {
-            let style = styles
-                .get(cap.index as usize)
-                .copied()
-                .unwrap_or(Style::Default);
-            if style == Style::Default {
-                continue;
-            }
-            let r = cap.node.byte_range();
-            if r.end > r.start {
-                raw.push((r.start, r.end, style));
-            }
-        }
-    }
-
-    // Outermost first, so nested (more specific) captures land on top.
-    raw.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+fn highlight(
+    syntaxes: &Syntaxes,
+    styler: &mut Styler,
+    docs: &mut HashMap<DocId, DocCache>,
+    req: HighlightRequest,
+) -> (HighlightMap, Option<std::sync::Arc<str>>) {
+    let HighlightRequest {
+        doc,
+        language,
+        path,
+        text,
+        dirty_from,
+        window,
+        segments,
+        ..
+    } = req;
 
     let line_count = text.len_lines();
-    let mut buckets: Vec<Vec<(u32, u32, Style)>> = vec![Vec::new(); line_count];
-    let mut last_range = (usize::MAX, usize::MAX);
+    let (first, last) = (
+        window.0.saturating_sub(MARGIN).min(line_count),
+        (window.1 + MARGIN).min(line_count),
+    );
 
-    for (start_byte, end_byte, style) in raw {
-        // Identical ranges: first capture wins, matching tree-sitter semantics.
-        if (start_byte, end_byte) == last_range {
-            continue;
-        }
-        last_range = (start_byte, end_byte);
-
-        let start_char = text.byte_to_char(start_byte.min(text.len_bytes()));
-        let end_char = text.byte_to_char(end_byte.min(text.len_bytes()));
-        let first_line = text.char_to_line(start_char);
-        let last_line = text.char_to_line(end_char.min(text.len_chars()));
-
-        for line in first_line..=last_line.min(line_count.saturating_sub(1)) {
-            let line_start = text.line_to_char(line);
-            let line_len = text.line(line).len_chars();
-            let s = start_char.max(line_start) - line_start;
-            let e = (end_char.min(line_start + line_len)).saturating_sub(line_start);
-            if e > s {
-                buckets[line].push((s as u32, e as u32, style));
-            }
-        }
+    // A composed document — a hover reply, an install offer — is several
+    // syntaxes stacked in one buffer, and is bounded by construction. It is
+    // built once and read, never edited, so there is no state worth keeping
+    // between requests.
+    if !segments.is_empty() {
+        docs.remove(&doc);
+        return (
+            highlight_segments(syntaxes, styler, &text, &segments),
+            None,
+        );
     }
 
-    let lines = buckets
-        .into_iter()
-        .enumerate()
-        .map(|(line, spans)| {
-            if spans.is_empty() {
-                return Box::<[Span]>::from(Vec::new());
-            }
-            let line_len = text.line(line).len_chars();
-            let mut cells = vec![Style::Default; line_len];
-            for (s, e, style) in spans {
-                for cell in cells
-                    .iter_mut()
-                    .take((e as usize).min(line_len))
-                    .skip(s as usize)
-                {
-                    *cell = style;
-                }
-            }
-            rle(&cells)
-        })
-        .collect();
+    // Enough of it to carry a shebang or a modeline, and never a whole line
+    // of minified anything.
+    let first_line: String = text.line(0).chars().take(256).collect();
+    let syntax = syntaxes.resolve(language, path.as_deref(), &first_line);
+    let name: std::sync::Arc<str> = std::sync::Arc::from(syntax.name.as_str());
 
-    HighlightMap { lines }
-}
+    let cache = docs.entry(doc).or_insert_with(|| DocCache {
+        syntax: syntax.name.clone(),
+        checkpoints: Vec::new(),
+    });
+    if cache.syntax != syntax.name {
+        cache.syntax = syntax.name.clone();
+        cache.checkpoints.clear();
+    }
+    // Everything the edit could not reach survives. Checkpoint `i` describes
+    // the state before line `i * STRIDE`, so it is still true whenever that
+    // line is at or before the first line that changed.
+    cache.checkpoints.truncate(dirty_from / STRIDE + 1);
+    if cache.checkpoints.is_empty() {
+        cache.checkpoints.push(Checkpoint {
+            state: ParseState::new(syntax),
+            stack: ScopeStack::new(),
+        });
+    }
 
-fn rle(cells: &[Style]) -> Box<[Span]> {
-    let mut out: Vec<Span> = Vec::new();
-    let mut i = 0;
-    while i < cells.len() {
-        let style = cells[i];
-        let start = i;
-        while i < cells.len() && cells[i] == style {
-            i += 1;
-        }
-        if style != Style::Default {
-            out.push(Span {
-                start: start as u32,
-                end: i as u32,
-                style,
+    // Resume from the nearest checkpoint at or below the window.
+    let index = (first / STRIDE).min(cache.checkpoints.len() - 1);
+    let resume = &cache.checkpoints[index];
+    let mut state = resume.state.clone();
+    let mut stack = resume.stack.clone();
+    let mut lines: Vec<Box<[Span]>> = Vec::with_capacity(last.saturating_sub(first));
+
+    for line in index * STRIDE..last {
+        // Laid down on the way past, so the next request resumes here.
+        if line.is_multiple_of(STRIDE) && line / STRIDE == cache.checkpoints.len() {
+            cache.checkpoints.push(Checkpoint {
+                state: state.clone(),
+                stack: stack.clone(),
             });
         }
+        let text_line = text.line(line);
+        let owned;
+        let slice = match text_line.as_str() {
+            Some(s) => s,
+            None => {
+                owned = text_line.to_string();
+                &owned
+            }
+        };
+        let spans = parse_line(syntaxes.set(), styler, &mut state, &mut stack, slice);
+        if line >= first {
+            lines.push(spans);
+        }
     }
-    out.into_boxed_slice()
+
+    (HighlightMap { first, lines }, Some(name))
+}
+
+/// One line: advance the state machine, and turn the scope stack at each token
+/// into a run of colour. Returns the runs in character columns.
+fn parse_line(
+    set: &SyntaxSet,
+    styler: &mut Styler,
+    state: &mut ParseState,
+    stack: &mut ScopeStack,
+    line: &str,
+) -> Box<[Span]> {
+    let Ok(ops) = state.parse_line(line, set) else {
+        // A syntax that cannot make progress on this line: the state is no
+        // longer trustworthy, but the text is still text. Uncoloured beats
+        // wrong, and the next edit rebuilds from a checkpoint anyway.
+        return Box::from(Vec::new());
+    };
+
+    // Byte offsets come back ascending, so one walk of the line converts all
+    // of them: a line costs its own length, not its length times its tokens.
+    let mut chars = line.char_indices().enumerate();
+    let mut column = 0usize;
+    let mut byte = 0usize;
+    let mut column_at = move |offset: usize| {
+        while byte < offset {
+            match chars.next() {
+                Some((index, (at, c))) => {
+                    column = index + 1;
+                    byte = at + c.len_utf8();
+                }
+                None => break,
+            }
+        }
+        column
+    };
+
+    // The trailing newline is part of the line the parser is given — Sublime
+    // definitions match on it — but it is not a column anybody can see.
+    let visible = line.trim_end_matches(['\n', '\r']).len();
+
+    let mut spans: Vec<Span> = Vec::new();
+    let mut run_start = 0usize;
+    let mut style = styler.style(stack.as_slice());
+    let push = |from: usize, to: usize, style: Style, spans: &mut Vec<Span>| {
+        if to <= from || style == Style::Default {
+            return;
+        }
+        // Adjacent runs of one colour are one run: the paint pass draws a
+        // span at a time, so merging here is a draw call saved per line.
+        match spans.last_mut() {
+            Some(last) if last.end == from as u32 && last.style == style => {
+                last.end = to as u32;
+            }
+            _ => spans.push(Span {
+                start: from as u32,
+                end: to as u32,
+                style,
+            }),
+        }
+    };
+
+    for (offset, op) in ops {
+        let offset = offset.min(visible);
+        if offset > run_start {
+            let from = column_at(run_start);
+            let to = column_at(offset);
+            push(from, to, style, &mut spans);
+            run_start = offset;
+        }
+        if stack.apply(&op).is_err() {
+            break;
+        }
+        style = styler.style(stack.as_slice());
+    }
+    if visible > run_start {
+        let from = column_at(run_start);
+        let to = column_at(visible);
+        push(from, to, style, &mut spans);
+    }
+
+    spans.into_boxed_slice()
+}
+
+/// A document assembled out of several languages: each run is parsed from a
+/// fresh state with its own syntax, and the results are stacked back into one
+/// map. These documents are bounded when they are built, so this is the one
+/// place that reads all of a buffer — there is never much of it.
+fn highlight_segments(
+    syntaxes: &Syntaxes,
+    styler: &mut Styler,
+    text: &Rope,
+    segments: &[Segment],
+) -> HighlightMap {
+    let line_count = text.len_lines();
+    let mut lines: Vec<Box<[Span]>> = vec![Box::from(Vec::new()); line_count];
+    for segment in segments {
+        let syntax = syntaxes.resolve(segment.language, None, "");
+        let mut state = ParseState::new(syntax);
+        let mut stack = ScopeStack::new();
+        for line in segment.start_line..segment.end_line.min(line_count) {
+            let text_line = text.line(line);
+            let owned;
+            let slice = match text_line.as_str() {
+                Some(s) => s,
+                None => {
+                    owned = text_line.to_string();
+                    &owned
+                }
+            };
+            lines[line] = parse_line(syntaxes.set(), styler, &mut state, &mut stack, slice);
+        }
+    }
+    HighlightMap { first: 0, lines }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A worker kept alive across requests, so a test can watch what the
+    /// second request does with what the first one left behind.
+    struct Worker {
+        syntaxes: Syntaxes,
+        styler: Styler,
+        docs: HashMap<DocId, DocCache>,
+        doc: DocId,
+    }
+
+    impl Worker {
+        fn new() -> Worker {
+            let mut keys = slotmap::SlotMap::<DocId, ()>::with_key();
+            let doc = keys.insert(());
+            Worker {
+                syntaxes: Syntaxes::load(),
+                styler: Styler::new(),
+                docs: HashMap::new(),
+                doc,
+            }
+        }
+
+        fn ask(
+            &mut self,
+            source: &str,
+            language: Language,
+            window: (usize, usize),
+            dirty_from: usize,
+        ) -> HighlightMap {
+            highlight(
+                &self.syntaxes,
+                &mut self.styler,
+                &mut self.docs,
+                HighlightRequest {
+                    doc: self.doc,
+                    version: 1,
+                    language,
+                    path: None,
+                    text: Rope::from_str(source),
+                    dirty_from,
+                    window,
+                    segments: Vec::new(),
+                },
+            )
+            .0
+        }
+
+        fn checkpoints(&self) -> usize {
+            self.docs[&self.doc].checkpoints.len()
+        }
+    }
+
+    fn map_of(source: &str, language: Language, window: (usize, usize)) -> HighlightMap {
+        Worker::new().ask(source, language, window, 0)
+    }
+
+    fn styles(map: &HighlightMap, line: usize) -> Vec<Style> {
+        map.line(line).iter().map(|s| s.style).collect()
+    }
+
+    /// The whole point: a TypeScript declaration is comments, strings,
+    /// keywords, types and functions — not a page of types alone.
+    #[test]
+    fn typescript_gets_every_kind_of_colour() {
+        let source = "// a comment\nexport function greet(name: string): number {\n  return 42;\n}\n";
+        let map = map_of(source, Language::TypeScript, (0, 4));
+        assert_eq!(styles(&map, 0), vec![Style::Comment]);
+        let head: Vec<Style> = styles(&map, 1);
+        for wanted in [Style::Keyword, Style::Function, Style::Type] {
+            assert!(head.contains(&wanted), "line 1 has no {wanted:?}: {head:?}");
+        }
+        assert!(styles(&map, 2).contains(&Style::Number), "no number");
+    }
+
+    /// A `<script>` body is JavaScript because the HTML definition says so —
+    /// no injection machinery of ours involved.
+    #[test]
+    fn html_colours_the_script_it_embeds() {
+        let source = "<p>hi</p>\n<script>\nconst x = \"s\";\n</script>\n";
+        let map = map_of(source, Language::Html, (0, 4));
+        let script = styles(&map, 2);
+        assert!(
+            script.contains(&Style::Keyword) && script.contains(&Style::String),
+            "embedded script uncoloured: {script:?}"
+        );
+    }
+
+    /// A window is the lines asked for, and a line outside it answers empty
+    /// rather than wrongly.
+    #[test]
+    fn a_window_covers_what_was_asked_for_and_no_less() {
+        let source = "fn a() {}\n".repeat(1000);
+        let map = map_of(&source, Language::Rust, (500, 520));
+        assert!(map.covers(500, 520));
+        assert!(!styles(&map, 500).is_empty());
+        assert!(styles(&map, 999).is_empty(), "outside the window");
+    }
+
+    /// Resuming from a checkpoint has to give the same answer as reading from
+    /// the top. A line inside a triple-quoted string is the case that catches
+    /// a state machine resumed in the wrong place: nothing about the line
+    /// itself says it is a string, only the state it was reached in.
+    #[test]
+    fn a_resumed_window_matches_one_read_from_the_top() {
+        let mut source = String::from("x = 1\n");
+        source.push_str(&"# filler\n".repeat(600));
+        source.push_str("s = \"\"\"\nstill inside the string\n\"\"\"\n");
+        // Line 601 opens the string; 602 is inside it and looks like prose.
+        let line = 602;
+
+        let whole = map_of(&source, Language::Python, (0, 610));
+        assert_eq!(styles(&whole, line), vec![Style::String]);
+
+        // A cold worker walked to the bottom first, which is what lays the
+        // checkpoints down; the second ask is the one that resumes from one.
+        let mut worker = Worker::new();
+        worker.ask(&source, Language::Python, (0, 40), 0);
+        let laid = worker.checkpoints();
+        assert!(laid >= 1);
+        let window = worker.ask(&source, Language::Python, (line, line + 1), usize::MAX);
+        assert!(worker.checkpoints() > laid, "no checkpoints on the way down");
+        assert_eq!(styles(&window, line), styles(&whole, line));
+
+        // And once they exist, the window really does resume from one rather
+        // than reading the file again.
+        let resumed = worker.ask(&source, Language::Python, (line, line + 1), usize::MAX);
+        assert_eq!(styles(&resumed, line), vec![Style::String]);
+    }
+
+    /// An edit invalidates what is below it and keeps what is above: the cost
+    /// of typing on the last line of a long file is not the long file.
+    #[test]
+    fn an_edit_keeps_the_checkpoints_above_it() {
+        let source = "fn a() {}\n".repeat(2000);
+        let mut worker = Worker::new();
+        worker.ask(&source, Language::Rust, (1900, 1920), 0);
+        let all = worker.checkpoints();
+        assert!(all > 10, "only {all} checkpoints over 2000 lines");
+
+        // An edit on line 1900 cannot change what line 100 is inside of.
+        worker.ask(&source, Language::Rust, (1900, 1920), 1900);
+        assert_eq!(worker.checkpoints(), all);
+
+        // An edit at the top throws the rest away.
+        worker.ask(&source, Language::Rust, (0, 20), 0);
+        assert_eq!(worker.checkpoints(), 1);
+    }
+
+    /// The hover popup that started all this: a composed document whose
+    /// fenced block is TypeScript and whose prose is markdown, each coloured
+    /// by its own syntax.
+    #[test]
+    fn a_composed_document_colours_each_segment_with_its_own_syntax() {
+        let source = "function greet(name: string): void\n\nGreets **someone**.\n";
+        let segments = vec![
+            Segment {
+                start_line: 0,
+                end_line: 1,
+                language: Language::TypeScript,
+            },
+            Segment {
+                start_line: 1,
+                end_line: 3,
+                language: Language::Markdown,
+            },
+        ];
+        let syntaxes = Syntaxes::load();
+        let mut styler = Styler::new();
+        let map = highlight_segments(
+            &syntaxes,
+            &mut styler,
+            &Rope::from_str(source),
+            &segments,
+        );
+        let signature = map.line(0).iter().map(|s| s.style).collect::<Vec<_>>();
+        for wanted in [Style::Keyword, Style::Function, Style::Type] {
+            assert!(
+                signature.contains(&wanted),
+                "the signature has no {wanted:?}: {signature:?}"
+            );
+        }
+    }
+
+    /// A fenced block inside a real markdown *file* is coloured too, because
+    /// the Markdown definition embeds the language its fence names. No
+    /// segments, no injection machinery of ours.
+    #[test]
+    fn markdown_colours_the_code_it_fences() {
+        let source = "text\n\n```rust\nfn main() {}\n```\n";
+        let map = map_of(source, Language::Markdown, (0, 6));
+        let fenced = styles(&map, 3);
+        assert!(
+            fenced.contains(&Style::Keyword),
+            "fenced rust uncoloured: {fenced:?}"
+        );
+    }
+
+    /// A key is a key, not a string that happens to sit on the left.
+    #[test]
+    fn a_json_key_reads_as_a_key() {
+        let map = map_of("{\n  \"name\": \"value\"\n}\n", Language::Json, (0, 3));
+        let line = map.line(1).iter().map(|s| s.style).collect::<Vec<_>>();
+        assert!(line.contains(&Style::Property), "no key: {line:?}");
+        assert!(line.contains(&Style::String), "no value: {line:?}");
+    }
+
+    /// Tabs and multi-byte characters are columns, not bytes.
+    #[test]
+    fn spans_are_character_columns() {
+        let map = map_of("let s = \"héllo\";\n", Language::Rust, (0, 1));
+        let span = map
+            .line(0)
+            .iter()
+            .find(|s| s.style == Style::String)
+            .expect("a string span");
+        assert_eq!(span.start, 8);
+        assert_eq!(span.end, 15);
+    }
 }

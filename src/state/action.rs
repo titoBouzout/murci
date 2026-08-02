@@ -184,6 +184,11 @@ pub enum Action {
     /// when it changes. It is what "the last line at the bottom" is measured
     /// against, and nothing else knows it.
     ViewportRows { tab: TabId, rows: usize },
+    /// The lines the editor is about to draw — text rows and minimap rows
+    /// together, end exclusive. Colouring is worth what is on screen, so this
+    /// is what says what that is; the state layer answers it only when the
+    /// colours in hand do not already cover it.
+    HighlightWindow { doc: DocId, first: usize, last: usize },
     Scroll { tab: TabId, dx: f32, dy: f32 },
     ScrollTo { tab: TabId, y: f32, x: f32 },
     GotoLine { tab: TabId, line: usize },
@@ -227,7 +232,14 @@ pub enum Action {
     FileSaved { path: PathBuf },
     FsChanged(Vec<PathBuf>),
     SearchResults { generation: u64, hits: Vec<SearchHit>, done: bool, truncated: bool },
-    Highlights { doc: DocId, version: u64, map: HighlightMap },
+    /// Colours for a window of lines, and the name of the Sublime syntax they
+    /// came out of — `None` for a composed document, which is several.
+    Highlights {
+        doc: DocId,
+        version: u64,
+        syntax: Option<std::sync::Arc<str>>,
+        map: HighlightMap,
+    },
     Diagnostics { path: PathBuf, items: Vec<Diagnostic> },
     LspStatusChanged { language: Language, status: LspStatus },
     /// A language server answered a query. The request id is what says which

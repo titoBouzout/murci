@@ -224,6 +224,35 @@ fn draw(
     // more text than fits: it is the only thing that says so.
     let rail = Rail::layout(&m, view, line_count, max_scroll, state.minimap && chrome.minimap);
     let text_right = rail.as_ref().map(|r| r.rect.left()).unwrap_or(rect.right());
+
+    // The lines this frame will read colours for: the rows of text, and the
+    // rows the minimap diagrams. Both are bounded by the pixels they occupy,
+    // and the minimap tracks the same scroll, so their union is a window the
+    // height of the window — never the length of the file.
+    //
+    // Asked for only when the colours in hand fall short of it and nothing is
+    // already on its way: a frame that can paint what it has costs no action,
+    // and therefore no repaint.
+    {
+        let (mut first, mut last) = (first_line, first_line + visible_rows + 1);
+        if let Some(rail) = rail.as_ref().filter(|r| r.minimap) {
+            let map_rows = (rail.rect.height() / MAP_ROW_H).floor().max(1.0) as usize;
+            first = first.min(rail.map_first);
+            last = last.max(rail.map_first + map_rows);
+        }
+        last = last.min(line_count);
+        let covered = doc
+            .highlights
+            .get()
+            .is_some_and(|map| map.covers(first, last));
+        if !covered && !doc.highlights.inflight {
+            actions.push(Action::HighlightWindow {
+                doc: view.doc,
+                first,
+                last,
+            });
+        }
+    }
     let painter =
         full_painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(text_right, rect.bottom())));
 

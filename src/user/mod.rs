@@ -25,6 +25,9 @@ pub const SETTINGS: &str = "settings.json";
 pub const KEYMAP: &str = "keymap.json";
 pub const MOUSEMAP: &str = "mousemap.json";
 pub const SESSION: &str = "session.json";
+/// Where the user drops `.sublime-syntax` files of their own. A folder rather
+/// than a file, so adding a language is copying something in.
+pub const SYNTAXES_README: &str = "syntaxes/README.md";
 
 /// The files laid down when the folder is created, and their contents. The
 /// context menus are here too, so every one of them is visible and editable
@@ -44,6 +47,10 @@ const TEMPLATES: &[(&str, &str)] = &[
     (
         menus::MenuId::Tree.file_name(),
         menus::MenuId::Tree.default_json(),
+    ),
+    (
+        SYNTAXES_README,
+        include_str!("../../assets/syntaxes/README.md"),
     ),
 ];
 
@@ -145,6 +152,11 @@ fn ensure_in(dir: &Path) -> Result<PathBuf, String> {
     for (name, template) in TEMPLATES {
         let path = dir.join(name);
         if !path.exists() {
+            // A template may live in a folder of its own — the folder is part
+            // of what the user is being handed.
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
             std::fs::write(&path, template).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }

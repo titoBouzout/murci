@@ -3,11 +3,12 @@
 //! and the highlight worker.
 
 pub mod markdown;
+pub mod sublime;
 
 use std::path::Path;
 
-/// Semantic style slot. The theme maps these to colors; the highlight worker
-/// maps tree-sitter capture names to these.
+/// Semantic style slot. The theme maps these to colors; `sublime::Styler` maps
+/// a token's scope stack to these.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Style {
     #[default]
@@ -28,65 +29,6 @@ pub enum Style {
     Namespace,
     Label,
     Escape,
-}
-
-/// Map a tree-sitter capture name to a style slot by longest-prefix match.
-pub fn style_for_capture(name: &str) -> Style {
-    // Ordered longest/most-specific first so the first hit is the best hit.
-    const TABLE: &[(&str, Style)] = &[
-        ("function.macro", Style::Attribute),
-        ("function.method", Style::Function),
-        ("function.builtin", Style::Function),
-        ("function", Style::Function),
-        ("method", Style::Function),
-        ("constructor", Style::Constructor),
-        ("keyword", Style::Keyword),
-        ("conditional", Style::Keyword),
-        ("repeat", Style::Keyword),
-        ("include", Style::Keyword),
-        ("storageclass", Style::Keyword),
-        ("exception", Style::Keyword),
-        ("type.builtin", Style::Type),
-        ("type", Style::Type),
-        ("class", Style::Type),
-        ("struct", Style::Type),
-        ("enum", Style::Type),
-        ("interface", Style::Type),
-        ("string.escape", Style::Escape),
-        ("string.special", Style::Escape),
-        ("escape", Style::Escape),
-        ("string", Style::String),
-        ("character", Style::String),
-        ("number", Style::Number),
-        ("float", Style::Number),
-        ("boolean", Style::Constant),
-        ("comment", Style::Comment),
-        ("constant.builtin", Style::Constant),
-        ("constant", Style::Constant),
-        ("variable.builtin", Style::Constant),
-        ("variable.parameter", Style::Variable),
-        ("variable.member", Style::Property),
-        ("variable", Style::Variable),
-        ("parameter", Style::Variable),
-        ("property", Style::Property),
-        ("field", Style::Property),
-        ("attribute", Style::Attribute),
-        ("annotation", Style::Attribute),
-        ("decorator", Style::Attribute),
-        ("namespace", Style::Namespace),
-        ("module", Style::Namespace),
-        ("label", Style::Label),
-        ("tag", Style::Type),
-        ("operator", Style::Operator),
-        ("punctuation", Style::Punctuation),
-        ("delimiter", Style::Punctuation),
-    ];
-    for (prefix, style) in TABLE {
-        if name == *prefix || name.starts_with(&format!("{prefix}.")) {
-            return *style;
-        }
-    }
-    Style::Default
 }
 
 /// A styled run of characters within a single line, in *character* columns.
@@ -124,15 +66,32 @@ pub struct Emphasis {
     pub end: u32,
 }
 
-/// Highlights indexed by line so the editor can look up a visible line in O(1).
+/// Highlights for a *window* of lines, indexed so the editor can look up a
+/// visible line in O(1).
+///
+/// A window rather than a document: colouring is worth exactly what is on
+/// screen, so the worker computes the rows the editor asked for and nothing
+/// else. A line outside the window has no spans yet — the same answer as a
+/// line whose text carries no colour — and asking for one is how the editor
+/// discovers it needs a wider window.
 #[derive(Default, Debug)]
 pub struct HighlightMap {
+    /// First line the window describes.
+    pub first: usize,
     pub lines: Vec<Box<[Span]>>,
 }
 
 impl HighlightMap {
     pub fn line(&self, line: usize) -> &[Span] {
-        self.lines.get(line).map(|l| &l[..]).unwrap_or(&[])
+        line.checked_sub(self.first)
+            .and_then(|i| self.lines.get(i))
+            .map(|l| &l[..])
+            .unwrap_or(&[])
+    }
+
+    /// Does this map already answer for every line in `first..last`?
+    pub fn covers(&self, first: usize, last: usize) -> bool {
+        first >= self.first && last <= self.first + self.lines.len()
     }
 }
 
@@ -326,91 +285,38 @@ impl Language {
         }
     }
 
-    /// Grammar + highlight query source, if we have one compiled in.
-    pub fn grammar(self) -> Option<(tree_sitter::Language, &'static str)> {
-        use tree_sitter::Language as L;
-        match self {
-            Language::PlainText => None,
-            Language::Rust => Some((
-                L::new(tree_sitter_rust::LANGUAGE),
-                tree_sitter_rust::HIGHLIGHTS_QUERY,
-            )),
-            Language::Json => Some((
-                L::new(tree_sitter_json::LANGUAGE),
-                tree_sitter_json::HIGHLIGHTS_QUERY,
-            )),
-            Language::JavaScript => Some((
-                L::new(tree_sitter_javascript::LANGUAGE),
-                tree_sitter_javascript::HIGHLIGHT_QUERY,
-            )),
-            Language::Python => Some((
-                L::new(tree_sitter_python::LANGUAGE),
-                tree_sitter_python::HIGHLIGHTS_QUERY,
-            )),
-            Language::Toml => Some((
-                L::new(tree_sitter_toml_ng::LANGUAGE),
-                tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
-            )),
-            Language::Html => Some((
-                L::new(tree_sitter_html::LANGUAGE),
-                tree_sitter_html::HIGHLIGHTS_QUERY,
-            )),
-            Language::Css => Some((
-                L::new(tree_sitter_css::LANGUAGE),
-                tree_sitter_css::HIGHLIGHTS_QUERY,
-            )),
-            Language::Markdown => Some((
-                L::new(tree_sitter_md::LANGUAGE),
-                tree_sitter_md::HIGHLIGHT_QUERY_BLOCK,
-            )),
-            Language::TypeScript => Some((
-                L::new(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
-                tree_sitter_typescript::HIGHLIGHTS_QUERY,
-            )),
-            Language::Tsx => Some((
-                L::new(tree_sitter_typescript::LANGUAGE_TSX),
-                tree_sitter_typescript::HIGHLIGHTS_QUERY,
-            )),
-            Language::C => Some((
-                L::new(tree_sitter_c::LANGUAGE),
-                tree_sitter_c::HIGHLIGHT_QUERY,
-            )),
-            Language::Cpp => Some((
-                L::new(tree_sitter_cpp::LANGUAGE),
-                tree_sitter_cpp::HIGHLIGHT_QUERY,
-            )),
-            Language::Go => Some((
-                L::new(tree_sitter_go::LANGUAGE),
-                tree_sitter_go::HIGHLIGHTS_QUERY,
-            )),
-            Language::Java => Some((
-                L::new(tree_sitter_java::LANGUAGE),
-                tree_sitter_java::HIGHLIGHTS_QUERY,
-            )),
-            Language::CSharp => Some((
-                L::new(tree_sitter_c_sharp::LANGUAGE),
-                tree_sitter_c_sharp::HIGHLIGHTS_QUERY,
-            )),
-            Language::Ruby => Some((
-                L::new(tree_sitter_ruby::LANGUAGE),
-                tree_sitter_ruby::HIGHLIGHTS_QUERY,
-            )),
-            Language::Php => Some((
-                L::new(tree_sitter_php::LANGUAGE_PHP),
-                tree_sitter_php::HIGHLIGHTS_QUERY,
-            )),
-            Language::Lua => Some((
-                L::new(tree_sitter_lua::LANGUAGE),
-                tree_sitter_lua::HIGHLIGHTS_QUERY,
-            )),
-            Language::Bash => Some((
-                L::new(tree_sitter_bash::LANGUAGE),
-                tree_sitter_bash::HIGHLIGHT_QUERY,
-            )),
-            Language::Yaml => Some((
-                L::new(tree_sitter_yaml::LANGUAGE),
-                tree_sitter_yaml::HIGHLIGHTS_QUERY,
-            )),
-        }
+    /// The Sublime syntax that colours this language, by the name the
+    /// definition gives itself.
+    ///
+    /// `None` means "let the file name decide" — plain text has no syntax of
+    /// its own to insist on, and insisting would stop an unknown extension
+    /// from finding the definition that does know it.
+    ///
+    /// Guarded by a test: a name that no longer exists in the set is a
+    /// language that silently stopped being coloured.
+    pub fn syntax_name(self) -> Option<&'static str> {
+        Some(match self {
+            Language::PlainText => return None,
+            Language::Rust => "Rust",
+            Language::Json => "JSON",
+            Language::JavaScript => "JavaScript",
+            Language::TypeScript => "TypeScript",
+            Language::Tsx => "TypeScriptReact",
+            Language::Python => "Python",
+            Language::Toml => "TOML",
+            Language::Html => "HTML",
+            Language::Css => "CSS",
+            Language::Markdown => "Markdown",
+            Language::C => "C",
+            Language::Cpp => "C++",
+            Language::Go => "Go",
+            Language::Java => "Java",
+            Language::CSharp => "C#",
+            Language::Ruby => "Ruby",
+            Language::Php => "PHP",
+            Language::Lua => "Lua",
+            Language::Bash => "Bourne Again Shell (bash)",
+            Language::Yaml => "YAML",
+        })
     }
 }

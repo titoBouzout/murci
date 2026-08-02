@@ -70,31 +70,6 @@ pub fn map_position(mut pos: usize, edits: &[Edit]) -> usize {
     pos
 }
 
-/// A tree-sitter `InputEdit` in plain data, so it can cross a channel.
-#[derive(Copy, Clone, Debug)]
-pub struct TsEdit {
-    pub start_byte: usize,
-    pub old_end_byte: usize,
-    pub new_end_byte: usize,
-    pub start_point: (usize, usize),
-    pub old_end_point: (usize, usize),
-    pub new_end_point: (usize, usize),
-}
-
-impl From<TsEdit> for tree_sitter::InputEdit {
-    fn from(e: TsEdit) -> Self {
-        let pt = |(row, column): (usize, usize)| tree_sitter::Point { row, column };
-        tree_sitter::InputEdit {
-            start_byte: e.start_byte,
-            old_end_byte: e.old_end_byte,
-            new_end_byte: e.new_end_byte,
-            start_position: pt(e.start_point),
-            old_end_position: pt(e.old_end_point),
-            new_end_position: pt(e.new_end_point),
-        }
-    }
-}
-
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Severity {
     Error,
@@ -136,8 +111,17 @@ pub struct Document {
     pub undo: Vec<Transaction>,
     pub redo: Vec<Transaction>,
 
-    /// Tree edits not yet shipped to the highlight worker.
-    pub pending_ts_edits: Vec<TsEdit>,
+    /// Lowest line edited since the last highlight request. The colourer
+    /// resumes from a saved parse state at or before it, so this is how an
+    /// edit at the bottom of a long file costs the bottom of a long file.
+    pub dirty_from: usize,
+    /// Window of lines the colourer was last asked for, so a scroll that stays
+    /// inside it costs nothing.
+    pub highlight_window: (usize, usize),
+    /// What the colourer says it is actually using — the name of the Sublime
+    /// syntax. Reported rather than assumed, so the status bar cannot claim a
+    /// language the colours disagree with.
+    pub syntax: Option<std::sync::Arc<str>>,
     /// Registered with the language server.
     pub lsp_open: bool,
     /// Edited since the last `didChange` was sent.
@@ -173,7 +157,9 @@ impl Document {
             diagnostics: Derived::default(),
             undo: Vec::new(),
             redo: Vec::new(),
-            pending_ts_edits: Vec::new(),
+            dirty_from: 0,
+            highlight_window: (0, 0),
+            syntax: None,
             lsp_open: false,
             lsp_dirty: false,
             segments: Vec::new(),
@@ -220,14 +206,6 @@ impl Document {
 
     pub fn len_lines(&self) -> usize {
         self.text.len_lines()
-    }
-
-    /// (row, byte column) — tree-sitter's coordinate system.
-    pub fn point(&self, char_idx: usize) -> (usize, usize) {
-        let row = self.text.char_to_line(char_idx);
-        let line_start = self.text.line_to_char(row);
-        let col = self.text.char_to_byte(char_idx) - self.text.char_to_byte(line_start);
-        (row, col)
     }
 
     /// Convert an LSP (line, UTF-16 column) back to a character index, clamped.
@@ -350,18 +328,17 @@ impl Document {
         Some((start, end, trimmed.to_string()))
     }
 
-    /// Apply one splice, returning the tree-sitter edit describing it.
+    /// Apply one splice, and remember the line it starts on.
     ///
-    /// Old-side coordinates must be read before mutating, new-side after.
-    pub fn apply_edit(&mut self, edit: &Edit) -> TsEdit {
+    /// That line is all the colourer needs: a `.sublime-syntax` reads a line
+    /// out of the state the line before it left, so nothing above the splice
+    /// can have changed meaning, however much was inserted below it.
+    pub fn apply_edit(&mut self, edit: &Edit) {
         let start = edit.start.min(self.text.len_chars());
         let removed_chars = edit.removed.chars().count();
         let old_end = (start + removed_chars).min(self.text.len_chars());
 
-        let start_byte = self.text.char_to_byte(start);
-        let start_point = self.point(start);
-        let old_end_byte = self.text.char_to_byte(old_end);
-        let old_end_point = self.point(old_end);
+        let line = self.text.char_to_line(start);
 
         if old_end > start {
             self.text.remove(start..old_end);
@@ -370,23 +347,9 @@ impl Document {
             self.text.insert(start, &edit.inserted);
         }
 
-        let new_end = start + edit.inserted.chars().count();
-        let new_end_byte = self.text.char_to_byte(new_end);
-        let new_end_point = self.point(new_end);
-
         self.version += 1;
         self.lsp_dirty = true;
-
-        let ts = TsEdit {
-            start_byte,
-            old_end_byte,
-            new_end_byte,
-            start_point,
-            old_end_point,
-            new_end_point,
-        };
-        self.pending_ts_edits.push(ts);
-        ts
+        self.dirty_from = self.dirty_from.min(line);
     }
 
     /// Record a transaction whose edits were already applied. A multi-caret

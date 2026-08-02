@@ -553,7 +553,7 @@ impl AppState {
                     if let Some(doc) = self.docs.get_mut(id) {
                         doc.language = language;
                         doc.highlights.clear();
-                        doc.pending_ts_edits.clear();
+                        doc.dirty_from = 0;
                     }
                     self.request_highlight(id, w);
                 }
@@ -792,6 +792,9 @@ impl AppState {
                     view.scroll_y = view.scroll_y.min(max);
                 }
             }
+            Action::HighlightWindow { doc, first, last } => {
+                self.highlight_window(doc, first, last, w);
+            }
             Action::GotoLine { tab, line } => {
                 let pos = self
                     .views
@@ -1014,7 +1017,7 @@ impl AppState {
                 doc.saved_version = doc.version;
                 doc.undo.clear();
                 doc.redo.clear();
-                doc.pending_ts_edits.clear();
+                doc.dirty_from = 0;
                 doc.highlights.clear();
                 let len = doc.len_chars();
                 // The caret and the scroll stay where they were, clamped to
@@ -1101,9 +1104,17 @@ impl AppState {
                     }
                 }
             }
-            Action::Highlights { doc, version, map } => {
+            Action::Highlights {
+                doc,
+                version,
+                syntax,
+                map,
+            } => {
                 let mut redispatch = false;
                 if let Some(document) = self.docs.get_mut(doc) {
+                    if syntax.is_some() {
+                        document.syntax = syntax;
+                    }
                     document.highlights.accept(version, map);
                     document.highlights.inflight = false;
                     if document.highlights.dirty {
@@ -1470,9 +1481,9 @@ impl AppState {
         w.fs.write_file(path, doc.text.clone());
     }
 
-    /// Ship pending tree edits to the highlight worker, or mark for redispatch
-    /// if a parse is already running. At most one job per document is ever in
-    /// flight, so a slow parse can never build a backlog.
+    /// Ask the colourer for the window this document is showing, or mark for
+    /// redispatch if a pass is already running. At most one job per document
+    /// is ever in flight, so a slow pass can never build a backlog.
     fn request_highlight(&mut self, doc: DocId, w: &Workers) {
         let Some(document) = self.docs.get_mut(doc) else {
             return;
@@ -1482,14 +1493,28 @@ impl AppState {
             return;
         }
         document.highlights.inflight = true;
+        let dirty_from = std::mem::replace(&mut document.dirty_from, usize::MAX);
         w.highlight.request(HighlightRequest {
             doc,
             version: document.version,
             language: document.language,
+            path: document.path.clone(),
             text: document.text.clone(),
-            edits: std::mem::take(&mut document.pending_ts_edits),
+            dirty_from,
+            window: document.highlight_window,
             segments: document.segments.clone(),
         });
+    }
+
+    /// The editor reporting the lines it is drawing. Costs a request only when
+    /// the map in hand cannot answer for them — scrolling within the margin
+    /// the worker already coloured is free.
+    fn highlight_window(&mut self, doc: DocId, first: usize, last: usize, w: &Workers) {
+        let Some(document) = self.docs.get_mut(doc) else {
+            return;
+        };
+        document.highlight_window = (first, last);
+        self.request_highlight(doc, w);
     }
 
     fn notify_lsp_open(&mut self, doc: DocId, w: &Workers) {
@@ -3451,11 +3476,13 @@ mod tests {
         // on screen: the editor laid it out where the text it points at is.
         let (actions, ctx) = render_with(&state, Vec::new());
         // A view that has never been drawn does not know how many rows it
-        // fits, so the first frame says so. Nothing else happens.
+        // fits, and text that has never been coloured has to ask for colours.
+        // Nothing else happens.
         assert!(
-            actions
-                .iter()
-                .all(|a| matches!(a, Action::ViewportRows { .. })),
+            actions.iter().all(|a| matches!(
+                a,
+                Action::ViewportRows { .. } | Action::HighlightWindow { .. }
+            )),
             "an idle frame did something"
         );
         let area = ctx

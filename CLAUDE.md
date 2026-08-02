@@ -2,7 +2,7 @@
 
 A native, multiplatform code editor in pure Rust: `eframe`/`egui` shell with a
 menu bar, tab bar, flippable sidebar with pluggable panels, a lazy file tree,
-and a custom viewport-virtualized editor widget with tree-sitter highlighting
+and a custom viewport-virtualized editor widget with Sublime-syntax highlighting
 and an LSP client.
 
 `IMPLEMENTATION.md` is the design document — architecture, rationale, status,
@@ -124,8 +124,8 @@ src/
   ui/             menu bar, tab bar, sidebar host, status bar, theme
   panels/         Panel trait + registry: filetree, search, diagnostics
   tabs/           TabContent trait + registry: editor, welcome
-  workers/        fs walk/watch, tree-sitter highlight, LSP client, desktop
-  syntax/         language registry, extension -> grammar, capture -> color
+  workers/        fs walk/watch, syntax highlight, LSP client, desktop
+  syntax/         language registry, .sublime-syntax set, scope -> color
 assets/
   settings.json   compiled-in default preferences, and the user template
   keymap.json     compiled-in default key bindings, and the user template
@@ -137,7 +137,8 @@ assets/
 
 `~/.config/text-editor/` (`$TEXTEDITOR_USER_DIR` overrides) holds
 `settings.json`, `keymap.json`, `mousemap.json`, `menu-tab.json`,
-`menu-editor.json`, `menu-tree.json` and `session.json`. Preferences
+`menu-editor.json`, `menu-tree.json`, `session.json` and a `syntaxes/` folder
+for `.sublime-syntax` files of the user's own. Preferences
 (zoom, font size, word wrap, the sidebar's shape) live in `settings.json`;
 `session.json` holds only what was open. It is created on demand from the compiled-in
 templates in `assets/`, and existing files are never rewritten. Anything new the
@@ -184,8 +185,12 @@ even if it compiles.
   `src/panels/mod.rs`.
 - **A tab type:** implement `TabContent` in `src/tabs/`, register it in
   `src/tabs/mod.rs`.
-- **A language:** add the grammar to `Cargo.toml` and a row in the registry in
-  `src/syntax/mod.rs`.
+- **A language:** usually nothing — around 200 `.sublime-syntax` definitions
+  ship with the editor and a file finds its own by extension or first line. Add
+  a row to `Language` in `src/syntax/mod.rs` only when it also needs an LSP id,
+  a comment token or a menu entry, and give it a `syntax_name` that the test in
+  `src/syntax/sublime.rs` can find. A language nobody has a definition for is a
+  `.sublime-syntax` dropped in `~/.config/text-editor/syntaxes/`, no rebuild.
 - **An LSP server:** one row in `candidates` in `src/workers/lsp.rs` — a list
   per language, best first, and the first one installed wins. The row carries
   the steps that install it into the editor's own prefix — `{root}` is

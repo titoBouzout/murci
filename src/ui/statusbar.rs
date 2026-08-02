@@ -1,6 +1,7 @@
 use crate::state::action::Action;
 use crate::state::document::Severity;
 use crate::state::AppState;
+use crate::syntax::Language;
 use crate::workers::lsp::LspStatus;
 
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
@@ -45,10 +46,15 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             ui.label(small(format!("{} lines", doc.len_lines())));
 
             ui.separator();
-            if ui
-                .selectable_label(false, small(doc.language.name().to_string()))
-                .clicked()
-            {
+            // The syntax set is far wider than the Language menu, so a Zig or
+            // Nix file is coloured by a definition the menu has no name for.
+            // Say what is actually colouring it rather than "Plain Text",
+            // which the colours on screen would plainly contradict.
+            let named = match (doc.language, doc.syntax.as_deref()) {
+                (Language::PlainText, Some(syntax)) if syntax != "Plain Text" => syntax.to_string(),
+                (language, _) => language.name().to_string(),
+            };
+            if ui.selectable_label(false, small(named)).clicked() {
                 // The Language menu owns the list; this is just a jump hint.
                 actions.push(Action::Status("Language menu ↑".into()));
             }
