@@ -66,6 +66,13 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
                 if trimmed.starts_with(marker.as_str()) {
                     close(&lines, &mut run);
                     fence = None;
+                    // A blank line after a block of code, always: prose that
+                    // starts on the line under a signature reads as part of
+                    // it. It belongs to the run that follows — the blank
+                    // between two fences is prose with nothing in it — and if
+                    // nothing follows, the trailing trim takes it away again.
+                    run = Some((lines.len(), Language::Markdown));
+                    lines.push(String::new());
                     continue;
                 }
                 lines.push(clip(raw));
@@ -297,6 +304,19 @@ mod tests {
         for pair in segments.windows(2) {
             assert_eq!(pair[0].end_line, pair[1].start_line);
         }
+    }
+
+    /// Code and the prose about it never touch: there is a blank line under
+    /// every fence, whether or not the server left one there.
+    #[test]
+    fn a_code_block_is_followed_by_a_blank_line() {
+        let text = render("```rust\nfn f()\n```\nOpens a file.", Language::Rust).text;
+        assert_eq!(text, "fn f()\n\nOpens a file.");
+        // One blank line, not two, when the server sent one of its own.
+        let text = render("```rust\nfn f()\n```\n\nOpens a file.", Language::Rust).text;
+        assert_eq!(text, "fn f()\n\nOpens a file.");
+        // And none dangling when the block is the whole answer.
+        assert_eq!(render("```rust\nfn f()\n```\n", Language::Rust).text, "fn f()");
     }
 
     /// An untagged fence is the language of the file that was hovered — which

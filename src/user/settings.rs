@@ -54,6 +54,12 @@ pub struct Settings {
     pub format_code: bool,
     /// Columns that formatter is told to fit into.
     pub popup_code_width: usize,
+    /// The width a popup opens at, in points. `null` until one is dragged by
+    /// its corner: a popup that has never been resized measures itself around
+    /// what it shows, and from then on the width is the user's answer to how
+    /// wide a hover should be — the next one opens at it, this session and the
+    /// next. Height stays measured, because that is what the *content* is.
+    pub popup_width: Option<f32>,
     /// Where "Update Sublime Syntaxes" fetches from: a `.tar.gz` holding one
     /// top directory of `<Package>/<Name>.sublime-syntax` files. Point it at
     /// any repository of definitions you would rather have.
@@ -78,7 +84,8 @@ impl Default for Settings {
             popup_padding: 6.0,
             popup_current_line: false,
             format_code: true,
-            popup_code_width: 80,
+            popup_code_width: 60,
+            popup_width: None,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
         }
     }
@@ -119,6 +126,9 @@ impl Settings {
         self.popup_padding = self.popup_padding.clamp(0.0, 40.0);
         // Narrower than this a formatter produces a column of fragments.
         self.popup_code_width = self.popup_code_width.clamp(20, 400);
+        // A popup narrower than a few words, or wider than any screen, is a
+        // number that came from a file rather than from a drag.
+        self.popup_width = self.popup_width.map(|w| w.clamp(120.0, 2400.0));
         // Below a tenth of a second a hover fires while the pointer is still
         // travelling; past a few seconds nobody waits for it.
         if self.hover_delay_ms > 0 {
@@ -134,7 +144,6 @@ mod tests {
 
     /// The template is the documentation, so it has to parse into exactly the
     /// defaults the code would use anyway.
-    #[test]
     #[test]
     fn the_template_matches_the_defaults() {
         let from_template: Settings = serde_json::from_str(DEFAULT_SETTINGS).unwrap();
@@ -156,6 +165,7 @@ mod tests {
         );
         assert_eq!(from_template.format_code, defaults.format_code);
         assert_eq!(from_template.popup_code_width, defaults.popup_code_width);
+        assert_eq!(from_template.popup_width, defaults.popup_width);
         assert_eq!(from_template.syntax_source, defaults.syntax_source);
     }
 

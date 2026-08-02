@@ -72,8 +72,14 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
             w.clamp(MIN_W, screen.width()),
             h.clamp(row_h + chrome_h, screen.height()),
         ),
+        // Never dragged: as wide as the width the user last dragged *a* popup
+        // to, because that is their answer to how wide a hover should be, and
+        // measured around the content only until they have given one.
         None => Vec2::new(
-            ((cols as f32 + 8.0) * char_w + pad * 2.0).clamp(MIN_W, MAX_W),
+            state
+                .popup_width
+                .unwrap_or(((cols as f32 + 8.0) * char_w + pad * 2.0).min(MAX_W))
+                .clamp(MIN_W, screen.width()),
             (lines as f32 * row_h + chrome_h + pad * 2.0).min(MAX_H),
         ),
     };
