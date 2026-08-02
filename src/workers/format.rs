@@ -35,6 +35,25 @@ use crate::syntax::Language;
 const MAX_BLOCKS: usize = 8;
 /// Characters in a block worth handing to a formatter.
 const MAX_CODE: usize = 20_000;
+/// Words a declaration opens with. With a server's tag off the front, a line
+/// starting with one of these is something a formatter will take as it stands.
+const DECLARES: [&str; 12] = [
+    "function",
+    "const",
+    "let",
+    "var",
+    "class",
+    "interface",
+    "type",
+    "enum",
+    "namespace",
+    "declare",
+    "import",
+    "export",
+];
+/// Lines a block may hold and still be read as a fragment per line. More than
+/// this and it is a piece of code, whatever it failed to parse as.
+const MAX_FRAGMENT_LINES: usize = 4;
 
 /// Format the fenced code in a hover reply and hand it back.
 ///
@@ -194,18 +213,68 @@ fn formatters(language: Language, width: usize) -> Vec<Vec<String>> {
 /// errors on a fragment (which a hover signature often is) leaves the
 /// fragment alone.
 fn run(language: Language, code: &str, width: usize) -> Option<String> {
+    // Nothing in here is wider than the popup, so there is nothing to break.
+    // The point of this is the wrapping, not the tidying — a server's own
+    // spacing is not ours to correct — and a formatter is a subprocess the
+    // popup is waiting on. Most hovers are one short line and stop here,
+    // having cost nothing.
+    if code.lines().all(|line| line.chars().count() <= width) {
+        return None;
+    }
+    if let Some(text) = attempt_whole(language, code, width) {
+        return Some(text);
+    }
+    if !splits_types(language) {
+        return None;
+    }
+    // A server describing one thing in several sentences — `(alias) function
+    // f(…): void` and the `import f` under it — is a fragment per line rather
+    // than one fragment. Each is taken on its own, and only the ones too wide
+    // to fit, so the short footnote under a long signature costs nothing.
+    //
+    // Only when none of them is indented: indentation is a shape somebody
+    // already chose, and formatting a line out of it would flatten it.
+    let lines: Vec<&str> = code.trim_end().lines().collect();
+    if lines.len() == 1 {
+        return fragment(lines[0], width);
+    }
+    if lines.len() > MAX_FRAGMENT_LINES
+        || lines
+            .iter()
+            .any(|l| l.trim().is_empty() || l.starts_with(char::is_whitespace))
+    {
+        return None;
+    }
+    let mut touched = false;
+    let out: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            if line.chars().count() <= width {
+                return line.to_string();
+            }
+            match fragment(line, width) {
+                Some(text) => {
+                    touched = true;
+                    text
+                }
+                None => line.to_string(),
+            }
+        })
+        .collect();
+    touched.then(|| out.join("\n"))
+}
+
+/// The block as it stands, and the one trick that makes a whole Rust item out
+/// of a Rust signature.
+fn attempt_whole(language: Language, code: &str, width: usize) -> Option<String> {
     // A tag is a word in brackets a language server puts in front of what it
-    // is describing — `(property)`, `(method)`, `(parameter)`. It is prose, and
-    // no formatter will parse a line that starts with it, so it comes off
-    // before and goes back on after. Which also means the whole-block attempt
-    // is not worth making: it can only fail.
-    let (tag, rest) = split_tag(code);
-    let formatted = match tag {
-        Some(_) => None,
-        None => attempt(language, code, width),
-    };
-    if let Some(text) = formatted {
-        return Some(unsemicolon(code, text));
+    // is describing — `(property)`, `(method)`, `(alias)`. It is prose, and no
+    // formatter will parse a line that starts with it, so a block that opens
+    // with one is not worth handing over whole: it can only fail.
+    if split_tag(code).0.is_none() {
+        if let Some(text) = attempt(language, code, width) {
+            return Some(unsemicolon(code, text));
+        }
     }
     // A hover signature is a fragment, not a program: `fn f(a: A) -> B` with
     // no body is exactly what rust-analyzer sends and exactly what rustfmt
@@ -219,31 +288,49 @@ fn run(language: Language, code: &str, width: usize) -> Option<String> {
         let text = text.strip_suffix('{')?.trim_end();
         return (!text.is_empty()).then(|| text.to_string());
     }
-    // Whatever is left of a declaration nobody will parse, the *type* in it
-    // still parses on its own — and the type is the part worth wrapping, since
-    // that is where a server puts everything it knows. So the name keeps its
-    // line and the type gets formatted under it.
-    //
-    // Only for a one-line fragment: several lines are a shape somebody already
-    // chose, and cutting one of them in half would be undoing that.
-    if !splits_types(language) || rest.trim().lines().count() != 1 {
-        return None;
-    }
+    None
+}
+
+/// One line of what a server said, formatted by being taken apart.
+///
+/// Whatever is left of a declaration nobody will parse, the *type* in it still
+/// parses on its own — and the type is the part worth wrapping, since that is
+/// where a server puts everything it knows. So the name keeps its place and
+/// the type is formatted under it.
+fn fragment(code: &str, width: usize) -> Option<String> {
+    let (tag, rest) = split_tag(code);
     let rest = rest.trim();
-    let (name, text) = match split_annotation(rest) {
-        Some((name, ty)) => (name.to_string(), format_type(ty, width)?),
-        // Not a name and a type but a call: `Root.dispose(a: A): void`. Its
-        // own name makes it a function declaration, which is a thing that
-        // parses, and the qualifier in front of it goes back afterwards.
-        None => {
-            let (qualifier, signature) = split_call(rest)?;
-            let text = attempt(Language::TypeScript, &format!("function {signature}"), width)?;
-            let text = unsemicolon(signature, text);
-            let text = text.trim_end().strip_prefix("function ")?.to_string();
-            return Some(join(tag, &format!("{qualifier}{text}")));
+    // The tag was the only thing in the way: `function f(…): void` is a
+    // declaration and parses on its own, it just cannot have `(alias)` in
+    // front of it. Tried only when the line opens like a declaration, because
+    // every guess here is a subprocess and a guess that cannot work is a
+    // subprocess spent finding that out.
+    if DECLARES
+        .iter()
+        .any(|word| rest.strip_prefix(word).is_some_and(|r| r.starts_with(' ')))
+    {
+        if let Some(text) = attempt(Language::TypeScript, rest, width) {
+            let text = unsemicolon(rest, text);
+            return Some(join(tag, text.trim_end()));
         }
-    };
-    Some(join(tag, &format!("{name}: {}", text.trim_end())))
+    }
+    if let Some((name, ty)) = split_annotation(rest) {
+        let text = format_type(ty, width)?;
+        return Some(join(tag, &format!("{name}: {}", text.trim_end())));
+    }
+    // Not a name and a type but a call: `Root.dispose(a: A): void`. Its own
+    // name makes it a function declaration, which is a thing that parses, and
+    // the qualifier in front of it goes back afterwards.
+    if let Some((qualifier, signature)) = split_call(rest) {
+        let text = attempt(Language::TypeScript, &format!("function {signature}"), width)?;
+        let text = unsemicolon(signature, text);
+        let text = text.trim_end().strip_prefix("function ")?;
+        return Some(join(tag, &format!("{qualifier}{text}")));
+    }
+    // Neither: a type on its own, which is what a server answers with when
+    // there is no name to give it.
+    let text = format_type(rest, width)?;
+    Some(join(tag, text.trim_end()))
 }
 
 /// Put a server's tag back in front of what was formatted without it.
@@ -255,19 +342,22 @@ fn join(tag: Option<&str>, code: &str) -> String {
 }
 
 /// `Root.dispose(a: A): void` -> what qualifies the name, and the call from
-/// the name onwards. `None` when the head is anything but a plain dotted path:
-/// a generic method or an expression put back together would be invented
-/// syntax, and leaving it alone is always allowed.
+/// the name onwards. `None` when the head is anything but a dotted path and a
+/// name, with generics if it has them: an expression put back together would
+/// be invented syntax, and leaving it alone is always allowed.
 fn split_call(code: &str) -> Option<(&str, &str)> {
     let open = code.find('(')?;
     let head = &code[..open];
     let cut = head.rfind('.').map(|i| i + 1).unwrap_or(0);
     let name = &head[cut..];
-    (!name.is_empty()
-        && name
+    let base = name.split('<').next()?;
+    let generics = &name[base.len()..];
+    let named = !base.is_empty()
+        && base
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '$'))
-    .then_some((&code[..cut], &code[cut..]))
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '$');
+    let generic = generics.is_empty() || (generics.starts_with('<') && generics.ends_with('>'));
+    (named && generic).then_some((&code[..cut], &code[cut..]))
 }
 
 /// A type on its own is not a statement — `{ a: string }` is a block with a
@@ -476,6 +566,20 @@ mod tests {
         assert!(out.starts_with("(method) Root.dispose("), "{out}");
         assert!(out.ends_with("): void"), "{out}");
         assert!(out.lines().count() > 1, "{out}");
+        // An alias is two sentences: the signature, and the import under it.
+        // The long one is wrapped and the short one is left alone — which is
+        // also a formatter not run, since it had nothing to do.
+        let alias = "(alias) function walkParents(node: Node, key: string, fn: (n: Node) => boolean): void\nimport walkParents";
+        let out = run(Language::TypeScript, alias, 60).unwrap();
+        assert!(out.starts_with("(alias) function walkParents("), "{out}");
+        assert!(out.ends_with("\nimport walkParents"), "{out}");
+        // A type with no name in front of it is still a type.
+        let bare = "SomeVeryLongTypeName<WithGenerics, AndMore, AndEvenMoreHere>";
+        let out = run(Language::TypeScript, bare, 40).unwrap();
+        assert!(out.starts_with("SomeVeryLongTypeName<"), "{out}");
+        assert!(out.lines().count() > 1, "{out}");
+        // Nothing too wide to fit is nothing to do, and nothing to run.
+        assert_eq!(run(Language::TypeScript, "const x: number", 60), None);
     }
 
     /// A language nobody has a formatter for has nothing run for it.
