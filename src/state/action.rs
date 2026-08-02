@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use crate::panels::PanelId;
 use crate::state::document::{DocId, Diagnostic};
 use crate::state::filetree::{DirListing, SearchHit};
+use crate::state::popup::Job;
 use crate::state::tab::{EditOp, Motion, TabId};
 use crate::syntax::{HighlightMap, Language};
 use crate::workers::lsp::{Ask, Loc, LspReply, LspStatus};
@@ -175,11 +176,14 @@ pub enum Action {
     /// Offer to install the language server this view's file would use: a
     /// popup saying what is missing and exactly what would be run.
     OfferInstall { view: TabId },
+    /// Fetch the current Sublime syntax definitions into the user's folder and
+    /// reload the colourer with them. Reports into a popup of its own.
+    UpdateSyntaxes,
     /// Run it. Only ever reached from the popup that showed the command.
     RunInstall { language: Language },
     /// A line the installer printed, and how it ended.
-    InstallOutput { language: Language, line: String },
-    InstallFinished { language: Language, ok: bool, detail: String },
+    InstallOutput { job: Job, line: String },
+    InstallFinished { job: Job, ok: bool, detail: String },
     /// How many whole rows of text the view can show, reported by the editor
     /// when it changes. It is what "the last line at the bottom" is measured
     /// against, and nothing else knows it.

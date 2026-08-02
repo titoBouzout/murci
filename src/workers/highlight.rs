@@ -69,6 +69,9 @@ pub struct HighlightHandle {
 enum Message {
     Request(Box<HighlightRequest>),
     Drop(DocId),
+    /// The definitions on disk changed. Rebuild the set and forget every
+    /// checkpoint: they were produced by syntaxes that may no longer exist.
+    Reload,
 }
 
 impl HighlightHandle {
@@ -77,6 +80,10 @@ impl HighlightHandle {
     }
     pub fn drop_doc(&self, doc: DocId) {
         let _ = self.tx.send(Message::Drop(doc));
+    }
+    /// Re-read the syntax definitions, including the user's own.
+    pub fn reload(&self) {
+        let _ = self.tx.send(Message::Reload);
     }
 }
 
@@ -109,7 +116,7 @@ struct DocCache {
 fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // Built once, here, and never mutated: the UI thread neither waits for it
     // nor shares it.
-    let syntaxes = Syntaxes::load();
+    let mut syntaxes = Syntaxes::load();
     let mut styler = Styler::new();
     let mut docs: HashMap<DocId, DocCache> = HashMap::new();
 
@@ -117,6 +124,11 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
         match msg {
             Message::Drop(doc) => {
                 docs.remove(&doc);
+            }
+            Message::Reload => {
+                syntaxes = Syntaxes::load();
+                styler = Styler::new();
+                docs.clear();
             }
             Message::Request(req) => {
                 let doc = req.doc;

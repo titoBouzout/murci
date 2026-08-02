@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 use crossbeam_channel::Sender;
 
 use crate::state::action::Action;
+use crate::state::popup::Job;
 use crate::syntax::Language;
 use crate::workers::lsp::{Plan, PlanStep};
 
@@ -34,7 +35,7 @@ pub fn run(actions: &Sender<Action>, language: Language, plan: Plan) {
             // it. Ours to create, and nothing else's.
             if let Err(err) = std::fs::create_dir_all(plan.root.join("bin")) {
                 let _ = actions.send(Action::InstallFinished {
-                    language,
+                    job: Job::Server(language),
                     ok: false,
                     detail: format!("{}: {err}", plan.root.display()),
                 });
@@ -46,7 +47,7 @@ pub fn run(actions: &Sender<Action>, language: Language, plan: Plan) {
                 }
             }
             let _ = actions.send(Action::InstallFinished {
-                language,
+                job: Job::Server(language),
                 ok: true,
                 detail: String::new(),
             });
@@ -61,7 +62,7 @@ fn run_step(actions: &Sender<Action>, language: Language, step: &PlanStep) -> bo
         return true;
     };
     let _ = actions.send(Action::InstallOutput {
-        language,
+        job: Job::Server(language),
         line: format!("$ {}", step.argv.join(" ")),
     });
     let mut child = match Command::new(command)
@@ -82,7 +83,7 @@ fn run_step(actions: &Sender<Action>, language: Language, step: &PlanStep) -> bo
                 err.to_string()
             };
             let _ = actions.send(Action::InstallFinished {
-                language,
+                job: Job::Server(language),
                 ok: false,
                 detail,
             });
@@ -112,7 +113,7 @@ fn run_step(actions: &Sender<Action>, language: Language, step: &PlanStep) -> bo
                     }
                     if actions
                         .send(Action::InstallOutput {
-                            language,
+                            job: Job::Server(language),
                             line: if lines == MAX_LINES {
                                 "…".to_string()
                             } else {
@@ -138,7 +139,7 @@ fn run_step(actions: &Sender<Action>, language: Language, step: &PlanStep) -> bo
     };
     if !ok {
         let _ = actions.send(Action::InstallFinished {
-            language,
+            job: Job::Server(language),
             ok,
             detail,
         });

@@ -165,6 +165,7 @@ pub enum Command {
     /// Offer to install the language server for what is being edited: a popup
     /// naming what was looked for and what would be run.
     InstallLanguageServer,
+    UpdateSyntaxes,
 
     // ---- the user folder ---------------------------------------------------
     OpenSettings,
@@ -342,6 +343,7 @@ impl Command {
                 peek: flag("peek")?,
             },
             "install_language_server" | "install_lsp" => Command::InstallLanguageServer,
+            "update_syntaxes" | "update_syntax_definitions" => Command::UpdateSyntaxes,
             "close_popup" => Command::ClosePopup { all: false },
             "close_popups" | "close_all_popups" => Command::ClosePopup { all: true },
             "uppercase" | "upper_case" => Command::Recase(Case::Upper),
@@ -623,6 +625,7 @@ impl Command {
                 auto: false,
             },
             Command::InstallLanguageServer => Action::OfferInstall { view: view? },
+            Command::UpdateSyntaxes => Action::UpdateSyntaxes,
             // Nothing to close means nothing to do, which leaves Escape for
             // whoever else wants it — the extra carets, or a menu.
             Command::ClosePopup { all } => {

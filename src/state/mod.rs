@@ -37,7 +37,7 @@ use crate::workers::Workers;
 use action::{Action, Side};
 use document::{DocId, Document, Edit, Transaction};
 use filetree::{FileTree, SearchState};
-use popup::{Popup, PopupKind};
+use popup::{Job, Popup, PopupKind};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Tab, TabId};
 
 /// A query in flight: what it was about, and what to do with the answer.
@@ -136,6 +136,8 @@ pub struct AppState {
     /// formatter, and how wide it is told the popup is.
     pub format_code: bool,
     pub popup_code_width: usize,
+    /// Where "Update Sublime Syntaxes" fetches definitions from.
+    pub syntax_source: String,
     pub status: String,
     pub should_quit: bool,
 
@@ -195,6 +197,7 @@ impl Default for AppState {
             popup_current_line: false,
             format_code: true,
             popup_code_width: 80,
+            syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             status: String::new(),
             should_quit: false,
             closed: Vec::new(),
@@ -757,11 +760,13 @@ impl AppState {
             }
             Action::PeekLocation { origin, anchor, loc } => self.peek(origin, anchor, loc, w),
             Action::OfferInstall { view } => self.offer_install(view, w),
+            Action::UpdateSyntaxes => self.update_syntaxes(w),
             Action::RunInstall { language } => self.run_install(language, w),
-            Action::InstallOutput { language, line } => self.install_output(language, &line, w),
-            Action::InstallFinished { language, ok, detail } => {
-                self.install_finished(language, ok, &detail, w)
-            }
+            Action::InstallOutput { job, line } => self.append_to_job(job, &line, w),
+            Action::InstallFinished { job, ok, detail } => match job {
+                Job::Server(language) => self.install_finished(language, ok, &detail, w),
+                Job::Syntaxes => self.syntaxes_finished(ok, &detail, w),
+            },
             // Scroll offsets are whole lines and whole columns, wherever they
             // come from: a fractional offset is a half-drawn row, and the
             // caret ends up a line off from where the pointer is.
@@ -1179,6 +1184,7 @@ impl AppState {
         self.popup_padding = settings.popup_padding;
         self.popup_current_line = settings.popup_current_line;
         self.format_code = settings.format_code;
+        self.syntax_source = settings.syntax_source;
         self.popup_code_width = settings.popup_code_width;
         self.zoom = settings.zoom;
         self.word_wrap = settings.word_wrap;
@@ -1202,6 +1208,7 @@ impl AppState {
             popup_current_line: self.popup_current_line,
             format_code: self.format_code,
             popup_code_width: self.popup_code_width,
+            syntax_source: self.syntax_source.clone(),
             zoom: self.zoom,
             word_wrap: self.word_wrap,
             minimap: self.minimap,
@@ -1900,10 +1907,6 @@ impl AppState {
         crate::workers::install::run(&w.actions, language, plan);
     }
 
-    fn install_output(&mut self, language: Language, line: &str, w: &Workers) {
-        self.append_to_install(language, line, w);
-    }
-
     /// The install ended. On success the server is retried straight away —
     /// the whole point was to make it work now, not after a restart.
     fn install_finished(&mut self, language: Language, ok: bool, detail: &str, w: &Workers) {
@@ -1912,7 +1915,7 @@ impl AppState {
         } else {
             format!("\nfailed: {detail}")
         };
-        self.append_to_install(language, &note, w);
+        self.append_to_job(Job::Server(language), &note, w);
         if let Some(popup) = self.popups.iter_mut().find(
             |p| matches!(&p.kind, PopupKind::Install { language: l, .. } if *l == language),
         ) {
@@ -1950,14 +1953,104 @@ impl AppState {
         }
     }
 
-    /// Append a line to the install popup's document, if it is still up.
+    /// Fetch the current Sublime syntax definitions into the user's folder.
+    ///
+    /// No offer to confirm, unlike the language-server install: that one
+    /// appears unprompted from a diagnostic or the status bar, so it has to
+    /// show what it would run first. This one exists only because somebody
+    /// asked for it by name, and it writes nowhere but the folder they own.
+    fn update_syntaxes(&mut self, w: &Workers) {
+        let Some(dir) = crate::syntax::sublime::user_syntaxes_dir() else {
+            self.status = "no config directory".into();
+            return;
+        };
+        if self.popups.iter().any(|p| p.job() == Some(Job::Syntaxes)) {
+            self.status = "already updating syntaxes".into();
+            return;
+        }
+        let (origin, anchor) = match (self.focus(), self.focused_view()) {
+            (Some(view), Some(editor)) => (view, editor.cursor()),
+            _ => return,
+        };
+        let title = "Sublime syntaxes".to_string();
+        let text = format!(
+            "# Updating syntax definitions\n\nInto {}\nLayered over the built-in set, so what lands here wins.\n",
+            dir.display(),
+        );
+        let segments = vec![Segment {
+            start_line: 0,
+            end_line: text.lines().count(),
+            language: Language::Markdown,
+        }];
+        let doc = self.docs.insert(Document::composed(
+            title.clone(),
+            Rope::from_str(&text),
+            Language::Markdown,
+            segments,
+        ));
+        let editor = EditorView::new(doc);
+        self.open_popup(
+            origin,
+            anchor,
+            title,
+            PopupKind::Syntaxes { running: true },
+            editor,
+            false,
+            w,
+        );
+        self.status = "updating syntax definitions".into();
+        crate::workers::syntaxes::run(&w.actions, dir, self.syntax_source.clone());
+    }
+
+    /// The fetch ended. On success the colourer re-reads the folder and every
+    /// open document is coloured again — the point was to see the new
+    /// definitions now, not after a restart.
+    fn syntaxes_finished(&mut self, ok: bool, detail: &str, w: &Workers) {
+        let note = if ok {
+            format!("\ndone — {detail}")
+        } else {
+            format!("\nfailed: {detail}")
+        };
+        self.append_to_job(Job::Syntaxes, &note, w);
+        if let Some(popup) = self.popups.iter_mut().find(|p| {
+            matches!(p.kind, PopupKind::Syntaxes { .. })
+        }) {
+            popup.title = format!(
+                "Sublime syntaxes: {}",
+                if ok { "updated" } else { "update failed" }
+            );
+            if let PopupKind::Syntaxes { running } = &mut popup.kind {
+                *running = false;
+            }
+        }
+        self.status = if ok {
+            format!("syntax definitions updated — {detail}")
+        } else {
+            format!("syntax update failed: {detail}")
+        };
+        if !ok {
+            return;
+        }
+        // The worker rebuilds its set and drops every checkpoint; the colours
+        // in hand were produced by the old definitions, so they go too.
+        w.highlight.reload();
+        let docs: Vec<DocId> = self.docs.keys().collect();
+        for id in docs {
+            if let Some(doc) = self.docs.get_mut(id) {
+                doc.highlights.clear();
+                doc.syntax = None;
+                doc.dirty_from = 0;
+            }
+            self.request_highlight(id, w);
+        }
+    }
+
+    /// Append a line to the popup a job is reporting into, if it is still up.
     ///
     /// The document is read-only to the *user*; this is the program writing
     /// what it is doing into it, which is the only reason it exists.
-    fn append_to_install(&mut self, language: Language, line: &str, w: &Workers) {
-        let Some(popup) = self.popups.iter().find(
-            |p| matches!(&p.kind, PopupKind::Install { language: l, .. } if *l == language),
-        ) else {
+    fn append_to_job(&mut self, job: Job, line: &str, w: &Workers) {
+        let Some(popup) = self.popups.iter().find(|p| p.job() == Some(job)) else {
             return;
         };
         let Some(view) = self.views.get(&popup.id) else {
@@ -3587,7 +3680,7 @@ mod tests {
 
         state.apply(
             Action::InstallOutput {
-                language: Language::Rust,
+                job: Job::Server(Language::Rust),
                 line: "downloading…".into(),
             },
             &w,
@@ -3604,7 +3697,7 @@ mod tests {
             .lsp_open = true;
         state.apply(
             Action::InstallFinished {
-                language: Language::Rust,
+                job: Job::Server(Language::Rust),
                 ok: true,
                 detail: String::new(),
             },

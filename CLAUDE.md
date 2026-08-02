@@ -138,7 +138,8 @@ assets/
 `~/.config/text-editor/` (`$TEXTEDITOR_USER_DIR` overrides) holds
 `settings.json`, `keymap.json`, `mousemap.json`, `menu-tab.json`,
 `menu-editor.json`, `menu-tree.json`, `session.json` and a `syntaxes/` folder
-for `.sublime-syntax` files of the user's own. Preferences
+for `.sublime-syntax` files of the user's own — hand-written, or fetched by the
+`update_syntaxes` command. Preferences
 (zoom, font size, word wrap, the sidebar's shape) live in `settings.json`;
 `session.json` holds only what was open. It is created on demand from the compiled-in
 templates in `assets/`, and existing files are never rewritten. Anything new the

@@ -206,6 +206,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 "Install Language Server…",
                 Command::InstallLanguageServer,
             ));
+            actions.extend(item(
+                state,
+                ui,
+                "Update Sublime Syntaxes…",
+                Command::UpdateSyntaxes,
+            ));
             // The language decides which server answers, so it belongs here
             // rather than three menus away.
             ui.menu_button("Language", |ui| {

@@ -255,6 +255,8 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
         PopupKind::Peek(_) => Some("live"),
         PopupKind::Install { running: true, .. } => Some("running"),
         PopupKind::Install { .. } => Some("nothing runs until you say so"),
+        PopupKind::Syntaxes { running: true } => Some("fetching"),
+        PopupKind::Syntaxes { .. } => Some("restart not needed"),
         PopupKind::Info => None,
     };
     ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {

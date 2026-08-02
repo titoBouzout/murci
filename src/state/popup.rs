@@ -39,6 +39,32 @@ pub struct Popup {
     pub size: Option<(f32, f32)>,
 }
 
+/// What a long-running job that reports into a popup is *about*.
+///
+/// One vocabulary so there is one streaming path: `install.rs` and
+/// `syntaxes.rs` both report `InstallOutput`/`InstallFinished`, and the state
+/// layer finds the popup they belong to by matching this.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Job {
+    /// Installing the language server for a language.
+    Server(Language),
+    /// Refreshing the user's folder of Sublime syntax definitions.
+    Syntaxes,
+}
+
+impl Popup {
+    /// The long-running job this popup is reporting on, if any. One place that
+    /// knows the mapping, so a reply finds its popup without every caller
+    /// re-deriving it.
+    pub fn job(&self) -> Option<Job> {
+        match &self.kind {
+            PopupKind::Install { language, .. } => Some(Job::Server(*language)),
+            PopupKind::Syntaxes { .. } => Some(Job::Syntaxes),
+            _ => None,
+        }
+    }
+}
+
 pub enum PopupKind {
     /// Composed text: a hover reply, or a message. Read-only.
     Info,
@@ -55,4 +81,9 @@ pub enum PopupKind {
         plan: Option<Plan>,
         running: bool,
     },
+    /// Fetching syntax definitions into the user's folder. No plan to confirm:
+    /// the command is the confirmation — unlike the install offer, which
+    /// appears unprompted from a diagnostic or the status bar, this one only
+    /// exists because somebody asked for it by name.
+    Syntaxes { running: bool },
 }

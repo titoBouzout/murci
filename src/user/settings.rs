@@ -54,6 +54,10 @@ pub struct Settings {
     pub format_code: bool,
     /// Columns that formatter is told to fit into.
     pub popup_code_width: usize,
+    /// Where "Update Sublime Syntaxes" fetches from: a `.tar.gz` holding one
+    /// top directory of `<Package>/<Name>.sublime-syntax` files. Point it at
+    /// any repository of definitions you would rather have.
+    pub syntax_source: String,
 }
 
 impl Default for Settings {
@@ -75,6 +79,7 @@ impl Default for Settings {
             popup_current_line: false,
             format_code: true,
             popup_code_width: 80,
+            syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
         }
     }
 }
@@ -130,6 +135,7 @@ mod tests {
     /// The template is the documentation, so it has to parse into exactly the
     /// defaults the code would use anyway.
     #[test]
+    #[test]
     fn the_template_matches_the_defaults() {
         let from_template: Settings = serde_json::from_str(DEFAULT_SETTINGS).unwrap();
         let defaults = Settings::default();
@@ -150,6 +156,7 @@ mod tests {
         );
         assert_eq!(from_template.format_code, defaults.format_code);
         assert_eq!(from_template.popup_code_width, defaults.popup_code_width);
+        assert_eq!(from_template.syntax_source, defaults.syntax_source);
     }
 
     #[test]
@@ -158,6 +165,9 @@ mod tests {
         assert_eq!(settings.zoom, 1.5);
         assert_eq!(settings.font_size, 14.0);
         assert!(!settings.word_wrap);
+        // Which is also what keeps a file written before a preference existed
+        // from resetting every preference it does name.
+        assert_eq!(settings.syntax_source, Settings::default().syntax_source);
     }
 
     #[test]

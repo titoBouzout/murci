@@ -4,6 +4,7 @@ pub mod highlight;
 pub mod install;
 pub mod lsp;
 pub mod os;
+pub mod syntaxes;
 
 use crossbeam_channel::{Receiver, Sender};
 
