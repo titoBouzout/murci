@@ -15,5 +15,12 @@ pub trait TabContent {
     fn is_dirty(&self, _cx: &Ctx<'_>) -> bool {
         false
     }
+    /// What this content draws around its text. A popup measures itself around
+    /// what is inside it, and the gutter is part of what is inside it — asked
+    /// here so there is one answer rather than one in the widget and a guess
+    /// in the frame.
+    fn chrome(&self) -> editor::Chrome {
+        editor::Chrome::BARE
+    }
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action>;
 }

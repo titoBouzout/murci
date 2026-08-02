@@ -10,13 +10,20 @@ use egui::{Id, Order, Pos2, Rect, Stroke, Vec2};
 
 use crate::state::action::Action;
 use crate::state::popup::{Popup, PopupKind};
+use crate::tabs::editor::{digits, SCROLLBAR_W};
 use crate::ui::Ctx;
 
 /// Caps. A popup is a glance at something, not a second window: past this it
 /// scrolls, exactly as a tab does.
 const MAX_W: f32 = 760.0;
 const MAX_H: f32 = 300.0;
+/// Floors. A popup with a title bar has to be wide enough for the bar — a
+/// caption and a close button in eight points of space is unreadable chrome
+/// around readable text. One with no bar has nothing to be wide enough for, so
+/// it is as wide as the words in it and no wider: a two-word hover in a box
+/// sized for a paragraph is mostly blank, which is the thing to avoid.
 const MIN_W: f32 = 260.0;
+const MIN_W_BARE: f32 = 80.0;
 /// The draggable corner, in points.
 const GRIP: f32 = 12.0;
 /// Lines measured to size the box. A constant, not the document: the width of
@@ -73,17 +80,30 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // blank. So the content is measured either way and the remembered size
     // only ever holds it back.
     let screen = ui.ctx().content_rect();
+    // What the widget inside will draw beside the text, so the box is measured
+    // around what is actually in it: a gutter when it numbers lines, and the
+    // rail when there turns out to be more text than fits.
+    let chrome = popup.content.chrome();
+    let gutter_w = if chrome.gutter {
+        digits(lines) as f32 * char_w + 18.0
+    } else {
+        4.0
+    };
+    let floor = if titled { MIN_W } else { MIN_W_BARE };
+    let wanted_h = lines as f32 * row_h + chrome_h + pad * 2.0;
+    let cap_h = state.popup_height.unwrap_or(MAX_H);
+    let rail_w = if wanted_h > cap_h { SCROLLBAR_W } else { 0.0 };
     let size = match popup.size {
         Some((w, h)) => Vec2::new(
             w.clamp(MIN_W, screen.width()),
             h.clamp(row_h + chrome_h, screen.height()),
         ),
         None => Vec2::new(
-            ((cols as f32 + 8.0) * char_w + pad * 2.0)
+            (cols as f32 * char_w + gutter_w + rail_w + pad * 2.0 + 2.0)
                 .min(state.popup_width.unwrap_or(MAX_W))
-                .clamp(MIN_W, screen.width()),
-            (lines as f32 * row_h + chrome_h + pad * 2.0)
-                .min(state.popup_height.unwrap_or(MAX_H))
+                .clamp(floor, screen.width()),
+            wanted_h
+                .min(cap_h)
                 .clamp(row_h + chrome_h, screen.height()),
         ),
     };

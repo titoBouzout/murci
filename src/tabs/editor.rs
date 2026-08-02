@@ -57,7 +57,7 @@ impl EditorTab {
 const LINES_PER_NOTCH: f32 = 3.0;
 
 /// Width of the plain scrollbar strip, when the minimap is off.
-const SCROLLBAR_W: f32 = 9.0;
+pub const SCROLLBAR_W: f32 = 9.0;
 
 /// One minimap row and one minimap column, in points. The minimap is a
 /// *diagram* of the text, not a rendering of it: no glyphs, one rect per run.
@@ -71,6 +71,10 @@ const MAP_W: f32 = MAP_COL_W * MAP_COLS as f32;
 const MAP_MAX_CHARS: usize = 400;
 
 impl TabContent for EditorTab {
+    fn chrome(&self) -> Chrome {
+        self.chrome
+    }
+
     fn title(&self, cx: &Ctx<'_>) -> String {
         cx.state
             .docs
@@ -128,7 +132,7 @@ fn expand(line: &str, tab_width: usize) -> (Vec<char>, Vec<u32>) {
     (out, cols)
 }
 
-fn digits(n: usize) -> usize {
+pub fn digits(n: usize) -> usize {
     let mut n = n.max(1);
     let mut d = 0;
     while n > 0 {
