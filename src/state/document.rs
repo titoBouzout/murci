@@ -70,12 +70,25 @@ pub fn map_position(mut pos: usize, edits: &[Edit]) -> usize {
     pos
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+/// Ordered worst first, which is the order anything showing several of them
+/// wants: `Error` sorts before `Hint` because that is how they are written.
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Severity {
     Error,
     Warning,
     Info,
     Hint,
+}
+
+impl Severity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Info => "info",
+            Severity::Hint => "hint",
+        }
+    }
 }
 
 /// Positions are LSP-native (line + UTF-16 code unit) and converted to character
@@ -216,6 +229,29 @@ impl Document {
         let target = self.text.char_to_utf16_cu(line_start) + u16_col;
         let clamped = target.min(self.text.len_utf16_cu());
         self.text.utf16_cu_to_char(clamped).clamp(line_start, line_end)
+    }
+
+    /// What the server has to say about the character at `at`, worst first.
+    ///
+    /// Bounded by the problems in *this* file rather than by anything on
+    /// screen, which is only acceptable because it is asked once per hover
+    /// reply — never per frame, and never per row.
+    pub fn diagnostics_at(&self, at: usize) -> Vec<&Diagnostic> {
+        let Some(items) = self.diagnostics.get() else {
+            return Vec::new();
+        };
+        let mut hit: Vec<&Diagnostic> = items
+            .iter()
+            .filter(|d| {
+                let start = self.char_of_lsp(d.line, d.start_u16);
+                // A zero-width range still marks the character it points at,
+                // or nothing would ever be under it.
+                let end = self.char_of_lsp(d.end_line, d.end_u16).max(start + 1);
+                at >= start && at < end
+            })
+            .collect();
+        hit.sort_by_key(|d| d.severity);
+        hit
     }
 
     /// Inverse of [`Document::char_of_lsp`]: what a server calls a position.

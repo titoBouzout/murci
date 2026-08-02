@@ -1657,10 +1657,21 @@ impl AppState {
         }
         match reply {
             LspReply::Hover(markdown) => {
-                if markdown.trim().is_empty() {
+                // What the server complained about at that character goes
+                // above the answer, in the same popup. A squiggle and a
+                // signature are two things said about one word, and answering
+                // them in two boxes in two places makes the reader do the
+                // joining.
+                let complaint = self
+                    .docs
+                    .get(ask.doc)
+                    .map(|d| diagnostics_markdown(d, ask.anchor))
+                    .unwrap_or_default();
+                if markdown.trim().is_empty() && complaint.is_empty() {
                     self.status = format!("no {}", ask.kind.label());
                     return;
                 }
+                let markdown = format!("{complaint}{markdown}");
                 // A hover reply is markdown, and the popup shows what markdown
                 // means: the fenced code coloured by its own grammar, the
                 // emphasis drawn heavier, and the markers that said so gone.
@@ -2583,6 +2594,37 @@ fn line_indent(doc: &Document, line: usize) -> String {
 ///
 /// Returns the edits performed — already applied to `doc` — and where the
 /// carets ended up, or `None` when the operation had nothing to do anywhere.
+/// What the server complained about at `at`, as the markdown that goes above a
+/// hover answer — empty when it had nothing to say, which is the usual case.
+///
+/// Severity is written rather than coloured: a composed document is markdown
+/// and code, and the only weight it has to give a word is the emphasis the
+/// painter draws heavier. Ends with a rule, so the complaint and the answer
+/// read as two things.
+fn diagnostics_markdown(doc: &Document, at: usize) -> String {
+    let items = doc.diagnostics_at(at);
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for item in items {
+        out.push_str("**");
+        out.push_str(item.severity.label());
+        if let Some(source) = &item.source {
+            out.push_str(" (");
+            out.push_str(source);
+            out.push(')');
+        }
+        out.push_str(":** ");
+        // A message is prose, and a server is free to write several lines of
+        // it; the blank line keeps the next one from running into it.
+        out.push_str(item.message.trim());
+        out.push_str("\n\n");
+    }
+    out.push_str("---\n\n");
+    out
+}
+
 fn apply_at_carets(
     doc: &mut Document,
     carets: &[Caret],
@@ -3174,6 +3216,44 @@ fn build_edits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A squiggle and a signature are one answer: what the server complained
+    /// about goes above what it said the thing *is*, in one popup, rather than
+    /// in a tooltip beside it.
+    #[test]
+    fn a_complaint_goes_above_the_answer_in_the_same_popup() {
+        use crate::state::document::{Diagnostic, Severity};
+        let mut doc = Document::new(None, Rope::from_str("let unused = 1\n"));
+        doc.diagnostics.accept(
+            0,
+            vec![Diagnostic {
+                line: 0,
+                start_u16: 4,
+                end_line: 0,
+                end_u16: 10,
+                severity: Severity::Warning,
+                message: "value is never read".into(),
+                source: Some("rustc".into()),
+            }],
+        );
+        // Under the word it marks.
+        let markdown = diagnostics_markdown(&doc, 5);
+        assert!(markdown.contains("warning"), "{markdown:?}");
+        assert!(markdown.contains("rustc"), "{markdown:?}");
+        assert!(markdown.ends_with("---\n\n"), "{markdown:?}");
+        // What the popup shows: the complaint first, then the answer, with the
+        // markup gone and the emphasis recorded where it was.
+        let rendered = crate::syntax::markdown::render(
+            &format!("{markdown}```rust\nlet unused: i32\n```"),
+            Language::Rust,
+        );
+        let first = rendered.text.lines().next().unwrap();
+        assert!(first.starts_with("warning (rustc):"), "{first:?}");
+        assert!(rendered.text.contains("let unused: i32"));
+        assert!(!rendered.emphasis.is_empty());
+        // Anywhere else on the line it says nothing at all.
+        assert_eq!(diagnostics_markdown(&doc, 0), "");
+    }
     use ropey::Rope;
 
     /// Run one whole-line operation over `text` with the caret (or selection)

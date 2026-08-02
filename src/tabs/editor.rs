@@ -556,7 +556,12 @@ fn draw(
         }
     }
 
-    if let Some((_, text)) = hover_message {
+    // The squiggle's own tooltip, for the moment before a hover popup exists —
+    // and only then. Once the pointer's own popup is up it carries the
+    // complaint at the top of the answer, and a tooltip repeating it beside
+    // the popup is the same sentence twice in two places.
+    let answered_by_popup = state.popup_for(tab).is_some_and(|p| p.transient);
+    if let (Some((_, text)), false) = (hover_message, answered_by_popup) {
         response.clone().show_tooltip_ui(|ui| {
             ui.set_max_width(520.0);
             ui.label(text);
