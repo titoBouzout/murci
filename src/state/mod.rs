@@ -788,9 +788,10 @@ impl AppState {
             }
             // The window changed shape: the end of the file may now be closer
             // than the view is scrolled, so the clamp runs again.
-            Action::ViewportRows { tab, rows } => {
+            Action::ViewportRows { tab, rows, tail } => {
                 if let Some(view) = self.views.get_mut(&tab) {
                     view.rows = rows;
+                    view.tail = tail;
                 }
                 let max = self.max_scroll_line(tab);
                 if let Some(view) = self.views.get_mut(&tab) {
@@ -2178,10 +2179,16 @@ impl AppState {
         };
         let lines = self.docs.get(view.doc).map(|d| d.len_lines()).unwrap_or(0);
         if self.scroll_past_end {
-            lines.saturating_sub(1) as f32
-        } else {
-            lines.saturating_sub(view.rows.max(1)) as f32
+            return lines.saturating_sub(1) as f32;
         }
+        // What the widget measured, when it has: only it knows where the text
+        // wraps, and a wrapped line is several rows, so stopping a window's
+        // worth of *lines* from the end would leave the last one below the
+        // bottom edge. Never past the document, so an edit that shortened the
+        // file cannot leave a stale measurement pointing into nothing, and
+        // never before the line-count bound, which is the floor either way.
+        let lines_bound = lines.saturating_sub(view.rows.max(1)) as f32;
+        lines_bound.max(view.tail.min(lines.saturating_sub(1) as f32))
     }
 
     fn undo_redo(&mut self, tab: TabId, undo: bool, w: &Workers) {
@@ -3381,13 +3388,13 @@ mod tests {
         let doc = state.views[&tab].doc;
         state.docs[doc].text = Rope::from_str(&"x\n".repeat(100));
 
-        state.apply(Action::ViewportRows { tab, rows: 30 }, &w);
+        state.apply(Action::ViewportRows { tab, rows: 30, tail: -1.0 }, &w);
         state.apply(Action::Scroll { tab, dx: 0.0, dy: 9_999.0 }, &w);
         assert_eq!(state.views[&tab].scroll_y, 71.0);
 
         // A taller window shows more, so there is less left to scroll to, and
         // the view is pulled back rather than left past the end.
-        state.apply(Action::ViewportRows { tab, rows: 90 }, &w);
+        state.apply(Action::ViewportRows { tab, rows: 90, tail: -1.0 }, &w);
         assert_eq!(state.views[&tab].scroll_y, 11.0);
 
         // Off, the last line may sit at the top like any other.

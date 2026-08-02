@@ -84,6 +84,12 @@ pub struct EditorView {
     /// Whole rows of text the view showed last frame. Zero until it has been
     /// drawn once — a view that has never been on screen has no height.
     pub rows: usize,
+    /// The furthest first-line the view may scroll to, reported by the editor
+    /// with `rows` — it is the widget that knows where the text wraps, and
+    /// therefore how many rows the end of the file takes. `-1` until it has
+    /// been drawn once, which means "nobody has measured this yet" and leaves
+    /// the clamp to the line count alone.
+    pub tail: f32,
     /// Set when a caret moved; the next frame scrolls it into view.
     pub scroll_to_cursor: bool,
 }
@@ -96,6 +102,7 @@ impl EditorView {
             scroll_y: 0.0,
             scroll_x: 0.0,
             rows: 0,
+            tail: -1.0,
             scroll_to_cursor: false,
         }
     }

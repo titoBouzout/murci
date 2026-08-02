@@ -189,9 +189,6 @@ fn draw(
     // "the last line at the bottom" means. Reported only when it changes, so a
     // resize costs one action and a still frame costs none.
     let rows_fit = (rect.height() / row_h).floor().max(1.0) as usize;
-    if view.rows != rows_fit {
-        actions.push(Action::ViewportRows { tab, rows: rows_fit });
-    }
     let first_line = view.scroll_y.floor().max(0.0) as usize;
     let frac = view.scroll_y - first_line as f32;
     // Wrapped text has nowhere to go sideways, so it always starts at the
@@ -213,17 +210,52 @@ fn draw(
     // How far this view may scroll, decided here because it is the height of
     // *this* window that says where the end of the file lands — the same
     // number `AppState` clamps with, from the rows reported just above.
-    let max_scroll = if state.scroll_past_end {
-        (line_count as f32).max(1.0) - 1.0
-    } else {
-        (line_count.saturating_sub(rows_fit) as f32).max(0.0)
-    };
+    //
     // The rail owns the right edge; the text never runs under it, so the text
     // is painted through a painter clipped short of it.
     // Without the minimap a popup still gets the plain scrollbar when there is
     // more text than fits: it is the only thing that says so.
-    let rail = Rail::layout(&m, view, line_count, max_scroll, state.minimap && chrome.minimap);
+    //
+    // Which makes this circular with wrapping — the width the rail leaves is
+    // the width the text wraps at, and where the text wraps is what says how
+    // many rows the end of the file takes. So it is measured twice: once with
+    // the coarse line-count bound, only to find out whether there is a rail at
+    // all, and then for real. The second pass moves nothing unless the rail
+    // appeared or vanished between them.
+    let minimap = state.minimap && chrome.minimap;
+    let coarse = if state.scroll_past_end {
+        (line_count as f32).max(1.0) - 1.0
+    } else {
+        (line_count.saturating_sub(rows_fit) as f32).max(0.0)
+    };
+    // How many columns the text area is worth — the wrap width, and the window
+    // the horizontal scrollbar represents.
+    let cols_of = |rail: &Option<Rail>| {
+        let right = rail.as_ref().map(|r| r.rect.left()).unwrap_or(rect.right());
+        ((right - rect.left() - gutter_w) / char_w).floor().max(4.0)
+    };
+    let probe = Rail::layout(&m, view, line_count, coarse, minimap);
+    let probe_wrap = state.word_wrap.then(|| cols_of(&probe) as usize);
+    let max_scroll = if state.scroll_past_end {
+        coarse
+    } else {
+        tail_line(doc, state.tab_width, probe_wrap, rows_fit) as f32
+    };
+    let rail = Rail::layout(&m, view, line_count, max_scroll, minimap);
     let text_right = rail.as_ref().map(|r| r.rect.left()).unwrap_or(rect.right());
+    let view_cols = cols_of(&rail);
+    let wrap = state.word_wrap.then(|| view_cols as usize);
+    // The same number `AppState` clamps scrolling with: it is the height and
+    // the width of *this* window that say where the end of the file lands, so
+    // the widget is the only thing that can work it out, and it reports it the
+    // way it reports its rows.
+    if view.rows != rows_fit || view.tail != max_scroll {
+        actions.push(Action::ViewportRows {
+            tab,
+            rows: rows_fit,
+            tail: max_scroll,
+        });
+    }
 
     // The lines this frame will read colours for: the rows of text, and the
     // rows the minimap diagrams. Both are bounded by the pixels they occupy,
@@ -255,11 +287,6 @@ fn draw(
     }
     let painter =
         full_painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(text_right, rect.bottom())));
-
-    // How many columns the text area is worth — the wrap width, and the
-    // window the horizontal scrollbar represents.
-    let view_cols = ((text_right - rect.left() - gutter_w) / char_w).floor().max(4.0);
-    let wrap = state.word_wrap.then(|| view_cols as usize);
 
     // Everything on screen, laid out once: the paint pass, the caret and hit
     // testing all read this, and it is bounded by the rows that fit.
@@ -1224,6 +1251,36 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize) -> Vec<(usize, usi
     rows
 }
 
+/// The furthest first-line a view may scroll to with `scroll_past_end` off:
+/// the topmost line whose tail still fills the window.
+///
+/// Counted in the rows the text *occupies*, which is not the same as lines:
+/// with wrap on one line can be many rows, so stopping `rows` lines short of
+/// the end leaves the last of them below the bottom edge — the end of the file
+/// that nothing could scroll to. Walked backwards from the end and stopped the
+/// moment the window is full, so it costs the height of the window and never
+/// the length of the file.
+fn tail_line(doc: &Document, tab_width: usize, wrap: Option<usize>, rows: usize) -> usize {
+    let line_count = doc.len_lines();
+    let Some(width) = wrap else {
+        return line_count.saturating_sub(rows);
+    };
+    let mut used = 0usize;
+    let mut line = line_count;
+    while line > 0 {
+        let (start, end) = doc.line_range(line - 1);
+        let raw: String = doc.text.slice(start..end).to_string();
+        let (_, cols) = expand(&raw, tab_width);
+        used += wrap_rows(&raw, &cols, end - start, width.max(1)).len();
+        if used > rows {
+            break;
+        }
+        line -= 1;
+    }
+    // A last line taller than the window still has to be reachable.
+    line.min(line_count.saturating_sub(1))
+}
+
 /// The strip on the right that shows where the viewport is and can be dragged
 /// to move it: a plain scrollbar, or the minimap when it is on.
 ///
@@ -1588,6 +1645,29 @@ mod tests {
             first_line,
             frac,
         }
+    }
+
+    /// Where scrolling stops is measured in rows, not lines: with wrap on, a
+    /// window's worth of *lines* from the end leaves the end of the file below
+    /// the bottom edge — the last line nobody could reach.
+    #[test]
+    fn scrolling_stops_where_the_last_row_lands_at_the_bottom() {
+        let doc = crate::state::document::Document::new(
+            None,
+            ropey::Rope::from_str("aaaa\nbbbb\ncccc\ndddd\neeee"),
+        );
+        // Unwrapped: five one-row lines, three of them fit, so the third from
+        // the end is as far as it goes.
+        assert_eq!(tail_line(&doc, 4, None, 3), 2);
+        // Wrapped at two columns every line is two rows, so three rows of the
+        // tail is the last line and half of the one before it: only the last
+        // line may sit at the top.
+        assert_eq!(tail_line(&doc, 4, Some(2), 3), 4);
+        // A window taller than the whole document does not scroll at all.
+        assert_eq!(tail_line(&doc, 4, Some(2), 40), 0);
+        // And a single line taller than the window is still reachable.
+        let long = crate::state::document::Document::new(None, ropey::Rope::from_str("x".repeat(200).as_str()));
+        assert_eq!(tail_line(&long, 4, Some(10), 3), 0);
     }
 
     /// A layout of plain one-row lines, which is what an unwrapped document
