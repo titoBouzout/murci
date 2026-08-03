@@ -106,6 +106,15 @@ fn window_title(state: &AppState, id: WindowId) -> String {
     })
 }
 
+/// Which viewport a window is. The first window is the one the platform gave
+/// us, and that one is always `ROOT`; the rest are keyed by their id.
+fn viewport_of(windows: &[WindowId], id: WindowId) -> egui::ViewportId {
+    match windows.first() {
+        Some(first) if *first == id => egui::ViewportId::ROOT,
+        _ => egui::ViewportId::from_hash_of(id.0),
+    }
+}
+
 /// Push it only when it changes: setting a title is a round trip to the window
 /// manager, and it is the same string on all but a handful of frames.
 fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: WindowId) {
@@ -226,14 +235,16 @@ impl eframe::App for App {
             ctx.set_zoom_factor(state.zoom);
         }
 
+        // Dragging blank tab bar moves the window: there is no title bar to
+        // grab, so the bar is it, and only here can the window manager be told.
+        if let Some(id) = state.should_drag.take() {
+            ctx.send_viewport_cmd_to(viewport_of(&windows, id), egui::ViewportCommand::StartDrag);
+        }
+
         // Another process sent us a file one of our windows already holds.
         // Showing it is not enough if the user is looking somewhere else.
         if let Some(id) = state.should_raise.take() {
-            let viewport = match windows.first() {
-                Some(first) if *first == id => egui::ViewportId::ROOT,
-                _ => egui::ViewportId::from_hash_of(id.0),
-            };
-            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd_to(viewport_of(&windows, id), egui::ViewportCommand::Focus);
         }
 
         if state.should_quit {

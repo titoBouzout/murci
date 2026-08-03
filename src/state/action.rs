@@ -32,9 +32,11 @@ pub enum ClipOp {
 pub enum Action {
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
-    /// Show or hide the minimap strip in every editor tab.
+    /// Show or hide the minimap strip in the view the keyboard is in, and set
+    /// what the next view opens with.
     ToggleMinimap,
-    /// Show or hide the band marking the line the caret is on.
+    /// Show or hide the band marking the line the caret is on, in that same
+    /// view.
     ToggleCurrentLine,
     /// The width the minimap strip was dragged to, in points.
     SetMinimapWidth(f32),
@@ -47,7 +49,8 @@ pub enum Action {
     /// Whole-UI zoom factor: chrome, spacing and editor text together.
     SetZoom(f32),
     AdjustZoom(f32),
-    /// Soft-wrap long lines in every editor tab, instead of scrolling sideways.
+    /// Soft-wrap long lines in the focused view instead of scrolling sideways.
+    /// A property of the view, so a clone of the same file keeps its own answer.
     ToggleWordWrap,
     /// Re-read settings, keymap, mousemap and menus from the user folder.
     ReloadSettings,
@@ -94,6 +97,9 @@ pub enum Action {
     /// is focused, so a worker's reply lands where the user is looking.
     FocusWindow(crate::state::window::WindowId),
     CloseWindow(crate::state::window::WindowId),
+    /// Hand the window to the window manager to be moved: what dragging blank
+    /// tab bar means. There is no title bar to drag — the tab bar is it.
+    DragWindow(crate::state::window::WindowId),
     /// Close every tab but this one. `force` closes tabs with unsaved changes
     /// too; without it a modified tab stays open.
     CloseOtherTabs { keep: usize, force: bool },
@@ -111,6 +117,10 @@ pub enum Action {
     /// the cursor and scroll position.
     ReloadTab(usize),
     MoveTab { from: usize, to: usize },
+    /// Slide the tab strip. Only reachable once the tabs have shrunk as far as
+    /// they may and still overflow; `max` is how far the bar can go, which only
+    /// the bar knows, so it comes with the request rather than being guessed.
+    ScrollTabs { dx: f32, max: f32 },
     NewFile,
     OpenPath(PathBuf),
     /// Open several at once — what the sidebar's selection resolves to.

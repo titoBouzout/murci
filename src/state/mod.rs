@@ -172,6 +172,9 @@ pub struct AppState {
     /// our windows already holds, and showing it is no good if the user is
     /// looking at a different window.
     pub should_raise: Option<WindowId>,
+    /// A window the user has started dragging by its tab bar. The window
+    /// manager moves it; all we can do is say when it began.
+    pub should_drag: Option<WindowId>,
 
     /// Files of recently closed tabs, newest last — what `undo_close_tab`
     /// reopens. Bounded: a long session must not accumulate a list.
@@ -239,6 +242,7 @@ impl Default for AppState {
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             should_quit: false,
             should_raise: None,
+            should_drag: None,
             closed: Vec::new(),
             opening: HashMap::new(),
             pending_goto: None,
@@ -716,6 +720,9 @@ impl AppState {
                 }
             }
             Action::CloseWindow(id) => self.close_window(id, w),
+            // Only the frame loop can talk to the window manager, so this is
+            // left for it to pick up, exactly as `should_raise` is.
+            Action::DragWindow(id) => self.should_drag = Some(id),
             Action::ReopenClosedTab => match self.closed.pop() {
                 Some(path) => self.open_path(path, w),
                 None => self.set_status("no recently closed file"),
@@ -727,6 +734,10 @@ impl AppState {
                     self.win_mut().tabs.insert(to, tab);
                     self.win_mut().active_tab = Some(to);
                 }
+            }
+            Action::ScrollTabs { dx, max } => {
+                let at = self.win().tab_scroll;
+                self.win_mut().tab_scroll = (at + dx).clamp(0.0, max.max(0.0));
             }
             Action::NewFile => {
                 let doc = self.docs.insert(Document::new(None, Rope::new()));

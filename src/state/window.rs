@@ -30,6 +30,12 @@ pub struct Window {
     pub status: String,
     /// Which tab a restored session wants showing, applied as its files arrive.
     pub pending_active: Option<usize>,
+    /// How far the tab strip is scrolled, in points.
+    ///
+    /// Only ever non-zero once the tabs have shrunk as far as they may and
+    /// still do not fit — the bar has no scrollbar, so this is what the wheel
+    /// moves. It belongs to the window because the strip does.
+    pub tab_scroll: f32,
 }
 
 impl Window {
@@ -42,6 +48,7 @@ impl Window {
             sidebar: Sidebar::default(),
             status: String::new(),
             pending_active: None,
+            tab_scroll: 0.0,
         }
     }
 
