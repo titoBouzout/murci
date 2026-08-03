@@ -166,14 +166,40 @@ impl FileTree {
         self.roots.iter().any(|root| path.starts_with(root))
     }
 
+    /// Whether `path` has a row on screen: it is a root, or every directory
+    /// between it and its root is expanded. A walk *up* one path — bounded by
+    /// depth, never by the size of the tree.
+    pub fn is_shown(&self, path: &Path) -> bool {
+        if self.is_root(path) {
+            return true;
+        }
+        let mut current = path;
+        while let Some(parent) = current.parent() {
+            if !self.expanded.contains(parent) {
+                return false;
+            }
+            if self.is_root(parent) {
+                return true;
+            }
+            current = parent;
+        }
+        false
+    }
+
     /// Every directory that is on screen, which is exactly the set worth
-    /// watching for changes.
+    /// watching for changes. `expanded` remembers folders inside collapsed
+    /// ones so reopening restores their shape — but they are not on screen,
+    /// and an inotify watch on something nobody can see is waste.
     pub fn visible_dirs(&self) -> Vec<PathBuf> {
-        self.roots
-            .iter()
-            .cloned()
-            .chain(self.expanded.iter().cloned())
-            .collect()
+        let mut out: Vec<PathBuf> = self.roots.clone();
+        for dir in &self.expanded {
+            if !self.is_root(dir) && self.is_shown(dir) {
+                out.push(dir.clone());
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// The directories that must be open for `path` to be visible: its
@@ -463,16 +489,33 @@ mod tests {
         tree.add_root(PathBuf::from("/user"));
         tree.expanded.insert(PathBuf::from("/project/src"));
 
-        let mut dirs = tree.visible_dirs();
-        dirs.sort();
-        dirs.dedup();
         assert_eq!(
-            dirs,
+            tree.visible_dirs(),
             [
                 PathBuf::from("/project"),
                 PathBuf::from("/project/src"),
                 PathBuf::from("/user")
             ]
+        );
+
+        // A folder remembered as expanded inside a collapsed one is not on
+        // screen, so it is not watched either.
+        tree.expanded.insert(PathBuf::from("/project/src/ui"));
+        tree.expanded.remove(&PathBuf::from("/project/src"));
+        assert!(!tree.is_shown(Path::new("/project/src/ui")));
+        assert_eq!(
+            tree.visible_dirs(),
+            [PathBuf::from("/project"), PathBuf::from("/user")]
+        );
+
+        // Collapsing the root takes everything under it off screen; the root's
+        // own row stays, and so does its watch.
+        tree.expanded.insert(PathBuf::from("/project/src"));
+        tree.expanded.remove(&PathBuf::from("/project"));
+        assert!(!tree.is_shown(Path::new("/project/src")));
+        assert_eq!(
+            tree.visible_dirs(),
+            [PathBuf::from("/project"), PathBuf::from("/user")]
         );
     }
 }

@@ -2,7 +2,7 @@
 //! The UI thread never calls into `std::fs` — every request here is
 //! fire-and-forget and comes back as an `Action`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,12 +10,26 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender};
 use ignore::WalkBuilder;
 use notify::event::{AccessKind, AccessMode};
-use notify::{EventKind, RecursiveMode};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use ropey::Rope;
-use notify_debouncer_full::{new_debouncer, DebounceEventResult};
+use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
 
 use crate::state::action::Action;
 use crate::state::filetree::{DirListing, FsEntry, SearchHit};
+
+/// Who wants a directory watched. There is one watcher for the whole
+/// application, and every module that cares about the filesystem declares a
+/// scope of its own: the sidebar wants the folders it shows, the editor wants
+/// the folders its open files live in. The worker watches the *union*, so a
+/// folder two scopes want is one inotify watch, and collapsing it in the
+/// sidebar does not blind the editor to changes in it.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum WatchScope {
+    /// The directories the file tree shows: roots plus what is expanded.
+    Tree,
+    /// The directories containing open documents.
+    Docs,
+}
 
 pub enum FsRequest {
     ListDir(PathBuf),
@@ -23,9 +37,18 @@ pub enum FsRequest {
     /// Re-read a file that is already open, for a revert or an outside change.
     ReloadFile(PathBuf),
     WriteFile(PathBuf, Rope),
-    Watch(PathBuf),
-    Unwatch(PathBuf),
-    UnwatchAll,
+    /// The whole set of directories a scope wants watched, replacing whatever
+    /// it asked for last. Declarative rather than incremental: the worker
+    /// diffs it against what is installed, so no call site can leak a watch by
+    /// forgetting to pair it with an unwatch.
+    Watch {
+        scope: WatchScope,
+        dirs: Vec<PathBuf>,
+    },
+    /// Tear every watch down and install the union again. A directory that was
+    /// deleted and recreated has the same path and a different inode, so the
+    /// watch on it is dead even though nothing about the set has changed.
+    Rewatch,
     Create { path: PathBuf, dir: bool },
     Rename { from: PathBuf, to: PathBuf },
     Copy { from: PathBuf, to: PathBuf },
@@ -46,48 +69,51 @@ pub enum FsRequest {
     },
 }
 
+/// Two threads, because they answer to different clocks. Listing a directory
+/// and installing a watch are microseconds and the user is looking at the
+/// result — expanding a folder must never queue behind reading a 200 MB file,
+/// copying a tree or writing a save. Everything slow goes down `io`.
 #[derive(Clone)]
 pub struct FsHandle {
-    tx: Sender<FsRequest>,
+    tree: Sender<FsRequest>,
+    io: Sender<FsRequest>,
 }
 
 impl FsHandle {
     pub fn list_dir(&self, path: PathBuf) {
-        let _ = self.tx.send(FsRequest::ListDir(path));
+        let _ = self.tree.send(FsRequest::ListDir(path));
     }
     pub fn read_file(&self, path: PathBuf) {
-        let _ = self.tx.send(FsRequest::ReadFile(path));
+        let _ = self.io.send(FsRequest::ReadFile(path));
     }
     pub fn reload_file(&self, path: PathBuf) {
-        let _ = self.tx.send(FsRequest::ReloadFile(path));
+        let _ = self.io.send(FsRequest::ReloadFile(path));
     }
     pub fn write_file(&self, path: PathBuf, text: Rope) {
-        let _ = self.tx.send(FsRequest::WriteFile(path, text));
+        let _ = self.io.send(FsRequest::WriteFile(path, text));
     }
-    /// Watch one directory, and only that directory. Never recursive: a
-    /// recursive watch on a deep tree walks it to install the watches, which is
-    /// exactly the multi-second stall this editor refuses to have.
-    pub fn watch(&self, path: PathBuf) {
-        let _ = self.tx.send(FsRequest::Watch(path));
+    /// Declare the directories `scope` wants watched — all of them, and only
+    /// them. Each one is watched non-recursively: a recursive watch on a deep
+    /// tree walks it to install the watches, which is exactly the multi-second
+    /// stall this editor refuses to have.
+    pub fn watch(&self, scope: WatchScope, dirs: Vec<PathBuf>) {
+        let _ = self.tree.send(FsRequest::Watch { scope, dirs });
     }
-    pub fn unwatch(&self, path: PathBuf) {
-        let _ = self.tx.send(FsRequest::Unwatch(path));
-    }
-    /// Drop every watch — the workspace changed, so none of them still matter.
-    pub fn unwatch_all(&self) {
-        let _ = self.tx.send(FsRequest::UnwatchAll);
+    /// Re-arm every watch without changing what is wanted.
+    pub fn rewatch(&self) {
+        let _ = self.tree.send(FsRequest::Rewatch);
     }
     pub fn create(&self, path: PathBuf, dir: bool) {
-        let _ = self.tx.send(FsRequest::Create { path, dir });
+        let _ = self.io.send(FsRequest::Create { path, dir });
     }
     pub fn rename(&self, from: PathBuf, to: PathBuf) {
-        let _ = self.tx.send(FsRequest::Rename { from, to });
+        let _ = self.io.send(FsRequest::Rename { from, to });
     }
     pub fn copy(&self, from: PathBuf, to: PathBuf) {
-        let _ = self.tx.send(FsRequest::Copy { from, to });
+        let _ = self.io.send(FsRequest::Copy { from, to });
     }
     pub fn remove(&self, path: PathBuf) {
-        let _ = self.tx.send(FsRequest::Remove(path));
+        let _ = self.io.send(FsRequest::Remove(path));
     }
     pub fn search(
         &self,
@@ -97,7 +123,7 @@ impl FsHandle {
         names: bool,
         generation: u64,
     ) {
-        let _ = self.tx.send(FsRequest::Search {
+        let _ = self.io.send(FsRequest::Search {
             root,
             query,
             case_sensitive,
@@ -112,7 +138,7 @@ impl FsHandle {
         replacement: String,
         case_sensitive: bool,
     ) {
-        let _ = self.tx.send(FsRequest::Replace {
+        let _ = self.io.send(FsRequest::Replace {
             root,
             query,
             replacement,
@@ -122,12 +148,18 @@ impl FsHandle {
 }
 
 pub fn spawn(actions: Sender<Action>) -> FsHandle {
-    let (tx, rx) = crossbeam_channel::unbounded();
+    let (tree, tree_rx) = crossbeam_channel::unbounded();
+    let (io, io_rx) = crossbeam_channel::unbounded();
+    let tree_actions = actions.clone();
     std::thread::Builder::new()
-        .name("fs-worker".into())
-        .spawn(move || run(rx, actions))
-        .expect("spawn fs worker");
-    FsHandle { tx }
+        .name("fs-tree".into())
+        .spawn(move || run_tree(tree_rx, tree_actions))
+        .expect("spawn fs tree worker");
+    std::thread::Builder::new()
+        .name("fs-io".into())
+        .spawn(move || run_io(io_rx, actions))
+        .expect("spawn fs io worker");
+    FsHandle { tree, io }
 }
 
 /// Whether a watcher event means the file or directory actually changed.
@@ -144,11 +176,76 @@ fn changes_content(kind: &EventKind) -> bool {
     }
 }
 
-fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
+type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
+
+/// The application's watch set: what each scope asked for, and what is
+/// actually installed. Nothing here is proportional to the tree — only to the
+/// handful of directories the scopes named.
+#[derive(Default)]
+struct Watches {
+    wanted: HashMap<WatchScope, Vec<PathBuf>>,
+    /// Watching the same directory twice would deliver every event twice, so
+    /// the union is installed once no matter how many scopes want it.
+    installed: HashSet<PathBuf>,
+}
+
+impl Watches {
+    fn declare(&mut self, scope: WatchScope, dirs: Vec<PathBuf>) {
+        self.wanted.insert(scope, dirs);
+    }
+
+    /// What to drop and what to add: the watches nobody wants any more, and
+    /// the wanted ones not installed yet. A directory two scopes want survives
+    /// either of them dropping it — that is the whole point of the union.
+    fn diff(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let union: HashSet<&PathBuf> = self.wanted.values().flatten().collect();
+        let drop = self
+            .installed
+            .iter()
+            .filter(|path| !union.contains(*path))
+            .cloned()
+            .collect();
+        let add = union
+            .into_iter()
+            .filter(|path| !self.installed.contains(*path))
+            .cloned()
+            .collect();
+        (drop, add)
+    }
+
+    /// Install the difference. `rearm` drops the live watches first, for when
+    /// the paths are the same but the inodes behind them may not be.
+    fn apply(&mut self, debouncer: Option<&mut FsDebouncer>, rearm: bool) {
+        let Some(d) = debouncer else { return };
+        if rearm {
+            for path in self.installed.drain() {
+                let _ = d.unwatch(&path);
+            }
+        }
+        let (drop, add) = self.diff();
+        for path in drop {
+            let _ = d.unwatch(&path);
+            self.installed.remove(&path);
+        }
+        for path in add {
+            // One watch per directory, non-recursive, installed in O(1).
+            if d.watch(&path, RecursiveMode::NonRecursive).is_ok() {
+                self.installed.insert(path);
+            }
+        }
+    }
+}
+
+/// Listings and watches: the cheap half, kept on a thread of its own so the
+/// answer to "what is in this folder" is never behind a slow read or write.
+fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
     // Held for the life of the thread so watching keeps working.
     let watch_actions = actions.clone();
     let mut debouncer = new_debouncer(
-        Duration::from_millis(250),
+        // Short enough that a file dropped in by a file manager shows up while
+        // the user is still looking at the window, long enough that unpacking
+        // an archive is a few listings rather than one per file.
+        Duration::from_millis(100),
         None,
         move |res: DebounceEventResult| {
             if let Ok(events) = res {
@@ -166,15 +263,40 @@ fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
         },
     )
     .ok();
-    // Watching the same directory twice would deliver every event twice.
-    let mut watched: HashSet<PathBuf> = HashSet::new();
+    let mut watches = Watches::default();
 
+    while let Ok(first) = rx.recv() {
+        // Fold in everything already queued: a burst that names the same
+        // directory ten times is one listing, and a scope that redeclared
+        // itself twice is one diff. Coalesce, don't queue.
+        let mut listings: Vec<PathBuf> = Vec::new();
+        let mut rearm = false;
+        for req in std::iter::once(first).chain(rx.try_iter()) {
+            match req {
+                FsRequest::ListDir(path) => {
+                    if !listings.contains(&path) {
+                        listings.push(path);
+                    }
+                }
+                FsRequest::Watch { scope, dirs } => watches.declare(scope, dirs),
+                FsRequest::Rewatch => rearm = true,
+                _ => {}
+            }
+        }
+        // Watches first: arming before reading means a file that appears
+        // between the two is reported rather than missed.
+        watches.apply(debouncer.as_mut(), rearm);
+        for path in listings {
+            let listing = list_dir(&path);
+            let _ = actions.send(Action::DirListed { path, listing });
+        }
+    }
+}
+
+/// Everything that can take a while: reads, writes, and the file operations.
+fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
     while let Ok(req) = rx.recv() {
         match req {
-            FsRequest::ListDir(path) => {
-                let listing = list_dir(&path);
-                let _ = actions.send(Action::DirListed { path, listing });
-            }
             FsRequest::ReadFile(path) => match read_file(&path) {
                 Ok(text) => {
                     let _ = actions.send(Action::FileLoaded { path, text });
@@ -207,41 +329,8 @@ fn run(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     }
                 }
             }
-            // One watch per visible directory, non-recursive. The set of
-            // watches is therefore bounded by what the user has expanded, not
-            // by the size of the tree, and installing one is O(1).
-            FsRequest::Watch(path) => {
-                if let Some(d) = debouncer.as_mut() {
-                    // Drop any previous watch first: watching twice would
-                    // deliver every event twice, and a directory that was
-                    // deleted and recreated needs a fresh one anyway.
-                    if watched.contains(&path) {
-                        let _ = d.unwatch(&path);
-                    }
-                    match d.watch(&path, RecursiveMode::NonRecursive) {
-                        Ok(()) => {
-                            watched.insert(path);
-                        }
-                        Err(_) => {
-                            watched.remove(&path);
-                        }
-                    }
-                }
-            }
-            FsRequest::Unwatch(path) => {
-                if let Some(d) = debouncer.as_mut() {
-                    if watched.remove(&path) {
-                        let _ = d.unwatch(&path);
-                    }
-                }
-            }
-            FsRequest::UnwatchAll => {
-                if let Some(d) = debouncer.as_mut() {
-                    for path in watched.drain() {
-                        let _ = d.unwatch(&path);
-                    }
-                }
-            }
+            // Listings and watches belong to the tree thread.
+            FsRequest::ListDir(_) | FsRequest::Watch { .. } | FsRequest::Rewatch => {}
             // File operations report back as an FsChanged for the containing
             // directory, which is the same path a change from outside takes.
             FsRequest::Create { path, dir } => {
@@ -665,6 +754,38 @@ fn replace_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One watcher, many scopes: a folder the sidebar and an open file both
+    /// want is watched once, and collapsing it in the sidebar does not take
+    /// the watch away from the editor.
+    #[test]
+    fn scopes_share_one_watch_and_only_the_last_one_out_drops_it() {
+        let dir = |s: &str| PathBuf::from(s);
+        let sorted = |mut v: Vec<PathBuf>| {
+            v.sort();
+            v
+        };
+        let mut watches = Watches::default();
+
+        watches.declare(WatchScope::Tree, vec![dir("/p"), dir("/p/src")]);
+        watches.declare(WatchScope::Docs, vec![dir("/p/src")]);
+        let (drop, add) = watches.diff();
+        assert!(drop.is_empty());
+        assert_eq!(sorted(add), [dir("/p"), dir("/p/src")]);
+        // What the debouncer would have installed.
+        watches.installed = [dir("/p"), dir("/p/src")].into_iter().collect();
+
+        // The sidebar collapses `/p/src`; the open file in it still wants it.
+        watches.declare(WatchScope::Tree, vec![dir("/p")]);
+        let (drop, add) = watches.diff();
+        assert!(drop.is_empty() && add.is_empty());
+
+        // The tab closes too, and now nobody wants it.
+        watches.declare(WatchScope::Docs, Vec::new());
+        let (drop, add) = watches.diff();
+        assert_eq!(drop, [dir("/p/src")]);
+        assert!(add.is_empty());
+    }
 
     /// Case-insensitive replacement must not also rewrite the case of the text
     /// it did not match.

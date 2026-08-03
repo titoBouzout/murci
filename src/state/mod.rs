@@ -32,6 +32,7 @@ pub enum ClipboardJob {
 }
 use crate::workers::highlight::HighlightRequest;
 use crate::workers::lsp::{Ask, Loc, LspReply, LspStatus};
+use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
 
 use action::{Action, Side};
@@ -175,6 +176,9 @@ pub struct AppState {
     /// like anyone else's, and reloading a file we just wrote would throw away
     /// its undo history for nothing.
     self_writes: HashMap<PathBuf, std::time::Instant>,
+    /// What each watch scope last asked the fs worker for, so a resync that
+    /// changes nothing costs one comparison instead of a message and a diff.
+    watching: HashMap<WatchScope, Vec<PathBuf>>,
 }
 
 impl Default for AppState {
@@ -222,6 +226,7 @@ impl Default for AppState {
             next_ask: 1,
             pending_peek: None,
             self_writes: HashMap::new(),
+            watching: HashMap::new(),
         }
     }
 }
@@ -295,6 +300,40 @@ impl AppState {
 
     pub fn focused_view(&self) -> Option<&EditorView> {
         self.focus().and_then(|t| self.view(t))
+    }
+
+    /// Tell the one global watcher what a scope wants now. The set is declared
+    /// whole rather than nudged, so no call site can leak a watch by forgetting
+    /// to pair it with an unwatch — and an unchanged set is not sent at all.
+    fn sync_watches(&mut self, scope: WatchScope, dirs: Vec<PathBuf>, w: &Workers) {
+        if self.watching.get(&scope).is_some_and(|last| *last == dirs) {
+            return;
+        }
+        w.fs.watch(scope, dirs.clone());
+        self.watching.insert(scope, dirs);
+    }
+
+    /// The folders the sidebar shows, and the folders open documents live in.
+    /// Both are bounded by what is on screen: the rows the user expanded and
+    /// the tabs they have open, never by the size of the project.
+    fn sync_tree_watches(&mut self, w: &Workers) {
+        let dirs = self.file_tree.visible_dirs();
+        self.sync_watches(WatchScope::Tree, dirs, w);
+    }
+
+    /// A file open in a tab follows what is on disk whether or not the sidebar
+    /// happens to show its folder, so the editor keeps a watch scope of its
+    /// own. One watch per containing directory, shared with the tree's when
+    /// they overlap.
+    fn sync_doc_watches(&mut self, w: &Workers) {
+        let mut dirs: Vec<PathBuf> = self
+            .docs
+            .values()
+            .filter_map(|d| d.path.as_ref()?.parent().map(|p| p.to_path_buf()))
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        self.sync_watches(WatchScope::Docs, dirs, w);
     }
 
     fn doc_by_path(&self, path: &Path) -> Option<DocId> {
@@ -402,8 +441,8 @@ impl AppState {
                 if self.file_tree.expanded.insert(path.clone()) {
                     self.file_tree.loading.insert(path.clone());
                 }
-                w.fs.list_dir(path.clone());
-                w.fs.watch(path);
+                w.fs.list_dir(path);
+                self.sync_tree_watches(w);
             }
             Action::RemoveTreeRoot(path) => {
                 if !self.file_tree.remove_root(&path) {
@@ -413,6 +452,7 @@ impl AppState {
                 // Still under a root that stays? Then nothing left the screen
                 // and its listings and watches are as live as they were.
                 if self.file_tree.covered(&path) {
+                    self.sync_tree_watches(w);
                     return;
                 }
                 // Otherwise drop exactly what that root was keeping alive —
@@ -427,14 +467,13 @@ impl AppState {
                 for dir in gone {
                     self.file_tree.expanded.remove(&dir);
                     self.file_tree.loading.remove(&dir);
-                    w.fs.unwatch(dir);
                 }
-                w.fs.unwatch(path.clone());
                 self.file_tree.listings.retain(|dir, _| !dir.starts_with(&path));
                 self.file_tree.selected.retain(|p| !p.starts_with(&path));
                 if self.file_tree.anchor.as_ref().is_some_and(|a| a.starts_with(&path)) {
                     self.file_tree.anchor = None;
                 }
+                self.sync_tree_watches(w);
             }
             Action::RestoreSession(session) => self.restore_session(*session, w),
             Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op)),
@@ -589,10 +628,10 @@ impl AppState {
                 // comparison downstream depend on one canonical spelling.
                 let root = root.canonicalize().unwrap_or(root);
                 self.file_tree.reset(root.clone());
-                // The old tree is gone, and so are the reasons to watch it.
-                w.fs.unwatch_all();
+                // The old tree is gone, and so are the reasons to watch it:
+                // declaring the new set drops every watch the old one held.
                 w.fs.list_dir(root.clone());
-                w.fs.watch(root.clone());
+                self.sync_tree_watches(w);
                 w.lsp.set_workspace(root.clone());
                 self.lsp.clear();
                 // Re-announce open documents to the restarted servers.
@@ -865,24 +904,24 @@ impl AppState {
             }
 
             // ---- file tree -----------------------------------------------
-            // Watches follow what is on screen: one per expanded directory,
+            // Watches follow what is on screen: one per visible directory,
             // dropped again on collapse. Nothing here walks the tree.
             Action::ToggleDir(path) => {
                 if self.file_tree.expanded.contains(&path) {
                     self.file_tree.expanded.remove(&path);
-                    // A collapsed root is still a row on screen, and its
-                    // contents still have to be right the moment it opens.
-                    if !self.file_tree.is_root(&path) {
-                        w.fs.unwatch(path);
-                    }
                 } else {
                     self.file_tree.expanded.insert(path.clone());
+                    // The rows appear this frame from the listing we already
+                    // have — no wait, no spinner. The relist behind them is
+                    // what keeps "already have" from meaning "stale": while
+                    // the folder was closed it was not watched, so anything
+                    // could have happened in it.
                     if !self.file_tree.listings.contains_key(&path) {
                         self.file_tree.loading.insert(path.clone());
-                        w.fs.list_dir(path.clone());
                     }
-                    w.fs.watch(path);
+                    w.fs.list_dir(path);
                 }
+                self.sync_tree_watches(w);
             }
             Action::SelectPath { path, mode } => self.file_tree.select(path, mode),
             Action::TreeRevealed => self.file_tree.reveal = None,
@@ -906,10 +945,10 @@ impl AppState {
                 for dir in self.file_tree.ancestors_within_roots(&path) {
                     if self.file_tree.expanded.insert(dir.clone()) {
                         self.file_tree.loading.insert(dir.clone());
-                        w.fs.list_dir(dir.clone());
-                        w.fs.watch(dir);
+                        w.fs.list_dir(dir);
                     }
                 }
+                self.sync_tree_watches(w);
                 self.file_tree.select(path.clone(), SelectMode::Replace);
                 // The row does not exist until the listings arrive, so the
                 // scroll is a standing request the panel fills when it can.
@@ -999,12 +1038,15 @@ impl AppState {
             Action::CopyPathTo { from, to } => w.fs.copy(from, to),
             Action::RemovePath(path) => w.fs.remove(path),
             Action::RefreshTree => {
-                // Re-arm the watches too: a directory that was deleted and
-                // recreated keeps its row but loses its watch.
                 for dir in self.file_tree.visible_dirs() {
-                    w.fs.list_dir(dir.clone());
-                    w.fs.watch(dir);
+                    w.fs.list_dir(dir);
                 }
+                // Re-arm the watches too: a directory that was deleted and
+                // recreated keeps its path and its row, and loses its watch
+                // with the inode the old one pointed at.
+                self.sync_tree_watches(w);
+                self.sync_doc_watches(w);
+                w.fs.rewatch();
             }
 
             // ---- search --------------------------------------------------
@@ -1083,6 +1125,9 @@ impl AppState {
                 }
                 self.request_highlight(doc, w);
                 self.notify_lsp_open(doc, w);
+                // An open file follows disk whether or not the sidebar shows
+                // its folder, so its directory joins the watch set.
+                self.sync_doc_watches(w);
                 if peeking {
                     self.resolve_pending_peek(w);
                     return;
@@ -1141,6 +1186,9 @@ impl AppState {
                     }
                 }
                 self.status = format!("saved {}", path.display());
+                // A Save As moved the document; its new folder is what to
+                // watch, and its old one may no longer be wanted.
+                self.sync_doc_watches(w);
                 // Editing your shortcuts should take effect when you save them.
                 if crate::user::is_settings_file(&path) {
                     self.reload_settings();
@@ -1166,13 +1214,18 @@ impl AppState {
                         w.fs.reload_file(path.clone());
                     }
                 }
+                // Relist only what is actually on screen. A change in a folder
+                // watched for an open file's sake, or remembered as expanded
+                // inside a collapsed one, has no rows to correct.
                 for path in &paths {
                     if let Some(parent) = path.parent() {
-                        if self.file_tree.expanded.contains(parent) {
+                        if self.file_tree.expanded.contains(parent)
+                            && self.file_tree.is_shown(parent)
+                        {
                             dirs.insert(parent.to_path_buf());
                         }
                     }
-                    if self.file_tree.expanded.contains(path) {
+                    if self.file_tree.expanded.contains(path) && self.file_tree.is_shown(path) {
                         dirs.insert(path.clone());
                     }
                 }
@@ -1435,9 +1488,9 @@ impl AppState {
             }
             self.file_tree.expanded.insert(dir.clone());
             self.file_tree.loading.insert(dir.clone());
-            w.fs.list_dir(dir.clone());
-            w.fs.watch(dir);
+            w.fs.list_dir(dir);
         }
+        self.sync_tree_watches(w);
 
         self.pending_active = session.active;
         for path in session.files.into_iter().take(session::MAX_FILES) {
@@ -1550,6 +1603,8 @@ impl AppState {
         } else {
             Some(index.min(self.tabs.len() - 1))
         };
+        // The last tab in a folder closing is one watch nobody wants any more.
+        self.sync_doc_watches(w);
     }
 
     fn save_active(&mut self, w: &Workers, force_dialog: bool) {
