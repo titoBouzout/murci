@@ -439,38 +439,37 @@ fn notify_parent(actions: &Sender<Action>, path: &Path) {
     let _ = actions.send(Action::FsChanged(vec![path.to_path_buf()]));
 }
 
+/// One directory, everything in it. A plain `read_dir`, deliberately: the
+/// sidebar shows the filesystem, not a filtered view of it — no hidden-file
+/// rule, no `.gitignore`, no `.git` special case. Beyond being what the user
+/// asked to see, it is also the cheap way to answer: an ignore-aware walk
+/// reads and compiles the ignore files of every parent directory on *every*
+/// listing, to decide something the sidebar does not act on.
 fn list_dir(dir: &Path) -> DirListing {
     let mut entries = Vec::new();
-    let walker = WalkBuilder::new(dir)
-        .max_depth(Some(1))
-        .hidden(false)
-        .git_ignore(true)
-        .git_global(true)
-        .parents(true)
-        .build();
-
-    for result in walker {
-        let entry = match result {
-            Ok(e) => e,
-            Err(e) => {
-                return DirListing {
-                    entries,
-                    error: Some(e.to_string()),
-                }
+    let reader = match std::fs::read_dir(dir) {
+        Ok(reader) => reader,
+        Err(e) => {
+            return DirListing {
+                entries,
+                error: Some(e.to_string()),
             }
+        }
+    };
+
+    for entry in reader {
+        let Ok(entry) = entry else { continue };
+        let is_dir = match entry.file_type() {
+            // A symlink's own type says nothing about what it points at, and a
+            // link to a folder is a folder to open. One extra stat, and only
+            // for links.
+            Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+            Ok(kind) => kind.is_dir(),
+            Err(_) => false,
         };
-        // The walker yields the root itself first.
-        if entry.path() == dir {
-            continue;
-        }
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == ".git" {
-            continue;
-        }
         entries.push(FsEntry {
-            path: entry.path().to_path_buf(),
-            name,
+            path: entry.path(),
+            name: entry.file_name().to_string_lossy().into_owned(),
             is_dir,
         });
     }
@@ -754,6 +753,35 @@ fn replace_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sidebar shows the filesystem, not a filtered view of it: a folder
+    /// its parent's `.gitignore` excludes still lists its children, or an
+    /// expanded row looks empty while holding a whole project.
+    #[test]
+    fn a_listing_hides_nothing() {
+        let root = std::env::temp_dir().join(format!("te-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("projects/bichos")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "projects/**\n").unwrap();
+        std::fs::write(root.join("projects/.hidden"), "").unwrap();
+        std::fs::write(root.join("visible.rs"), "").unwrap();
+
+        let mut names: Vec<String> = list_dir(&root).entries.into_iter().map(|e| e.name).collect();
+        names.sort();
+        assert_eq!(names, [".git", ".gitignore", "projects", "visible.rs"]);
+
+        // And inside the ignored folder, which is where the empty row was.
+        let mut names: Vec<String> = list_dir(&root.join("projects"))
+            .entries
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, [".hidden", "bichos"]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// One watcher, many scopes: a folder the sidebar and an open file both
     /// want is watched once, and collapsing it in the sidebar does not take
