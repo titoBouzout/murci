@@ -68,15 +68,19 @@ fn opener(path: &Path) -> Command {
     command
 }
 
-/// Show a path in the desktop's file manager: the containing folder for a
-/// file, the folder itself for a folder. Where the platform can select the
-/// item as well, it does.
-pub fn reveal(actions: &Sender<Action>, path: PathBuf) {
+/// Show paths in the desktop's file manager: the containing folder for a file,
+/// the folder itself for a folder. Where the platform can select the items as
+/// well, it does — and where it can only select one, the first wins.
+pub fn reveal(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     let actions = actions.clone();
     std::thread::spawn(move || {
+        let Some(path) = paths.first().cloned() else {
+            return;
+        };
         if cfg!(target_os = "macos") {
             let mut c = Command::new("open");
-            c.args(["-R".as_ref(), path.as_os_str()]);
+            c.arg("-R");
+            c.args(paths.iter().map(|p| p.as_os_str()));
             spawn(&actions, c, "reveal");
             return;
         }
@@ -86,9 +90,13 @@ pub fn reveal(actions: &Sender<Action>, path: PathBuf) {
             spawn(&actions, c, "reveal");
             return;
         }
-        // Freedesktop: ask the file manager to show and select the item, and
+        // Freedesktop: ask the file manager to show and select the items, and
         // fall back to simply opening the folder when no one answers.
-        let uri = format!("file://{}", path.display());
+        let uris = paths
+            .iter()
+            .map(|p| format!("file://{}", p.display()))
+            .collect::<Vec<_>>()
+            .join(",");
         let mut show = Command::new("dbus-send");
         show.args([
             "--session",
@@ -96,7 +104,7 @@ pub fn reveal(actions: &Sender<Action>, path: PathBuf) {
             "--dest=org.freedesktop.FileManager1",
             "/org/freedesktop/FileManager1",
             "org.freedesktop.FileManager1.ShowItems",
-            &format!("array:string:{uri}"),
+            &format!("array:string:{uris}"),
             "string:",
         ]);
         let selected = show
@@ -123,40 +131,42 @@ fn container(path: &Path) -> PathBuf {
     }
 }
 
-/// Hand a path to the desktop: a file to whatever opens it, a folder to a
-/// terminal started there.
-pub fn open(actions: &Sender<Action>, path: PathBuf) {
+/// Hand paths to the desktop: a file to whatever opens it, a folder to a
+/// terminal started there. One thread for the lot, since each is a spawn.
+pub fn open(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     let actions = actions.clone();
     std::thread::spawn(move || {
-        if !path.is_dir() {
-            spawn(&actions, opener(&path), "open");
-            return;
+        for path in paths {
+            if !path.is_dir() {
+                spawn(&actions, opener(&path), "open");
+                continue;
+            }
+            let mut candidates: Vec<Command> = Vec::new();
+            let mut add = |program: &str, args: &[&str]| {
+                let mut c = Command::new(program);
+                c.args(args);
+                c.current_dir(&path);
+                candidates.push(c);
+            };
+            if let Some(term) = std::env::var_os("TERMINAL") {
+                add(&term.to_string_lossy(), &[]);
+            }
+            for term in [
+                "x-terminal-emulator",
+                "kgx",
+                "gnome-terminal",
+                "konsole",
+                "xfce4-terminal",
+                "alacritty",
+                "kitty",
+                "foot",
+                "wezterm",
+                "xterm",
+            ] {
+                add(term, &[]);
+            }
+            spawn_first(&actions, candidates, "open terminal");
         }
-        let mut candidates: Vec<Command> = Vec::new();
-        let mut add = |program: &str, args: &[&str]| {
-            let mut c = Command::new(program);
-            c.args(args);
-            c.current_dir(&path);
-            candidates.push(c);
-        };
-        if let Some(term) = std::env::var_os("TERMINAL") {
-            add(&term.to_string_lossy(), &[]);
-        }
-        for term in [
-            "x-terminal-emulator",
-            "kgx",
-            "gnome-terminal",
-            "konsole",
-            "xfce4-terminal",
-            "alacritty",
-            "kitty",
-            "foot",
-            "wezterm",
-            "xterm",
-        ] {
-            add(term, &[]);
-        }
-        spawn_first(&actions, candidates, "open terminal");
     });
 }
 
@@ -210,31 +220,43 @@ pub fn new_window(actions: &Sender<Action>, path: Option<PathBuf>) {
 
 const MIME: &str = "x-special/gnome-copied-files";
 
-pub fn clipboard(actions: &Sender<Action>, op: ClipOp, path: PathBuf) {
+pub fn clipboard(actions: &Sender<Action>, op: ClipOp, paths: Vec<PathBuf>) {
     let actions = actions.clone();
-    std::thread::spawn(move || match op {
-        ClipOp::Cut => put(&actions, true, path),
-        ClipOp::Copy => put(&actions, false, path),
-        ClipOp::Paste => paste(&actions, path),
+    std::thread::spawn(move || {
+        let Some(first) = paths.first().cloned() else {
+            return;
+        };
+        match op {
+            ClipOp::Cut => put(&actions, true, paths),
+            ClipOp::Copy => put(&actions, false, paths),
+            // A paste goes somewhere, and somewhere is one folder.
+            ClipOp::Paste => paste(&actions, first),
+        }
     });
 }
 
-fn put(actions: &Sender<Action>, cut: bool, path: PathBuf) {
+fn put(actions: &Sender<Action>, cut: bool, paths: Vec<PathBuf>) {
     let verb = if cut { "cut" } else { "copy" };
-    let payload = format!("{verb}\nfile://{}", path.display());
+    let mut payload = String::from(verb);
+    for path in &paths {
+        payload.push_str(&format!("\nfile://{}", path.display()));
+    }
     // Remembered first: the fallback has to work even when no tool does.
     if let Ok(mut slot) = FALLBACK.lock() {
-        *slot = Some((cut, vec![path.clone()]));
+        *slot = Some((cut, paths.clone()));
     }
     let wrote = write_clipboard(&payload);
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
+    let what = match paths.as_slice() {
+        [one] => one
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| one.display().to_string()),
+        many => format!("{} items", many.len()),
+    };
     let _ = actions.send(Action::Status(if wrote {
-        format!("{verb} {name}")
+        format!("{verb} {what}")
     } else {
-        format!("{verb} {name} (editor only: no clipboard tool)")
+        format!("{verb} {what} (editor only: no clipboard tool)")
     }));
 }
 

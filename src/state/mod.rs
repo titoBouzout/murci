@@ -36,7 +36,7 @@ use crate::workers::Workers;
 
 use action::{Action, Side};
 use document::{DocId, Document, Edit, Transaction};
-use filetree::{FileTree, SearchState};
+use filetree::{FileTree, SearchState, SelectMode};
 use popup::{Job, Popup, PopupKind};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Tab, TabId};
 
@@ -398,7 +398,7 @@ impl AppState {
                 if self.file_tree.add_root(path.clone()) {
                     self.status = format!("showing {}", path.display());
                 }
-                self.file_tree.selected = Some(path.clone());
+                self.file_tree.select(path.clone(), SelectMode::Replace);
                 if self.file_tree.expanded.insert(path.clone()) {
                     self.file_tree.loading.insert(path.clone());
                 }
@@ -411,7 +411,9 @@ impl AppState {
                 self.status = format!("copied {text}");
                 self.clipboard.push(ClipboardJob::Text(text));
             }
-            Action::FileClipboard { op, path } => crate::workers::os::clipboard(&w.actions, op, path),
+            Action::FileClipboard { op, paths } => {
+                crate::workers::os::clipboard(&w.actions, op, paths)
+            }
             Action::Status(msg) => self.status = msg,
             Action::Quit => self.should_quit = true,
             Action::Error(msg) => self.status = format!("error: {msg}"),
@@ -501,12 +503,24 @@ impl AppState {
                 self.open_doc_tab(doc);
             }
             Action::OpenPath(path) => self.open_path(path, w),
+            Action::OpenPaths(paths) => {
+                for path in paths {
+                    // Folders have no tab to open; opening one means showing
+                    // what is in it. One metadata call per path the user
+                    // clicked, exactly as `open_path` already makes.
+                    if path.is_dir() {
+                        self.apply(Action::ToggleDir(path), w);
+                    } else {
+                        self.open_path(path, w);
+                    }
+                }
+            }
             Action::OpenInNewWindow(path) => {
                 crate::workers::os::new_window(&w.actions, path.or_else(|| self.workspace.clone()))
             }
-            Action::OsOpen(path) => crate::workers::os::open(&w.actions, path),
+            Action::OsOpen(paths) => crate::workers::os::open(&w.actions, paths),
             Action::OsOpenUrl(url) => crate::workers::os::open_url(&w.actions, url),
-            Action::RevealInFileManager(path) => crate::workers::os::reveal(&w.actions, path),
+            Action::RevealInFileManager(paths) => crate::workers::os::reveal(&w.actions, paths),
             Action::RevealLocation { path, line, col, utf16 } => {
                 self.pending_goto = Some((path.clone(), line, col, utf16));
                 self.open_path(path, w);
@@ -839,7 +853,8 @@ impl AppState {
                     w.fs.watch(path);
                 }
             }
-            Action::SelectPath(path) => self.file_tree.selected = Some(path),
+            Action::SelectPath { path, mode } => self.file_tree.select(path, mode),
+            Action::TreeRevealed => self.file_tree.reveal = None,
             Action::RevealInTree(path) => {
                 self.sidebar.active = PanelId::Files;
                 self.sidebar.visible = true;
@@ -852,7 +867,10 @@ impl AppState {
                         w.fs.watch(dir);
                     }
                 }
-                self.file_tree.selected = Some(path);
+                self.file_tree.select(path.clone(), SelectMode::Replace);
+                // The row does not exist until the listings arrive, so the
+                // scroll is a standing request the panel fills when it can.
+                self.file_tree.reveal = Some(path);
             }
             Action::NewFileIn(dir) => self.ask_for_name(w, dir, false),
             Action::NewFolderIn(dir) => self.ask_for_name(w, dir, true),
@@ -900,19 +918,36 @@ impl AppState {
                     }
                 });
             }
-            Action::DeletePath(path) => {
+            Action::DeletePaths(paths) => {
+                if paths.is_empty() {
+                    return;
+                }
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
                     // Deleting is the one irreversible thing a menu can do, so
-                    // it always asks first.
+                    // it always asks first — once for the whole selection, and
+                    // naming what is in it rather than just counting.
+                    let what = match paths.as_slice() {
+                        [one] => format!("Delete {}?", one.display()),
+                        many => format!(
+                            "Delete these {} items?\n\n{}",
+                            many.len(),
+                            many.iter()
+                                .map(|p| p.display().to_string())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        ),
+                    };
                     let answer = rfd::MessageDialog::new()
                         .set_level(rfd::MessageLevel::Warning)
                         .set_title("Delete")
-                        .set_description(format!("Delete {}?", path.display()))
+                        .set_description(what)
                         .set_buttons(rfd::MessageButtons::YesNo)
                         .show();
                     if answer == rfd::MessageDialogResult::Yes {
-                        let _ = tx.send(Action::RemovePath(path));
+                        for path in paths {
+                            let _ = tx.send(Action::RemovePath(path));
+                        }
                     }
                 });
             }

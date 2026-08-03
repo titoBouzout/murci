@@ -3,6 +3,10 @@ use crate::state::AppState;
 
 use super::Ctx;
 
+/// How narrow and how wide the sidebar may be — the same range the stored
+/// width is clamped to, so a fit and a drag cannot disagree about the limits.
+const WIDTH_RANGE: egui::Rangef = egui::Rangef { min: 140.0, max: 800.0 };
+
 /// The sidebar host. Flipping sides is a state read, not a rebuild: the panel
 /// list and the active panel are identical either way.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
@@ -11,15 +15,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         return actions;
     }
 
+    let id = egui::Id::new("sidebar");
     let panel = match state.sidebar.side {
-        Side::Left => egui::Panel::left("sidebar"),
-        Side::Right => egui::Panel::right("sidebar"),
+        Side::Left => egui::Panel::left(id),
+        Side::Right => egui::Panel::right(id),
     };
 
     let response = panel
         .resizable(true)
         .default_size(state.sidebar.width)
-        .size_range(egui::Rangef::new(160.0, 720.0))
+        .size_range(egui::Rangef::new(WIDTH_RANGE.min, WIDTH_RANGE.max))
         .frame(
             egui::Frame::NONE
                 .fill(state.theme.chrome)
@@ -64,6 +69,39 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let width = response.response.rect.width();
     if (width - state.sidebar.width).abs() > 0.5 {
         actions.push(Action::SetSidebarWidth(width));
+    }
+
+    // Double-clicking the edge fits the sidebar to its content: the narrowest
+    // it can be with no name cropped. Pushed after the write-back above so the
+    // fit is what lands, not the width that was just rendered.
+    let resized = ui.ctx().read_response(id.with("__resize"));
+    if resized.is_some_and(|r| r.double_clicked()) {
+        let cx = Ctx {
+            state,
+            tab: state.active_tab_id(),
+            is_active_tab: false,
+        };
+        let fit = state
+            .panels
+            .iter()
+            .find(|p| p.id() == state.sidebar.active)
+            .and_then(|p| p.preferred_width(&cx, ui.ctx()))
+            .map(|w| w.clamp(WIDTH_RANGE.min, WIDTH_RANGE.max));
+        if let Some(fit) = fit {
+            // egui keeps its own copy of the panel's size and prefers it to
+            // anything we pass in, so a width nobody dragged has to be written
+            // there as well — otherwise the state would say one thing and the
+            // screen show another.
+            let mut outer = response.response.rect;
+            match state.sidebar.side {
+                Side::Left => outer.max.x = outer.min.x + fit,
+                Side::Right => outer.min.x = outer.max.x - fit,
+            }
+            ui.ctx().data_mut(|data| {
+                data.insert_persisted(id, egui::PanelState { outer_rect: outer });
+            });
+            actions.push(Action::SetSidebarWidth(fit));
+        }
     }
 
     actions

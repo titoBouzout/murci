@@ -17,6 +17,16 @@ pub struct DirListing {
     pub error: Option<String>,
 }
 
+/// What a click does to the selection. The three gestures every file manager
+/// has: click replaces, ctrl-click adds or removes one, shift-click takes the
+/// run from wherever the last one landed.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum SelectMode {
+    Replace,
+    Toggle,
+    Range,
+}
+
 #[derive(Default)]
 pub struct FileTree {
     pub root: Option<PathBuf>,
@@ -27,7 +37,18 @@ pub struct FileTree {
     pub listings: HashMap<PathBuf, DirListing>,
     pub expanded: HashSet<PathBuf>,
     pub loading: HashSet<PathBuf>,
-    pub selected: Option<PathBuf>,
+    /// Everything selected, sorted and unique. Sorted because `Path`'s order is
+    /// component-wise, which puts a folder immediately before everything under
+    /// it — that is what makes both "is this row selected" a binary search and
+    /// [`FileTree::targets`] a single pass.
+    pub selected: Vec<PathBuf>,
+    /// Where a shift-click measures its run from: the row the last plain or
+    /// ctrl-click landed on.
+    pub anchor: Option<PathBuf>,
+    /// A path the panel should scroll into view. Set by a locate and cleared by
+    /// the panel once the row exists — the ancestors are still being listed
+    /// when the request is made, so there is nothing to scroll to yet.
+    pub reveal: Option<PathBuf>,
 }
 
 /// One flattened, visible row. Built each frame from `expanded`, so it costs
@@ -45,9 +66,74 @@ impl FileTree {
         self.expanded.clear();
         self.loading.clear();
         self.extra_roots.clear();
-        self.selected = None;
+        self.selected.clear();
+        self.anchor = None;
+        self.reveal = None;
         self.expanded.insert(root.clone());
         self.root = Some(root);
+    }
+
+    pub fn is_selected(&self, path: &Path) -> bool {
+        self.selected
+            .binary_search_by(|p| p.as_path().cmp(path))
+            .is_ok()
+    }
+
+    /// Apply a click to the selection. Everything a command later acts on comes
+    /// out of here, so the three gestures live in one place rather than in the
+    /// panel that happens to draw the rows.
+    pub fn select(&mut self, path: PathBuf, mode: SelectMode) {
+        match mode {
+            SelectMode::Replace => {
+                self.selected.clear();
+                self.selected.push(path.clone());
+                self.anchor = Some(path);
+            }
+            SelectMode::Toggle => {
+                match self.selected.binary_search_by(|p| p.as_path().cmp(&path)) {
+                    Ok(index) => {
+                        self.selected.remove(index);
+                    }
+                    Err(index) => self.selected.insert(index, path.clone()),
+                }
+                self.anchor = Some(path);
+            }
+            // A run is a run *on screen*, so it is measured in flattened rows
+            // rather than in path order: the anchor stays put, so dragging the
+            // shift-click about re-picks the run instead of growing it forever.
+            SelectMode::Range => {
+                let Some(anchor) = self.anchor.clone() else {
+                    return self.select(path, SelectMode::Replace);
+                };
+                let rows = self.rows();
+                let index = |wanted: &Path| rows.iter().position(|r| r.entry.path == wanted);
+                let (Some(from), Some(to)) = (index(&anchor), index(&path)) else {
+                    return self.select(path, SelectMode::Replace);
+                };
+                let (first, last) = (from.min(to), from.max(to));
+                self.selected = rows[first..=last]
+                    .iter()
+                    .map(|r| r.entry.path.clone())
+                    .collect();
+                self.selected.sort();
+            }
+        }
+    }
+
+    /// What a command should act on: the selection with everything an already
+    /// selected folder covers dropped, so deleting `folder/` and `folder/a.rs`
+    /// together is one delete, not two — the second of which would fail.
+    pub fn targets(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for path in &self.selected {
+            // Sorted component-wise, so a folder always precedes its contents
+            // and the only candidate ancestor is the one kept last.
+            if out.last().is_some_and(|kept| path.starts_with(kept)) {
+                continue;
+            }
+            out.push(path.clone());
+        }
+        out
     }
 
     /// Show a folder beside the workspace. Already-shown folders are a no-op,
@@ -103,25 +189,23 @@ impl FileTree {
     /// Flatten the open subtree into display order.
     pub fn rows(&self) -> Vec<Row> {
         let mut out = Vec::new();
-        if let Some(root) = &self.root {
-            self.push_rows(root, 0, &mut out);
-        }
-        // Extra roots carry their own header row: without one there would be no
-        // way to tell where the workspace ends and the user folder begins.
-        for extra in &self.extra_roots {
-            let expanded = self.expanded.contains(extra);
+        // Every root carries a row of its own — the workspace included. It is a
+        // folder like any other: it can be collapsed, selected, right-clicked
+        // and acted on, which a title bar above the list could never be.
+        for root in self.root.iter().chain(self.extra_roots.iter()) {
+            let expanded = self.expanded.contains(root);
             out.push(Row {
                 entry: FsEntry {
-                    path: extra.clone(),
-                    name: display_name(extra),
+                    path: root.clone(),
+                    name: display_name(root),
                     is_dir: true,
                 },
                 depth: 0,
                 expanded,
-                loading: self.loading.contains(extra),
+                loading: self.loading.contains(root),
             });
             if expanded {
-                self.push_rows(extra, 1, &mut out);
+                self.push_rows(root, 1, &mut out);
             }
         }
         out
@@ -216,12 +300,90 @@ mod tests {
         tree.listings.insert(user.clone(), user_listing);
 
         let names: Vec<String> = tree.rows().iter().map(|r| r.entry.name.clone()).collect();
-        assert_eq!(names, ["src", "main.rs", "user"]);
+        // The workspace is a row too, with its contents indented under it.
+        assert_eq!(names, ["project", "src", "main.rs", "user"]);
+        assert_eq!(tree.rows()[1].depth, 1);
 
         tree.expanded.insert(user);
         let rows = tree.rows();
         assert_eq!(rows.last().unwrap().entry.name, "keymap.json");
         assert_eq!(rows.last().unwrap().depth, 1);
+    }
+
+    /// Collapsing the root hides its contents without touching the extra roots.
+    #[test]
+    fn the_root_row_collapses() {
+        let mut tree = FileTree::default();
+        let (root, root_listing) = listing("/project", &[("src", true)]);
+        tree.reset(root.clone());
+        tree.listings.insert(root.clone(), root_listing);
+        tree.expanded.remove(&root);
+
+        let names: Vec<String> = tree.rows().iter().map(|r| r.entry.name.clone()).collect();
+        assert_eq!(names, ["project"]);
+    }
+
+    /// A folder swallows everything selected under it: one delete, not two.
+    #[test]
+    fn targets_drop_what_a_selected_folder_covers() {
+        let mut tree = FileTree::default();
+        tree.selected = vec![
+            PathBuf::from("/p/folder"),
+            PathBuf::from("/p/folder/deep/x.rs"),
+            PathBuf::from("/p/folder/file.js"),
+            PathBuf::from("/p/folderly/a.rs"),
+            PathBuf::from("/p/other.rs"),
+        ];
+        assert_eq!(
+            tree.targets(),
+            [
+                PathBuf::from("/p/folder"),
+                // A name that merely starts with the same letters is not under it.
+                PathBuf::from("/p/folderly/a.rs"),
+                PathBuf::from("/p/other.rs"),
+            ]
+        );
+    }
+
+    /// The three click gestures, against the rows actually on screen.
+    #[test]
+    fn clicks_replace_toggle_and_range() {
+        let mut tree = FileTree::default();
+        let (root, root_listing) = listing("/p", &[("a.rs", false), ("b.rs", false), ("c.rs", false)]);
+        tree.reset(root.clone());
+        tree.listings.insert(root, root_listing);
+
+        tree.select(PathBuf::from("/p/a.rs"), SelectMode::Replace);
+        assert_eq!(tree.selected, [PathBuf::from("/p/a.rs")]);
+
+        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Toggle);
+        assert_eq!(
+            tree.selected,
+            [PathBuf::from("/p/a.rs"), PathBuf::from("/p/c.rs")]
+        );
+        // Ctrl-clicking the same row again takes it back out.
+        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Toggle);
+        assert_eq!(tree.selected, [PathBuf::from("/p/a.rs")]);
+        assert!(!tree.is_selected(Path::new("/p/c.rs")));
+
+        // The anchor is the last click — the run reaches back to it, and the
+        // root row above `a.rs` is not in it.
+        tree.select(PathBuf::from("/p/a.rs"), SelectMode::Replace);
+        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Range);
+        assert_eq!(
+            tree.selected,
+            [
+                PathBuf::from("/p/a.rs"),
+                PathBuf::from("/p/b.rs"),
+                PathBuf::from("/p/c.rs")
+            ]
+        );
+        // Re-picking the run shrinks it rather than growing it.
+        tree.select(PathBuf::from("/p/b.rs"), SelectMode::Range);
+        assert_eq!(
+            tree.selected,
+            [PathBuf::from("/p/a.rs"), PathBuf::from("/p/b.rs")]
+        );
     }
 
     /// Revealing walks up one path, and stops at the root that contains it.

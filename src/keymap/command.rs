@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::panels::PanelId;
 use crate::state::action::{Action, ClipOp, Side};
+use crate::state::filetree::SelectMode;
 use crate::state::tab::{Case, EditOp, TabId};
 use crate::state::AppState;
 use crate::syntax::Language;
@@ -28,7 +29,11 @@ pub enum Target {
     #[default]
     None,
     Tab(usize),
-    Path(PathBuf),
+    /// What was pointed at in the file tree: the whole selection when the click
+    /// landed inside it, and just the row otherwise — already collapsed, so a
+    /// selected folder stands for everything under it. Commands that can only
+    /// mean one thing (rename, duplicate) take the first.
+    Paths(Vec<PathBuf>),
     /// Where a click landed: the view that was clicked, and the character
     /// under the pointer. Only the widget that laid the text out can work
     /// either out, so it resolves the command itself rather than dispatch
@@ -80,8 +85,13 @@ pub enum Command {
     SetWorkspaceHere,
     CopyPath,
     CopyName,
-    /// Expand the tree down to the target and select it.
+    /// Expand the tree down to the target, select it and scroll to it.
     Locate,
+    /// Select the target in the tree: replacing what was selected, adding or
+    /// removing it, or taking the run back to where the last click landed.
+    Select(SelectMode),
+    /// Expand the target folder, or fold it back up.
+    ToggleDir,
     NewFileHere,
     NewFolderHere,
     Rename,
@@ -243,6 +253,10 @@ impl Command {
             "copy_path" => Command::CopyPath,
             "copy_name" => Command::CopyName,
             "locate" | "reveal_in_tree" => Command::Locate,
+            "select_path" | "select_file" => Command::Select(SelectMode::Replace),
+            "toggle_path_selection" | "add_to_selection" => Command::Select(SelectMode::Toggle),
+            "extend_path_selection" | "select_to" => Command::Select(SelectMode::Range),
+            "toggle_dir" | "toggle_folder" => Command::ToggleDir,
             "new_file_here" => Command::NewFileHere,
             "new_folder_here" => Command::NewFolderHere,
             "rename" => Command::Rename,
@@ -406,13 +420,25 @@ impl Command {
             _ => state.focus(),
         };
         let edit = |op: EditOp| view.map(|tab| Action::Edit { tab, op });
-        // The file a command acts on: the clicked row, else the clicked or
-        // active tab's document.
-        let path = || -> Option<PathBuf> {
+        // The files a command acts on: the tree selection that was clicked,
+        // else the clicked or active tab's document — one file, but the same
+        // shape, so nothing downstream needs to know which it was.
+        let paths = || -> Vec<PathBuf> {
             match target {
-                Target::Path(path) => Some(path.clone()),
-                _ => tab.and_then(|t| state.doc_of(t)).and_then(|d| d.path.clone()),
+                Target::Paths(paths) if !paths.is_empty() => paths.clone(),
+                _ => tab
+                    .and_then(|t| state.doc_of(t))
+                    .and_then(|d| d.path.clone())
+                    .into_iter()
+                    .collect(),
             }
+        };
+        // The one file a command that cannot mean several acts on.
+        let path = || -> Option<PathBuf> { paths().into_iter().next() };
+        // Same, as a non-empty list, or nothing to do.
+        let some_paths = || -> Option<Vec<PathBuf>> {
+            let paths = paths();
+            (!paths.is_empty()).then_some(paths)
         };
         // The character that was pointed at, when a click is what resolved
         // this command. Nothing to do with the caret: a command that needs a
@@ -457,26 +483,36 @@ impl Command {
             Command::CloneTab => Action::CloneTab(index?),
             Command::Reload => Action::ReloadTab(index?),
 
-            Command::Open => Action::OpenPath(path()?),
-            Command::OsOpen => Action::OsOpen(path()?),
-            Command::Reveal => Action::RevealInFileManager(path()?),
+            Command::Open => Action::OpenPaths(some_paths()?),
+            Command::OsOpen => Action::OsOpen(some_paths()?),
+            Command::Reveal => Action::RevealInFileManager(some_paths()?),
             Command::SetWorkspaceHere => Action::SetWorkspace(dir()?),
-            Command::CopyPath => Action::CopyText(path()?.display().to_string()),
-            Command::CopyName => Action::CopyText(
-                path()?
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())?,
-            ),
+            // Several paths copy as several lines — what every other program
+            // that puts a list on the clipboard does.
+            Command::CopyPath => Action::CopyText(join(
+                some_paths()?.iter().map(|p| p.display().to_string()),
+            )),
+            Command::CopyName => Action::CopyText(join(
+                some_paths()?
+                    .iter()
+                    .filter_map(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned()),
+            )),
             Command::Locate => Action::RevealInTree(path()?),
             Command::NewFileHere => Action::NewFileIn(dir()?),
             Command::NewFolderHere => Action::NewFolderIn(dir()?),
             Command::Rename => Action::RenamePath(path()?),
             Command::Duplicate => Action::DuplicatePath(path()?),
-            Command::Delete => Action::DeletePath(path()?),
+            Command::Delete => Action::DeletePaths(some_paths()?),
             Command::ClipboardFiles(op) => Action::FileClipboard {
                 op: *op,
-                path: path()?,
+                paths: some_paths()?,
             },
+            Command::Select(mode) => Action::SelectPath {
+                path: path()?,
+                mode: *mode,
+            },
+            Command::ToggleDir => Action::ToggleDir(dir()?),
             Command::SetLanguage(language) => Action::SetLanguage(*language),
             Command::NextTab => {
                 let index = state.active_tab?;
@@ -522,8 +558,10 @@ impl Command {
             // Scoped to the folder that was right-clicked, and to the whole
             // workspace when the chord was pressed with nothing under it.
             Command::Find { names } => Action::StartSearch {
+                // One scope, so the first of a selection — searching several
+                // unrelated folders at once is a different feature.
                 scope: match target {
-                    Target::Path(path) => Some(path.clone()),
+                    Target::Paths(paths) => paths.first().cloned(),
                     _ => None,
                 },
                 names: *names,
@@ -647,4 +685,9 @@ impl Command {
             Command::ReloadSettings => Action::ReloadSettings,
         })
     }
+}
+
+/// Several things on the clipboard are several lines.
+fn join(parts: impl Iterator<Item = String>) -> String {
+    parts.collect::<Vec<_>>().join("\n")
 }

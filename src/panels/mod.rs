@@ -21,6 +21,14 @@ pub trait Panel {
     fn title(&self) -> &'static str;
     fn icon(&self) -> &'static str;
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action>;
+
+    /// The narrowest the sidebar can be without cropping this panel's content,
+    /// asked for by double-clicking the edge between sidebar and editor.
+    /// `None` — the default — means the panel has no opinion and the edge is
+    /// left alone.
+    fn preferred_width(&self, _cx: &Ctx<'_>, _ctx: &egui::Context) -> Option<f32> {
+        None
+    }
 }
 
 pub fn default_panels() -> Vec<Box<dyn Panel>> {

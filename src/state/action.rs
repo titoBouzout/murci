@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use crate::panels::PanelId;
 use crate::state::document::{DocId, Diagnostic};
-use crate::state::filetree::{DirListing, SearchHit};
+use crate::state::filetree::{DirListing, SearchHit, SelectMode};
 use crate::state::popup::Job;
 use crate::state::tab::{EditOp, Motion, TabId};
 use crate::syntax::{HighlightMap, Language};
@@ -69,8 +69,9 @@ pub enum Action {
     /// Put text on the clipboard directly (a path, a name).
     CopyText(String),
     /// Cut/copy/paste *files*, through the desktop's own clipboard so the
-    /// selection is shared with the file manager.
-    FileClipboard { op: ClipOp, path: PathBuf },
+    /// selection is shared with the file manager. A paste lands in the first
+    /// path's folder; a cut or copy carries all of them.
+    FileClipboard { op: ClipOp, paths: Vec<PathBuf> },
 
     // ---- tabs ------------------------------------------------------------
     SelectTab(usize),
@@ -94,16 +95,18 @@ pub enum Action {
     MoveTab { from: usize, to: usize },
     NewFile,
     OpenPath(PathBuf),
+    /// Open several at once — what the sidebar's selection resolves to.
+    OpenPaths(Vec<PathBuf>),
     /// Open a path (or nothing) in a second instance of the editor.
     OpenInNewWindow(Option<PathBuf>),
-    /// Hand a path to the desktop: a file to its default application, a folder
+    /// Hand paths to the desktop: a file to its default application, a folder
     /// to a terminal opened there.
-    OsOpen(PathBuf),
+    OsOpen(Vec<PathBuf>),
     /// Hand a URL to the desktop — what ctrl-clicking a link in the text does.
     OsOpenUrl(String),
-    /// Show a path in the desktop's file manager — the containing folder for a
+    /// Show paths in the desktop's file manager — the containing folder for a
     /// file, the folder itself for a folder.
-    RevealInFileManager(PathBuf),
+    RevealInFileManager(Vec<PathBuf>),
     /// Open (or focus) a file and put the caret at a location. `utf16` says
     /// which coordinate system `col` is in: a language server counts UTF-16
     /// code units, everything of ours counts characters, and the file is the
@@ -198,18 +201,21 @@ pub enum Action {
 
     // ---- file tree -------------------------------------------------------
     ToggleDir(PathBuf),
-    SelectPath(PathBuf),
+    /// What a click in the tree means, modifiers included.
+    SelectPath { path: PathBuf, mode: SelectMode },
     RefreshTree,
-    /// Expand the tree down to a path and select it.
+    /// Expand the tree down to a path, select it, and scroll it into view.
     RevealInTree(PathBuf),
+    /// The panel has scrolled to what a reveal asked for; stop asking.
+    TreeRevealed,
     /// Ask for a name, then create. The dialog runs off the UI thread.
     NewFileIn(PathBuf),
     NewFolderIn(PathBuf),
     RenamePath(PathBuf),
     /// Ask for a name, then copy the path beside itself.
     DuplicatePath(PathBuf),
-    /// Ask for confirmation, then delete.
-    DeletePath(PathBuf),
+    /// Ask for confirmation once, then delete every one of them.
+    DeletePaths(Vec<PathBuf>),
     /// The answers to the four above, once the user has replied.
     CreatePath { path: PathBuf, dir: bool },
     MovePath { from: PathBuf, to: PathBuf },
