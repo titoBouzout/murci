@@ -197,7 +197,7 @@ fn draw(
     let frac = view.scroll_y - first_line as f32;
     // Wrapped text has nowhere to go sideways, so it always starts at the
     // gutter regardless of what `scroll_x` last was.
-    let scroll_x = if state.word_wrap { 0.0 } else { view.scroll_x };
+    let scroll_x = if view.word_wrap { 0.0 } else { view.scroll_x };
     let text_x0 = rect.left() + gutter_w - scroll_x * char_w;
 
     let m = Metrics {
@@ -226,7 +226,7 @@ fn draw(
     // the coarse line-count bound, only to find out whether there is a rail at
     // all, and then for real. The second pass moves nothing unless the rail
     // appeared or vanished between them.
-    let minimap = state.minimap && chrome.minimap;
+    let minimap = view.minimap && chrome.minimap;
     let coarse = if state.scroll_past_end {
         (line_count as f32).max(1.0) - 1.0
     } else {
@@ -239,7 +239,7 @@ fn draw(
         ((right - rect.left() - gutter_w) / char_w).floor().max(4.0)
     };
     let probe = Rail::layout(&m, view, line_count, coarse, minimap);
-    let probe_wrap = state.word_wrap.then(|| cols_of(&probe) as usize);
+    let probe_wrap = view.word_wrap.then(|| cols_of(&probe) as usize);
     let max_scroll = if state.scroll_past_end {
         coarse
     } else {
@@ -248,7 +248,7 @@ fn draw(
     let rail = Rail::layout(&m, view, line_count, max_scroll, minimap);
     let text_right = rail.as_ref().map(|r| r.rect.left()).unwrap_or(rect.right());
     let view_cols = cols_of(&rail);
-    let wrap = state.word_wrap.then(|| view_cols as usize);
+    let wrap = view.word_wrap.then(|| view_cols as usize);
     // The same number `AppState` clamps scrolling with: it is the height and
     // the width of *this* window that say where the end of the file lands, so
     // the widget is the only thing that can work it out, and it reports it the
@@ -310,7 +310,7 @@ fn draw(
     let banding = if state.is_popup(tab) {
         state.popup_current_line
     } else {
-        state.current_line
+        view.current_line
     };
 
     let mut hover_message: Option<(Pos2, String)> = None;
@@ -585,7 +585,7 @@ fn draw(
     // are on screen, so a bar that changed the layout would change what it was
     // measuring.
     let hrail = HRail::layout(&m, gutter_w, text_right, scroll_x, view_cols, &layout)
-        .filter(|_| !state.word_wrap);
+        .filter(|_| !view.word_wrap);
     if let Some(hrail) = &hrail {
         draw_hscrollbar(&full_painter, theme, hrail);
     }
@@ -809,7 +809,7 @@ fn draw(
         // Wrapped text never scrolls sideways, so following the caret across
         // is only a question when it does not.
         let mut x = 0.0;
-        if !state.word_wrap {
+        if !view.word_wrap {
             let (line_start, line_end) = doc.line_range(cursor_line);
             let raw: String = doc.text.slice(line_start..line_end).to_string();
             let (_, cols) = expand(&raw, state.tab_width);

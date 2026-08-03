@@ -453,8 +453,25 @@ impl AppState {
         match action {
             // ---- shell ---------------------------------------------------
             Action::ToggleSidebar => self.win_mut().sidebar.visible = !self.win().sidebar.visible,
-            Action::ToggleMinimap => self.minimap = !self.minimap,
-            Action::ToggleCurrentLine => self.current_line = !self.current_line,
+            // How a view draws is the view's, so a toggle lands on the one the
+            // keyboard is in and leaves every other view of that document —
+            // clones, second windows, peeks — exactly as they were. The global
+            // is moved with it because it is the *default*: what the next view
+            // opens as, and what `settings.json` remembers.
+            Action::ToggleMinimap => {
+                self.minimap = !self.minimap;
+                let on = self.minimap;
+                if let Some(view) = self.focus().and_then(|t| self.views.get_mut(&t)) {
+                    view.minimap = on;
+                }
+            }
+            Action::ToggleCurrentLine => {
+                self.current_line = !self.current_line;
+                let on = self.current_line;
+                if let Some(view) = self.focus().and_then(|t| self.views.get_mut(&t)) {
+                    view.current_line = on;
+                }
+            }
             Action::SetSidebarSide(side) => {
                 self.win_mut().sidebar.side = side;
                 self.win_mut().sidebar.visible = true;
@@ -482,13 +499,12 @@ impl AppState {
             }
             Action::ToggleWordWrap => {
                 self.word_wrap = !self.word_wrap;
-                self.set_status(format!(
-                    "word wrap {}",
-                    if self.word_wrap { "on" } else { "off" }
-                ));
-                // Nothing is left scrolled sideways under a wrapped layout.
-                if self.word_wrap {
-                    for view in self.views.values_mut() {
+                let on = self.word_wrap;
+                self.set_status(format!("word wrap {}", if on { "on" } else { "off" }));
+                if let Some(view) = self.focus().and_then(|t| self.views.get_mut(&t)) {
+                    view.word_wrap = on;
+                    // Nothing is left scrolled sideways under a wrapped layout.
+                    if on {
                         view.scroll_x = 0.0;
                     }
                 }
@@ -1513,6 +1529,14 @@ impl AppState {
         self.word_wrap = settings.word_wrap;
         self.minimap = settings.minimap;
         self.current_line = settings.current_line;
+        // Views normally answer for themselves, but the file having just been
+        // read *is* the user saying what they want to see: a reload that left
+        // every open view wearing the old answer would look like it had failed.
+        for view in self.views.values_mut() {
+            view.word_wrap = settings.word_wrap;
+            view.minimap = settings.minimap;
+            view.current_line = settings.current_line;
+        }
         self.win_mut().sidebar.side = settings.sidebar_side;
         self.win_mut().sidebar.width = settings.sidebar_width;
         self.win_mut().sidebar.visible = settings.sidebar_visible;
@@ -1715,9 +1739,22 @@ impl AppState {
         self.win_mut().active_tab = Some(self.win().tabs.len() - 1);
     }
 
+    /// A view onto a document, wearing the preferences a new view starts with.
+    ///
+    /// The only place a view is built, so "settings.json says what a new view
+    /// looks like, and after that the view answers for itself" is one fact in
+    /// one function rather than a rule every call site has to remember.
+    fn new_view(&self, doc: DocId) -> EditorView {
+        let mut view = EditorView::new(doc);
+        view.word_wrap = self.word_wrap;
+        view.minimap = self.minimap;
+        view.current_line = self.current_line;
+        view
+    }
+
     fn open_doc_tab(&mut self, doc: DocId) {
         let id = self.next_tab();
-        self.views.insert(id, EditorView::new(doc));
+        self.views.insert(id, self.new_view(doc));
         self.win_mut().tabs.push(Tab {
             id,
             content: Box::new(EditorTab::new(doc)),
@@ -2169,7 +2206,7 @@ impl AppState {
         );
         composed.emphasis = rendered.emphasis;
         let doc = self.docs.insert(composed);
-        let view = EditorView::new(doc);
+        let view = self.new_view(doc);
         // A hover nobody asked for stays out of the way: no keyboard, and gone
         // when the pointer moves on.
         self.open_popup(ask.view, ask.anchor, title, PopupKind::Info, view, ask.auto, w);
@@ -2199,7 +2236,7 @@ impl AppState {
             Language::PlainText,
             Vec::new(),
         ));
-        let view = EditorView::new(doc);
+        let view = self.new_view(doc);
         self.open_popup(
             ask.view,
             ask.anchor,
@@ -2241,7 +2278,7 @@ impl AppState {
         };
         let name = doc.title();
         let pos = doc.char_of_lsp(loc.line, loc.character);
-        let mut view = EditorView::new(doc_id);
+        let mut view = self.new_view(doc_id);
         view.set_cursor(pos, false);
         // A line or two of context above the target, and no follow-the-caret
         // scroll on the first frame — the popup is already looking at it.
@@ -2347,7 +2384,7 @@ impl AppState {
             Language::Markdown,
             segments,
         ));
-        let editor = EditorView::new(doc);
+        let editor = self.new_view(doc);
         self.open_popup(
             view,
             anchor,
@@ -2473,7 +2510,7 @@ impl AppState {
             Language::Markdown,
             segments,
         ));
-        let editor = EditorView::new(doc);
+        let editor = self.new_view(doc);
         self.open_popup(
             origin,
             anchor,
@@ -3981,6 +4018,33 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
+    }
+
+    /// How a view draws belongs to the view. Wrapping the tab you are reading
+    /// must not wrap the clone beside it — same rope, two windows onto it, and
+    /// only one of them was asked to change shape.
+    #[test]
+    fn wrapping_one_view_leaves_the_other_views_of_that_file_alone() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::CloneTab(0), &w);
+        let (first, second) = (state.win().tabs[0].id, state.win().tabs[1].id);
+        assert_eq!(state.views[&first].doc, state.views[&second].doc);
+        assert!(!state.views[&first].word_wrap);
+
+        // The clone is the active tab, so it is the one the toggle lands on.
+        state.apply(Action::ToggleWordWrap, &w);
+        assert!(state.views[&second].word_wrap);
+        assert!(!state.views[&first].word_wrap);
+
+        // The preference moved with it, because it says what the *next* view
+        // opens as — and that is the only thing it says.
+        assert!(state.word_wrap);
+        state.apply(Action::NewFile, &w);
+        let third = state.active_tab_id().unwrap();
+        assert!(state.views[&third].word_wrap);
+        assert!(!state.views[&first].word_wrap);
     }
 
     /// The same rule across windows. A second window is a shell, not a second

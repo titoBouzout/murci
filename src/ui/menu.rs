@@ -231,6 +231,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         });
 
         ui.menu_button("View", |ui| {
+            // How a view draws is the view's own answer; the preference is
+            // only what a new one starts as, so the ticks report the view the
+            // keyboard is in.
+            let view = state.focused_view();
+            let (wrap, minimap, current_line) = match view {
+                Some(view) => (view.word_wrap, view.minimap, view.current_line),
+                None => (state.word_wrap, state.minimap, state.current_line),
+            };
             actions.extend(toggle(
                 state,
                 ui,
@@ -242,21 +250,21 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 state,
                 ui,
                 "Minimap",
-                state.minimap,
+                minimap,
                 Command::ToggleMinimap,
             ));
             actions.extend(toggle(
                 state,
                 ui,
                 "Current Line",
-                state.current_line,
+                current_line,
                 Command::ToggleCurrentLine,
             ));
             actions.extend(toggle(
                 state,
                 ui,
                 "Word Wrap",
-                state.word_wrap,
+                wrap,
                 Command::ToggleWordWrap,
             ));
             ui.separator();

@@ -92,6 +92,17 @@ pub struct EditorView {
     pub tail: f32,
     /// Set when a caret moved; the next frame scrolls it into view.
     pub scroll_to_cursor: bool,
+    /// How *this* view draws, not how the editor draws.
+    ///
+    /// Word wrap, the minimap and the current-line band are properties of the
+    /// window you are reading through, not of the file you are reading: one
+    /// view of a document may be wrapped while another shows the same rope
+    /// unwrapped beside it. `settings.json` says what a *new* view starts as;
+    /// from then on each one answers for itself, and a clone keeps the answer
+    /// it was cloned with rather than following the view it came from.
+    pub word_wrap: bool,
+    pub minimap: bool,
+    pub current_line: bool,
 }
 
 impl EditorView {
@@ -104,6 +115,9 @@ impl EditorView {
             rows: 0,
             tail: -1.0,
             scroll_to_cursor: false,
+            word_wrap: false,
+            minimap: true,
+            current_line: true,
         }
     }
 
