@@ -111,6 +111,9 @@ pub enum Action {
     SaveAllTabs,
     /// A second tab onto the same document, with the same cursor and scroll.
     CloneTab(usize),
+    /// Move a tab into a window of its own. Not a clone and not a re-open: the
+    /// *same* view moves, so its carets, selection and scroll arrive with it.
+    TabToNewWindow(usize),
     /// Reopen the most recently closed file.
     ReopenClosedTab,
     /// Re-read one tab's file from disk, discarding unsaved changes and keeping

@@ -250,6 +250,21 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.push(Action::CloseTab(index));
         }
 
+        // Dropped outside the window: the tab leaves with everything it was —
+        // its carets, its selection, where it was scrolled to — into a window
+        // of its own. It resolves as a command like every other gesture, so
+        // `tear_off_tab` is bindable and sits in the tab menu too.
+        if response.drag_stopped() {
+            let outside = response
+                .interact_pointer_pos()
+                .is_some_and(|p| !ui.ctx().viewport_rect().contains(p));
+            if outside {
+                let torn = crate::keymap::Command::TearOffTab
+                    .to_action_for(state, &Target::Tab(index));
+                actions.extend(torn);
+            }
+        }
+
         // Drag to reorder: swap when the pointer crosses a neighbour.
         if response.dragged() {
             if let Some(pos) = response.interact_pointer_pos() {

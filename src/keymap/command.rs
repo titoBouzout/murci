@@ -70,6 +70,10 @@ pub enum Command {
     ReopenClosedTab,
     /// A second tab onto the same document.
     CloneTab,
+    /// Move this tab into a window of its own, carets, scroll and selection
+    /// intact — it is the same view, in a different shell. What dragging a tab
+    /// off the bar and dropping it on the desktop means.
+    TearOffTab,
     /// Re-read the file from disk, discarding unsaved changes.
     Reload,
     NextTab,
@@ -251,6 +255,7 @@ impl Command {
             "close_all_tabs" => Command::CloseAllTabs,
             "undo_close_tab" | "reopen_closed_tab" => Command::ReopenClosedTab,
             "clone_tab" | "clone" => Command::CloneTab,
+            "tear_off_tab" | "move_tab_to_new_window" => Command::TearOffTab,
             // Two names, one operation: you *revert* a file you edited and
             // *reload* one that changed under you, and both re-read the disk.
             "reload" | "revert" => Command::Reload,
@@ -504,6 +509,14 @@ impl Command {
             Command::CloseAllTabs => Action::CloseAllTabs,
             Command::ReopenClosedTab => Action::ReopenClosedTab,
             Command::CloneTab => Action::CloneTab(index?),
+            // A window whose only tab was torn off is an empty shell, which is
+            // not what anyone meant by dragging one out.
+            Command::TearOffTab => {
+                if state.win().tabs.len() < 2 {
+                    return None;
+                }
+                Action::TabToNewWindow(index?)
+            }
             Command::Reload => Action::ReloadTab(index?),
 
             Command::Open => Action::OpenPaths(some_paths()?),

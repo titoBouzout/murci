@@ -17,6 +17,7 @@
   { "caption": "-" },
   { "caption": "Clone", "command": "clone_tab" },
   { "caption": "Clone in New Window", "command": "open_in_new_window" },
+  { "caption": "Move to New Window", "command": "tear_off_tab" },
   { "caption": "-" },
   { "caption": "Reveal", "command": "reveal" },
   { "caption": "Locate", "command": "locate" },

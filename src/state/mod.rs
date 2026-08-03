@@ -710,6 +710,7 @@ impl AppState {
                     self.views.insert(id, view);
                 }
             }
+            Action::TabToNewWindow(index) => self.tab_to_new_window(index, w),
             Action::NewWindow => {
                 let id = self.open_window();
                 self.window = id;
@@ -1823,6 +1824,37 @@ impl AppState {
             content: Box::new(EditorTab::new(doc)),
         });
         self.win_mut().active_tab = Some(self.win().tabs.len() - 1);
+    }
+
+    /// Move a tab into a window of its own.
+    ///
+    /// The view is not rebuilt, it is carried: `views` is one map for the whole
+    /// program, so the entry the tab points at is already where the new window
+    /// will look for it, and the carets, selection and scroll come along
+    /// without anyone copying them. Nothing is read from disk, and the document
+    /// is the same rope it always was.
+    fn tab_to_new_window(&mut self, index: usize, w: &Workers) {
+        if index >= self.win().tabs.len() {
+            return;
+        }
+        // What the tab opened hangs off a view in *this* window's chain, and
+        // the view is leaving. Take it down rather than strand it.
+        let id = self.win().tabs[index].id;
+        self.apply(Action::ClosePopupsOf { view: id }, w);
+
+        let tab = self.win_mut().tabs.remove(index);
+        let active = self.win().active_tab;
+        let left = self.win().tabs.len();
+        self.win_mut().active_tab = match active {
+            Some(at) if at > index => Some(at - 1),
+            Some(at) if at == index => (left > 0).then(|| at.min(left - 1)),
+            other => other,
+        };
+
+        let to = self.open_window();
+        self.window = to;
+        self.win_mut().tabs.push(tab);
+        self.win_mut().active_tab = Some(0);
     }
 
     /// A new shell, empty. It shares `docs` and `views` with every other
@@ -4081,6 +4113,37 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
+    }
+
+    /// Dragging a tab out of the window carries the *view*, not a copy of it:
+    /// the carets, the selection and the scroll arrive in the new window
+    /// exactly as they left, and the file is not read again.
+    #[test]
+    fn a_tab_dragged_out_takes_its_carets_and_its_scroll_with_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::NewFile, &w);
+        let moved = state.win().tabs[1].id;
+        let doc = state.views[&moved].doc;
+        if let Some(view) = state.views.get_mut(&moved) {
+            view.set_cursor(0, false);
+            view.scroll_y = 7.0;
+        }
+
+        state.apply(Action::TabToNewWindow(1), &w);
+        assert_eq!(state.windows().len(), 2);
+        assert_eq!(state.win_by(state.windows()[0].id).unwrap().tabs.len(), 1);
+        let new_window = state.windows()[1].id;
+        assert_eq!(state.win_by(new_window).unwrap().tabs[0].id, moved);
+        // Same view, same document — nothing was rebuilt on the way over.
+        assert_eq!(state.views[&moved].doc, doc);
+        assert_eq!(state.views[&moved].scroll_y, 7.0);
+        assert_eq!(state.docs.len(), 2);
+
+        // And the window left behind still points at a tab it has.
+        let left = state.win_by(state.windows()[0].id).unwrap();
+        assert_eq!(left.active_tab, Some(0));
     }
 
     /// How a view draws belongs to the view. Wrapping the tab you are reading

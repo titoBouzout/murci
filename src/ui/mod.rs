@@ -18,6 +18,54 @@ pub struct Ctx<'a> {
     pub is_active_tab: bool,
 }
 
+/// What the desktop dropped on this window: a file opens, a folder joins the
+/// sidebar as a root of its own.
+///
+/// A folder is not a tab and never was, so dropping one means "show me this
+/// beside what I already have" — the same thing *Promote* means from the tree.
+/// Per window, because a drop lands in the window it was aimed at.
+fn dropped(ctx: &egui::Context) -> Vec<Action> {
+    let paths: Vec<std::path::PathBuf> = ctx.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .filter_map(|f| f.path.clone())
+            .collect()
+    });
+    paths
+        .into_iter()
+        .map(|path| {
+            if path.is_dir() {
+                Action::AddTreeRoot(path)
+            } else {
+                Action::OpenPath(path)
+            }
+        })
+        .collect()
+}
+
+/// Say that a drop would land here, while one is being dragged over. A window
+/// that reacts only after the button is released is a window you cannot tell
+/// is a drop target.
+fn drop_hint(state: &AppState, ui: &egui::Ui) {
+    let hovering = ui.ctx().input(|i| i.raw.hovered_files.len());
+    if hovering == 0 {
+        return;
+    }
+    let rect = ui.ctx().content_rect();
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new(("drop-hint", state.win().id.0)),
+    ));
+    painter.rect_filled(rect, 0.0, state.theme.accent.gamma_multiply(0.08));
+    painter.rect_stroke(
+        rect.shrink(2.0),
+        0.0,
+        egui::Stroke::new(2.0, state.theme.accent),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// One window: a pure function of `AppState` returning intents.
 ///
 /// Which window is `state.win()` — the frame loop names it before calling, so
@@ -29,6 +77,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // Keymap first: a bound chord is consumed here, so it can never also reach
     // the widget under the pointer.
     let mut actions = state.keymap.dispatch(state, ui.ctx());
+    actions.extend(dropped(ui.ctx()));
     let theme = &state.theme;
     let win = state.win().id.0;
 
@@ -82,6 +131,8 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 });
             }
         });
+
+    drop_hint(state, ui);
 
     actions
 }
