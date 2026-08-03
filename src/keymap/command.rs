@@ -83,6 +83,10 @@ pub enum Command {
     Reveal,
     /// Make the target folder (or a file's folder) the workspace.
     SetWorkspaceHere,
+    /// Give the target folder a top-level row of its own in the sidebar.
+    Promote,
+    /// Take a root folder back out of the sidebar's top level.
+    Unpromote,
     CopyPath,
     CopyName,
     /// Expand the tree down to the target, select it and scroll to it.
@@ -250,6 +254,8 @@ impl Command {
             "os_open" | "open_with_os" | "run" => Command::OsOpen,
             "reveal" => Command::Reveal,
             "set_workspace_here" | "open_folder_here" => Command::SetWorkspaceHere,
+            "promote" | "add_folder_to_sidebar" => Command::Promote,
+            "unpromote" | "remove_folder_from_sidebar" => Command::Unpromote,
             "copy_path" => Command::CopyPath,
             "copy_name" => Command::CopyName,
             "locate" | "reveal_in_tree" => Command::Locate,
@@ -487,6 +493,23 @@ impl Command {
             Command::OsOpen => Action::OsOpen(some_paths()?),
             Command::Reveal => Action::RevealInFileManager(some_paths()?),
             Command::SetWorkspaceHere => Action::SetWorkspace(dir()?),
+            // Promoting is for a folder that is not one already, unpromoting
+            // for one that is: each is greyed out where it would do nothing,
+            // so the pair reads as the state of the row it was opened on.
+            Command::Promote => {
+                let path = path()?;
+                if state.file_tree.is_root(&path) || !path.is_dir() {
+                    return None;
+                }
+                Action::AddTreeRoot(path)
+            }
+            Command::Unpromote => {
+                let path = path()?;
+                if !state.file_tree.is_root(&path) {
+                    return None;
+                }
+                Action::RemoveTreeRoot(path)
+            }
             // Several paths copy as several lines — what every other program
             // that puts a list on the clipboard does.
             Command::CopyPath => Action::CopyText(join(

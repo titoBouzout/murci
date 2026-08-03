@@ -60,7 +60,9 @@ impl Panel for FileTreePanel {
         let state = cx.state;
         let theme = &state.theme;
 
-        let Some(root) = state.workspace.clone() else {
+        // Empty because no folder was opened, or because the user closed every
+        // root: either way there is nothing to show but the way back.
+        if state.file_tree.roots.is_empty() {
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new("No folder open")
@@ -72,7 +74,7 @@ impl Panel for FileTreePanel {
                 actions.push(Action::OpenFolderDialog);
             }
             return actions;
-        };
+        }
 
         // No title: the workspace is a row in the tree like any other folder.
         // The strip stays for the buttons that act on the panel as a whole.
@@ -87,13 +89,17 @@ impl Panel for FileTreePanel {
 
         // Only what the user has actually expanded, then virtualized on top of
         // that — so the row count is bounded twice over.
-        if let Some(error) = state
-            .file_tree
-            .listings
-            .get(&root)
-            .and_then(|l| l.error.as_ref())
-        {
-            ui.label(egui::RichText::new(error).size(11.0).color(theme.error));
+        // A root that cannot be listed says so — the rest of the tree is still
+        // fine, and one line per root is bounded by the rows above it.
+        for root in &state.file_tree.roots {
+            if let Some(error) = state
+                .file_tree
+                .listings
+                .get(root)
+                .and_then(|l| l.error.as_ref())
+            {
+                ui.label(egui::RichText::new(error).size(11.0).color(theme.error));
+            }
         }
 
         let rows = state.file_tree.rows();

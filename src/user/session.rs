@@ -20,7 +20,9 @@ pub struct Session {
     /// Open files, in tab order. Unsaved buffers have no path and are skipped.
     pub files: Vec<PathBuf>,
     pub active: Option<usize>,
-    /// Extra folders shown in the tree beside the workspace (the user folder).
+    /// Every folder the sidebar showed at the top level, in order. The
+    /// workspace is normally the first of them — but it is a root the user can
+    /// close like any other, so it is listed rather than assumed.
     pub tree_roots: Vec<PathBuf>,
     /// Expanded directories, so the tree comes back the shape you left it.
     pub expanded: Vec<PathBuf>,
@@ -30,6 +32,9 @@ pub struct Session {
 /// so the two unbounded lists are capped.
 pub const MAX_FILES: usize = 64;
 pub const MAX_EXPANDED: usize = 256;
+/// Roots are one listing and one watch each, and a sidebar of them is a
+/// sidebar nobody can read anyway.
+pub const MAX_TREE_ROOTS: usize = 32;
 
 impl Session {
     /// `None` when there is no session file, or it is unreadable garbage.

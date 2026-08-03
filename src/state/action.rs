@@ -54,8 +54,10 @@ pub enum Action {
     OpenUserFile(&'static str),
     /// Show the user folder in the file tree, creating it if needed.
     OpenUserFolder,
-    /// Add a folder to the tree beside the workspace root.
+    /// Show a folder as a root of the tree, beside the ones already there.
     AddTreeRoot(PathBuf),
+    /// Take a folder back out of the tree's roots.
+    RemoveTreeRoot(PathBuf),
     /// Put back what `session.json` remembered. Boxed: it is the one large
     /// action, and every other variant would pay for its size.
     RestoreSession(Box<crate::user::session::Session>),

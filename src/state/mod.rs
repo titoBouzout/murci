@@ -405,6 +405,37 @@ impl AppState {
                 w.fs.list_dir(path.clone());
                 w.fs.watch(path);
             }
+            Action::RemoveTreeRoot(path) => {
+                if !self.file_tree.remove_root(&path) {
+                    return;
+                }
+                self.status = format!("closed {}", path.display());
+                // Still under a root that stays? Then nothing left the screen
+                // and its listings and watches are as live as they were.
+                if self.file_tree.covered(&path) {
+                    return;
+                }
+                // Otherwise drop exactly what that root was keeping alive —
+                // bounded by what is expanded, never by what is on disk.
+                let gone: Vec<PathBuf> = self
+                    .file_tree
+                    .expanded
+                    .iter()
+                    .filter(|dir| dir.starts_with(&path))
+                    .cloned()
+                    .collect();
+                for dir in gone {
+                    self.file_tree.expanded.remove(&dir);
+                    self.file_tree.loading.remove(&dir);
+                    w.fs.unwatch(dir);
+                }
+                w.fs.unwatch(path.clone());
+                self.file_tree.listings.retain(|dir, _| !dir.starts_with(&path));
+                self.file_tree.selected.retain(|p| !p.starts_with(&path));
+                if self.file_tree.anchor.as_ref().is_some_and(|a| a.starts_with(&path)) {
+                    self.file_tree.anchor = None;
+                }
+            }
             Action::RestoreSession(session) => self.restore_session(*session, w),
             Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op)),
             Action::CopyText(text) => {
@@ -839,9 +870,9 @@ impl AppState {
             Action::ToggleDir(path) => {
                 if self.file_tree.expanded.contains(&path) {
                     self.file_tree.expanded.remove(&path);
-                    if self.file_tree.root.as_ref() != Some(&path)
-                        && !self.file_tree.extra_roots.contains(&path)
-                    {
+                    // A collapsed root is still a row on screen, and its
+                    // contents still have to be right the moment it opens.
+                    if !self.file_tree.is_root(&path) {
                         w.fs.unwatch(path);
                     }
                 } else {
@@ -858,6 +889,18 @@ impl AppState {
             Action::RevealInTree(path) => {
                 self.sidebar.active = PanelId::Files;
                 self.sidebar.visible = true;
+                // One canonical spelling, so `starts_with` against the roots —
+                // which are canonical — answers the question it looks like it
+                // is answering.
+                let path = path.canonicalize().unwrap_or(path);
+                // Nothing in the sidebar contains it: rather than fail to
+                // locate what the user asked for, its folder becomes a root of
+                // its own. One added row, no walk.
+                if !self.file_tree.covered(&path) {
+                    if let Some(dir) = path.parent().map(|p| p.to_path_buf()) {
+                        self.apply(Action::AddTreeRoot(dir), w);
+                    }
+                }
                 // Expand every ancestor that is inside a root we already show,
                 // which is a walk *up* a single path — never a walk down a tree.
                 for dir in self.file_tree.ancestors_within_roots(&path) {
@@ -1355,7 +1398,7 @@ impl AppState {
             workspace: self.workspace.clone(),
             files,
             active,
-            tree_roots: self.file_tree.extra_roots.clone(),
+            tree_roots: self.file_tree.roots.clone(),
             expanded,
         }
     }
@@ -1368,8 +1411,21 @@ impl AppState {
                 self.apply(Action::SetWorkspace(root), w);
             }
         }
-        for root in session.tree_roots.into_iter().take(8) {
-            self.apply(Action::AddTreeRoot(root), w);
+        let roots: Vec<PathBuf> = session
+            .tree_roots
+            .into_iter()
+            .take(session::MAX_TREE_ROOTS)
+            .collect();
+        for root in roots.iter().filter(|root| root.is_dir()) {
+            self.apply(Action::AddTreeRoot(root.clone()), w);
+        }
+        // The workspace comes back as a root because `SetWorkspace` says so.
+        // If the session says it was closed, close it again — a row the user
+        // dismissed must not reappear every start.
+        if let Some(workspace) = self.workspace.clone() {
+            if !roots.contains(&workspace) && !roots.is_empty() {
+                self.apply(Action::RemoveTreeRoot(workspace), w);
+            }
         }
         // One listing per remembered directory — the same cost as the user
         // clicking them open, and capped either way.

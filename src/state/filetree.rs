@@ -29,11 +29,11 @@ pub enum SelectMode {
 
 #[derive(Default)]
 pub struct FileTree {
-    pub root: Option<PathBuf>,
-    /// Folders shown beside the workspace — the user folder, today. They are
-    /// roots rather than a second tree so one flatten and one virtualized list
-    /// still covers everything on screen.
-    pub extra_roots: Vec<PathBuf>,
+    /// Every folder the sidebar shows at the top level, in the order they were
+    /// added — the workspace first, then whatever the user promoted or a locate
+    /// had to reach for. They are roots side by side rather than one tree with
+    /// guests, so one flatten and one virtualized list still covers the screen.
+    pub roots: Vec<PathBuf>,
     pub listings: HashMap<PathBuf, DirListing>,
     pub expanded: HashSet<PathBuf>,
     pub loading: HashSet<PathBuf>,
@@ -65,12 +65,11 @@ impl FileTree {
         self.listings.clear();
         self.expanded.clear();
         self.loading.clear();
-        self.extra_roots.clear();
         self.selected.clear();
         self.anchor = None;
         self.reveal = None;
         self.expanded.insert(root.clone());
-        self.root = Some(root);
+        self.roots = vec![root];
     }
 
     pub fn is_selected(&self, path: &Path) -> bool {
@@ -136,22 +135,42 @@ impl FileTree {
         out
     }
 
-    /// Show a folder beside the workspace. Already-shown folders are a no-op,
-    /// so asking twice does not stack two copies of it.
+    /// Promote a folder to a root of its own. Already-shown folders are a
+    /// no-op, so asking twice does not stack two copies of it.
     pub fn add_root(&mut self, path: PathBuf) -> bool {
-        if self.root.as_ref() == Some(&path) || self.extra_roots.contains(&path) {
+        if self.roots.contains(&path) {
             return false;
         }
-        self.extra_roots.push(path);
+        self.roots.push(path);
         true
+    }
+
+    /// Take a folder back out of the top level. Its rows go with it — unless it
+    /// also lives under a root that stays, in which case it is still on screen
+    /// where it belongs and the caller has nothing to tear down.
+    pub fn remove_root(&mut self, path: &Path) -> bool {
+        let Some(index) = self.roots.iter().position(|root| root == path) else {
+            return false;
+        };
+        self.roots.remove(index);
+        true
+    }
+
+    pub fn is_root(&self, path: &Path) -> bool {
+        self.roots.iter().any(|root| root == path)
+    }
+
+    /// Whether some root still shows `path`, directly or as a descendant. What
+    /// says if dropping a root leaves its listings and watches worth keeping.
+    pub fn covered(&self, path: &Path) -> bool {
+        self.roots.iter().any(|root| path.starts_with(root))
     }
 
     /// Every directory that is on screen, which is exactly the set worth
     /// watching for changes.
     pub fn visible_dirs(&self) -> Vec<PathBuf> {
-        self.root
+        self.roots
             .iter()
-            .chain(self.extra_roots.iter())
             .cloned()
             .chain(self.expanded.iter().cloned())
             .collect()
@@ -163,9 +182,8 @@ impl FileTree {
     /// costs 20 steps and 20 listings — not a traversal.
     pub fn ancestors_within_roots(&self, path: &Path) -> Vec<PathBuf> {
         let Some(root) = self
-            .root
+            .roots
             .iter()
-            .chain(self.extra_roots.iter())
             .filter(|root| path.starts_with(root))
             // The deepest matching root wins, so a nested root reveals from
             // itself rather than from the workspace above it.
@@ -192,7 +210,7 @@ impl FileTree {
         // Every root carries a row of its own — the workspace included. It is a
         // folder like any other: it can be collapsed, selected, right-clicked
         // and acted on, which a title bar above the list could never be.
-        for root in self.root.iter().chain(self.extra_roots.iter()) {
+        for root in &self.roots {
             let expanded = self.expanded.contains(root);
             out.push(Row {
                 entry: FsEntry {
@@ -410,6 +428,31 @@ mod tests {
         assert!(tree
             .ancestors_within_roots(Path::new("/elsewhere/file.rs"))
             .is_empty());
+    }
+
+    /// Promoting adds a top-level row; unpromoting takes it away again, and
+    /// says whether anything else still shows the folder.
+    #[test]
+    fn roots_come_and_go() {
+        let mut tree = FileTree::default();
+        tree.reset(PathBuf::from("/project"));
+        assert!(tree.add_root(PathBuf::from("/project/src")));
+        assert!(tree.is_root(Path::new("/project/src")));
+        assert_eq!(
+            tree.roots,
+            [PathBuf::from("/project"), PathBuf::from("/project/src")]
+        );
+
+        // A folder promoted out of a root it already lives in is still on
+        // screen under that root once its own row goes.
+        assert!(tree.remove_root(Path::new("/project/src")));
+        assert!(!tree.remove_root(Path::new("/project/src")));
+        assert!(tree.covered(Path::new("/project/src")));
+
+        // The last root leaving takes everything with it.
+        assert!(tree.remove_root(Path::new("/project")));
+        assert!(!tree.covered(Path::new("/project/src")));
+        assert!(tree.rows().is_empty());
     }
 
     /// Only what is on screen is watched — never a whole tree.

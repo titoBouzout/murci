@@ -77,6 +77,13 @@ pub fn reveal(actions: &Sender<Action>, paths: Vec<PathBuf>) {
         let Some(path) = paths.first().cloned() else {
             return;
         };
+        // A folder is revealed by opening it. Selecting it in the folder above
+        // would answer a question nobody asked: the user pointed at the folder
+        // because they want to see what is inside it.
+        if path.is_dir() {
+            spawn(&actions, opener(&path), "reveal");
+            return;
+        }
         if cfg!(target_os = "macos") {
             let mut c = Command::new("open");
             c.arg("-R");
