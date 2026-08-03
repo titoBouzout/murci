@@ -1,5 +1,5 @@
 pub mod context_menu;
-pub mod menu;
+pub mod palette;
 pub mod popup;
 pub mod sidebar;
 pub mod statusbar;
@@ -81,13 +81,6 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let theme = &state.theme;
     let win = state.win().id.0;
 
-    egui::Panel::top(egui::Id::new(("menubar", win)))
-        .exact_size(26.0)
-        .frame(egui::Frame::NONE.fill(theme.chrome).inner_margin(2.0))
-        .show(ui, |ui| {
-            actions.extend(menu::ui(state, ui));
-        });
-
     egui::Panel::bottom(egui::Id::new(("statusbar", win)))
         .exact_size(22.0)
         .frame(
@@ -117,7 +110,10 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     tab: Some(tab.id),
                     // A popup on top has the keyboard: it is a view like any
                     // other, and only one view can be typed into at a time.
-                    is_active_tab: state.win().popups.is_empty(),
+                    // — and neither does it while the palette is up, which is
+                    // a view of a different kind over the same window.
+                    is_active_tab: state.win().popups.is_empty()
+                        && state.win().palette.is_none(),
                 };
                 actions.extend(tab.content.ui(&cx, ui));
             }
@@ -131,6 +127,11 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 });
             }
         });
+
+    // Over everything, because it is over everything: the palette is how a
+    // command with no chord is reached, so it has to be reachable from
+    // whatever is on screen.
+    actions.extend(palette::ui(state, ui));
 
     drop_hint(state, ui);
 

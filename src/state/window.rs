@@ -12,6 +12,7 @@
 //! this window, which one is showing, how its sidebar is shaped, what its
 //! status line says.
 
+use crate::state::palette::Palette;
 use crate::state::popup::Popup;
 use crate::state::tab::Tab;
 use crate::state::{Sidebar, filetree::FileTree};
@@ -30,6 +31,9 @@ pub struct Window {
     pub status: String,
     /// Which tab a restored session wants showing, applied as its files arrive.
     pub pending_active: Option<usize>,
+    /// The command palette, while one is up over this window. There is no menu
+    /// bar, so this is where commands are looked up by name.
+    pub palette: Option<Palette>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -48,6 +52,7 @@ impl Window {
             sidebar: Sidebar::default(),
             status: String::new(),
             pending_active: None,
+            palette: None,
             tab_scroll: 0.0,
         }
     }

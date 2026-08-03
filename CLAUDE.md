@@ -1,7 +1,7 @@
 # text-editor
 
 A native, multiplatform code editor in pure Rust: `eframe`/`egui` shell with a
-menu bar, tab bar, flippable sidebar with pluggable panels, a lazy file tree,
+a command palette, tab bar, flippable sidebar with pluggable panels, a lazy file tree,
 and a custom viewport-virtualized editor widget with Sublime-syntax highlighting
 and an LSP client.
 
@@ -105,6 +105,8 @@ Concretely, adding behaviour means:
 - one `Command` variant + one `parse` arm + one `to_action_for` arm in
   `src/keymap/command.rs`, so it is bindable in `keymap.json` **and**
   `mousemap.json` without touching Rust;
+- a row in `Command::catalogue()` when a person would go looking for it by
+  name — that list *is* the menu bar, since there is no menu bar;
 - a default binding in `assets/keymap.json` when it deserves a chord;
 - a line in the relevant `assets/menu-*.json` when it deserves a menu entry.
 
@@ -150,7 +152,7 @@ src/
   state/          AppState, Action, Document (rope), Tab, Derived<T>, file tree state
   keymap/         keymap/mousemap parsing, chord dispatch, Command vocabulary
   user/           the user folder: settings, keymap, menus, session
-  ui/             menu bar, tab bar, sidebar host, status bar, theme
+  ui/             command palette, tab bar, sidebar host, status bar, theme
   panels/         Panel trait + registry: filetree, search, diagnostics
   tabs/           TabContent trait + registry: editor, welcome
   workers/        fs walk/watch, syntax highlight, LSP client, desktop
@@ -204,9 +206,10 @@ even if it compiles.
 ## Adding things
 
 - **A command/shortcut:** one `Command` variant, one `parse` arm, one
-  `to_action` arm in `src/keymap/command.rs`, plus a default binding in
-  `assets/keymap.json` (or `assets/mousemap.json` for a wheel chord). Menus
-  carry captions only — chords live in the keymap and are not repeated in UI.
+  `to_action` arm in `src/keymap/command.rs`, a row in `Command::catalogue()`
+  so the palette lists it, plus a default binding in `assets/keymap.json` (or
+  `assets/mousemap.json` for a wheel chord). Menus carry captions only —
+  chords live in the keymap and are not repeated in UI.
 - **A context menu entry:** add it to the relevant `assets/menu-*.json` (and
   the user's copy, per rule 3). If it needs a command that does not exist yet,
   add the `Command` variant first; commands that act on what was right-clicked

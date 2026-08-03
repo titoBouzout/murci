@@ -2,6 +2,7 @@ pub mod action;
 pub mod derived;
 pub mod document;
 pub mod filetree;
+pub mod palette;
 pub mod popup;
 pub mod window;
 pub mod tab;
@@ -168,6 +169,9 @@ pub struct AppState {
     /// Where "Update Sublime Syntaxes" fetches definitions from.
     pub syntax_source: String,
     pub should_quit: bool,
+    /// The command the palette last ran. What it opens on next time, so a
+    /// command you use twice in a row is the chord and Enter.
+    pub last_command: Option<crate::keymap::Command>,
     /// A window to bring to the front: another process handed us a file one of
     /// our windows already holds, and showing it is no good if the user is
     /// looking at a different window.
@@ -241,6 +245,7 @@ impl Default for AppState {
             popup_height: None,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             should_quit: false,
+            last_command: None,
             should_raise: None,
             should_drag: None,
             closed: Vec::new(),
@@ -520,6 +525,55 @@ impl AppState {
                 }
             }
             Action::ReloadSettings => self.reload_settings(),
+            Action::OpenPalette => {
+                // Opened on what it last ran, so a command used twice running
+                // is the chord and Enter. With an empty query every row
+                // matches, so the row's place in the catalogue is its place in
+                // the matches too.
+                let at = self
+                    .last_command
+                    .as_ref()
+                    .and_then(|last| {
+                        crate::keymap::Command::catalogue()
+                            .iter()
+                            .position(|(_, command)| command == last)
+                    })
+                    .unwrap_or(0);
+                self.win_mut().palette = Some(palette::Palette::at(at));
+            }
+            Action::ClosePalette => self.win_mut().palette = None,
+            Action::SetPaletteQuery(query) => {
+                if let Some(palette) = self.win_mut().palette.as_mut() {
+                    // A different query is a different list, and the row that
+                    // was picked is not in it: back to the top.
+                    if palette.query != query {
+                        palette.query = query;
+                        palette.selected = 0;
+                    }
+                }
+            }
+            Action::MovePaletteSelection { by, count } => {
+                if let Some(palette) = self.win_mut().palette.as_mut() {
+                    if count == 0 {
+                        palette.selected = 0;
+                    } else {
+                        // Wrapping, because a list you can walk off the end of
+                        // is a list you have to look at to use.
+                        let count = count as isize;
+                        let at = palette.selected.min(count as usize - 1) as isize;
+                        palette.selected = (at + by).rem_euclid(count) as usize;
+                    }
+                }
+            }
+            Action::RunCommand(command) => {
+                self.win_mut().palette = None;
+                self.last_command = Some(command.clone());
+                // Resolved *after* the palette is down: a command asks what is
+                // focused, and until this moment the answer was the palette.
+                if let Some(action) = command.to_action(self) {
+                    self.apply(action, w);
+                }
+            }
             Action::OpenUserFile(name) => {
                 // Creating the folder is filesystem work; not on this thread.
                 let tx = w.actions.clone();
@@ -4113,6 +4167,34 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
+    }
+
+    /// The palette opens on the command it last ran, so using one twice is the
+    /// chord and Enter — and what it runs is the same `Command` a chord would,
+    /// resolved after it has closed rather than while it holds the keyboard.
+    #[test]
+    fn the_palette_reopens_on_what_it_last_ran() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+
+        state.apply(Action::OpenPalette, &w);
+        assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
+
+        let wrap = crate::keymap::Command::ToggleWordWrap;
+        state.apply(Action::RunCommand(wrap.clone()), &w);
+        assert!(state.win().palette.is_none());
+        assert!(state.word_wrap, "the command it picked actually ran");
+
+        state.apply(Action::OpenPalette, &w);
+        let at = crate::keymap::Command::catalogue()
+            .iter()
+            .position(|(_, command)| *command == wrap)
+            .unwrap();
+        assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(at));
+        // Typing is a different list, so the pick goes back to the top of it.
+        state.apply(Action::SetPaletteQuery("save".into()), &w);
+        assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
     }
 
     /// Dragging a tab out of the window carries the *view*, not a copy of it:

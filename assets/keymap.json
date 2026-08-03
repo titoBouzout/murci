@@ -1,4 +1,6 @@
 [
+  { "keys": "ctrl+shift+p", "command": "command_palette" },
+
   { "keys": "ctrl+n", "command": "new_file" },
   { "keys": "ctrl+o", "command": "open_file" },
   { "keys": "ctrl+shift+o", "command": "open_folder" },

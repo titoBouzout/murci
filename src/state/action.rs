@@ -54,6 +54,19 @@ pub enum Action {
     ToggleWordWrap,
     /// Re-read settings, keymap, mousemap and menus from the user folder.
     ReloadSettings,
+
+    // ---- the command palette ---------------------------------------------
+    /// Show the palette over this window, picked at the command it last ran.
+    OpenPalette,
+    ClosePalette,
+    SetPaletteQuery(String),
+    /// Move the pick by `by` rows. `count` is how many rows currently match,
+    /// which only the thing drawing them knows, so it comes with the request.
+    MovePaletteSelection { by: isize, count: usize },
+    /// Run a command by name, from the palette. It closes first: a command
+    /// resolves against what is focused, and while the palette is up the thing
+    /// focused is the palette.
+    RunCommand(crate::keymap::Command),
     /// Open a file from the user folder as a tab, creating the folder from the
     /// templates first if it is not there yet. Carries the file name.
     OpenUserFile(&'static str),

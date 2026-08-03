@@ -191,6 +191,14 @@ pub enum Command {
     InstallLanguageServer,
     UpdateSyntaxes,
 
+    /// Show the command palette: every command by name, fuzzily searched. It
+    /// is the menu bar's replacement, so it is how a command with no chord is
+    /// reached at all.
+    CommandPalette,
+    /// Take it down again. Nothing to do when it is not up, which leaves
+    /// Escape for whoever else wants it.
+    ClosePalette,
+
     // ---- the user folder ---------------------------------------------------
     OpenSettings,
     OpenKeymap,
@@ -207,6 +215,177 @@ pub enum Command {
 }
 
 impl Command {
+    /// Every command with a name a person would look for, and the caption they
+    /// would look for it under. This is what the command palette lists, which
+    /// makes it the editor's menu: there is no menu bar, so a command that is
+    /// not here can only be reached by binding it.
+    ///
+    /// One row per entry, in the order a menu would have shown them — near
+    /// enough that muscle memory for "File, then Save As" still finds it by
+    /// typing. Adding a command means adding a row here as well; it is a
+    /// constant-sized list either way, so building it costs the same whatever
+    /// is open.
+    pub fn catalogue() -> Vec<(String, Command)> {
+        let mut out: Vec<(String, Command)> = vec![
+            ("New File".into(), Command::NewFile),
+            ("Open File…".into(), Command::OpenFile),
+            ("Open Folder…".into(), Command::OpenFolder),
+            ("New Window".into(), Command::NewWindow),
+            ("Open in New Window".into(), Command::OpenInNewWindow),
+            ("Close Window".into(), Command::CloseWindow),
+            ("Save".into(), Command::Save),
+            ("Save As…".into(), Command::SaveAs),
+            ("Save All".into(), Command::SaveAll),
+            ("Revert File".into(), Command::Reload),
+            ("Reveal in File Manager".into(), Command::Reveal),
+            ("Locate in Sidebar".into(), Command::Locate),
+            ("Next Tab".into(), Command::NextTab),
+            ("Previous Tab".into(), Command::PrevTab),
+            ("Move Tab Left".into(), Command::MoveTab(-1)),
+            ("Move Tab Right".into(), Command::MoveTab(1)),
+            ("Clone Tab".into(), Command::CloneTab),
+            ("Move Tab to New Window".into(), Command::TearOffTab),
+            ("Close Tab".into(), Command::CloseTab),
+            (
+                "Close Other Tabs".into(),
+                Command::CloseOtherTabs { force: false },
+            ),
+            ("Close All Tabs".into(), Command::CloseAllTabs),
+            ("Reopen Closed Tab".into(), Command::ReopenClosedTab),
+            ("Quit".into(), Command::Quit),
+            ("Undo".into(), Command::Undo),
+            ("Redo".into(), Command::Redo),
+            ("Cut".into(), Command::Cut),
+            ("Copy".into(), Command::Copy),
+            ("Paste".into(), Command::Paste),
+            ("Select All".into(), Command::SelectAll),
+            ("Select Line".into(), Command::SelectLine { add: false }),
+            ("Select Word".into(), Command::SelectWord { add: false }),
+            ("Toggle Comment".into(), Command::ToggleComment),
+            ("Indent".into(), Command::Indent),
+            ("Outdent".into(), Command::Outdent),
+            ("Duplicate Line".into(), Command::DuplicateLine),
+            ("Delete Line".into(), Command::DeleteLine),
+            ("Move Line Up".into(), Command::MoveLines { down: false }),
+            ("Move Line Down".into(), Command::MoveLines { down: true }),
+            ("Title Case".into(), Command::Recase(Case::Title)),
+            ("lowercase".into(), Command::Recase(Case::Lower)),
+            ("UPPERCASE".into(), Command::Recase(Case::Upper)),
+            (
+                "Add Caret Above".into(),
+                Command::AddCaretVertical { down: false },
+            ),
+            (
+                "Add Caret Below".into(),
+                Command::AddCaretVertical { down: true },
+            ),
+            ("Collapse Carets".into(), Command::CollapseCarets),
+            ("Find and Replace…".into(), Command::Find { names: false }),
+            ("Find Files Named…".into(), Command::Find { names: true }),
+            ("Replace All".into(), Command::ReplaceAll),
+            ("Show Type".into(), Command::Hover),
+            (
+                "Go to Definition".into(),
+                Command::Goto {
+                    kind: Ask::Definition,
+                    peek: false,
+                },
+            ),
+            (
+                "Peek Definition".into(),
+                Command::Goto {
+                    kind: Ask::Definition,
+                    peek: true,
+                },
+            ),
+            (
+                "Go to Type Definition".into(),
+                Command::Goto {
+                    kind: Ask::TypeDefinition,
+                    peek: false,
+                },
+            ),
+            (
+                "Peek Type Definition".into(),
+                Command::Goto {
+                    kind: Ask::TypeDefinition,
+                    peek: true,
+                },
+            ),
+            (
+                "Go to Implementation".into(),
+                Command::Goto {
+                    kind: Ask::Implementation,
+                    peek: false,
+                },
+            ),
+            (
+                "Go to Declaration".into(),
+                Command::Goto {
+                    kind: Ask::Declaration,
+                    peek: false,
+                },
+            ),
+            (
+                "Find References".into(),
+                Command::Goto {
+                    kind: Ask::References,
+                    peek: false,
+                },
+            ),
+            (
+                "Install Language Server…".into(),
+                Command::InstallLanguageServer,
+            ),
+            (
+                "Update Sublime Syntaxes…".into(),
+                Command::UpdateSyntaxes,
+            ),
+            ("Toggle Sidebar".into(), Command::ToggleSidebar),
+            ("Toggle Minimap".into(), Command::ToggleMinimap),
+            ("Toggle Current Line".into(), Command::ToggleCurrentLine),
+            ("Toggle Word Wrap".into(), Command::ToggleWordWrap),
+            ("Sidebar Left".into(), Command::SidebarSide(Side::Left)),
+            ("Sidebar Right".into(), Command::SidebarSide(Side::Right)),
+            ("Show Files Panel".into(), Command::ShowPanel(PanelId::Files)),
+            (
+                "Show Search Panel".into(),
+                Command::ShowPanel(PanelId::Search),
+            ),
+            (
+                "Show Diagnostics Panel".into(),
+                Command::ShowPanel(PanelId::Diagnostics),
+            ),
+            ("Refresh File Tree".into(), Command::RefreshTree),
+            ("Zoom In".into(), Command::AdjustZoom(0.1)),
+            ("Zoom Out".into(), Command::AdjustZoom(-0.1)),
+            ("Reset Zoom".into(), Command::SetZoom(1.0)),
+            ("Bigger Editor Font".into(), Command::AdjustFontSize(1.0)),
+            ("Smaller Editor Font".into(), Command::AdjustFontSize(-1.0)),
+            ("Reset Editor Font".into(), Command::SetFontSize(14.0)),
+            ("Open User Folder".into(), Command::OpenUserFolder),
+            ("Edit Settings…".into(), Command::OpenSettings),
+            ("Edit Keymap…".into(), Command::OpenKeymap),
+            ("Edit Mousemap…".into(), Command::OpenMousemap),
+            ("Edit Tab Menu…".into(), Command::OpenMenu(MenuId::Tab)),
+            ("Edit Editor Menu…".into(), Command::OpenMenu(MenuId::Editor)),
+            ("Edit File Tree Menu…".into(), Command::OpenMenu(MenuId::Tree)),
+            ("Reload Settings".into(), Command::ReloadSettings),
+            (
+                "Restore Default Config…".into(),
+                Command::RestoreDefaultConfig,
+            ),
+        ];
+        // The languages, which is the one part of the list that is a table
+        // somewhere else. Bounded by the enum, like everything here.
+        out.extend(
+            Language::ALL
+                .iter()
+                .map(|language| (format!("Language: {}", language.name()), Command::SetLanguage(*language))),
+        );
+        out
+    }
+
     pub fn parse(name: &str, args: &Value) -> Result<Command, String> {
         let number = |key: &str, default: f64| -> Result<f32, String> {
             match args.get(key) {
@@ -386,6 +565,9 @@ impl Command {
             "uppercase" | "upper_case" => Command::Recase(Case::Upper),
             "lowercase" | "lower_case" => Command::Recase(Case::Lower),
             "title_case" | "titlecase" => Command::Recase(Case::Title),
+
+            "command_palette" | "show_command_palette" | "commands" => Command::CommandPalette,
+            "close_palette" | "close_command_palette" => Command::ClosePalette,
 
             "open_settings" => Command::OpenSettings,
             "open_keymap" => Command::OpenKeymap,
@@ -728,6 +910,19 @@ impl Command {
                 } else {
                     Action::ClosePopup
                 }
+            }
+
+            // Pressed again while it is up, it puts it away: one chord, both
+            // directions, like every other thing that appears over the text.
+            Command::CommandPalette => match state.win().palette.is_some() {
+                true => Action::ClosePalette,
+                false => Action::OpenPalette,
+            },
+            Command::ClosePalette => {
+                if state.win().palette.is_none() {
+                    return None;
+                }
+                Action::ClosePalette
             }
 
             Command::OpenSettings => Action::OpenUserFile(crate::user::SETTINGS),
