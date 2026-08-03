@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 pub struct FsEntry {
     pub path: PathBuf,
     pub name: String,
+    /// What it *behaves* like: a link to a directory is a directory, and opens
+    /// like one. `is_link` says how you got there, not what you got.
     pub is_dir: bool,
+    pub is_link: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -243,6 +246,11 @@ impl FileTree {
                     path: root.clone(),
                     name: display_name(root),
                     is_dir: true,
+                    // A root's own row is synthesised here rather than read
+                    // from a listing, and answering this would be a stat per
+                    // root per frame on the UI thread. Its children carry the
+                    // mark; the root itself is where you pointed the editor.
+                    is_link: false,
                 },
                 depth: 0,
                 expanded,
@@ -317,6 +325,7 @@ mod tests {
                 path: dir.join(name),
                 name: (*name).to_string(),
                 is_dir: *is_dir,
+                is_link: false,
             })
             .collect();
         (

@@ -17,6 +17,19 @@ const NAME_OFFSET: f32 = 14.0;
 /// How far one level of nesting shifts a row.
 const INDENT: f32 = 12.0;
 
+/// How much of the name's line a symlink's mark takes before it.
+const LINK_WIDTH: f32 = 12.0;
+
+/// The mark on a row that is a symlink: two little chain rings, painted rather
+/// than typed for the same reason the disclosure arrows are — a chain glyph is
+/// exactly the character a bitmap font tends not to carry.
+fn paint_link(painter: &egui::Painter, left: egui::Pos2, color: Color32) {
+    let stroke = egui::Stroke::new(1.1, color);
+    let c = left + Vec2::new(3.4, 0.0);
+    painter.circle_stroke(c, 2.5, stroke);
+    painter.circle_stroke(c + Vec2::new(3.4, 0.0), 2.5, stroke);
+}
+
 pub struct FileTreePanel;
 
 impl Panel for FileTreePanel {
@@ -47,7 +60,8 @@ impl Panel for FileTreePanel {
                         .layout_no_wrap(row.entry.name.clone(), font.clone(), Color32::WHITE)
                         .size()
                         .x;
-                    4.0 + row.depth as f32 * INDENT + NAME_OFFSET + name
+                    let link = if row.entry.is_link { LINK_WIDTH } else { 0.0 };
+                    4.0 + row.depth as f32 * INDENT + NAME_OFFSET + link + name
                 })
                 .fold(0.0f32, f32::max)
         });
@@ -177,8 +191,15 @@ impl Panel for FileTreePanel {
                         ));
                     }
                 }
+                // A link is marked where the name begins, and pushes the name
+                // along: the mark belongs to the row, not on top of its text.
+                let mut name_at = rect.left_center() + Vec2::new(indent + NAME_OFFSET, 0.0);
+                if row.entry.is_link {
+                    paint_link(ui.painter(), name_at, theme.text_dim);
+                    name_at.x += LINK_WIDTH;
+                }
                 ui.painter().text(
-                    rect.left_center() + Vec2::new(indent + NAME_OFFSET, 0.0),
+                    name_at,
                     egui::Align2::LEFT_CENTER,
                     &row.entry.name,
                     egui::FontId::proportional(13.0),

@@ -459,18 +459,21 @@ fn list_dir(dir: &Path) -> DirListing {
 
     for entry in reader {
         let Ok(entry) = entry else { continue };
-        let is_dir = match entry.file_type() {
-            // A symlink's own type says nothing about what it points at, and a
-            // link to a folder is a folder to open. One extra stat, and only
-            // for links.
-            Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
-            Ok(kind) => kind.is_dir(),
-            Err(_) => false,
+        let kind = entry.file_type().ok();
+        let is_link = kind.is_some_and(|k| k.is_symlink());
+        // A symlink's own type says nothing about what it points at, and a
+        // link to a folder is a folder to open. One extra stat, and only for
+        // links.
+        let is_dir = if is_link {
+            entry.path().is_dir()
+        } else {
+            kind.is_some_and(|k| k.is_dir())
         };
         entries.push(FsEntry {
             path: entry.path(),
             name: entry.file_name().to_string_lossy().into_owned(),
             is_dir,
+            is_link,
         });
     }
 
@@ -779,6 +782,36 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, [".hidden", "bichos"]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A link to a folder opens like a folder, and says it is a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_folder_is_a_folder_and_is_marked() {
+        let root = std::env::temp_dir().join(format!("te-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("real")).unwrap();
+        std::fs::write(root.join("real.rs"), "").unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        std::os::unix::fs::symlink(root.join("real.rs"), root.join("link.rs")).unwrap();
+
+        let mut entries = list_dir(&root).entries;
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        let seen: Vec<(&str, bool, bool)> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.is_dir, e.is_link))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("link", true, true),
+                ("link.rs", false, true),
+                ("real", true, false),
+                ("real.rs", false, false),
+            ]
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
