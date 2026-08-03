@@ -3,6 +3,8 @@
   { "keys": "ctrl+o", "command": "open_file" },
   { "keys": "ctrl+shift+o", "command": "open_folder" },
   { "keys": "ctrl+shift+n", "command": "open_in_new_window" },
+  { "keys": "ctrl+alt+n", "command": "new_window" },
+  { "keys": "ctrl+alt+w", "command": "close_window" },
   { "keys": "ctrl+s", "command": "save" },
   { "keys": "ctrl+shift+s", "command": "save_as" },
   { "keys": "ctrl+alt+s", "command": "save_all" },

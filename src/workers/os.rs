@@ -197,25 +197,6 @@ pub fn open_url(actions: &Sender<Action>, url: String) {
     });
 }
 
-/// A second instance of this editor, showing a path.
-pub fn new_window(actions: &Sender<Action>, path: Option<PathBuf>) {
-    let actions = actions.clone();
-    std::thread::spawn(move || {
-        let exe = match std::env::current_exe() {
-            Ok(exe) => exe,
-            Err(err) => {
-                let _ = actions.send(Action::Error(format!("new window: {err}")));
-                return;
-            }
-        };
-        let mut command = Command::new(exe);
-        if let Some(path) = path {
-            command.arg(path);
-        }
-        spawn(&actions, command, "new window");
-    });
-}
-
 // ---------------------------------------------------------------------------
 // The file clipboard.
 //

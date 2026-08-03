@@ -19,8 +19,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 1.0;
 
-                for index in 0..state.tabs.len() {
-                    let tab = &state.tabs[index];
+                for index in 0..state.win().tabs.len() {
+                    let tab = &state.win().tabs[index];
                     let cx = Ctx {
                         state,
                         tab: Some(tab.id),
@@ -28,7 +28,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     };
                     let title = tab.content.title(&cx);
                     let dirty = tab.content.is_dirty(&cx);
-                    let active = state.active_tab == Some(index);
+                    let active = state.win().active_tab == Some(index);
 
                     let font = FontId::proportional(12.5);
                     let text_w = ui.ctx().fonts_mut(|f| {
@@ -130,7 +130,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                                     from: index,
                                     to: index - 1,
                                 });
-                            } else if pos.x > rect.right() && index + 1 < state.tabs.len() {
+                            } else if pos.x > rect.right() && index + 1 < state.win().tabs.len() {
                                 actions.push(Action::MoveTab {
                                     from: index,
                                     to: index + 1,

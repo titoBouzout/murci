@@ -16,6 +16,7 @@
   { "caption": "Move Right", "command": "move_tab_right" },
   { "caption": "-" },
   { "caption": "Clone", "command": "clone_tab" },
+  { "caption": "Clone in New Window", "command": "open_in_new_window" },
   { "caption": "-" },
   { "caption": "Reveal", "command": "reveal" },
   { "caption": "Locate", "command": "locate" },

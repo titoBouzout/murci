@@ -62,7 +62,7 @@ impl Panel for DiagnosticsPanel {
         ui.separator();
 
         let mut rows = Vec::new();
-        for (index, tab) in state.tabs.iter().enumerate() {
+        for (index, tab) in state.win().tabs.iter().enumerate() {
             let Some(view) = state.views.get(&tab.id) else {
                 continue;
             };

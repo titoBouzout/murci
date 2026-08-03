@@ -13,6 +13,7 @@ use crate::state::action::{Action, ClipOp};
 use crate::state::{AppState, ClipboardJob};
 use crate::ui;
 use crate::user::session::Session;
+use crate::state::window::WindowId;
 use crate::workers::Workers;
 
 pub struct App {
@@ -84,6 +85,33 @@ impl App {
     }
 }
 
+/// What a window calls itself: what it is showing, and the folder it is in.
+/// Every window says what *it* holds, or two of them are the same row in the
+/// task switcher.
+fn window_title(state: &AppState, id: WindowId) -> String {
+    let Some(win) = state.win_by(id) else {
+        return "text-editor".to_string();
+    };
+    win.title(&state.file_tree, |index| {
+        win.tabs
+            .get(index)
+            .and_then(|t| state.doc_of(t.id))
+            .map(|d| d.title())
+    })
+}
+
+/// Push it only when it changes: setting a title is a round trip to the window
+/// manager, and it is the same string on all but a handful of frames.
+fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: WindowId) {
+    let title = window_title(state, id);
+    let key = egui::Id::new(("window-title", id.0));
+    let last: Option<String> = ctx.data(|d| d.get_temp(key));
+    if last.as_deref() != Some(title.as_str()) {
+        ctx.data_mut(|d| d.insert_temp(key, title.clone()));
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Title(title));
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -95,7 +123,9 @@ impl eframe::App for App {
         } = self;
 
         // 1. Worker replies. Bounded per frame so a flood of diagnostics can
-        //    never stretch a frame; the rest waits one more frame.
+        //    never stretch a frame; the rest waits one more frame. The focused
+        //    window is still whatever the end of the last frame set, so a reply
+        //    with no window of its own lands where the user is looking.
         let mut drained = 0;
         while let Ok(action) = inbox.try_recv() {
             state.apply(action, workers);
@@ -106,14 +136,63 @@ impl eframe::App for App {
             }
         }
 
-        // 2. Render. `state` is borrowed immutably for the whole pass, which is
-        //    what makes it impossible for a widget to mutate mid-frame.
-        let actions = ui::render(state, ui);
+        // 2. Render, one window at a time. Each is named before its pass, so
+        //    `state.win()` is the window being drawn and the actions it returns
+        //    are applied to it — and `state` is borrowed immutably for the
+        //    whole of each pass, which is what makes it impossible for a widget
+        //    to mutate mid-frame.
+        let windows: Vec<WindowId> = state.windows().iter().map(|w| w.id).collect();
+        let mut dirty = false;
+        let mut focused = None;
 
-        // 3. Apply.
-        let dirty = !actions.is_empty();
+        state.apply(Action::FocusWindow(windows[0]), workers);
+        let actions = ui::render(state, ui);
+        dirty |= !actions.is_empty();
         for action in actions {
             state.apply(action, workers);
+        }
+        if ctx.input(|i| i.viewport().focused).unwrap_or(false) {
+            focused = Some(windows[0]);
+        }
+        title(&ctx, egui::ViewportId::ROOT, state, windows[0]);
+
+        // The rest are viewports of this one — real OS windows that share every
+        // document, which is the only arrangement in which a file can be open
+        // in two of them and still be one rope. Immediate rather than deferred
+        // because the closure edits the state it draws: a deferred one would
+        // have to own its copy, and a copy is the thing we are avoiding.
+        for &id in &windows[1..] {
+            let viewport = egui::ViewportId::from_hash_of(id.0);
+            let builder = egui::ViewportBuilder::default()
+                .with_inner_size([1100.0, 760.0])
+                .with_min_inner_size([700.0, 420.0])
+                .with_title(window_title(state, id));
+            ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
+                state.apply(Action::FocusWindow(id), workers);
+                let mut actions = Vec::new();
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(state.theme.bg))
+                    .show(ctx, |ui| actions = ui::render(state, ui));
+                // The window manager's close button. The window goes; the
+                // documents in it survive as long as another window shows them.
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    actions.push(Action::CloseWindow(id));
+                }
+                if ctx.input(|i| i.viewport().focused).unwrap_or(false) {
+                    focused = Some(id);
+                }
+                dirty |= !actions.is_empty();
+                for action in actions {
+                    state.apply(action, workers);
+                }
+                title(ctx, viewport, state, id);
+            });
+        }
+
+        // 3. Leave the focused window named, so the replies drained at the top
+        //    of the next frame open their files where the user is working.
+        if let Some(id) = focused {
+            state.apply(Action::FocusWindow(id), workers);
         }
         if dirty {
             ctx.request_repaint();
@@ -141,11 +220,14 @@ impl eframe::App for App {
             ctx.set_zoom_factor(state.zoom);
         }
 
-        // Another window sent us a file it would otherwise have duplicated.
+        // Another process sent us a file one of our windows already holds.
         // Showing it is not enough if the user is looking somewhere else.
-        if state.should_raise {
-            state.should_raise = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        if let Some(id) = state.should_raise.take() {
+            let viewport = match windows.first() {
+                Some(first) if *first == id => egui::ViewportId::ROOT,
+                _ => egui::ViewportId::from_hash_of(id.0),
+            };
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
         }
 
         if state.should_quit {

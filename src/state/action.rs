@@ -78,6 +78,15 @@ pub enum Action {
     // ---- tabs ------------------------------------------------------------
     SelectTab(usize),
     CloseTab(usize),
+    /// A second shell — its own tab bar, sidebar and status line — sharing
+    /// every document with the first. Not a second process: that could not
+    /// share a rope, and two ropes for one file is what this editor refuses.
+    NewWindow,
+    /// The window commands act on. The frame loop sets it before rendering a
+    /// window and again at the end of the frame for the one the desktop says
+    /// is focused, so a worker's reply lands where the user is looking.
+    FocusWindow(crate::state::window::WindowId),
+    CloseWindow(crate::state::window::WindowId),
     /// Close every tab but this one. `force` closes tabs with unsaved changes
     /// too; without it a modified tab stays open.
     CloseOtherTabs { keep: usize, force: bool },

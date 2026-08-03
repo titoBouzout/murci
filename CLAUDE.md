@@ -76,10 +76,17 @@ another view's work away.
   symlink, a relative path and an absolute one are one file — and looks the
   document up by path before reading anything. A new entry point that reads a
   file itself is the bug.
-- **This holds between windows too.** A window is a process, so before reading,
-  `open_path` claims the path through the ipc worker; a path another window
-  holds is not opened here, it is handed to that window, which shows it and
-  raises itself. A file stops being ours when its last view closes and on exit.
+- **A window is a shell, not a place documents live.** `windows` holds tab
+  bars, sidebars and status lines; `docs` and `views` are one map each for the
+  whole program. So a file open in two windows is one rope with two sets of
+  carets, and a second window is opened as a viewport of this process — never
+  a second process, which could not share a rope. Anything a window owns goes
+  in `Window`; anything a document owns must not.
+- **This holds between processes too.** A second process can still be launched
+  (from a terminal, a file manager), so before reading, `open_path` claims the
+  path through the ipc worker; a path another *process* holds is not opened
+  here, it is handed to that process, which shows it and raises the window that
+  has it. A file stops being ours when its last view closes and on exit.
 - **Never assume one view per document.** An edit, a reload, a rename or a
   close must consider every view of that document — `self.views.values()` — and
   the document only goes away when the last of them does.

@@ -1,0 +1,83 @@
+//! A window is a shell: a tab bar, a sidebar, a status line and the popups
+//! hanging off whatever it is showing. It is *not* a place documents live.
+//!
+//! Documents are in `AppState.docs` and views are in `AppState.views`, both of
+//! them one map for the whole program, so a file open in two windows is one
+//! rope with two sets of carets — the same thing two tabs in one window have
+//! always been. That is the only arrangement in which a second window can edit
+//! a file at all: windows that were separate processes could not share a rope,
+//! and two ropes for one file is two ideas of what the file says.
+//!
+//! Everything here is what the *shell* owns and nothing else: which tabs are in
+//! this window, which one is showing, how its sidebar is shaped, what its
+//! status line says.
+
+use crate::state::popup::Popup;
+use crate::state::tab::Tab;
+use crate::state::{Sidebar, filetree::FileTree};
+
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct WindowId(pub u64);
+
+pub struct Window {
+    pub id: WindowId,
+    pub tabs: Vec<Tab>,
+    pub active_tab: Option<usize>,
+    /// The popup chain, innermost last. The last one is what has the keyboard.
+    /// Per window because a popup hangs off a view, and a view is in a window.
+    pub popups: Vec<Popup>,
+    pub sidebar: Sidebar,
+    pub status: String,
+    /// Which tab a restored session wants showing, applied as its files arrive.
+    pub pending_active: Option<usize>,
+}
+
+impl Window {
+    pub fn new(id: WindowId) -> Self {
+        Window {
+            id,
+            tabs: Vec::new(),
+            active_tab: None,
+            popups: Vec::new(),
+            sidebar: Sidebar::default(),
+            status: String::new(),
+            pending_active: None,
+        }
+    }
+
+    pub fn active_tab_id(&self) -> Option<crate::state::tab::TabId> {
+        self.active_tab.and_then(|i| self.tabs.get(i)).map(|t| t.id)
+    }
+
+    /// The view the keyboard belongs to in this window: the innermost popup
+    /// that was actually asked for, else the tab on show.
+    pub fn focus(&self) -> Option<crate::state::tab::TabId> {
+        self.popups
+            .iter()
+            .rev()
+            // A popup that appeared because the pointer paused has not been
+            // asked for, so it does not get the keyboard: typing carries on
+            // into the document underneath.
+            .find(|p| !p.transient)
+            .map(|p| p.id)
+            .or_else(|| self.active_tab_id())
+    }
+
+    /// The title bar: what is on show, and the folder it is in. Every window
+    /// says what *it* is showing, or two of them are indistinguishable in the
+    /// task switcher.
+    pub fn title(&self, tree: &FileTree, doc_title: impl Fn(usize) -> Option<String>) -> String {
+        let shown = self.active_tab.and_then(&doc_title);
+        let root = tree
+            .roots
+            .first()
+            .and_then(|r| r.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        match (shown, root) {
+            (Some(file), Some(root)) => format!("{file} — {root} — text-editor"),
+            (Some(file), None) => format!("{file} — text-editor"),
+            (None, Some(root)) => format!("{root} — text-editor"),
+            (None, None) => "text-editor".to_string(),
+        }
+    }
+}

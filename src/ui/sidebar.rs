@@ -11,19 +11,19 @@ const WIDTH_RANGE: egui::Rangef = egui::Rangef { min: 140.0, max: 800.0 };
 /// list and the active panel are identical either way.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
-    if !state.sidebar.visible {
+    if !state.win().sidebar.visible {
         return actions;
     }
 
-    let id = egui::Id::new("sidebar");
-    let panel = match state.sidebar.side {
+    let id = egui::Id::new(("sidebar", state.win().id.0));
+    let panel = match state.win().sidebar.side {
         Side::Left => egui::Panel::left(id),
         Side::Right => egui::Panel::right(id),
     };
 
     let response = panel
         .resizable(true)
-        .default_size(state.sidebar.width)
+        .default_size(state.win().sidebar.width)
         .size_range(egui::Rangef::new(WIDTH_RANGE.min, WIDTH_RANGE.max))
         .frame(
             egui::Frame::NONE
@@ -33,7 +33,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 for panel in &state.panels {
-                    let selected = state.sidebar.active == panel.id();
+                    let selected = state.win().sidebar.active == panel.id();
                     if ui
                         .selectable_label(selected, panel.icon())
                         .on_hover_text(panel.title())
@@ -43,7 +43,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let flip = match state.sidebar.side {
+                    let flip = match state.win().sidebar.side {
                         Side::Left => ("»", Side::Right, "Move sidebar right"),
                         Side::Right => ("«", Side::Left, "Move sidebar left"),
                     };
@@ -59,7 +59,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 tab: state.active_tab_id(),
                 is_active_tab: false,
             };
-            if let Some(panel) = state.panels.iter().find(|p| p.id() == state.sidebar.active) {
+            if let Some(panel) = state.panels.iter().find(|p| p.id() == state.win().sidebar.active) {
                 actions.extend(panel.ui(&cx, ui));
             }
         });
@@ -67,7 +67,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // The user's drag is authoritative; write it back through an action so the
     // stored width and the rendered width can never disagree.
     let width = response.response.rect.width();
-    if (width - state.sidebar.width).abs() > 0.5 {
+    if (width - state.win().sidebar.width).abs() > 0.5 {
         actions.push(Action::SetSidebarWidth(width));
     }
 
@@ -84,7 +84,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let fit = state
             .panels
             .iter()
-            .find(|p| p.id() == state.sidebar.active)
+            .find(|p| p.id() == state.win().sidebar.active)
             .and_then(|p| p.preferred_width(&cx, ui.ctx()))
             .map(|w| w.clamp(WIDTH_RANGE.min, WIDTH_RANGE.max));
         if let Some(fit) = fit {
@@ -93,7 +93,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // there as well — otherwise the state would say one thing and the
             // screen show another.
             let mut outer = response.response.rect;
-            match state.sidebar.side {
+            match state.win().sidebar.side {
                 Side::Left => outer.max.x = outer.min.x + fit,
                 Side::Right => outer.min.x = outer.max.x - fit,
             }

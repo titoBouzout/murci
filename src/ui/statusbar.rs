@@ -116,8 +116,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if !state.status.is_empty() {
-                ui.label(small(state.status.clone()));
+            if !state.win().status.is_empty() {
+                ui.label(small(state.win().status.clone()));
             }
         });
     });

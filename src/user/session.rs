@@ -17,15 +17,31 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Session {
     pub workspace: Option<PathBuf>,
-    /// Open files, in tab order. Unsaved buffers have no path and are skipped.
+    /// Open files of the first window, in tab order. Unsaved buffers have no
+    /// path and are skipped.
     pub files: Vec<PathBuf>,
     pub active: Option<usize>,
+    /// The windows opened on top of the first one, in the order they were
+    /// opened. Empty in the ordinary one-window case, and absent from a file
+    /// written by a build that had no second window — which is why the first
+    /// window keeps the plain `files`/`active` fields rather than becoming
+    /// element zero of this list.
+    pub windows: Vec<WindowSession>,
     /// Every folder the sidebar showed at the top level, in order. The
     /// workspace is normally the first of them — but it is a root the user can
     /// close like any other, so it is listed rather than assumed.
     pub tree_roots: Vec<PathBuf>,
     /// Expanded directories, so the tree comes back the shape you left it.
     pub expanded: Vec<PathBuf>,
+}
+
+/// One more window, and what it was showing. The tree is shared by every
+/// window, so there is nothing about it here.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowSession {
+    pub files: Vec<PathBuf>,
+    pub active: Option<usize>,
 }
 
 /// Restoring must never cost more than opening the same things by hand would,
@@ -35,6 +51,9 @@ pub const MAX_EXPANDED: usize = 256;
 /// Roots are one listing and one watch each, and a sidebar of them is a
 /// sidebar nobody can read anyway.
 pub const MAX_TREE_ROOTS: usize = 32;
+/// Windows are cheap, but a session that reopens forty of them is a session
+/// nobody meant to save.
+pub const MAX_WINDOWS: usize = 16;
 
 impl Session {
     /// `None` when there is no session file, or it is unreadable garbage.

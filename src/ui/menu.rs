@@ -43,12 +43,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.extend(item(state, ui, "New File", Command::NewFile));
             actions.extend(item(state, ui, "Open File…", Command::OpenFile));
             actions.extend(item(state, ui, "Open Folder…", Command::OpenFolder));
+            actions.extend(item(state, ui, "New Window", Command::NewWindow));
             actions.extend(item(
                 state,
                 ui,
                 "Open in New Window",
                 Command::OpenInNewWindow,
             ));
+            actions.extend(item(state, ui, "Close Window", Command::CloseWindow));
             ui.separator();
             actions.extend(item(state, ui, "Save", Command::Save));
             actions.extend(item(state, ui, "Save As…", Command::SaveAs));
@@ -233,7 +235,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 state,
                 ui,
                 "Sidebar",
-                state.sidebar.visible,
+                state.win().sidebar.visible,
                 Command::ToggleSidebar,
             ));
             actions.extend(toggle(
@@ -258,7 +260,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 Command::ToggleWordWrap,
             ));
             ui.separator();
-            let left = state.sidebar.side == Side::Left;
+            let left = state.win().sidebar.side == Side::Left;
             if ui.radio(left, "Sidebar Left").clicked() {
                 actions.push(Action::SetSidebarSide(Side::Left));
                 ui.close();
@@ -269,7 +271,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             }
             ui.separator();
             for panel in &state.panels {
-                let selected = state.sidebar.active == panel.id() && state.sidebar.visible;
+                let selected = state.win().sidebar.active == panel.id() && state.win().sidebar.visible;
                 if ui.radio(selected, panel.title()).clicked() {
                     actions.push(Action::ActivatePanel(panel.id()));
                     ui.close();

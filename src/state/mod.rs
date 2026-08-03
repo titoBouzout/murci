@@ -3,6 +3,7 @@ pub mod derived;
 pub mod document;
 pub mod filetree;
 pub mod popup;
+pub mod window;
 pub mod tab;
 
 use std::collections::{HashMap, HashSet};
@@ -39,6 +40,7 @@ use action::{Action, Side};
 use document::{DocId, Document, Edit, Transaction};
 use filetree::{FileTree, SearchState, SelectMode};
 use popup::{Job, Popup, PopupKind};
+use window::{Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Tab, TabId};
 
 /// A query in flight: what it was about, and what to do with the answer.
@@ -73,6 +75,7 @@ struct PendingPeek {
     character: usize,
 }
 
+#[derive(Clone)]
 pub struct Sidebar {
     pub side: Side,
     pub width: f32,
@@ -92,18 +95,30 @@ impl Default for Sidebar {
 }
 
 pub struct AppState {
+    /// One map for the whole program, not one per window: that is what makes a
+    /// file open in two windows one rope rather than two, and it is why windows
+    /// are viewports of this process instead of processes of their own.
     pub docs: SlotMap<DocId, Document>,
-    pub tabs: Vec<Tab>,
-    pub active_tab: Option<usize>,
-    /// Every view there is, tab or popup: a popup's view lives here too, which
-    /// is what lets an edit in a peeked file carry every other view of it along.
+    /// Every view there is — tab or popup, in any window. A view is where the
+    /// carets, the scroll and the selection live, so two windows showing one
+    /// document have two entries here and one entry in `docs`.
     pub views: HashMap<TabId, EditorView>,
-    /// The popup chain, innermost last. The last one is what has the keyboard.
-    pub popups: Vec<Popup>,
     next_tab_id: u64,
 
+    /// The shells. The first is the one the platform gave us at startup;
+    /// the rest are viewports opened on top of it.
+    windows: Vec<Window>,
+    /// The window commands act on: the one being rendered, and between frames
+    /// the one the desktop says is focused, so a worker's reply lands where the
+    /// user is looking.
+    window: WindowId,
+    next_window_id: u64,
+
     pub panels: Vec<Box<dyn Panel>>,
-    pub sidebar: Sidebar,
+    /// Shared by every window on purpose: the listings, the watches and the
+    /// expanded set are one lazy tree of the same disk, and a second copy would
+    /// be a second watch on every folder. What each window owns is the *shape*
+    /// of its sidebar, which is in `Window`.
     pub file_tree: FileTree,
     pub search: SearchState,
     pub lsp: HashMap<Language, LspStatus>,
@@ -150,19 +165,21 @@ pub struct AppState {
     pub popup_height: Option<f32>,
     /// Where "Update Sublime Syntaxes" fetches definitions from.
     pub syntax_source: String,
-    pub status: String,
     pub should_quit: bool,
-    /// Set when another window sent us one of the files we hold: the file is
-    /// already ours, so the only thing left to do is come to the front.
-    pub should_raise: bool,
+    /// A window to bring to the front: another process handed us a file one of
+    /// our windows already holds, and showing it is no good if the user is
+    /// looking at a different window.
+    pub should_raise: Option<WindowId>,
 
     /// Files of recently closed tabs, newest last — what `undo_close_tab`
     /// reopens. Bounded: a long session must not accumulate a list.
     closed: Vec<PathBuf>,
-    /// Reads already dispatched, so a double-click cannot queue two.
-    opening: HashSet<PathBuf>,
-    /// Tab a restored session wants focused, applied as its file arrives.
-    pending_active: Option<usize>,
+    /// Reads already dispatched, and every window waiting on each — a read is
+    /// slow enough that the focus can move while it is in flight, so a file
+    /// opens where it was asked for rather than wherever the user drifted to,
+    /// and two windows asking at once both get a view instead of the second
+    /// silently taking the first one's.
+    opening: HashMap<PathBuf, Vec<WindowId>>,
     /// A jump requested before its file finished loading: path, line, column
     /// and whether that column counts UTF-16 units rather than characters.
     pending_goto: Option<(PathBuf, usize, usize, bool)>,
@@ -188,13 +205,12 @@ impl Default for AppState {
     fn default() -> Self {
         AppState {
             docs: SlotMap::with_key(),
-            tabs: Vec::new(),
-            active_tab: None,
             views: HashMap::new(),
-            popups: Vec::new(),
             next_tab_id: 1,
+            windows: vec![Window::new(WindowId(1))],
+            window: WindowId(1),
+            next_window_id: 2,
             panels: default_panels(),
-            sidebar: Sidebar::default(),
             file_tree: FileTree::default(),
             search: SearchState::default(),
             lsp: HashMap::new(),
@@ -218,12 +234,10 @@ impl Default for AppState {
             popup_width: None,
             popup_height: None,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
-            status: String::new(),
             should_quit: false,
-            should_raise: false,
+            should_raise: None,
             closed: Vec::new(),
-            opening: HashSet::new(),
-            pending_active: None,
+            opening: HashMap::new(),
             pending_goto: None,
             saving: HashMap::new(),
             asks: HashMap::new(),
@@ -241,8 +255,54 @@ impl Default for AppState {
 // ---------------------------------------------------------------------------
 
 impl AppState {
+    /// The window being rendered, or — between frames — the focused one.
+    /// Everything that says "the tab bar", "the sidebar", "the status line"
+    /// means this window's, and nothing reaches into another window's shell.
+    pub fn win(&self) -> &Window {
+        self.win_by(self.window)
+            .unwrap_or_else(|| &self.windows[0])
+    }
+
+    fn win_mut(&mut self) -> &mut Window {
+        let id = self.window;
+        match self.windows.iter().position(|w| w.id == id) {
+            Some(index) => &mut self.windows[index],
+            None => &mut self.windows[0],
+        }
+    }
+
+    pub fn win_by(&self, id: WindowId) -> Option<&Window> {
+        self.windows.iter().find(|w| w.id == id)
+    }
+
+    fn win_by_mut(&mut self, id: WindowId) -> Option<&mut Window> {
+        self.windows.iter_mut().find(|w| w.id == id)
+    }
+
+    pub fn windows(&self) -> &[Window] {
+        &self.windows
+    }
+
+    /// Which window a view is in. A worker's reply names a view, and the popup
+    /// or the scroll it causes belongs to the window that view is showing in,
+    /// not to whichever window happens to be focused when the reply lands.
+    pub fn window_of_view(&self, view: TabId) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .find(|w| {
+                w.tabs.iter().any(|t| t.id == view) || w.popups.iter().any(|p| p.id == view)
+            })
+            .map(|w| w.id)
+    }
+
+    /// The status line is a window's, so a message about what just happened
+    /// appears in the window it happened in.
+    pub fn set_status(&mut self, status: impl Into<String>) {
+        self.win_mut().status = status.into();
+    }
+
     pub fn active_tab_id(&self) -> Option<TabId> {
-        self.active_tab.and_then(|i| self.tabs.get(i)).map(|t| t.id)
+        self.win().active_tab_id()
     }
 
     pub fn view(&self, tab: TabId) -> Option<&EditorView> {
@@ -253,35 +313,42 @@ impl AppState {
     /// else the active tab. Every editing command resolves against this, which
     /// is what makes a popup behave like the tab it is modelled on.
     pub fn focus(&self) -> Option<TabId> {
-        self.popups
-            .iter()
-            .rev()
-            // A popup that appeared because the pointer paused has not been
-            // asked for, so it does not get the keyboard: typing carries on
-            // into the document underneath.
-            .find(|p| !p.transient)
-            .map(|p| p.id)
-            .or_else(|| self.active_tab_id())
+        self.win().focus()
     }
 
     /// Whether a view is a popup rather than a tab. What a popup shows is a
     /// glance at something, so some of what an editor draws for a file it does
     /// not draw for one.
     pub fn is_popup(&self, view: TabId) -> bool {
-        self.popups.iter().any(|p| p.id == view)
+        self.all_popups().any(|p| p.id == view)
     }
 
     /// Whether a view is a popup that the pointer opened and can dismiss.
     pub fn is_transient(&self, view: TabId) -> bool {
-        self.popups
-            .iter()
-            .any(|p| p.id == view && p.transient)
+        self.all_popups().any(|p| p.id == view && p.transient)
     }
 
     /// The popup hanging off a view, if any. At most one — opening a second
     /// from the same place replaces the first rather than stacking on top.
     pub fn popup_for(&self, view: TabId) -> Option<&Popup> {
-        self.popups.iter().find(|p| p.origin == view)
+        self.all_popups().find(|p| p.origin == view)
+    }
+
+    /// Every popup in every window. These three questions are asked about a
+    /// view id, and a view id says nothing about which window it is in, so they
+    /// are answered across all of them — bounded by windows times popups, which
+    /// is a handful.
+    fn all_popups(&self) -> impl Iterator<Item = &Popup> {
+        self.windows.iter().flat_map(|w| w.popups.iter())
+    }
+
+    /// Where a popup is: which window, and where in that window's chain. What
+    /// a worker's reply needs, because it knows what the popup is *about* and
+    /// nothing about where the user has since moved.
+    fn popup_at(&self, pred: impl Fn(&Popup) -> bool) -> Option<(WindowId, usize)> {
+        self.windows
+            .iter()
+            .find_map(|w| w.popups.iter().position(&pred).map(|index| (w.id, index)))
     }
 
     pub fn doc_of(&self, tab: TabId) -> Option<&Document> {
@@ -361,7 +428,7 @@ impl AppState {
     }
 
     fn tab_of_doc(&self, doc: DocId) -> Option<usize> {
-        self.tabs.iter().position(|t| {
+        self.win().tabs.iter().position(|t| {
             self.views
                 .get(&t.id)
                 .map(|v| v.doc == doc)
@@ -385,20 +452,20 @@ impl AppState {
     pub fn apply(&mut self, action: Action, w: &Workers) {
         match action {
             // ---- shell ---------------------------------------------------
-            Action::ToggleSidebar => self.sidebar.visible = !self.sidebar.visible,
+            Action::ToggleSidebar => self.win_mut().sidebar.visible = !self.win().sidebar.visible,
             Action::ToggleMinimap => self.minimap = !self.minimap,
             Action::ToggleCurrentLine => self.current_line = !self.current_line,
             Action::SetSidebarSide(side) => {
-                self.sidebar.side = side;
-                self.sidebar.visible = true;
+                self.win_mut().sidebar.side = side;
+                self.win_mut().sidebar.visible = true;
             }
-            Action::SetSidebarWidth(width) => self.sidebar.width = width.clamp(140.0, 800.0),
+            Action::SetSidebarWidth(width) => self.win_mut().sidebar.width = width.clamp(140.0, 800.0),
             Action::ActivatePanel(id) => {
-                if self.sidebar.active == id && self.sidebar.visible {
-                    self.sidebar.visible = false;
+                if self.win().sidebar.active == id && self.win().sidebar.visible {
+                    self.win_mut().sidebar.visible = false;
                 } else {
-                    self.sidebar.active = id;
-                    self.sidebar.visible = true;
+                    self.win_mut().sidebar.active = id;
+                    self.win_mut().sidebar.visible = true;
                 }
             }
             Action::SetFontSize(size) => self.font_size = size.clamp(6.0, 48.0),
@@ -406,19 +473,19 @@ impl AppState {
             // instead of the last one winning.
             Action::AdjustFontSize(delta) => {
                 self.font_size = (self.font_size + delta).clamp(6.0, 48.0);
-                self.status = format!("font size {:.0}", self.font_size);
+                self.set_status(format!("font size {:.0}", self.font_size));
             }
             Action::SetZoom(zoom) => self.zoom = zoom.clamp(0.4, 4.0),
             Action::AdjustZoom(delta) => {
                 self.zoom = (self.zoom + delta).clamp(0.4, 4.0);
-                self.status = format!("zoom {:.0}%", self.zoom * 100.0);
+                self.set_status(format!("zoom {:.0}%", self.zoom * 100.0));
             }
             Action::ToggleWordWrap => {
                 self.word_wrap = !self.word_wrap;
-                self.status = format!(
+                self.set_status(format!(
                     "word wrap {}",
                     if self.word_wrap { "on" } else { "off" }
-                );
+                ));
                 // Nothing is left scrolled sideways under a wrapped layout.
                 if self.word_wrap {
                     for view in self.views.values_mut() {
@@ -439,8 +506,8 @@ impl AppState {
             }
             Action::OpenUserFolder => {
                 // Show the tree straight away; the folder arrives as an action.
-                self.sidebar.active = PanelId::Files;
-                self.sidebar.visible = true;
+                self.win_mut().sidebar.active = PanelId::Files;
+                self.win_mut().sidebar.visible = true;
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
                     let _ = tx.send(match crate::user::ensure() {
@@ -452,7 +519,7 @@ impl AppState {
             Action::AddTreeRoot(path) => {
                 let path = path.canonicalize().unwrap_or(path);
                 if self.file_tree.add_root(path.clone()) {
-                    self.status = format!("showing {}", path.display());
+                    self.set_status(format!("showing {}", path.display()));
                 }
                 self.file_tree.select(path.clone(), SelectMode::Replace);
                 if self.file_tree.expanded.insert(path.clone()) {
@@ -465,7 +532,7 @@ impl AppState {
                 if !self.file_tree.remove_root(&path) {
                     return;
                 }
-                self.status = format!("closed {}", path.display());
+                self.set_status(format!("closed {}", path.display()));
                 // Still under a root that stays? Then nothing left the screen
                 // and its listings and watches are as live as they were.
                 if self.file_tree.covered(&path) {
@@ -495,25 +562,25 @@ impl AppState {
             Action::RestoreSession(session) => self.restore_session(*session, w),
             Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op)),
             Action::CopyText(text) => {
-                self.status = format!("copied {text}");
+                self.set_status(format!("copied {text}"));
                 self.clipboard.push(ClipboardJob::Text(text));
             }
             Action::FileClipboard { op, paths } => {
                 crate::workers::os::clipboard(&w.actions, op, paths)
             }
-            Action::Status(msg) => self.status = msg,
+            Action::Status(msg) => self.set_status(msg),
             Action::Quit => self.should_quit = true,
-            Action::Error(msg) => self.status = format!("error: {msg}"),
+            Action::Error(msg) => self.set_status(format!("error: {msg}")),
 
             // ---- tabs ----------------------------------------------------
             Action::SelectTab(index) => {
-                if index < self.tabs.len() {
+                if index < self.win().tabs.len() {
                     // A popup hangs off a view in the tab being left; it would
                     // still hold the keyboard while being nowhere on screen.
-                    if self.active_tab != Some(index) {
+                    if self.win().active_tab != Some(index) {
                         self.close_popups_from(0, w);
                     }
-                    self.active_tab = Some(index);
+                    self.win_mut().active_tab = Some(index);
                 }
             }
             Action::CloseTab(index) => self.close_tab(index, w),
@@ -521,9 +588,9 @@ impl AppState {
                 // Back to front: closing shifts every later index. Without
                 // `force` a tab with unsaved changes stays — "close others" is
                 // a tidying gesture, not a way to lose work.
-                let keep_id = self.tabs.get(keep).map(|t| t.id);
-                for index in (0..self.tabs.len()).rev() {
-                    if Some(self.tabs[index].id) == keep_id {
+                let keep_id = self.win().tabs.get(keep).map(|t| t.id);
+                for index in (0..self.win().tabs.len()).rev() {
+                    if Some(self.win().tabs[index].id) == keep_id {
                         continue;
                     }
                     if !force && self.is_tab_dirty(index) {
@@ -531,10 +598,10 @@ impl AppState {
                     }
                     self.close_tab(index, w);
                 }
-                self.active_tab = keep_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
+                self.win_mut().active_tab = keep_id.and_then(|id| self.win().tabs.iter().position(|t| t.id == id));
             }
             Action::CloseAllTabs => {
-                for index in (0..self.tabs.len()).rev() {
+                for index in (0..self.win().tabs.len()).rev() {
                     self.close_tab(index, w);
                 }
             }
@@ -542,8 +609,8 @@ impl AppState {
             Action::SaveAllTabs => {
                 // Only tabs that have a file and something to write: an
                 // untitled buffer would pop a dialog per tab.
-                for index in 0..self.tabs.len() {
-                    let has_file = self
+                for index in 0..self.win().tabs.len() {
+                    let has_file = self.win()
                         .tabs
                         .get(index)
                         .map(|t| t.id)
@@ -556,7 +623,7 @@ impl AppState {
                 }
             }
             Action::CloneTab(index) => {
-                let Some(view) = self
+                let Some(view) = self.win()
                     .tabs
                     .get(index)
                     .map(|t| t.id)
@@ -567,22 +634,32 @@ impl AppState {
                 };
                 let doc = view.doc;
                 self.open_doc_tab(doc);
-                // Same place in the same document: a clone is a second window
+                // Same place in the same document: a clone is a second view
                 // onto it, not a fresh open.
                 if let Some(id) = self.active_tab_id() {
                     self.views.insert(id, view);
                 }
             }
+            Action::NewWindow => {
+                let id = self.open_window();
+                self.window = id;
+            }
+            Action::FocusWindow(id) => {
+                if self.win_by(id).is_some() {
+                    self.window = id;
+                }
+            }
+            Action::CloseWindow(id) => self.close_window(id, w),
             Action::ReopenClosedTab => match self.closed.pop() {
                 Some(path) => self.open_path(path, w),
-                None => self.status = "no recently closed file".into(),
+                None => self.set_status("no recently closed file"),
             },
             Action::ReloadTab(index) => self.reload_tab(index, w),
             Action::MoveTab { from, to } => {
-                if from < self.tabs.len() && to < self.tabs.len() && from != to {
-                    let tab = self.tabs.remove(from);
-                    self.tabs.insert(to, tab);
-                    self.active_tab = Some(to);
+                if from < self.win().tabs.len() && to < self.win().tabs.len() && from != to {
+                    let tab = self.win_mut().tabs.remove(from);
+                    self.win_mut().tabs.insert(to, tab);
+                    self.win_mut().active_tab = Some(to);
                 }
             }
             Action::NewFile => {
@@ -603,25 +680,31 @@ impl AppState {
                 }
             }
             Action::OpenInNewWindow(path) => {
-                // A file this window holds cannot also be held by the new one,
-                // so there is nothing for that window to show: spawning it
-                // would open an empty window that immediately hands the file
-                // back. Say so, and go to the tab that has it.
-                // Canonical, because "is this file already open" is a question
-                // about the file, not about how it was spelled.
-                let canonical = path
-                    .as_ref()
-                    .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()));
-                if let Some(index) = canonical
+                // A second shell in this process, not a second process — so a
+                // file this window already holds opens in the new one as a
+                // *clone*: the same rope, its own carets and scroll, editable
+                // on whichever screen the window is dragged to.
+                //
+                // Taken before the window exists: a clone of something on
+                // screen opens where you were reading it, exactly as cloning
+                // into a tab does.
+                let carried = path
                     .as_deref()
-                    .and_then(|p| self.doc_by_path(p))
+                    .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
+                    .and_then(|p| self.doc_by_path(&p))
                     .and_then(|doc| self.tab_of_doc(doc))
-                {
-                    self.active_tab = Some(index);
-                    self.status = "already open in this window".into();
-                    return;
+                    .and_then(|index| self.win().tabs.get(index))
+                    .and_then(|tab| self.views.get(&tab.id))
+                    .cloned();
+                self.window = self.open_window();
+                if let Some(path) = path {
+                    self.open_path(path, w);
                 }
-                crate::workers::os::new_window(&w.actions, path.or_else(|| self.workspace.clone()))
+                if let (Some(view), Some(id)) = (carried, self.active_tab_id()) {
+                    if self.views.get(&id).map(|v| v.doc) == Some(view.doc) {
+                        self.views.insert(id, view);
+                    }
+                }
             }
             Action::OsOpen(paths) => crate::workers::os::open(&w.actions, paths),
             Action::OsOpenUrl(url) => crate::workers::os::open_url(&w.actions, url),
@@ -681,7 +764,7 @@ impl AppState {
                     }
                     self.notify_lsp_open(id, w);
                 }
-                self.status = format!("workspace: {}", root.display());
+                self.set_status(format!("workspace: {}", root.display()));
                 self.workspace = Some(root);
             }
             Action::Save => self.save_active(w, false),
@@ -868,12 +951,12 @@ impl AppState {
             Action::ClosePopup => self.close_popup(w),
             Action::CloseAllPopups => self.close_popups_from(0, w),
             Action::PinPopup { view } => {
-                if let Some(popup) = self.popups.iter_mut().find(|p| p.id == view) {
+                if let Some(popup) = self.win_mut().popups.iter_mut().find(|p| p.id == view) {
                     popup.transient = false;
                 }
             }
             Action::ResizePopup { view, w, h } => {
-                if let Some(popup) = self.popups.iter_mut().find(|p| p.id == view) {
+                if let Some(popup) = self.win_mut().popups.iter_mut().find(|p| p.id == view) {
                     popup.size = Some((w, h));
                 }
                 // How big a popup may get is a preference, not a property of
@@ -884,7 +967,7 @@ impl AppState {
                 self.popup_height = Some(h);
             }
             Action::ClosePopupsOf { view } => {
-                if let Some(index) = self.popups.iter().position(|p| p.origin == view) {
+                if let Some(index) = self.win().popups.iter().position(|p| p.origin == view) {
                     self.close_popups_from(index, w);
                 }
             }
@@ -965,8 +1048,8 @@ impl AppState {
             Action::SelectPath { path, mode } => self.file_tree.select(path, mode),
             Action::TreeRevealed => self.file_tree.reveal = None,
             Action::RevealInTree(path) => {
-                self.sidebar.active = PanelId::Files;
-                self.sidebar.visible = true;
+                self.win_mut().sidebar.active = PanelId::Files;
+                self.win_mut().sidebar.visible = true;
                 // One canonical spelling, so `starts_with` against the roots —
                 // which are canonical — answers the question it looks like it
                 // is answering.
@@ -1107,8 +1190,8 @@ impl AppState {
                 self.search.names = names;
                 self.search.results.clear();
                 self.search.truncated = false;
-                self.sidebar.active = PanelId::Search;
-                self.sidebar.visible = true;
+                self.win_mut().sidebar.active = PanelId::Search;
+                self.win_mut().sidebar.visible = true;
             }
             Action::RunSearch => {
                 match self.search_root() {
@@ -1125,7 +1208,7 @@ impl AppState {
                             self.search.generation,
                         );
                     }
-                    None => self.status = "open a folder first".into(),
+                    None => self.set_status("open a folder first"),
                 }
             }
             Action::ReplaceAll => match self.search_root() {
@@ -1136,10 +1219,10 @@ impl AppState {
                         self.search.replacement.clone(),
                         self.search.case_sensitive,
                     );
-                    self.status = "replacing…".into();
+                    self.set_status("replacing…");
                 }
-                Some(_) => self.status = "nothing to replace".into(),
-                None => self.status = "open a folder first".into(),
+                Some(_) => self.set_status("nothing to replace"),
+                None => self.set_status("open a folder first"),
             },
 
             // ---- worker replies ------------------------------------------
@@ -1155,7 +1238,7 @@ impl AppState {
                 // Another window has it. Nothing to open here — and nothing
                 // waiting on it either, or a peek would sit pending forever.
                 self.abandon_open(&path);
-                self.status = format!("{} is open in another window", path.display());
+                self.set_status(format!("{} is open in another window", path.display()));
             }
             Action::FileFailed { path, error } => {
                 self.abandon_open(&path);
@@ -1163,11 +1246,27 @@ impl AppState {
                 // goes back: a file this window never opened must not be a file
                 // no other window may open.
                 w.ipc.retract(path);
-                self.status = error;
+                self.set_status(error);
             }
-            Action::RaiseWindow => self.should_raise = true,
+            Action::RaiseWindow => self.should_raise = Some(self.window),
             Action::FileLoaded { path, text } => {
-                self.opening.remove(&path);
+                // Every window that asked for it while it was being read, in
+                // the order they asked. One read, one rope, and a view in each
+                // of them: two windows wanting the same file at once is two
+                // clones, never two buffers and never one window going without.
+                let mut asked: Vec<WindowId> = self
+                    .opening
+                    .remove(&path)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|id| self.win_by(*id).is_some())
+                    .collect();
+                // Nobody is on record as waiting — the window that asked has
+                // been closed, or the read was not asked for through
+                // `open_path` at all. The file still has to appear somewhere.
+                if asked.is_empty() {
+                    asked.push(self.window);
+                }
                 // One file, one rope. A read that raced another way of opening
                 // the same path is dropped onto the document that already
                 // exists rather than becoming a second one.
@@ -1184,11 +1283,34 @@ impl AppState {
                     .as_ref()
                     .map(|p| p.path == path)
                     .unwrap_or(false);
-                if !peeking {
+                let peek_window = self
+                    .pending_peek
+                    .as_ref()
+                    .filter(|p| p.path == path)
+                    .and_then(|p| self.window_of_view(p.origin));
+                for window in asked {
+                    // The window that only wanted a look at it gets the popup
+                    // below and no tab; any other window that asked meanwhile
+                    // still gets its tab.
+                    if peeking && Some(window) == peek_window {
+                        continue;
+                    }
+                    self.window = window;
                     match self.tab_of_doc(doc) {
-                        Some(index) => self.active_tab = Some(index),
+                        Some(index) => self.win_mut().active_tab = Some(index),
                         None => self.open_doc_tab(doc),
                     }
+                    // A restored session says which tab was showing; it lands
+                    // once that window has the tabs to count.
+                    if let Some(index) = self.win().pending_active {
+                        if index < self.win().tabs.len() {
+                            self.win_mut().active_tab = Some(index);
+                            self.win_mut().pending_active = None;
+                        }
+                    }
+                }
+                if let Some(window) = peek_window {
+                    self.window = window;
                 }
                 self.request_highlight(doc, w);
                 self.notify_lsp_open(doc, w);
@@ -1200,14 +1322,6 @@ impl AppState {
                     return;
                 }
                 self.resolve_pending_goto();
-                // Files come back in the order they were requested, so a
-                // restored session's focused tab lands once it exists.
-                if let Some(index) = self.pending_active {
-                    if index < self.tabs.len() {
-                        self.active_tab = Some(index);
-                        self.pending_active = None;
-                    }
-                }
             }
             Action::FileReloaded { path, text } => {
                 let Some(id) = self.doc_by_path(&path) else { return };
@@ -1238,7 +1352,7 @@ impl AppState {
                 }
                 self.request_highlight(id, w);
                 self.notify_lsp_change(id, w);
-                self.status = format!("reloaded {}", path.display());
+                self.set_status(format!("reloaded {}", path.display()));
             }
             Action::FileSaved { path } => {
                 if let Some(version) = self.saving.remove(&path) {
@@ -1252,7 +1366,7 @@ impl AppState {
                         }
                     }
                 }
-                self.status = format!("saved {}", path.display());
+                self.set_status(format!("saved {}", path.display()));
                 // A Save As moved the document; its new folder is what to
                 // watch, and its old one may no longer be wanted.
                 self.sync_doc_watches(w);
@@ -1375,10 +1489,11 @@ impl AppState {
             .errors
             .first()
             .or_else(|| self.menus.errors.first());
-        self.status = match first_error {
+        let message = match first_error {
             Some(first) => format!("settings: {first}"),
             None => format!("settings: {} bindings", self.keymap.bindings().len()),
         };
+        self.set_status(message);
     }
 
     fn apply_settings(&mut self, settings: Settings) {
@@ -1398,10 +1513,10 @@ impl AppState {
         self.word_wrap = settings.word_wrap;
         self.minimap = settings.minimap;
         self.current_line = settings.current_line;
-        self.sidebar.side = settings.sidebar_side;
-        self.sidebar.width = settings.sidebar_width;
-        self.sidebar.visible = settings.sidebar_visible;
-        self.sidebar.active = settings.panel;
+        self.win_mut().sidebar.side = settings.sidebar_side;
+        self.win_mut().sidebar.width = settings.sidebar_width;
+        self.win_mut().sidebar.visible = settings.sidebar_visible;
+        self.win_mut().sidebar.active = settings.panel;
     }
 
     /// What to write back to `settings.json`: preferences only, nothing about
@@ -1423,10 +1538,10 @@ impl AppState {
             word_wrap: self.word_wrap,
             minimap: self.minimap,
             current_line: self.current_line,
-            sidebar_side: self.sidebar.side,
-            sidebar_width: self.sidebar.width,
-            sidebar_visible: self.sidebar.visible,
-            panel: self.sidebar.active,
+            sidebar_side: self.win().sidebar.side,
+            sidebar_width: self.win().sidebar.width,
+            sidebar_visible: self.win().sidebar.visible,
+            panel: self.win().sidebar.active,
         }
     }
 
@@ -1437,7 +1552,7 @@ impl AppState {
     }
 
     fn is_tab_dirty(&self, index: usize) -> bool {
-        self.tabs
+        self.win().tabs
             .get(index)
             .map(|t| t.id)
             .and_then(|t| self.doc_of(t))
@@ -1459,7 +1574,7 @@ impl AppState {
     /// Re-read one tab's file from disk. What both `revert` and `reload` do:
     /// unsaved changes go, the caret and the scroll stay.
     fn reload_tab(&mut self, index: usize, w: &Workers) {
-        let path = self
+        let path = self.win()
             .tabs
             .get(index)
             .map(|t| t.id)
@@ -1467,7 +1582,7 @@ impl AppState {
             .and_then(|d| d.path.clone());
         match path {
             Some(path) => w.fs.reload_file(path),
-            None => self.status = "nothing to reload: this buffer has no file".into(),
+            None => self.set_status("nothing to reload: this buffer has no file"),
         }
     }
 
@@ -1490,20 +1605,8 @@ impl AppState {
     /// have one on disk. Unsaved buffers are deliberately not persisted — this
     /// records what was open, it is not a crash-recovery store.
     pub fn session(&self) -> Session {
-        let files: Vec<PathBuf> = self
-            .tabs
-            .iter()
-            .filter_map(|t| self.doc_of(t.id).and_then(|d| d.path.clone()))
-            .take(session::MAX_FILES)
-            .collect();
-        // Tab indices shift when a tab has no file, so remember the position
-        // within the list we are actually writing.
-        let active = self
-            .active_tab
-            .and_then(|i| self.tabs.get(i))
-            .and_then(|t| self.doc_of(t.id))
-            .and_then(|d| d.path.as_ref())
-            .and_then(|p| files.iter().position(|f| f == p));
+        let mut windows = self.windows.iter().map(|win| self.window_session(win));
+        let first = windows.next().unwrap_or_default();
 
         let mut expanded: Vec<PathBuf> = self
             .file_tree
@@ -1516,11 +1619,32 @@ impl AppState {
 
         Session {
             workspace: self.workspace.clone(),
-            files,
-            active,
+            files: first.files,
+            active: first.active,
+            // Every other window, so a two-screen arrangement comes back the
+            // way it was left rather than collapsing into one.
+            windows: windows.take(session::MAX_WINDOWS - 1).collect(),
             tree_roots: self.file_tree.roots.clone(),
             expanded,
         }
+    }
+
+    fn window_session(&self, win: &Window) -> session::WindowSession {
+        let files: Vec<PathBuf> = win
+            .tabs
+            .iter()
+            .filter_map(|t| self.doc_of(t.id).and_then(|d| d.path.clone()))
+            .take(session::MAX_FILES)
+            .collect();
+        // Tab indices shift when a tab has no file, so remember the position
+        // within the list we are actually writing.
+        let active = win
+            .active_tab
+            .and_then(|i| win.tabs.get(i))
+            .and_then(|t| self.doc_of(t.id))
+            .and_then(|d| d.path.as_ref())
+            .and_then(|p| files.iter().position(|f| f == p));
+        session::WindowSession { files, active }
     }
 
     /// Everything a session restores goes through `apply`, so restoring cannot
@@ -1559,29 +1683,98 @@ impl AppState {
         }
         self.sync_tree_watches(w);
 
-        self.pending_active = session.active;
-        for path in session.files.into_iter().take(session::MAX_FILES) {
-            self.apply(Action::OpenPath(path), w);
+        // The first window is the one we already have; the rest are opened as
+        // they are restored. Each file is asked for by the window it belongs
+        // to, and `opening` remembers which, so a slow read still lands there.
+        let first = self.windows[0].id;
+        let extra: Vec<session::WindowSession> =
+            session.windows.into_iter().take(session::MAX_WINDOWS - 1).collect();
+        let mut restoring = vec![(
+            first,
+            session::WindowSession { files: session.files, active: session.active },
+        )];
+        for window in extra {
+            restoring.push((self.open_window(), window));
         }
+        for (id, window) in restoring {
+            self.window = id;
+            self.win_mut().pending_active = window.active;
+            for path in window.files.into_iter().take(session::MAX_FILES) {
+                self.apply(Action::OpenPath(path), w);
+            }
+        }
+        self.window = first;
     }
 
     pub fn open_welcome(&mut self) {
         let id = self.next_tab();
-        self.tabs.push(Tab {
+        self.win_mut().tabs.push(Tab {
             id,
             content: Box::new(WelcomeTab),
         });
-        self.active_tab = Some(self.tabs.len() - 1);
+        self.win_mut().active_tab = Some(self.win().tabs.len() - 1);
     }
 
     fn open_doc_tab(&mut self, doc: DocId) {
         let id = self.next_tab();
         self.views.insert(id, EditorView::new(doc));
-        self.tabs.push(Tab {
+        self.win_mut().tabs.push(Tab {
             id,
             content: Box::new(EditorTab::new(doc)),
         });
-        self.active_tab = Some(self.tabs.len() - 1);
+        self.win_mut().active_tab = Some(self.win().tabs.len() - 1);
+    }
+
+    /// A new shell, empty. It shares `docs` and `views` with every other
+    /// window, which is the whole reason windows are viewports of one process:
+    /// a file shown in two of them is one rope with two sets of carets.
+    fn open_window(&mut self) -> WindowId {
+        let id = WindowId(self.next_window_id);
+        self.next_window_id += 1;
+        // The shape of the sidebar is a preference, so a new window opens
+        // looking like the one it was opened from rather than like a default.
+        let mut window = Window::new(id);
+        window.sidebar = self.win().sidebar.clone();
+        self.windows.push(window);
+        id
+    }
+
+    /// Close a window and everything in it. Its documents survive exactly as
+    /// long as some other window is still looking at them.
+    fn close_window(&mut self, id: WindowId, w: &Workers) {
+        // The first window is the one the platform gave us: closing it is
+        // closing the editor, and the session remembers every window, so
+        // starting again brings them all back.
+        if self.windows.len() <= 1 || self.windows.first().map(|win| win.id) == Some(id) {
+            self.should_quit = true;
+            return;
+        }
+        let Some(index) = self.windows.iter().position(|win| win.id == id) else {
+            return;
+        };
+        // Through `release_view` so a document is dropped, told to the server
+        // and given back to the other windows on exactly the same terms as
+        // closing its last tab by hand.
+        let views: Vec<TabId> = self.windows[index]
+            .tabs
+            .iter()
+            .map(|t| t.id)
+            .chain(self.windows[index].popups.iter().map(|p| p.id))
+            .collect();
+        let closing = self.window;
+        self.window = id;
+        for view in views {
+            self.release_view(view, w);
+        }
+        self.windows.remove(index);
+        self.window = if closing == id {
+            self.windows[index.saturating_sub(1)].id
+        } else {
+            closing
+        };
+        // A file was open in this window and nowhere else: nobody watches its
+        // folder for it any more.
+        self.sync_doc_watches(w);
     }
 
     /// Apply a jump once the target file actually has a tab.
@@ -1591,8 +1784,8 @@ impl AppState {
         };
         let Some(doc_id) = self.doc_by_path(&path) else { return };
         let Some(index) = self.tab_of_doc(doc_id) else { return };
-        self.active_tab = Some(index);
-        let Some(tab) = self.tabs.get(index).map(|t| t.id) else { return };
+        self.win_mut().active_tab = Some(index);
+        let Some(tab) = self.win().tabs.get(index).map(|t| t.id) else { return };
         let pos = self.docs.get(doc_id).map(|d| {
             if utf16 {
                 d.char_of_lsp(line, col)
@@ -1616,7 +1809,7 @@ impl AppState {
         }
         if let Some(doc) = self.doc_by_path(&path) {
             if let Some(index) = self.tab_of_doc(doc) {
-                self.active_tab = Some(index);
+                self.win_mut().active_tab = Some(index);
                 return;
             }
             // The document is here — a peek holds it, say — so the tab is a
@@ -1627,24 +1820,30 @@ impl AppState {
         // Not ours yet, and it may be another window's. Ask before reading:
         // the answer decides whether this window opens the file or that one
         // brings it forward.
-        if self.opening.insert(path.clone()) {
+        let window = self.window;
+        let waiting = self.opening.entry(path.clone()).or_default();
+        let first = waiting.is_empty();
+        if !waiting.contains(&window) {
+            waiting.push(window);
+        }
+        if first {
             w.ipc.claim(path);
         }
     }
 
     fn close_tab(&mut self, index: usize, w: &Workers) {
-        if index >= self.tabs.len() {
+        if index >= self.win().tabs.len() {
             return;
         }
         // A popup hangs off a view; the view is going, so it goes too.
-        if let Some(popup) = self
+        if let Some(popup) = self.win()
             .tabs
             .get(index)
-            .and_then(|t| self.popups.iter().position(|p| p.origin == t.id))
+            .and_then(|t| self.win().popups.iter().position(|p| p.origin == t.id))
         {
             self.close_popups_from(popup, w);
         }
-        let tab = self.tabs.remove(index);
+        let tab = self.win_mut().tabs.remove(index);
         let doc = self.views.remove(&tab.id).map(|v| v.doc);
 
         // Remembered so `undo_close_tab` has something to reopen. Bounded, and
@@ -1675,22 +1874,22 @@ impl AppState {
             }
         }
 
-        self.active_tab = if self.tabs.is_empty() {
+        self.win_mut().active_tab = if self.win().tabs.is_empty() {
             None
         } else {
-            Some(index.min(self.tabs.len() - 1))
+            Some(index.min(self.win().tabs.len() - 1))
         };
         // The last tab in a folder closing is one watch nobody wants any more.
         self.sync_doc_watches(w);
     }
 
     fn save_active(&mut self, w: &Workers, force_dialog: bool) {
-        let Some(index) = self.active_tab else { return };
+        let Some(index) = self.win().active_tab else { return };
         self.save_tab(index, w, force_dialog);
     }
 
     fn save_tab(&mut self, index: usize, w: &Workers, force_dialog: bool) {
-        let Some(tab) = self.tabs.get(index).map(|t| t.id) else {
+        let Some(tab) = self.win().tabs.get(index).map(|t| t.id) else {
             return;
         };
         let Some(view) = self.views.get(&tab) else { return };
@@ -1813,14 +2012,14 @@ impl AppState {
             return;
         };
         let Some(path) = doc.path.clone() else {
-            self.status = "no file: a language server has nothing to answer about".into();
+            self.set_status("no file: a language server has nothing to answer about");
             return;
         };
         let pos = cursor.min(doc.len_chars());
         let (line, character) = doc.lsp_position(pos);
         let (language, version) = (doc.language, doc.version);
         if crate::workers::lsp::spec_for(language).is_none() {
-            self.status = format!("no language server for {}", language.name());
+            self.set_status(format!("no language server for {}", language.name()));
             return;
         }
         // Asking a server that was never installed can only ever fail, so the
@@ -1855,7 +2054,7 @@ impl AppState {
         self.asks.retain(|id, _| id + 32 > request);
         w.lsp.query(request, kind, path, language, line, character);
         if !auto {
-            self.status = format!("{}…", kind.label());
+            self.set_status(format!("{}…", kind.label()));
         }
     }
 
@@ -1915,8 +2114,8 @@ impl AppState {
                 ),
                 _ => self.open_locations(&ask, locations, w),
             },
-            LspReply::Empty => self.status = format!("no {} found", ask.kind.label()),
-            LspReply::Failed(err) => self.status = format!("{}: {err}", ask.kind.label()),
+            LspReply::Empty => self.set_status(format!("no {} found", ask.kind.label())),
+            LspReply::Failed(err) => self.set_status(format!("{}: {err}", ask.kind.label())),
         }
     }
 
@@ -1944,7 +2143,7 @@ impl AppState {
             .map(|d| diagnostics_markdown(d, ask.anchor))
             .unwrap_or_default();
         if markdown.trim().is_empty() && complaint.is_empty() {
-            self.status = format!("no {}", ask.kind.label());
+            self.set_status(format!("no {}", ask.kind.label()));
             return;
         }
         let markdown = format!("{complaint}{markdown}");
@@ -1958,7 +2157,7 @@ impl AppState {
             .unwrap_or_default();
         let rendered = crate::syntax::markdown::render(&markdown, language);
         if rendered.text.trim().is_empty() {
-            self.status = format!("no {}", ask.kind.label());
+            self.set_status(format!("no {}", ask.kind.label()));
             return;
         }
         let title = ask.kind.label().to_string();
@@ -2026,7 +2225,13 @@ impl AppState {
                 line: loc.line,
                 character: loc.character,
             });
-            if self.opening.insert(path.clone()) {
+            let window = self.window;
+            let waiting = self.opening.entry(path.clone()).or_default();
+            let first = waiting.is_empty();
+            if !waiting.contains(&window) {
+                waiting.push(window);
+            }
+            if first {
                 w.ipc.claim(path);
             }
             return;
@@ -2076,7 +2281,7 @@ impl AppState {
         let anchor = self.views.get(&view).map(|v| v.cursor()).unwrap_or(0);
         let servers = crate::workers::lsp::candidates(language);
         if servers.is_empty() {
-            self.status = format!("no language server exists for {}", language.name());
+            self.set_status(format!("no language server exists for {}", language.name()));
             return;
         }
         // The first candidate we can install is the one offered; the rest are
@@ -2161,12 +2366,17 @@ impl AppState {
     /// Run what the popup showed. The plan comes from the popup itself, so
     /// what runs is what was on screen.
     fn run_install(&mut self, language: Language, w: &Workers) {
-        let Some(index) = self.popups.iter().position(
-            |p| matches!(&p.kind, PopupKind::Install { language: l, .. } if *l == language),
-        ) else {
+        let Some((window, index)) = self.popup_at(|p| {
+            matches!(&p.kind, PopupKind::Install { language: l, .. } if *l == language)
+        }) else {
             return;
         };
-        let plan = match &mut self.popups[index].kind {
+        // The popup reporting the install is wherever it was opened, which is
+        // not necessarily where the user is now.
+        let Some(popups) = self.win_by_mut(window).map(|w| &mut w.popups) else {
+            return;
+        };
+        let plan = match &mut popups[index].kind {
             PopupKind::Install { plan, running, .. } => {
                 let Some(plan) = plan else { return };
                 if *running {
@@ -2177,8 +2387,8 @@ impl AppState {
             }
             _ => return,
         };
-        self.popups[index].title = format!("{}: installing…", language.name());
-        self.status = format!("installing {}", plan.command);
+        popups[index].title = format!("{}: installing…", language.name());
+        self.set_status(format!("installing {}", plan.command));
         crate::workers::install::run(&w.actions, language, plan);
     }
 
@@ -2191,7 +2401,7 @@ impl AppState {
             format!("\nfailed: {detail}")
         };
         self.append_to_job(Job::Server(language), &note, w);
-        if let Some(popup) = self.popups.iter_mut().find(
+        if let Some(popup) = self.win_mut().popups.iter_mut().find(
             |p| matches!(&p.kind, PopupKind::Install { language: l, .. } if *l == language),
         ) {
             popup.title = format!(
@@ -2203,11 +2413,11 @@ impl AppState {
                 *running = false;
             }
         }
-        self.status = if ok {
+        self.set_status(if ok {
             format!("installed the {} language server", language.name())
         } else {
             format!("install failed: {detail}")
-        };
+        });
         if !ok {
             return;
         }
@@ -2236,11 +2446,11 @@ impl AppState {
     /// asked for it by name, and it writes nowhere but the folder they own.
     fn update_syntaxes(&mut self, w: &Workers) {
         let Some(dir) = crate::syntax::sublime::user_syntaxes_dir() else {
-            self.status = "no config directory".into();
+            self.set_status("no config directory");
             return;
         };
-        if self.popups.iter().any(|p| p.job() == Some(Job::Syntaxes)) {
-            self.status = "already updating syntaxes".into();
+        if self.win().popups.iter().any(|p| p.job() == Some(Job::Syntaxes)) {
+            self.set_status("already updating syntaxes");
             return;
         }
         let (origin, anchor) = match (self.focus(), self.focused_view()) {
@@ -2273,7 +2483,7 @@ impl AppState {
             false,
             w,
         );
-        self.status = "updating syntax definitions".into();
+        self.set_status("updating syntax definitions");
         crate::workers::syntaxes::run(&w.actions, dir, self.syntax_source.clone());
     }
 
@@ -2287,7 +2497,7 @@ impl AppState {
             format!("\nfailed: {detail}")
         };
         self.append_to_job(Job::Syntaxes, &note, w);
-        if let Some(popup) = self.popups.iter_mut().find(|p| {
+        if let Some(popup) = self.win_mut().popups.iter_mut().find(|p| {
             matches!(p.kind, PopupKind::Syntaxes { .. })
         }) {
             popup.title = format!(
@@ -2298,11 +2508,11 @@ impl AppState {
                 *running = false;
             }
         }
-        self.status = if ok {
+        self.set_status(if ok {
             format!("syntax definitions updated — {detail}")
         } else {
             format!("syntax update failed: {detail}")
-        };
+        });
         if !ok {
             return;
         }
@@ -2325,10 +2535,10 @@ impl AppState {
     /// The document is read-only to the *user*; this is the program writing
     /// what it is doing into it, which is the only reason it exists.
     fn append_to_job(&mut self, job: Job, line: &str, w: &Workers) {
-        let Some(popup) = self.popups.iter().find(|p| p.job() == Some(job)) else {
+        let Some(id) = self.all_popups().find(|p| p.job() == Some(job)).map(|p| p.id) else {
             return;
         };
-        let Some(view) = self.views.get(&popup.id) else {
+        let Some(view) = self.views.get(&id) else {
             return;
         };
         let doc_id = view.doc;
@@ -2355,8 +2565,7 @@ impl AppState {
         // Follow the output the way a console does — through the caret, which
         // is what the editor already knows how to scroll to.
         let end = doc.len_chars();
-        let popup_id = popup.id;
-        if let Some(view) = self.views.get_mut(&popup_id) {
+        if let Some(view) = self.views.get_mut(&id) {
             view.set_cursor(end, false);
         }
         self.request_highlight(doc_id, w);
@@ -2377,7 +2586,13 @@ impl AppState {
         transient: bool,
         w: &Workers,
     ) {
-        if let Some(index) = self.popups.iter().position(|p| p.origin == origin) {
+        // A popup hangs off a view, and a view is in a window: a server's
+        // answer about a file in the other window opens *there*, however long
+        // it took to arrive and wherever the user has moved to since.
+        if let Some(window) = self.window_of_view(origin) {
+            self.window = window;
+        }
+        if let Some(index) = self.win().popups.iter().position(|p| p.origin == origin) {
             self.close_popups_from(index, w);
         }
         let id = self.next_tab();
@@ -2393,7 +2608,7 @@ impl AppState {
             },
             _ => Chrome::BARE,
         };
-        self.popups.push(Popup {
+        self.win_mut().popups.push(Popup {
             id,
             origin,
             anchor,
@@ -2408,8 +2623,8 @@ impl AppState {
 
     /// Take down the innermost popup.
     fn close_popup(&mut self, w: &Workers) {
-        let last = self.popups.len().saturating_sub(1);
-        if !self.popups.is_empty() {
+        let last = self.win().popups.len().saturating_sub(1);
+        if !self.win().popups.is_empty() {
             self.close_popups_from(last, w);
         }
     }
@@ -2417,10 +2632,10 @@ impl AppState {
     /// Take down a popup and everything opened from it. The chain is ordered
     /// by depth, so that is a truncation.
     fn close_popups_from(&mut self, index: usize, w: &Workers) {
-        if index >= self.popups.len() {
+        if index >= self.win().popups.len() {
             return;
         }
-        for popup in self.popups.split_off(index) {
+        for popup in self.win_mut().popups.split_off(index) {
             self.release_view(popup.id, w);
         }
     }
@@ -2508,7 +2723,7 @@ impl AppState {
         // Composed text has nothing behind it to write back to; typing into it
         // would only lose what a server said.
         if doc.read_only {
-            self.status = "read-only".into();
+            self.set_status("read-only");
             return;
         }
         let Some((edits, after)) = apply_at_carets(doc, &before, &op, tab_width) else {
@@ -3729,24 +3944,24 @@ mod tests {
         };
         state.apply(loaded("fn main() {}\n"), &w);
         assert_eq!(state.docs.len(), 1);
-        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.win().tabs.len(), 1);
 
         // A read that raced another way in does not become a second buffer.
         state.apply(loaded("something else\n"), &w);
         assert_eq!(state.docs.len(), 1);
-        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.win().tabs.len(), 1);
 
         // Neither does opening it again: that is the tab it is already in.
         state.apply(Action::OpenPath(path.clone()), &w);
         assert_eq!(state.docs.len(), 1);
-        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.win().tabs.len(), 1);
 
         // A clone is a second view onto the one rope.
         state.apply(Action::CloneTab(0), &w);
-        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(state.win().tabs.len(), 2);
         assert_eq!(state.docs.len(), 1);
-        let first = state.tabs[0].id;
-        let second = state.tabs[1].id;
+        let first = state.win().tabs[0].id;
+        let second = state.win().tabs[1].id;
         assert_eq!(state.views[&first].doc, state.views[&second].doc);
 
         // So an edit through one is the text of the other, and the two keep
@@ -3766,6 +3981,98 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
+    }
+
+    /// The same rule across windows. A second window is a shell, not a second
+    /// copy of anything: the file it shows is the rope the first window is
+    /// showing, so an edit made in either is the edit, and closing one window
+    /// leaves the file open in the other.
+    #[test]
+    fn a_second_window_shows_a_clone_not_a_second_buffer() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join("one-buffer-window-test.rs");
+        state.apply(
+            Action::FileLoaded {
+                path: path.clone(),
+                text: "fn main() {}\n".into(),
+            },
+            &w,
+        );
+        let first = state.windows()[0].id;
+
+        state.apply(Action::OpenInNewWindow(Some(path.clone())), &w);
+        assert_eq!(state.windows().len(), 2);
+        // Two windows, two tabs, two sets of carets — and one rope.
+        assert_eq!(state.docs.len(), 1);
+        assert_eq!(state.windows()[0].tabs.len(), 1);
+        assert_eq!(state.windows()[1].tabs.len(), 1);
+        let here = state.windows()[0].tabs[0].id;
+        let there = state.windows()[1].tabs[0].id;
+        assert_eq!(state.views[&here].doc, state.views[&there].doc);
+        // The new window is the one commands act on, and it is showing it.
+        assert_eq!(state.win().id, state.windows()[1].id);
+        assert_eq!(state.win().active_tab, Some(0));
+
+        // An edit through the second window is the first window's text.
+        state.apply(
+            Action::Edit {
+                tab: there,
+                op: EditOp::Insert("x".into()),
+            },
+            &w,
+        );
+        let doc = state.views[&here].doc;
+        assert!(state.docs[doc].text.to_string().starts_with('x'));
+
+        // Two windows asking for one file while it is still being read both
+        // get a view of it — the second must not quietly take the first's.
+        let pending = state.windows()[0].id;
+        let other = state.windows()[1].id;
+        let waiting = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join("one-buffer-race-test.rs");
+        state.apply(Action::FocusWindow(pending), &w);
+        state.apply(Action::OpenPath(waiting.clone()), &w);
+        state.apply(Action::FocusWindow(other), &w);
+        state.apply(Action::OpenPath(waiting.clone()), &w);
+        state.apply(
+            Action::FileLoaded {
+                path: waiting.clone(),
+                text: "shared\n".into(),
+            },
+            &w,
+        );
+        assert_eq!(state.windows()[0].tabs.len(), 2);
+        assert_eq!(state.windows()[1].tabs.len(), 2);
+        let raced = state.doc_by_path(&waiting).unwrap();
+        assert_eq!(state.docs.len(), 2);
+        assert_eq!(state.views[&state.windows()[0].tabs[1].id].doc, raced);
+        assert_eq!(state.views[&state.windows()[1].tabs[1].id].doc, raced);
+        state.apply(Action::CloseTab(1), &w);
+        state.apply(Action::FocusWindow(pending), &w);
+        state.apply(Action::CloseTab(1), &w);
+
+        // The session remembers both, so the arrangement comes back.
+        state.apply(Action::FocusWindow(other), &w);
+        let session = state.session();
+        assert_eq!(session.files, vec![path.clone()]);
+        assert_eq!(session.windows.len(), 1);
+        assert_eq!(session.windows[0].files, vec![path.clone()]);
+
+        // Closing the second window closes its view, not the file.
+        let second = state.windows()[1].id;
+        state.apply(Action::CloseWindow(second), &w);
+        assert_eq!(state.windows().len(), 1);
+        assert_eq!(state.win().id, first);
+        assert_eq!(state.docs.len(), 1);
+        assert_eq!(state.doc_by_path(&path), Some(doc));
+        assert!(state.views.contains_key(&here));
+        assert!(!state.views.contains_key(&there));
     }
 
     // ---- popups ---------------------------------------------------------
@@ -3846,8 +4153,8 @@ mod tests {
             &w,
         );
 
-        assert_eq!(state.popups.len(), 1);
-        let popup = &state.popups[0];
+        assert_eq!(state.win().popups.len(), 1);
+        let popup = &state.win().popups[0];
         assert_eq!(popup.origin, tab);
         assert_eq!(popup.anchor, 3);
         // It is a view like any other: the keyboard follows it, and the editor
@@ -3861,7 +4168,7 @@ mod tests {
         assert_eq!(doc.segments[0].language, Language::Rust);
         assert_eq!(doc.segments[1].language, Language::Markdown);
         // And it is not a tab.
-        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(state.win().tabs.len(), 1);
     }
 
     /// Lazy, never stale: an answer about text that has been edited since is
@@ -3884,7 +4191,7 @@ mod tests {
             },
             &w,
         );
-        assert!(state.popups.is_empty());
+        assert!(state.win().popups.is_empty());
         // And the request is not left waiting forever either.
         assert!(state.asks.is_empty());
     }
@@ -3905,7 +4212,7 @@ mod tests {
             },
             &w,
         );
-        let inner_origin = state.popups[0].id;
+        let inner_origin = state.win().popups[0].id;
         // A hover asked from inside the popup: the chain grows.
         let nested = ask(&mut state, inner_origin, Ask::Hover, false);
         state.apply(
@@ -3915,7 +4222,7 @@ mod tests {
             },
             &w,
         );
-        assert_eq!(state.popups.len(), 2);
+        assert_eq!(state.win().popups.len(), 2);
         assert_eq!(state.docs.len(), docs_before + 2);
 
         // Asking the tab again replaces both.
@@ -3927,13 +4234,13 @@ mod tests {
             },
             &w,
         );
-        assert_eq!(state.popups.len(), 1);
+        assert_eq!(state.win().popups.len(), 1);
         assert_eq!(state.docs.len(), docs_before + 1);
         assert_eq!(state.views.len(), 2);
 
         // Closing it leaves nothing behind.
         state.apply(Action::CloseAllPopups, &w);
-        assert!(state.popups.is_empty());
+        assert!(state.win().popups.is_empty());
         assert_eq!(state.docs.len(), docs_before);
         assert_eq!(state.views.len(), 1);
         assert_eq!(state.focus(), Some(tab));
@@ -3978,7 +4285,7 @@ mod tests {
             },
             &w,
         );
-        assert_eq!(state.popups.len(), 1);
+        assert_eq!(state.win().popups.len(), 1);
 
         // A frame with the popup up, and nothing else happening. It really is
         // on screen: the editor laid it out where the text it points at is.
@@ -3994,7 +4301,7 @@ mod tests {
             "an idle frame did something"
         );
         let area = ctx
-            .memory(|m| m.area_rect(egui::Id::new(("popup", state.popups[0].id))))
+            .memory(|m| m.area_rect(egui::Id::new(("popup", state.win().popups[0].id))))
             .expect("the popup was not drawn");
         assert!(area.width() > 100.0 && area.height() > 20.0, "{area:?}");
 
@@ -4017,7 +4324,7 @@ mod tests {
         for action in actions {
             state.apply(action, &w);
         }
-        assert!(state.popups.is_empty());
+        assert!(state.win().popups.is_empty());
     }
 
     /// The offer names what was looked for and shows the exact argv, as shell,
@@ -4045,7 +4352,7 @@ mod tests {
             &w,
         );
 
-        let popup = state.popups.first().expect("no offer");
+        let popup = state.win().popups.first().expect("no offer");
         let plan = match &popup.kind {
             PopupKind::Install {
                 language,
@@ -4090,7 +4397,7 @@ mod tests {
     fn install_output_streams_into_the_popup_and_success_retries_the_server() {
         let (mut state, w, tab) = with_a_file();
         state.apply(Action::OfferInstall { view: tab }, &w);
-        let popup = state.popups[0].id;
+        let popup = state.win().popups[0].id;
         let doc = state.views[&popup].doc;
 
         state.apply(
@@ -4187,7 +4494,7 @@ mod tests {
         };
         frame(&state, &ctx, 0.0, Vec::new());
         let area = ctx
-            .memory(|m| m.area_rect(egui::Id::new(("popup", state.popups[0].id))))
+            .memory(|m| m.area_rect(egui::Id::new(("popup", state.win().popups[0].id))))
             .expect("the popup was not drawn");
         let point = egui::Pos2::new(area.left() + 4.0, area.top() - 8.0);
         state.apply(Action::CloseAllPopups, &workers);
@@ -4228,8 +4535,8 @@ mod tests {
             },
             &w,
         );
-        let popup = state.popups[0].id;
-        assert!(state.popups[0].transient);
+        let popup = state.win().popups[0].id;
+        assert!(state.win().popups[0].transient);
         assert_eq!(state.focus(), Some(tab), "the tab still has the keyboard");
         assert!(state.is_transient(popup));
 
@@ -4271,7 +4578,7 @@ mod tests {
             },
             &w,
         );
-        assert!(state.popups.is_empty());
+        assert!(state.win().popups.is_empty());
         // Asking for it deliberately still does.
         state.apply(
             Action::LspQuery {
@@ -4283,7 +4590,7 @@ mod tests {
             },
             &w,
         );
-        assert_eq!(state.popups.len(), 1);
+        assert_eq!(state.win().popups.len(), 1);
     }
 
     /// Several places is a list to choose from, one place is a jump — and with
@@ -4307,10 +4614,10 @@ mod tests {
             &w,
         );
         assert!(matches!(
-            state.popups[0].kind,
+            state.win().popups[0].kind,
             PopupKind::Locations(ref l) if l.len() == 2
         ));
-        let listed = state.docs[state.views[&state.popups[0].id].doc].text.to_string();
+        let listed = state.docs[state.views[&state.win().popups[0].id].doc].text.to_string();
         assert_eq!(listed.lines().count(), 2);
         state.apply(Action::CloseAllPopups, &w);
 
@@ -4323,9 +4630,9 @@ mod tests {
             },
             &w,
         );
-        assert!(matches!(state.popups[0].kind, PopupKind::Peek(_)));
+        assert!(matches!(state.win().popups[0].kind, PopupKind::Peek(_)));
         assert_eq!(
-            state.views[&state.popups[0].id].doc,
+            state.views[&state.win().popups[0].id].doc,
             state.views[&tab].doc,
             "a peek shows the document itself, not a second copy of it"
         );

@@ -51,8 +51,14 @@ pub enum Command {
     NewFile,
     OpenFile,
     OpenFolder,
-    /// Open the target — or the workspace — in a second window.
+    /// Open the target in a second window. The file is not read again: a
+    /// window is a shell, so what opens there is a clone of the one buffer,
+    /// with its own carets and scroll.
     OpenInNewWindow,
+    /// A second window with nothing in it.
+    NewWindow,
+    /// Close the window the command came from, and every tab in it.
+    CloseWindow,
     Save,
     SaveAs,
     SaveAll,
@@ -229,7 +235,9 @@ impl Command {
             "new_file" => Command::NewFile,
             "open_file" => Command::OpenFile,
             "open_folder" => Command::OpenFolder,
-            "open_in_new_window" | "new_window" => Command::OpenInNewWindow,
+            "open_in_new_window" => Command::OpenInNewWindow,
+            "new_window" => Command::NewWindow,
+            "close_window" => Command::CloseWindow,
             "save" => Command::Save,
             "save_as" => Command::SaveAs,
             "save_all" => Command::SaveAll,
@@ -409,10 +417,10 @@ impl Command {
         // A targeted command falls back to the active tab, so the same entry
         // works from a context menu and from the keyboard.
         let index = match target {
-            Target::Tab(index) if *index < state.tabs.len() => Some(*index),
-            _ => state.active_tab,
+            Target::Tab(index) if *index < state.win().tabs.len() => Some(*index),
+            _ => state.win().active_tab,
         };
-        let tab = index.and_then(|i| state.tabs.get(i)).map(|t| t.id);
+        let tab = index.and_then(|i| state.win().tabs.get(i)).map(|t| t.id);
         // Which *view* an editing command acts on. Not the same question as
         // which tab: a popup is an editor too, and while one is up it is what
         // the keyboard belongs to. A command aimed at a named tab still means
@@ -473,6 +481,8 @@ impl Command {
             Command::OpenFile => Action::OpenFileDialog,
             Command::OpenFolder => Action::OpenFolderDialog,
             Command::OpenInNewWindow => Action::OpenInNewWindow(path()),
+            Command::NewWindow => Action::NewWindow,
+            Command::CloseWindow => Action::CloseWindow(state.win().id),
             Command::Save => match target {
                 Target::Tab(_) => Action::SaveTab(index?),
                 _ => Action::Save,
@@ -538,18 +548,18 @@ impl Command {
             Command::ToggleDir => Action::ToggleDir(dir()?),
             Command::SetLanguage(language) => Action::SetLanguage(*language),
             Command::NextTab => {
-                let index = state.active_tab?;
-                Action::SelectTab((index + 1) % state.tabs.len().max(1))
+                let index = state.win().active_tab?;
+                Action::SelectTab((index + 1) % state.win().tabs.len().max(1))
             }
             Command::PrevTab => {
-                let index = state.active_tab?;
-                let count = state.tabs.len().max(1);
+                let index = state.win().active_tab?;
+                let count = state.win().tabs.len().max(1);
                 Action::SelectTab((index + count - 1) % count)
             }
             // 1-based from the left, or from the right when negative, which is
             // what makes `-1` mean "the last tab" without a second command.
             Command::SelectTab(nth) => {
-                let count = state.tabs.len();
+                let count = state.win().tabs.len();
                 let index = match nth {
                     n if *n > 0 => (*n as usize).saturating_sub(1),
                     n if *n < 0 => count.checked_sub(n.unsigned_abs())?,
@@ -562,7 +572,7 @@ impl Command {
             }
             Command::MoveTab(by) => {
                 let from = index?;
-                let last = state.tabs.len().checked_sub(1)?;
+                let last = state.win().tabs.len().checked_sub(1)?;
                 let to = (from as isize + by).clamp(0, last as isize) as usize;
                 if to == from {
                     return None;
@@ -690,7 +700,7 @@ impl Command {
             // Nothing to close means nothing to do, which leaves Escape for
             // whoever else wants it — the extra carets, or a menu.
             Command::ClosePopup { all } => {
-                if state.popups.is_empty() {
+                if state.win().popups.is_empty() {
                     return None;
                 }
                 if *all {
