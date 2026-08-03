@@ -238,9 +238,21 @@ pub enum Action {
     // ---- worker replies --------------------------------------------------
     DirListed { path: PathBuf, listing: DirListing },
     FileLoaded { path: PathBuf, text: String },
+    /// A read that never produced a document. It carries the path because the
+    /// claim taken on that path has to be given back — a file nobody managed
+    /// to open must not stay held by the window that failed to.
+    FileFailed { path: PathBuf, error: String },
     /// A file re-read from disk for a document that is already open.
     FileReloaded { path: PathBuf, text: String },
     FileSaved { path: PathBuf },
+    /// The answer to asking the other windows for a file. `elsewhere` means
+    /// one of them already holds it and has been told to show it — this window
+    /// must not read it, because a second buffer onto one file is two ideas of
+    /// what the file says and one of them would win the next save.
+    PathClaimed { path: PathBuf, elsewhere: bool },
+    /// Bring this window to the front: another one sent us a file it does not
+    /// hold, and the user is looking at that other window.
+    RaiseWindow,
     FsChanged(Vec<PathBuf>),
     SearchResults { generation: u64, hits: Vec<SearchHit>, done: bool, truncated: bool },
     /// Colours for a window of lines, and the name of the Sublime syntax they

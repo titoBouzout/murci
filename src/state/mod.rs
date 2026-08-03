@@ -152,6 +152,9 @@ pub struct AppState {
     pub syntax_source: String,
     pub status: String,
     pub should_quit: bool,
+    /// Set when another window sent us one of the files we hold: the file is
+    /// already ours, so the only thing left to do is come to the front.
+    pub should_raise: bool,
 
     /// Files of recently closed tabs, newest last — what `undo_close_tab`
     /// reopens. Bounded: a long session must not accumulate a list.
@@ -217,6 +220,7 @@ impl Default for AppState {
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             status: String::new(),
             should_quit: false,
+            should_raise: false,
             closed: Vec::new(),
             opening: HashSet::new(),
             pending_active: None,
@@ -334,6 +338,19 @@ impl AppState {
         dirs.sort();
         dirs.dedup();
         self.sync_watches(WatchScope::Docs, dirs, w);
+    }
+
+    /// A path that was on its way to becoming a tab and will not be one.
+    /// Everything waiting on it has to be let go, or a peek that never lands
+    /// sits pending until something else happens to resolve it.
+    fn abandon_open(&mut self, path: &Path) {
+        self.opening.remove(path);
+        if self.pending_peek.as_ref().is_some_and(|p| p.path == path) {
+            self.pending_peek = None;
+        }
+        if self.pending_goto.as_ref().is_some_and(|g| g.0 == path) {
+            self.pending_goto = None;
+        }
     }
 
     fn doc_by_path(&self, path: &Path) -> Option<DocId> {
@@ -586,12 +603,34 @@ impl AppState {
                 }
             }
             Action::OpenInNewWindow(path) => {
+                // A file this window holds cannot also be held by the new one,
+                // so there is nothing for that window to show: spawning it
+                // would open an empty window that immediately hands the file
+                // back. Say so, and go to the tab that has it.
+                // Canonical, because "is this file already open" is a question
+                // about the file, not about how it was spelled.
+                let canonical = path
+                    .as_ref()
+                    .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone()));
+                if let Some(index) = canonical
+                    .as_deref()
+                    .and_then(|p| self.doc_by_path(p))
+                    .and_then(|doc| self.tab_of_doc(doc))
+                {
+                    self.active_tab = Some(index);
+                    self.status = "already open in this window".into();
+                    return;
+                }
                 crate::workers::os::new_window(&w.actions, path.or_else(|| self.workspace.clone()))
             }
             Action::OsOpen(paths) => crate::workers::os::open(&w.actions, paths),
             Action::OsOpenUrl(url) => crate::workers::os::open_url(&w.actions, url),
             Action::RevealInFileManager(paths) => crate::workers::os::reveal(&w.actions, paths),
             Action::RevealLocation { path, line, col, utf16 } => {
+                // The same spelling `open_path` will use, or the jump would
+                // look for a document filed under the canonical name and find
+                // nothing.
+                let path = path.canonicalize().unwrap_or(path);
                 self.pending_goto = Some((path.clone(), line, col, utf16));
                 self.open_path(path, w);
                 self.resolve_pending_goto();
@@ -1108,11 +1147,36 @@ impl AppState {
                 self.file_tree.loading.remove(&path);
                 self.file_tree.listings.insert(path, listing);
             }
+            Action::PathClaimed { path, elsewhere } => {
+                if !elsewhere {
+                    w.fs.read_file(path);
+                    return;
+                }
+                // Another window has it. Nothing to open here — and nothing
+                // waiting on it either, or a peek would sit pending forever.
+                self.abandon_open(&path);
+                self.status = format!("{} is open in another window", path.display());
+            }
+            Action::FileFailed { path, error } => {
+                self.abandon_open(&path);
+                // The claim was taken on the way in and bought nothing, so it
+                // goes back: a file this window never opened must not be a file
+                // no other window may open.
+                w.ipc.retract(path);
+                self.status = error;
+            }
+            Action::RaiseWindow => self.should_raise = true,
             Action::FileLoaded { path, text } => {
                 self.opening.remove(&path);
-                let doc = self
-                    .docs
-                    .insert(Document::new(Some(path.clone()), Rope::from_str(&text)));
+                // One file, one rope. A read that raced another way of opening
+                // the same path is dropped onto the document that already
+                // exists rather than becoming a second one.
+                let doc = match self.doc_by_path(&path) {
+                    Some(doc) => doc,
+                    None => self
+                        .docs
+                        .insert(Document::new(Some(path.clone()), Rope::from_str(&text))),
+                };
                 // A file read to be peeked at gets a popup and no tab: peeking
                 // is exactly "show me this without taking over my screen".
                 let peeking = self
@@ -1121,7 +1185,10 @@ impl AppState {
                     .map(|p| p.path == path)
                     .unwrap_or(false);
                 if !peeking {
-                    self.open_doc_tab(doc);
+                    match self.tab_of_doc(doc) {
+                        Some(index) => self.active_tab = Some(index),
+                        None => self.open_doc_tab(doc),
+                    }
                 }
                 self.request_highlight(doc, w);
                 self.notify_lsp_open(doc, w);
@@ -1552,11 +1619,16 @@ impl AppState {
                 self.active_tab = Some(index);
                 return;
             }
+            // The document is here — a peek holds it, say — so the tab is a
+            // second view onto the one rope, never a second read of the file.
             self.open_doc_tab(doc);
             return;
         }
+        // Not ours yet, and it may be another window's. Ask before reading:
+        // the answer decides whether this window opens the file or that one
+        // brings it forward.
         if self.opening.insert(path.clone()) {
-            w.fs.read_file(path);
+            w.ipc.claim(path);
         }
     }
 
@@ -1590,8 +1662,13 @@ impl AppState {
             let still_used = self.views.values().any(|v| v.doc == doc);
             if !still_used {
                 if let Some(document) = self.docs.remove(doc) {
-                    if let (Some(path), true) = (document.path.clone(), document.lsp_open) {
-                        w.lsp.did_close(path, document.language);
+                    if let Some(path) = document.path.clone() {
+                        // Nobody here holds it any more, so the next window
+                        // that wants it should get it rather than be sent here.
+                        w.ipc.retract(path.clone());
+                        if document.lsp_open {
+                            w.lsp.did_close(path, document.language);
+                        }
                     }
                 }
                 w.highlight.drop_doc(doc);
@@ -1950,7 +2027,7 @@ impl AppState {
                 character: loc.character,
             });
             if self.opening.insert(path.clone()) {
-                w.fs.read_file(path);
+                w.ipc.claim(path);
             }
             return;
         };
@@ -2358,8 +2435,11 @@ impl AppState {
             return;
         }
         if let Some(document) = self.docs.remove(view.doc) {
-            if let (Some(path), true) = (document.path.clone(), document.lsp_open) {
-                w.lsp.did_close(path, document.language);
+            if let Some(path) = document.path.clone() {
+                w.ipc.retract(path.clone());
+                if document.lsp_open {
+                    w.lsp.did_close(path, document.language);
+                }
             }
         }
         w.highlight.drop_doc(view.doc);
@@ -3627,6 +3707,65 @@ mod tests {
             apply("a\r\nb\r\n", 3..3, EditOp::MoveLines { down: false }).unwrap(),
             "b\r\na\r\n"
         );
+    }
+
+    /// The rule the editor is built on: a path has one buffer, however many
+    /// views are looking at it. Opening it again finds the tab it is already
+    /// in; cloning gives a second view, never a second rope; and an edit made
+    /// through either is the same edit, because there is only one document to
+    /// make it to.
+    #[test]
+    fn one_file_is_one_buffer_however_many_views_it_has() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join("one-buffer-test.rs");
+
+        let loaded = |text: &str| Action::FileLoaded {
+            path: path.clone(),
+            text: text.to_string(),
+        };
+        state.apply(loaded("fn main() {}\n"), &w);
+        assert_eq!(state.docs.len(), 1);
+        assert_eq!(state.tabs.len(), 1);
+
+        // A read that raced another way in does not become a second buffer.
+        state.apply(loaded("something else\n"), &w);
+        assert_eq!(state.docs.len(), 1);
+        assert_eq!(state.tabs.len(), 1);
+
+        // Neither does opening it again: that is the tab it is already in.
+        state.apply(Action::OpenPath(path.clone()), &w);
+        assert_eq!(state.docs.len(), 1);
+        assert_eq!(state.tabs.len(), 1);
+
+        // A clone is a second view onto the one rope.
+        state.apply(Action::CloneTab(0), &w);
+        assert_eq!(state.tabs.len(), 2);
+        assert_eq!(state.docs.len(), 1);
+        let first = state.tabs[0].id;
+        let second = state.tabs[1].id;
+        assert_eq!(state.views[&first].doc, state.views[&second].doc);
+
+        // So an edit through one is the text of the other, and the two keep
+        // their own carets doing it.
+        state.apply(
+            Action::Edit {
+                tab: first,
+                op: EditOp::Insert("x".into()),
+            },
+            &w,
+        );
+        let doc = state.views[&first].doc;
+        assert!(state.docs[doc].text.to_string().starts_with('x'));
+        assert_ne!(state.views[&first].cursor(), state.views[&second].cursor());
+
+        // And closing one view leaves the file open in the other.
+        state.apply(Action::CloseTab(1), &w);
+        assert_eq!(state.docs.len(), 1);
+        assert_eq!(state.doc_by_path(&path), Some(doc));
     }
 
     // ---- popups ---------------------------------------------------------

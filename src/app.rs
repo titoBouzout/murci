@@ -141,6 +141,13 @@ impl eframe::App for App {
             ctx.set_zoom_factor(state.zoom);
         }
 
+        // Another window sent us a file it would otherwise have duplicated.
+        // Showing it is not enough if the user is looking somewhere else.
+        if state.should_raise {
+            state.should_raise = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+
         if state.should_quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -159,5 +166,8 @@ impl eframe::App for App {
             eprintln!("settings: {err}");
         }
         self.workers.lsp.shutdown();
+        // Same reason: the files this window held are nobody's now, and a
+        // claim left behind costs the next window a failed connect to clear.
+        self.workers.ipc.shutdown();
     }
 }

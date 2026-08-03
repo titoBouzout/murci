@@ -302,7 +302,8 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     let _ = actions.send(Action::FileLoaded { path, text });
                 }
                 Err(e) => {
-                    let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
+                    let error = format!("{}: {e}", path.display());
+                    let _ = actions.send(Action::FileFailed { path, error });
                 }
             },
             FsRequest::ReloadFile(path) => match read_file(&path) {

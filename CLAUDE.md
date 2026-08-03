@@ -62,6 +62,28 @@ painted for every caret's line.
   behaviour genuinely cannot be per-caret, say so in a comment at the site with
   the reason — it is an exception that has to be argued, not a default.
 
+## The fourth hard rule: one file, one buffer
+
+The editor never opens a duplicate of a path. A file already open is *the same
+buffer*, reused — never read a second time into a second rope. There are no
+versions of a file, so there is nothing to reconcile and no save that can throw
+another view's work away.
+
+- **A second view is a clone, not a second open.** `clone_tab` and peek popups
+  give a view that shares the rope and keeps its own carets, scroll and
+  selection. Opening a file that is already open goes to the tab that has it.
+- **Everything funnels through `open_path`.** It canonicalises first — a
+  symlink, a relative path and an absolute one are one file — and looks the
+  document up by path before reading anything. A new entry point that reads a
+  file itself is the bug.
+- **This holds between windows too.** A window is a process, so before reading,
+  `open_path` claims the path through the ipc worker; a path another window
+  holds is not opened here, it is handed to that window, which shows it and
+  raises itself. A file stops being ours when its last view closes and on exit.
+- **Never assume one view per document.** An edit, a reload, a rename or a
+  close must consider every view of that document — `self.views.values()` — and
+  the document only goes away when the last of them does.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a
