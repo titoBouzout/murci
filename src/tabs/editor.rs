@@ -63,12 +63,13 @@ pub const SCROLLBAR_W: f32 = 9.0;
 /// *diagram* of the text, not a rendering of it: no glyphs, one rect per run.
 const MAP_ROW_H: f32 = 3.0;
 const MAP_COL_W: f32 = 1.5;
-/// Columns the minimap shows. Past this a line is simply cut — a minimap is a
-/// shape, and the shape of a 400-column line is "long".
-const MAP_COLS: usize = 80;
-const MAP_W: f32 = MAP_COL_W * MAP_COLS as f32;
-/// Characters read per minimap line. Bounds the cost of one absurdly long line.
+/// Characters read per minimap line. Bounds the cost of one absurdly long line,
+/// however wide the strip has been dragged.
 const MAP_MAX_CHARS: usize = 400;
+/// The strip of the minimap's left edge that resizes it, in points. The same
+/// gesture the sidebar's edge offers, and the same width, so the two feel like
+/// one idea.
+const MAP_GRIP: f32 = 5.0;
 
 impl TabContent for EditorTab {
     fn chrome(&self) -> Chrome {
@@ -226,7 +227,9 @@ fn draw(
     // the coarse line-count bound, only to find out whether there is a rail at
     // all, and then for real. The second pass moves nothing unless the rail
     // appeared or vanished between them.
-    let minimap = view.minimap && chrome.minimap;
+    // `Some(width)` when this view wants the diagram, `None` when it wants the
+    // plain bar — the same shape `Rail::layout` reads.
+    let minimap = (view.minimap && chrome.minimap).then_some(state.minimap_width);
     let coarse = if state.scroll_past_end {
         (line_count as f32).max(1.0) - 1.0
     } else {
@@ -638,9 +641,43 @@ fn draw(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
+    // The minimap's left edge resizes it, the way the sidebar's does. Before
+    // the rail's own input, and it swallows the press: the edge is a handle
+    // first and a piece of the diagram second.
+    let mut on_rail = false;
+    if let Some(rail) = rail.as_ref().filter(|r| r.minimap) {
+        let grip = Rect::from_min_max(
+            Pos2::new(rail.rect.left() - MAP_GRIP * 0.5, rail.rect.top()),
+            Pos2::new(rail.rect.left() + MAP_GRIP * 0.5, rail.rect.bottom()),
+        );
+        let handle = ui.interact(
+            grip,
+            ui.id().with(("minimap_grip", tab)),
+            egui::Sense::click_and_drag(),
+        );
+        if handle.hovered() || handle.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            full_painter.line_segment(
+                [
+                    Pos2::new(rail.rect.left() + 0.5, rect.top()),
+                    Pos2::new(rail.rect.left() + 0.5, rect.bottom()),
+                ],
+                Stroke::new(1.0, theme.accent),
+            );
+        }
+        if handle.dragged() {
+            if let Some(pos) = handle.interact_pointer_pos() {
+                // The right edge is fixed, so the width is simply how far the
+                // pointer is from it — no grab offset to remember.
+                actions.push(Action::SetMinimapWidth(rect.right() - pos.x));
+            }
+        }
+        on_rail |= handle.dragged() || handle.clicked();
+    }
+
     // The rails get first refusal on a press: a drag that started on one keeps
     // scrolling even when the pointer wanders back over the text.
-    let mut on_rail = match &rail {
+    on_rail |= match &rail {
         Some(rail) => match rail_input(ui, &response, rail, tab, view) {
             Some(action) => {
                 actions.push(action);
@@ -1364,13 +1401,16 @@ impl Rail {
         view: &EditorView,
         line_count: usize,
         max_scroll: f32,
-        minimap: bool,
+        // `Some(width)` is the minimap, at the width it was last dragged to;
+        // `None` is the plain scrollbar. One argument, because the strip is
+        // one control and its width is the only thing that differs.
+        minimap: Option<f32>,
     ) -> Option<Rail> {
         let rows = (m.rect.height() / m.row_h).max(1.0);
-        if !minimap && (line_count as f32 <= rows || max_scroll <= 0.0) {
+        if minimap.is_none() && (line_count as f32 <= rows || max_scroll <= 0.0) {
             return None;
         }
-        let width = if minimap { MAP_W } else { SCROLLBAR_W };
+        let width = minimap.unwrap_or(SCROLLBAR_W);
         let rect = Rect::from_min_size(
             Pos2::new(m.rect.right() - width, m.rect.top()),
             Vec2::new(width, m.rect.height()),
@@ -1381,7 +1421,7 @@ impl Rail {
             0.0
         };
 
-        let (thumb_h, span) = if minimap {
+        let (thumb_h, span) = if minimap.is_some() {
             // The minimap is drawn at one row per line, so it shows at most
             // `map_rows` lines and slides over longer documents — its cost is
             // the height of the strip, never the length of the file.
@@ -1405,7 +1445,7 @@ impl Rail {
             span: span.max(1.0),
             max_scroll,
             map_first,
-            minimap,
+            minimap: minimap.is_some(),
         })
     }
 
@@ -1461,6 +1501,10 @@ fn draw_minimap(
     );
 
     let x0 = rail.rect.left() + 2.0;
+    // Columns the strip is worth. Past them a line is simply cut: a minimap is
+    // a shape, and the shape of a line wider than the strip is "long".
+    let cols = (((rail.rect.width() - 2.0) / MAP_COL_W).floor().max(1.0) as usize)
+        .min(MAP_MAX_CHARS);
     let map_rows = (rail.rect.height() / MAP_ROW_H).floor().max(1.0) as usize;
     let last = (rail.map_first + map_rows).min(line_count);
     let highlights = doc.highlights.get();
@@ -1491,7 +1535,7 @@ fn draw_minimap(
         };
 
         for (i, ch) in raw.chars().enumerate() {
-            if col >= MAP_COLS {
+            if col >= cols {
                 break;
             }
             if ch == '\t' {
@@ -1523,7 +1567,7 @@ fn draw_minimap(
             }
             col += 1;
         }
-        flush(run.take(), col.min(MAP_COLS));
+        flush(run.take(), col.min(cols));
     }
 
     // The viewport, over the diagram.
@@ -1844,7 +1888,7 @@ mod tests {
     /// Both rails, at any length, or the view jumps the moment you touch it.
     #[test]
     fn dragging_the_rail_lands_where_the_thumb_already_is() {
-        for minimap in [false, true] {
+        for minimap in [None, Some(120.0)] {
             for line_count in [50usize, 5_000, 200_000] {
                 for scroll in [0.0f32, 17.0, (line_count - 1) as f32] {
                     let m = metrics(0, 0.0);
@@ -1854,7 +1898,7 @@ mod tests {
                     let back = rail.scroll_at(rail.thumb.top());
                     assert!(
                         (back - scroll).abs() <= 1.0,
-                        "minimap {minimap}, {line_count} lines, scroll {scroll} -> {back}"
+                        "minimap {minimap:?}, {line_count} lines, scroll {scroll} -> {back}"
                     );
                 }
             }
@@ -1871,7 +1915,9 @@ mod tests {
             for scroll in [0.0f32, 17.0, (line_count - 1) as f32] {
                 let mut view = EditorView::new(DocId::default());
                 view.scroll_y = scroll;
-                let rail = Rail::layout(&m, &view, line_count, (line_count - 1) as f32, true).unwrap();
+                let rail =
+                    Rail::layout(&m, &view, line_count, (line_count - 1) as f32, Some(120.0))
+                        .unwrap();
                 for row in [0usize, 5, 40, 100] {
                     let line = rail.map_first + row;
                     if line >= line_count {

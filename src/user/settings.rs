@@ -28,6 +28,10 @@ pub struct Settings {
     pub zoom: f32,
     pub word_wrap: bool,
     pub minimap: bool,
+    /// How wide the minimap strip is, in points. Dragged by its left edge like
+    /// the sidebar's, and remembered here because it is a choice about how
+    /// much of the window you are willing to give it.
+    pub minimap_width: f32,
     /// Band the line the caret is on, selection or not.
     pub current_line: bool,
     pub sidebar_side: Side,
@@ -75,6 +79,7 @@ impl Default for Settings {
             zoom: 1.0,
             word_wrap: false,
             minimap: true,
+            minimap_width: 120.0,
             current_line: true,
             sidebar_side: Side::Left,
             sidebar_width: 260.0,
@@ -124,6 +129,9 @@ impl Settings {
         self.tab_width = self.tab_width.clamp(1, 16);
         self.zoom = self.zoom.clamp(0.4, 4.0);
         self.sidebar_width = self.sidebar_width.clamp(140.0, 800.0);
+        // Narrower than this the diagram is a smear; wider and it is a second
+        // editor nobody can read.
+        self.minimap_width = self.minimap_width.clamp(30.0, 600.0);
         // Past this a popup is more margin than answer.
         self.popup_padding = self.popup_padding.clamp(0.0, 40.0);
         // Narrower than this a formatter produces a column of fragments.
@@ -156,6 +164,7 @@ mod tests {
         assert_eq!(from_template.zoom, defaults.zoom);
         assert_eq!(from_template.word_wrap, defaults.word_wrap);
         assert_eq!(from_template.minimap, defaults.minimap);
+        assert_eq!(from_template.minimap_width, defaults.minimap_width);
         assert_eq!(from_template.current_line, defaults.current_line);
         assert_eq!(from_template.sidebar_side, defaults.sidebar_side);
         assert_eq!(from_template.panel, defaults.panel);

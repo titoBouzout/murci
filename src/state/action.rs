@@ -36,6 +36,8 @@ pub enum Action {
     ToggleMinimap,
     /// Show or hide the band marking the line the caret is on.
     ToggleCurrentLine,
+    /// The width the minimap strip was dragged to, in points.
+    SetMinimapWidth(f32),
     SetSidebarSide(Side),
     SetSidebarWidth(f32),
     ActivatePanel(PanelId),

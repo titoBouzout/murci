@@ -132,6 +132,8 @@ pub struct AppState {
     pub font_size: f32,
     /// Whether editors draw the minimap instead of a plain scrollbar.
     pub minimap: bool,
+    /// How wide that strip is, in points — dragged by its left edge.
+    pub minimap_width: f32,
     /// Whether editors band the line the caret is on. The band stays up while
     /// there is a selection: it marks where the caret is, and the caret does
     /// not stop existing because it is dragging a selection behind it.
@@ -221,6 +223,7 @@ impl Default for AppState {
             clipboard: Vec::new(),
             font_size: 14.0,
             minimap: true,
+            minimap_width: 120.0,
             current_line: true,
             word_wrap: false,
             zoom: 1.0,
@@ -477,6 +480,9 @@ impl AppState {
                 self.win_mut().sidebar.visible = true;
             }
             Action::SetSidebarWidth(width) => self.win_mut().sidebar.width = width.clamp(140.0, 800.0),
+            // The same range `Settings::clamped` uses, so a drag and a
+            // hand-edited file cannot disagree about the limits.
+            Action::SetMinimapWidth(width) => self.minimap_width = width.clamp(30.0, 600.0),
             Action::ActivatePanel(id) => {
                 if self.win().sidebar.active == id && self.win().sidebar.visible {
                     self.win_mut().sidebar.visible = false;
@@ -1572,6 +1578,7 @@ impl AppState {
         self.zoom = settings.zoom;
         self.word_wrap = settings.word_wrap;
         self.minimap = settings.minimap;
+        self.minimap_width = settings.minimap_width;
         self.current_line = settings.current_line;
         // Views normally answer for themselves, but the file having just been
         // read *is* the user saying what they want to see: a reload that left
@@ -1605,6 +1612,7 @@ impl AppState {
             zoom: self.zoom,
             word_wrap: self.word_wrap,
             minimap: self.minimap,
+            minimap_width: self.minimap_width,
             current_line: self.current_line,
             sidebar_side: self.win().sidebar.side,
             sidebar_width: self.win().sidebar.width,

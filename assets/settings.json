@@ -4,6 +4,7 @@
   "zoom": 1.0,
   "word_wrap": false,
   "minimap": true,
+  "minimap_width": 120.0,
   "current_line": true,
   "sidebar_side": "left",
   "sidebar_width": 260.0,
