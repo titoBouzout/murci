@@ -4,6 +4,10 @@
 //! state, returns intents, mutates nothing. Entries whose command has nothing
 //! to act on right now (no path, no tab) are shown greyed rather than hidden,
 //! so a menu keeps the same shape wherever you open it.
+//!
+//! A menu is exactly as wide as its widest caption. Nothing here sets a
+//! minimum: a floor wider than the words is blank space to the right of every
+//! entry, and a menu is a list of names, not a panel.
 
 use crate::keymap::command::Target;
 use crate::state::action::Action;
@@ -20,7 +24,6 @@ pub fn attach(
     actions: &mut Vec<Action>,
 ) {
     response.context_menu(|ui| {
-        ui.set_min_width(180.0);
         entries(state, ui, state.menus.get(id), &target, actions);
     });
 }
@@ -39,7 +42,6 @@ fn entries(
             }
             Entry::Submenu { caption, children } => {
                 ui.menu_button(caption, |ui| {
-                    ui.set_min_width(180.0);
                     entries(state, ui, children, target, actions);
                 });
             }
