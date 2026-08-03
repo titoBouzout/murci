@@ -92,11 +92,17 @@ fn window_title(state: &AppState, id: WindowId) -> String {
     let Some(win) = state.win_by(id) else {
         return "text-editor".to_string();
     };
+    // What the tab calls itself, not what its document is called: a welcome
+    // tab or an untitled buffer has a name too, and a window showing one that
+    // said only the folder's name would be the folder's window.
     win.title(&state.file_tree, |index| {
-        win.tabs
-            .get(index)
-            .and_then(|t| state.doc_of(t.id))
-            .map(|d| d.title())
+        win.tabs.get(index).map(|tab| {
+            tab.content.title(&crate::ui::Ctx {
+                state,
+                tab: Some(tab.id),
+                is_active_tab: false,
+            })
+        })
     })
 }
 
