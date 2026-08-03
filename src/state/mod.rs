@@ -532,6 +532,50 @@ impl AppState {
                     });
                 });
             }
+            Action::RestoreDefaultConfig => {
+                // The dialog blocks and the writes touch disk, so both happen
+                // off this thread — and the confirmation names the folder,
+                // because "restore defaults" is only reassuring when you can
+                // see which folder is about to be rewritten.
+                let tx = w.actions.clone();
+                let dir = crate::user::dir();
+                std::thread::spawn(move || {
+                    let what = match &dir {
+                        Some(dir) => format!(
+                            "Overwrite settings.json, keymap.json, mousemap.json and the \
+                             context menus in {} with the built-in defaults?\n\n\
+                             Your edits to them are lost.",
+                            dir.display()
+                        ),
+                        None => "Restore the built-in defaults?".to_string(),
+                    };
+                    let answer = rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Warning)
+                        .set_title("Restore Default Config")
+                        .set_description(what)
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show();
+                    if answer != rfd::MessageDialogResult::Yes {
+                        return;
+                    }
+                    match crate::user::restore_defaults() {
+                        // Reloading is what makes it visible without a restart:
+                        // the maps in memory came from the files just replaced.
+                        // The status goes after it, or the reload's own message
+                        // would be the last word about something else.
+                        Ok(dir) => {
+                            let _ = tx.send(Action::ReloadSettings);
+                            let _ = tx.send(Action::Status(format!(
+                                "restored defaults in {}",
+                                dir.display()
+                            )));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Action::Error(err));
+                        }
+                    }
+                });
+            }
             Action::AddTreeRoot(path) => {
                 let path = path.canonicalize().unwrap_or(path);
                 if self.file_tree.add_root(path.clone()) {

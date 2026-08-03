@@ -196,6 +196,10 @@ pub enum Command {
     /// Show the user folder in the file tree.
     OpenUserFolder,
     ReloadSettings,
+    /// Write every template back over the user folder's copy. The way out of a
+    /// keymap that will not parse, and the one command here that discards what
+    /// the user wrote — so it asks first.
+    RestoreDefaultConfig,
 }
 
 impl Command {
@@ -389,6 +393,9 @@ impl Command {
             }),
             "open_user_folder" => Command::OpenUserFolder,
             "reload_keymap" | "reload_settings" => Command::ReloadSettings,
+            "restore_default_config" | "restore_defaults" | "reset_settings" => {
+                Command::RestoreDefaultConfig
+            }
 
             other => return Err(format!("unknown command `{other}`")),
         })
@@ -716,6 +723,7 @@ impl Command {
             Command::OpenMenu(id) => Action::OpenUserFile(id.file_name()),
             Command::OpenUserFolder => Action::OpenUserFolder,
             Command::ReloadSettings => Action::ReloadSettings,
+            Command::RestoreDefaultConfig => Action::RestoreDefaultConfig,
         })
     }
 }

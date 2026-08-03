@@ -342,6 +342,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 ));
             });
             actions.extend(item(state, ui, "Reload Settings", Command::ReloadSettings));
+            actions.extend(item(
+                state,
+                ui,
+                "Restore Default Config…",
+                Command::RestoreDefaultConfig,
+            ));
             ui.separator();
             let folder = match crate::user::dir() {
                 Some(dir) => dir.display().to_string(),

@@ -54,6 +54,11 @@ pub enum Action {
     OpenUserFile(&'static str),
     /// Show the user folder in the file tree, creating it if needed.
     OpenUserFolder,
+    /// Overwrite every file in the user folder with the template it was made
+    /// from. Asks first — it is the one thing here that throws away what the
+    /// user wrote — and reloads afterwards, so the defaults are in force
+    /// without a restart.
+    RestoreDefaultConfig,
     /// Show a folder as a root of the tree, beside the ones already there.
     AddTreeRoot(PathBuf),
     /// Take a folder back out of the tree's roots.

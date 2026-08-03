@@ -163,6 +163,29 @@ fn ensure_in(dir: &Path) -> Result<PathBuf, String> {
     Ok(dir.to_path_buf())
 }
 
+/// Put every template back the way it ships, overwriting what is there.
+///
+/// The one function in this file that destroys the user's work, which is the
+/// whole point of it: `restore_default_config` is for a folder that has been
+/// edited into a corner — a keymap that will not parse, a menu with nothing in
+/// it — and half a restore would leave exactly the file that was wrong. It
+/// touches only the templates: `session.json` and `syntaxes/` are not defaults
+/// of ours to reinstate.
+pub fn restore_defaults() -> Result<PathBuf, String> {
+    let dir = dir().ok_or("no config directory")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, template) in TEMPLATES {
+        // Through `path_for`, so an overridden `$TEXTEDITOR_KEYMAP` is the file
+        // that gets restored — the one the editor actually reads.
+        let path = path_for(name).ok_or("no config directory")?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, template).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(dir)
+}
+
 /// Same, but hand back one file inside it — what a menu entry that opens the
 /// keymap needs. Honours the per-file overrides, so `$TEXTEDITOR_KEYMAP` opens
 /// the file the editor actually reads.
