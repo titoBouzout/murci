@@ -2,17 +2,27 @@
 #
 #   make                 release build
 #   make run             build and run against this folder
-#   make install         install into ~/.local (no sudo)
-#   sudo make install PREFIX=/usr/local
+#   make install         install into INSTALL_DIR (no sudo)
+#   make install INSTALL_DIR=/media/stick/text-editor
 #   make uninstall
 #
-# PREFIX defaults to ~/.local so a plain `make install` never needs root.
+# The editor is portable: an install is *one folder* holding the binary, and
+# the editor keeps everything else it owns — `user/`, `servers/`, `run/` —
+# inside that same folder. Moving the folder moves the editor, settings,
+# sessions and language servers with it; deleting it leaves nothing behind.
+#
+# So there is no PREFIX and no bin/share split. INSTALL_DIR is the whole of it.
+# `local.mk` — untracked — is where a machine names its own; without one this
+# defaults to a folder under ~/.local/opt.
+-include local.mk
 
-PREFIX      ?= $(HOME)/.local
-DESTDIR     ?=
-BINDIR      := $(DESTDIR)$(PREFIX)/bin
-APPDIR      := $(DESTDIR)$(PREFIX)/share/applications
-ICONDIR     := $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps
+INSTALL_DIR ?= $(HOME)/.local/opt/text-editor
+
+# The desktop entry is the one thing that cannot be portable: a launcher only
+# looks where XDG says. It is a single file naming the binary and the icon by
+# absolute path, so it is a pointer into the install rather than a copy of it.
+XDG_DATA   ?= $(HOME)/.local/share
+APPDIR     := $(XDG_DATA)/applications
 
 CARGO       ?= cargo
 BIN         := text-editor
@@ -35,27 +45,27 @@ clean:
 	$(CARGO) clean
 
 install: install-bin install-desktop
-	@echo "installed $(BIN) to $(BINDIR)"
-	@case ":$$PATH:" in *":$(PREFIX)/bin:"*) ;; \
-	  *) echo "note: $(PREFIX)/bin is not on your PATH" ;; esac
+	@echo "installed $(BIN) to $(INSTALL_DIR)"
 
 install-bin: build
-	install -d $(BINDIR)
-	install -m 755 $(TARGET) $(BINDIR)/$(BIN)
+	install -d $(INSTALL_DIR)
+	install -m 755 $(TARGET) $(INSTALL_DIR)/$(BIN)
+	install -m 644 assets/text-editor.svg $(INSTALL_DIR)/$(BIN).svg
 
 # Desktop integration is Linux/BSD only; skip it silently elsewhere.
 install-desktop:
 	@if [ "$$(uname -s)" = "Linux" ]; then \
-	  install -d $(APPDIR) $(ICONDIR); \
-	  sed 's|@BIN@|$(PREFIX)/bin/$(BIN)|' assets/text-editor.desktop \
-	    > $(APPDIR)/$(BIN).desktop; \
-	  install -m 644 assets/text-editor.svg $(ICONDIR)/$(BIN).svg; \
+	  install -d $(APPDIR); \
+	  sed -e 's|@BIN@|$(INSTALL_DIR)/$(BIN)|' \
+	      -e 's|^Icon=.*|Icon=$(INSTALL_DIR)/$(BIN).svg|' \
+	    assets/text-editor.desktop > $(APPDIR)/$(BIN).desktop; \
 	  update-desktop-database $(APPDIR) 2>/dev/null || true; \
 	fi
 
+# Only the entry outside the install folder. The folder itself is the install,
+# and removing it is `rm -r` on one directory — which is also how you take the
+# settings and the language servers with you, so it is not ours to guess at.
 uninstall:
-	rm -f $(BINDIR)/$(BIN)
 	rm -f $(APPDIR)/$(BIN).desktop
-	rm -f $(ICONDIR)/$(BIN).svg
 	@update-desktop-database $(APPDIR) 2>/dev/null || true
-	@echo "removed $(BIN)"
+	@echo "removed the desktop entry; the install itself is $(INSTALL_DIR)"

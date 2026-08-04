@@ -3,7 +3,7 @@
 //! The editor ships a syntax set, but it is a snapshot: languages move, and
 //! Sublime's own definitions are maintained far more often than a release of
 //! this editor is cut. This fetches the current ones into
-//! `~/.config/text-editor/syntaxes/`, which is layered over the built-in set,
+//! the user folder's `syntaxes/`, which is layered over the built-in set,
 //! so an update is the user's copy winning rather than the binary changing.
 //!
 //! A one-shot thread, like every other thing here that touches the outside

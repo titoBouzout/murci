@@ -153,21 +153,31 @@ pub fn spawn(actions: Sender<Action>) -> IpcHandle {
 // The meeting place
 // ---------------------------------------------------------------------------
 
-/// `$TEXTEDITOR_IPC_DIR`, else a per-user directory under the runtime dir.
+/// `$TEXTEDITOR_IPC_DIR`, else `run/` beside the binary, else a per-user
+/// directory under the runtime dir for an install that cannot be written to.
 /// Created 0700: what is in here is a list of the files someone is editing.
+///
+/// Beside the binary rather than in `/run` because the two processes that have
+/// to find each other are two runs of *this install* — which is the thing that
+/// can be copied to another disk and started from there — and because an
+/// editor that claims to keep everything in one folder cannot quietly keep
+/// this one somewhere else.
 fn registry_dir() -> Option<PathBuf> {
     if !cfg!(unix) {
         return None;
     }
     let dir = match std::env::var_os("TEXTEDITOR_IPC_DIR") {
         Some(dir) => PathBuf::from(dir),
-        None => {
-            let base = std::env::var_os("XDG_RUNTIME_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir);
-            let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-            base.join(format!("text-editor-{user}"))
-        }
+        None => match crate::user::portable_root() {
+            Some(root) => root.join("run"),
+            None => {
+                let base = std::env::var_os("XDG_RUNTIME_DIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir);
+                let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+                base.join(format!("text-editor-{user}"))
+            }
+        },
     };
     std::fs::create_dir_all(dir.join("open")).ok()?;
     #[cfg(unix)]

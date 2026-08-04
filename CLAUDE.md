@@ -120,10 +120,11 @@ what is active, so the same name works from a chord and from a right-click.
 
 1. **Rebuild and install after each change.** Run `make install` so the user
    never has to build manually — a plain `make` only refreshes
-   `target/release/text-editor`, and the user runs the *installed* binary at
-   `~/.local/bin/text-editor`, so skipping the install means the change is
-   invisible to them. `cargo build` (debug) is fine as a fast check mid-work,
-   but finish with `make install`.
+   `target/release/text-editor`, and the user runs the *installed* binary,
+   which is `$INSTALL_DIR/text-editor` (`local.mk` names it; on this machine
+   `/mnt/Data/Software/Linux/text-editor`), so skipping the install means the
+   change is invisible to them. `cargo build` (debug) is fine as a fast check
+   mid-work, but finish with `make install`.
    Note: `cargo` may not be on `PATH` in a non-login shell; it lives in
    `~/.cargo/bin`, so use `PATH="$HOME/.cargo/bin:$PATH" make install`.
 2. **Commit after each change.** One logical change per commit, with a message
@@ -133,7 +134,7 @@ what is active, so the same name works from a chord and from a right-click.
    folder's copies are layered *on top of* the built-in defaults and are only
    written when absent, so a user who already has `keymap.json` will never see
    a new default binding. Whenever you add or change a file in `assets/` that
-   has a user-folder counterpart, update `~/.config/text-editor/<file>` in the
+   has a user-folder counterpart, update `<install>/user/<file>` in the
    same change so the user can see it and edit it.
    Never clobber their edits: compare their copy against the *previous*
    template (`git show HEAD:assets/<file>`). Identical means it is an untouched
@@ -168,7 +169,9 @@ assets/
 
 ## The user folder
 
-`~/.config/text-editor/` (`$TEXTEDITOR_USER_DIR` overrides) holds
+The editor is **portable**: everything it keeps lives beside the binary, in
+`<install>/user/` (`$TEXTEDITOR_USER_DIR` overrides; the platform's config
+directory only when the install folder cannot be written to). It holds
 `settings.json`, `theme.json`, `folders.json`, `session.json`, and four
 folders: `shortcuts/` (`keymap.json`, `mousemap.json`), `menus/` (`tab.json`,
 `editor.json`, `tree.json`), `color-schemes/` and `syntaxes/`. The last two are
@@ -239,11 +242,11 @@ even if it compiles.
   a row to `Language` in `src/syntax/mod.rs` only when it also needs an LSP id,
   a comment token or a menu entry, and give it a `syntax_name` that the test in
   `src/syntax/sublime.rs` can find. A language nobody has a definition for is a
-  `.sublime-syntax` dropped in `~/.config/text-editor/syntaxes/`, no rebuild.
+  `.sublime-syntax` dropped in `<install>/user/syntaxes/`, no rebuild.
 - **An LSP server:** one row in `candidates` in `src/workers/lsp.rs` — a list
   per language, best first, and the first one installed wins. The row carries
   the steps that install it into the editor's own prefix — `{root}` is
-  `$XDG_DATA_HOME/text-editor/servers`, `$TEXTEDITOR_SERVERS_DIR` overrides —
+  `servers/` beside the binary, `$TEXTEDITOR_SERVERS_DIR` overrides —
   or a hint when the only way is a distro package. Never a global install,
   never root. Runtime override: `TEXTEDITOR_LSP_<LANG>` (empty disables).
 - **A preference:** a field on `Settings`, a line in `settings::DOCS`, then
@@ -267,8 +270,8 @@ even if it compiles.
 make            # release build
 make run        # build, then open this folder in the editor
 make check      # debug build + clippy
-make install    # -> ~/.local/bin plus .desktop/icon on Linux
+make install    # -> $INSTALL_DIR (one portable folder) plus a .desktop entry
 ```
 
-Config lives at `~/.config/text-editor/keymap.json` (layered over the compiled
+Config lives at `<install>/user/shortcuts/keymap.json` (layered over the compiled
 defaults; `$TEXTEDITOR_KEYMAP` overrides the path).
