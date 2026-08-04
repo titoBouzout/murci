@@ -1067,14 +1067,28 @@ fn draw(
                 ui.data_mut(|d| d.insert_temp(last_click, (now, pos)));
             }
             if response.drag_started_by(egui::PointerButton::Primary) {
-                let window = ui
-                    .ctx()
-                    .options(|o| o.input_options.max_double_click_delay);
-                let near = ui
-                    .data(|d| d.get_temp::<(f64, Pos2)>(last_click))
-                    .is_some_and(|(at, was)| {
-                        now - at < window && (was - pos).length() < 6.0
-                    });
+                // Measured from the *press*, not from here: egui only calls a
+                // drag started once the pointer has moved far enough to be one,
+                // which is both later than the double click's window and
+                // further than its slop — by the time this runs the gesture
+                // would have timed itself out. The press is still down, so its
+                // time and origin are exactly what egui itself would have
+                // compared against had the button come back up.
+                let (window, slop) = ui.ctx().options(|o| {
+                    (
+                        o.input_options.max_double_click_delay,
+                        o.input_options.max_click_dist,
+                    )
+                });
+                let press = ui.input(|i| {
+                    i.pointer.press_start_time().zip(i.pointer.press_origin())
+                });
+                let near = match (ui.data(|d| d.get_temp::<(f64, Pos2)>(last_click)), press) {
+                    (Some((at, was)), Some((down, from))) => {
+                        down - at < window && (was - from).length() <= slop
+                    }
+                    _ => false,
+                };
                 ui.data_mut(|d| d.insert_temp(word_drag, near && on_text));
             }
 
