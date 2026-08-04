@@ -14,7 +14,7 @@ impl Panel for DiagnosticsPanel {
         "Problems"
     }
     fn icon(&self) -> &'static str {
-        "⚠"
+        crate::ui::icon::WARNING
     }
 
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {

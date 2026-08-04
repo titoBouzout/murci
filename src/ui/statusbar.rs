@@ -94,12 +94,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 if errors + warnings > 0 {
                     ui.separator();
                     ui.label(
-                        egui::RichText::new(format!("✖ {errors}"))
+                        egui::RichText::new(format!("{} {errors}", super::icon::ERROR))
                             .size(11.0)
                             .color(theme.error),
                     );
                     ui.label(
-                        egui::RichText::new(format!("⚠ {warnings}"))
+                        egui::RichText::new(format!("{} {warnings}", super::icon::WARNING))
                             .size(11.0)
                             .color(theme.warning),
                     );

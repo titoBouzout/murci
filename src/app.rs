@@ -29,6 +29,9 @@ impl App {
         let (workers, inbox) = Workers::new();
         let state = AppState::default();
         state.theme.apply(&cc.egui_ctx);
+        // Before anything is drawn: it rebuilds the font atlas, and every
+        // glyph in the chrome comes out of it.
+        ui::icon::install(&cc.egui_ctx);
 
         let mut app = App {
             state,

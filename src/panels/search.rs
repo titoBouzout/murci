@@ -13,7 +13,7 @@ impl Panel for SearchPanel {
         "Search"
     }
     fn icon(&self) -> &'static str {
-        "🔍"
+        crate::ui::icon::SEARCH
     }
 
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {

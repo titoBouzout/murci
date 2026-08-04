@@ -304,7 +304,7 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(egui::Button::new(egui::RichText::new("✕").size(11.0)).frame(false))
+                    .add(egui::Button::new(egui::RichText::new(super::icon::CLOSE).size(11.0)).frame(false))
                     .clicked()
                 {
                     actions.push(Action::ClosePopup);

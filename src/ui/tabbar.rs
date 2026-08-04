@@ -211,8 +211,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             painter.text(
                 close_center,
                 Align2::CENTER_CENTER,
-                "✖",
-                FontId::proportional(11.0),
+                super::icon::CLOSE,
+                FontId::proportional(12.0),
                 theme.text,
             );
         } else if dirty {
@@ -221,8 +221,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             painter.text(
                 close_center,
                 Align2::CENTER_CENTER,
-                "✖",
-                FontId::proportional(11.0),
+                super::icon::CLOSE,
+                FontId::proportional(12.0),
                 theme.text_dim,
             );
         }
@@ -306,7 +306,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
     }
 
-    actions.extend(button(state, ui, new_rect, "+", 16.0, Action::NewFile));
+    actions.extend(button(state, ui, new_rect, super::icon::ADD, 15.0, Action::NewFile));
     // The window's close cross. A window with no title bar of its own has to
     // put one somewhere, and the end of the tab strip is where the thing it
     // closes is.
@@ -314,8 +314,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         state,
         ui,
         close_rect,
-        "✕",
-        13.0,
+        super::icon::CLOSE,
+        14.0,
         Action::CloseWindow(state.win().id),
     ));
 

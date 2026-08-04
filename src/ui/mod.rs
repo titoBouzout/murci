@@ -1,4 +1,5 @@
 pub mod context_menu;
+pub mod icon;
 pub mod palette;
 pub mod popup;
 pub mod sidebar;

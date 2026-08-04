@@ -40,7 +40,7 @@ impl Panel for FileTreePanel {
         "Files"
     }
     fn icon(&self) -> &'static str {
-        "🗀"
+        crate::ui::icon::FOLDER
     }
 
     /// The narrowest the sidebar can be with every open row's name whole.
@@ -94,7 +94,7 @@ impl Panel for FileTreePanel {
         // The strip stays for the buttons that act on the panel as a whole.
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("⟳").on_hover_text("Refresh").clicked() {
+                if ui.small_button(crate::ui::icon::REFRESH).on_hover_text("Refresh").clicked() {
                     actions.push(Action::RefreshTree);
                 }
             });

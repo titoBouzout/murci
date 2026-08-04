@@ -44,8 +44,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let flip = match state.win().sidebar.side {
-                        Side::Left => ("»", Side::Right, "Move sidebar right"),
-                        Side::Right => ("«", Side::Left, "Move sidebar left"),
+                        Side::Left => (super::icon::CHEVRON_RIGHT, Side::Right, "Move sidebar right"),
+                        Side::Right => (super::icon::CHEVRON_LEFT, Side::Left, "Move sidebar left"),
                     };
                     if ui.small_button(flip.0).on_hover_text(flip.2).clicked() {
                         actions.push(Action::SetSidebarSide(flip.1));
