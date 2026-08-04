@@ -25,7 +25,7 @@ impl Panel for SearchPanel {
 
         // Whatever the search is scoped to, said plainly: a search that only
         // covers one folder must not look like a search of the project.
-        let scope = match (&state.search.scope, &state.workspace) {
+        let scope = match (&state.search.scope, &state.win().workspace) {
             (Some(scope), _) => scope.display().to_string(),
             (None, Some(root)) => root.display().to_string(),
             (None, None) => "no folder open".to_string(),

@@ -370,6 +370,13 @@ pub struct Document {
     pub syntax_choice: Option<std::sync::Arc<str>>,
     /// Registered with the language server.
     pub lsp_open: bool,
+    /// Which server it was registered *with*: the project root it was found
+    /// under when it was announced. Servers are one per language per root — two
+    /// windows on two projects are two servers — and a document keeps talking
+    /// to the one it was opened on, so that a `didChange` can never land on a
+    /// server that never heard of the file. `None` is a file under no root at
+    /// all, which is a server of its own.
+    pub lsp_root: Option<std::path::PathBuf>,
     /// Edited since the last `didChange` was sent.
     pub lsp_dirty: bool,
 
@@ -438,6 +445,7 @@ impl Document {
             syntax: None,
             syntax_choice: None,
             lsp_open: false,
+            lsp_root: None,
             lsp_dirty: false,
             segments: Vec::new(),
             emphasis: Vec::new(),

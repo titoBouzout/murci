@@ -77,8 +77,8 @@ another view's work away.
   document up by path before reading anything. A new entry point that reads a
   file itself is the bug.
 - **A window is a shell, not a place documents live.** `windows` holds tab
-  bars, sidebars and status lines; `docs` and `views` are one map each for the
-  whole program. So a file open in two windows is one rope with two sets of
+  bars, sidebars, status lines and the workspace that window is working in;
+  `docs` and `views` are one map each for the whole program. So a file open in two windows is one rope with two sets of
   carets, and a second window is opened as a viewport of this process — never
   a second process, which could not share a rope. Anything a window owns goes
   in `Window`; anything a document owns must not.

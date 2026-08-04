@@ -47,6 +47,12 @@ pub struct Window {
     /// anything. What the disk said is *not* here — that is one shared cache
     /// and one shared set of watches, in `AppState.tree_cache`.
     pub tree: FileTree,
+    /// The project this window is working in: what its file tree was rooted at,
+    /// what a search with no folder named searches, and which language server
+    /// its files talk to. Per window, because two windows are two places you
+    /// are working — one of them opening a folder must not re-root the other
+    /// one's servers under it.
+    pub workspace: Option<std::path::PathBuf>,
     pub status: String,
     /// Which tab a restored session wants showing, applied as its files arrive.
     pub pending_active: Option<usize>,
@@ -84,6 +90,7 @@ impl Window {
             popups: Vec::new(),
             sidebar: Sidebar::default(),
             tree: FileTree::default(),
+            workspace: None,
             status: String::new(),
             pending_active: None,
             palette: None,

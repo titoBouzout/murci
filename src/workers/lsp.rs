@@ -445,8 +445,24 @@ pub enum LspReply {
     Failed(String),
 }
 
+/// The project a file belongs to — the workspace root that holds it, or `None`
+/// for a file that is under no root at all.
+pub type Root = Option<PathBuf>;
+
+/// Which server a file talks to. Not the language alone: two windows on two
+/// projects want two servers for one language, each rooted where its own
+/// project is, or the second project's imports resolve against the first
+/// one's. The key travels with every message, and a document's is decided once
+/// — when it is announced — so the file that was opened keeps talking to the
+/// server it was opened on.
+type Key = (Language, Root);
+
 pub enum LspMessage {
-    SetWorkspace(PathBuf),
+    /// Every root still worth a server, declared rather than diffed: the
+    /// worker kills the servers whose root is not in the list. Sent whenever a
+    /// window's workspace changes, a window closes, or a document moves — the
+    /// same shape as the filesystem worker's watches, and for the same reason.
+    Roots(Vec<Root>),
     /// Ask about one position. `request` is ours, not the protocol's — it comes
     /// back untouched so the reply can be matched to what asked for it.
     Query {
@@ -454,36 +470,41 @@ pub enum LspMessage {
         kind: Ask,
         path: PathBuf,
         language: Language,
+        root: Root,
         line: usize,
         character: usize,
     },
     DidOpen {
         path: PathBuf,
         language: Language,
+        root: Root,
         version: u64,
         text: Rope,
     },
     DidChange {
         path: PathBuf,
         language: Language,
+        root: Root,
         version: u64,
         text: Rope,
     },
     DidSave {
         path: PathBuf,
         language: Language,
+        root: Root,
     },
     DidClose {
         path: PathBuf,
         language: Language,
+        root: Root,
     },
     Shutdown,
     Internal(Internal),
 }
 
 pub enum Internal {
-    Initialized(Language),
-    Exited(Language, String),
+    Initialized(Key),
+    Exited(Key, String),
 }
 
 #[derive(Clone)]
@@ -492,30 +513,34 @@ pub struct LspHandle {
 }
 
 impl LspHandle {
-    pub fn set_workspace(&self, root: PathBuf) {
-        let _ = self.tx.send(LspMessage::SetWorkspace(root));
+    /// The roots still in use — every window's workspace, and the root of
+    /// every document that is open. Servers rooted anywhere else are shut down.
+    pub fn roots(&self, roots: Vec<Root>) {
+        let _ = self.tx.send(LspMessage::Roots(roots));
     }
-    pub fn did_open(&self, path: PathBuf, language: Language, version: u64, text: Rope) {
+    pub fn did_open(&self, path: PathBuf, language: Language, root: Root, version: u64, text: Rope) {
         let _ = self.tx.send(LspMessage::DidOpen {
             path,
             language,
+            root,
             version,
             text,
         });
     }
-    pub fn did_change(&self, path: PathBuf, language: Language, version: u64, text: Rope) {
+    pub fn did_change(&self, path: PathBuf, language: Language, root: Root, version: u64, text: Rope) {
         let _ = self.tx.send(LspMessage::DidChange {
             path,
             language,
+            root,
             version,
             text,
         });
     }
-    pub fn did_save(&self, path: PathBuf, language: Language) {
-        let _ = self.tx.send(LspMessage::DidSave { path, language });
+    pub fn did_save(&self, path: PathBuf, language: Language, root: Root) {
+        let _ = self.tx.send(LspMessage::DidSave { path, language, root });
     }
-    pub fn did_close(&self, path: PathBuf, language: Language) {
-        let _ = self.tx.send(LspMessage::DidClose { path, language });
+    pub fn did_close(&self, path: PathBuf, language: Language, root: Root) {
+        let _ = self.tx.send(LspMessage::DidClose { path, language, root });
     }
     pub fn query(
         &self,
@@ -523,6 +548,7 @@ impl LspHandle {
         kind: Ask,
         path: PathBuf,
         language: Language,
+        root: Root,
         line: usize,
         character: usize,
     ) {
@@ -531,6 +557,7 @@ impl LspHandle {
             kind,
             path,
             language,
+            root,
             line,
             character,
         });
@@ -576,9 +603,8 @@ struct Server {
 const FLUSH_INTERVAL: Duration = Duration::from_millis(150);
 
 fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Action>) {
-    let mut servers: HashMap<Language, Server> = HashMap::new();
-    let mut workspace: Option<PathBuf> = None;
-    let mut pending: HashMap<PathBuf, (Language, u64, Rope)> = HashMap::new();
+    let mut servers: HashMap<Key, Server> = HashMap::new();
+    let mut pending: HashMap<PathBuf, (Key, u64, Rope)> = HashMap::new();
     let ticker = crossbeam_channel::tick(FLUSH_INTERVAL);
 
     loop {
@@ -588,17 +614,27 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                 match msg {
                     LspMessage::Shutdown => break,
 
-                    LspMessage::SetWorkspace(root) => {
-                        workspace = Some(root);
-                        // Restart everything against the new root.
-                        for (_, mut server) in servers.drain() {
-                            let _ = server.child.kill();
+                    LspMessage::Roots(roots) => {
+                        // A server whose project nobody is looking at any more
+                        // is a subprocess holding an index of a folder nothing
+                        // refers to. Declared rather than diffed, so no call
+                        // site can leak one by forgetting to pair a close with
+                        // an open.
+                        let dead: Vec<Key> = servers
+                            .keys()
+                            .filter(|(_, root)| !roots.contains(root))
+                            .cloned()
+                            .collect();
+                        for key in dead {
+                            if let Some(mut server) = servers.remove(&key) {
+                                let _ = server.child.kill();
+                            }
+                            pending.retain(|_, (owner, _, _)| *owner != key);
                         }
-                        pending.clear();
                     }
 
-                    LspMessage::DidOpen { path, language, version, text } => {
-                        let Some(server) = ensure(&mut servers, language, workspace.as_deref(), &self_tx, &actions) else { continue };
+                    LspMessage::DidOpen { path, language, root, version, text } => {
+                        let Some(server) = ensure(&mut servers, (language, root), &self_tx, &actions) else { continue };
                         server.open.insert(path.clone(), version);
                         let params = json!({
                             "textDocument": {
@@ -611,16 +647,16 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         send_notification(server, "textDocument/didOpen", params);
                     }
 
-                    LspMessage::DidChange { path, language, version, text } => {
-                        pending.insert(path, (language, version, text));
+                    LspMessage::DidChange { path, language, root, version, text } => {
+                        pending.insert(path, ((language, root), version, text));
                     }
 
-                    LspMessage::Query { request, kind, path, language, line, character } => {
+                    LspMessage::Query { request, kind, path, language, root, line, character } => {
                         // Whatever is queued for this file goes first: an
                         // answer about text the server has not been told about
                         // yet is an answer about the wrong file.
                         flush_one(&mut servers, &mut pending, &path);
-                        let Some(server) = ensure(&mut servers, language, workspace.as_deref(), &self_tx, &actions) else {
+                        let Some(server) = ensure(&mut servers, (language, root), &self_tx, &actions) else {
                             let _ = actions.send(Action::LspReply {
                                 request,
                                 reply: LspReply::Failed(format!("no server for {}", language.name())),
@@ -652,18 +688,18 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         }
                     }
 
-                    LspMessage::DidSave { path, language } => {
+                    LspMessage::DidSave { path, language, root } => {
                         flush_one(&mut servers, &mut pending, &path);
-                        if let Some(server) = servers.get_mut(&language) {
+                        if let Some(server) = servers.get_mut(&(language, root)) {
                             send_notification(server, "textDocument/didSave", json!({
                                 "textDocument": { "uri": file_uri(&path) }
                             }));
                         }
                     }
 
-                    LspMessage::DidClose { path, language } => {
+                    LspMessage::DidClose { path, language, root } => {
                         pending.remove(&path);
-                        if let Some(server) = servers.get_mut(&language) {
+                        if let Some(server) = servers.get_mut(&(language, root)) {
                             server.open.remove(&path);
                             send_notification(server, "textDocument/didClose", json!({
                                 "textDocument": { "uri": file_uri(&path) }
@@ -671,8 +707,9 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         }
                     }
 
-                    LspMessage::Internal(Internal::Initialized(language)) => {
-                        if let Some(server) = servers.get_mut(&language) {
+                    LspMessage::Internal(Internal::Initialized(key)) => {
+                        let language = key.0;
+                        if let Some(server) = servers.get_mut(&key) {
                             server.initialized = true;
                             let _ = server.writer.send(json!({
                                 "jsonrpc": "2.0",
@@ -689,10 +726,10 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         }
                     }
 
-                    LspMessage::Internal(Internal::Exited(language, why)) => {
-                        servers.remove(&language);
+                    LspMessage::Internal(Internal::Exited(key, why)) => {
+                        servers.remove(&key);
                         let _ = actions.send(Action::LspStatusChanged {
-                            language,
+                            language: key.0,
                             status: LspStatus::Failed(why),
                         });
                     }
@@ -701,8 +738,8 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
             recv(ticker) -> _ => {
                 if !pending.is_empty() {
                     let batch: Vec<_> = pending.drain().collect();
-                    for (path, (language, version, text)) in batch {
-                        let Some(server) = servers.get_mut(&language) else { continue };
+                    for (path, (key, version, text)) in batch {
+                        let Some(server) = servers.get_mut(&key) else { continue };
                         if !server.open.contains_key(&path) { continue }
                         server.open.insert(path.clone(), version);
                         send_notification(server, "textDocument/didChange", json!({
@@ -728,12 +765,12 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
 }
 
 fn flush_one(
-    servers: &mut HashMap<Language, Server>,
-    pending: &mut HashMap<PathBuf, (Language, u64, Rope)>,
+    servers: &mut HashMap<Key, Server>,
+    pending: &mut HashMap<PathBuf, (Key, u64, Rope)>,
     path: &Path,
 ) {
-    if let Some((language, version, text)) = pending.remove(path) {
-        if let Some(server) = servers.get_mut(&language) {
+    if let Some((key, version, text)) = pending.remove(path) {
+        if let Some(server) = servers.get_mut(&key) {
             server.open.insert(path.to_path_buf(), version);
             send_notification(
                 server,
@@ -757,15 +794,16 @@ fn send_notification(server: &mut Server, method: &str, params: Value) {
 }
 
 fn ensure<'a>(
-    servers: &'a mut HashMap<Language, Server>,
-    language: Language,
-    workspace: Option<&Path>,
+    servers: &'a mut HashMap<Key, Server>,
+    key: Key,
     self_tx: &Sender<LspMessage>,
     actions: &Sender<Action>,
 ) -> Option<&'a mut Server> {
-    if servers.contains_key(&language) {
-        return servers.get_mut(&language);
+    if servers.contains_key(&key) {
+        return servers.get_mut(&key);
     }
+    let (language, workspace) = (key.0, key.1.clone());
+    let workspace = workspace.as_deref();
     let specs = specs_for(language);
     if specs.is_empty() {
         let _ = actions.send(Action::LspStatusChanged {
@@ -876,12 +914,13 @@ fn ensure<'a>(
     let reader_writer = writer.clone();
     let reader_tail = Arc::clone(&stderr_tail);
     let reader_pending = Arc::clone(&pending);
+    let reader_key = key.clone();
     std::thread::Builder::new()
         .name(format!("lsp-reader-{}", language.name()))
         .spawn(move || {
             read_loop(
                 stdout,
-                language,
+                reader_key,
                 reader_tx,
                 reader_actions,
                 reader_writer,
@@ -925,7 +964,7 @@ fn ensure<'a>(
     }));
 
     servers.insert(
-        language,
+        key.clone(),
         Server {
             child,
             writer,
@@ -937,7 +976,7 @@ fn ensure<'a>(
             next_id: 100,
         },
     );
-    servers.get_mut(&language)
+    servers.get_mut(&key)
 }
 
 /// A dedicated writer thread: a server that stops reading its stdin must never
@@ -960,7 +999,7 @@ fn spawn_writer(mut stdin: ChildStdin) -> Sender<Value> {
 
 fn read_loop(
     stdout: std::process::ChildStdout,
-    language: Language,
+    key: Key,
     supervisor: Sender<LspMessage>,
     actions: Sender<Action>,
     writer: Sender<Value>,
@@ -989,7 +1028,7 @@ fn read_loop(
             match reader.read_line(&mut line) {
                 Ok(0) => {
                     let _ = supervisor.send(LspMessage::Internal(Internal::Exited(
-                        language,
+                        key,
                         why("server closed stdout"),
                     )));
                     return;
@@ -997,7 +1036,7 @@ fn read_loop(
                 Ok(_) => {}
                 Err(e) => {
                     let _ = supervisor
-                        .send(LspMessage::Internal(Internal::Exited(language, why(&e.to_string()))));
+                        .send(LspMessage::Internal(Internal::Exited(key, why(&e.to_string()))));
                     return;
                 }
             }
@@ -1017,7 +1056,7 @@ fn read_loop(
         let mut body = vec![0u8; len];
         if reader.read_exact(&mut body).is_err() {
             let _ = supervisor.send(LspMessage::Internal(Internal::Exited(
-                language,
+                key,
                 why("truncated message"),
             )));
             return;
@@ -1032,7 +1071,7 @@ fn read_loop(
         match (method, &id) {
             // Response to our `initialize`.
             (None, Some(id)) if id == &json!(1) => {
-                let _ = supervisor.send(LspMessage::Internal(Internal::Initialized(language)));
+                let _ = supervisor.send(LspMessage::Internal(Internal::Initialized(key.clone())));
             }
             // A response to a query of ours. Anything we did not ask for is
             // not ours to answer, and the map is what tells the two apart.
@@ -1345,10 +1384,11 @@ while True:
         handle.did_open(
             path.clone(),
             Language::Lua,
+            None,
             1,
             Rope::from_str("function f() end\n"),
         );
-        handle.query(42, Ask::Hover, path, Language::Lua, 0, 9);
+        handle.query(42, Ask::Hover, path, Language::Lua, None, 0, 9);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let hover = loop {

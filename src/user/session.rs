@@ -57,6 +57,12 @@ pub struct Session {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowSession {
+    /// The project this window was working in. Per window like the tabs and
+    /// the tree: two windows are two places you are working, and coming back
+    /// to find both rooted at the first one's project is one of them lost.
+    /// The first window's is written to the top-level `workspace` as well, so
+    /// a build that only knew about one window still finds it.
+    pub workspace: Option<PathBuf>,
     pub files: Vec<PathBuf>,
     pub active: Option<usize>,
     pub tabs: Vec<TabSession>,

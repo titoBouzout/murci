@@ -150,7 +150,6 @@ pub struct AppState {
     pub search: SearchState,
     pub lsp: HashMap<Language, LspStatus>,
 
-    pub workspace: Option<PathBuf>,
     /// Every root folder this editor has ever been pointed at, sorted, as it
     /// stands in `folders.json`. Shared by every window: it is a list of places
     /// to work, not a property of a shell. Read from the file and written back
@@ -352,7 +351,6 @@ impl Default for AppState {
             tree_cache: Default::default(),
             search: SearchState::default(),
             lsp: HashMap::new(),
-            workspace: None,
             folders: Vec::new(),
             theme: Theme::default(),
             color_scheme: crate::user::schemes::DEFAULT_SCHEME.to_string(),
@@ -1455,18 +1453,14 @@ impl AppState {
                 // declaring the new set drops every watch the old one held.
                 w.fs.list_dir(root.clone());
                 self.sync_tree_watches(w);
-                w.lsp.set_workspace(root.clone());
-                self.lsp.clear();
-                // Re-announce open documents to the restarted servers.
-                let open: Vec<DocId> = self.docs.keys().collect();
-                for id in open {
-                    if let Some(doc) = self.docs.get_mut(id) {
-                        doc.lsp_open = false;
-                    }
-                    self.notify_lsp_open(id, w);
-                }
                 self.set_status(format!("workspace: {}", root.display()));
-                self.workspace = Some(root);
+                self.win_mut().workspace = Some(root);
+                // Servers are one per language per root, so this starts none
+                // and stops none by itself: it only changes which project the
+                // files under it belong to. The documents whose answer that
+                // changes are re-announced, and the roots nobody is in any
+                // more lose their servers.
+                self.resync_lsp_roots(w);
             }
             Action::Save => self.save_active(w, false),
             Action::SaveAs => self.save_active(w, true),
@@ -2274,8 +2268,9 @@ impl AppState {
                             // typed in from here.
                             doc.touched.saved();
                             let language = doc.language;
+                            let root = doc.lsp_root.clone();
                             if doc.lsp_open {
-                                w.lsp.did_save(path.clone(), language);
+                                w.lsp.did_save(path.clone(), language, root);
                             }
                         }
                     }
@@ -2698,13 +2693,13 @@ impl AppState {
         self.win()
             .last_dir
             .clone()
-            .or_else(|| self.workspace.clone())
+            .or_else(|| self.win().workspace.clone())
     }
 
     /// Where a search runs: the folder that was right-clicked, else the
     /// workspace.
     fn search_root(&self) -> Option<PathBuf> {
-        self.search.scope.clone().or_else(|| self.workspace.clone())
+        self.search.scope.clone().or_else(|| self.win().workspace.clone())
     }
 
     /// A path as it is worth writing down: below the folder it is shown under,
@@ -2724,7 +2719,7 @@ impl AppState {
             .tree()
             .roots
             .iter()
-            .chain(self.workspace.iter())
+            .chain(self.win().workspace.iter())
             .filter(|root| path.starts_with(root))
             .max_by_key(|root| root.components().count());
         match root.and_then(|root| path.strip_prefix(root).ok()) {
@@ -2784,7 +2779,9 @@ impl AppState {
         let first = windows.next().unwrap_or_default();
 
         Session {
-            workspace: self.workspace.clone(),
+            // The first window's, in the field a build that knew of one window
+            // wrote. Every window's is in its own entry.
+            workspace: first.workspace.clone(),
             files: first.files,
             active: first.active,
             tabs: first.tabs,
@@ -2884,6 +2881,7 @@ impl AppState {
         expanded.sort();
 
         session::WindowSession {
+            workspace: win.workspace.clone(),
             files,
             active,
             tabs,
@@ -2911,7 +2909,7 @@ impl AppState {
         // The workspace comes back as a root because `SetWorkspace` says so.
         // If the session says it was closed, close it again — a row the user
         // dismissed must not reappear every start.
-        if let Some(workspace) = self.workspace.clone() {
+        if let Some(workspace) = self.win().workspace.clone() {
             if !roots.contains(&workspace) && !roots.is_empty() {
                 self.apply(Action::RemoveTreeRoot(workspace), w);
             }
@@ -2935,11 +2933,6 @@ impl AppState {
     /// Everything a session restores goes through `apply`, so restoring cannot
     /// reach any state that opening the same things by hand would not.
     fn restore_session(&mut self, session: Session, w: &Workers) {
-        if let Some(root) = session.workspace.clone() {
-            if root.is_dir() {
-                self.apply(Action::SetWorkspace(root), w);
-            }
-        }
         // The first window is the one we already have; the rest are opened as
         // they are restored. Each file is asked for by the window it belongs
         // to, and `opening` remembers which, so a slow read still lands there.
@@ -2949,6 +2942,9 @@ impl AppState {
         let mut restoring = vec![(
             first,
             session::WindowSession {
+                // The top-level field is the first window's, and a file
+                // written by a build that knew of one window has only that.
+                workspace: session.workspace,
                 files: session.files,
                 active: session.active,
                 tabs: session.tabs,
@@ -2962,6 +2958,11 @@ impl AppState {
         for (id, window) in restoring {
             self.window = id;
             self.win_mut().pending_active = window.active;
+            // Its project first: the tree is rooted at it, so this has to
+            // happen before the roots the window also showed are added back.
+            if let Some(root) = window.workspace.clone().filter(|root| root.is_dir()) {
+                self.apply(Action::SetWorkspace(root), w);
+            }
             self.restore_tree(&window, w);
             // `tabs` is the whole list and `files` is what is left of it for
             // an older build; a file written by one of those has only `files`,
@@ -3177,6 +3178,10 @@ impl AppState {
         // looking like the one it was opened from rather than like a default.
         let mut window = Window::new(id);
         window.sidebar = self.win().sidebar.clone();
+        // And working in the same project, for the same reason: a second
+        // window onto what you are doing is the common case, and it talks to
+        // the servers already running rather than starting a second set.
+        window.workspace = self.win().workspace.clone();
         // And showing the same folders, opened the same way: a second window
         // onto the project you are in is the common case, and one that came up
         // with an empty sidebar would be a folder to find again. The selection
@@ -3241,6 +3246,10 @@ impl AppState {
             self.release_view(view, w);
         }
         self.windows.remove(index);
+        // The project this window was working in may be nobody's now: a server
+        // rooted where no window is and no open file came from is a subprocess
+        // indexing a folder for nothing.
+        self.sync_lsp_roots(w);
         self.window = if closing == id {
             self.windows[index.saturating_sub(1)].id
         } else {
@@ -3460,7 +3469,7 @@ impl AppState {
         for root in self.tree().roots.clone() {
             base(Some(root));
         }
-        base(self.workspace.clone());
+        base(self.win().workspace.clone());
         base(std::env::current_dir().ok());
         w.fs.resolve(specs, bases, self.import_extensions(view));
     }
@@ -3670,7 +3679,7 @@ impl AppState {
                         // No buffer to disagree with the disk any more.
                         self.conflicts.remove(&path);
                         if document.lsp_open {
-                            w.lsp.did_close(path, document.language);
+                            w.lsp.did_close(path, document.language, document.lsp_root.clone());
                         }
                     }
                 }
@@ -4007,16 +4016,96 @@ impl AppState {
         self.request_highlight(doc, w);
     }
 
+    /// Which project a file belongs to, and so which server it talks to: the
+    /// innermost workspace any window is rooted at that holds it, else the
+    /// project of the window in front. `None` is a file under nobody's root,
+    /// which gets a rootless server of its own rather than being forced into
+    /// whichever project happened to be open.
+    ///
+    /// Bounded by the number of windows, which is what a person opened by hand.
+    pub fn root_for(&self, path: &Path) -> Option<PathBuf> {
+        self.windows
+            .iter()
+            .filter_map(|win| win.workspace.as_ref())
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count())
+            .cloned()
+            .or_else(|| self.win().workspace.clone())
+    }
+
+    /// Every root still worth a server: what the windows are working in, and
+    /// what the open documents were announced under — a file can outlive the
+    /// window whose project it was found in, and it must keep the server it
+    /// has been talking to.
+    fn sync_lsp_roots(&self, w: &Workers) {
+        let mut roots: Vec<Option<PathBuf>> = self
+            .windows
+            .iter()
+            .map(|win| win.workspace.clone())
+            .chain(
+                self.docs
+                    .values()
+                    .filter(|doc| doc.lsp_open)
+                    .map(|doc| doc.lsp_root.clone()),
+            )
+            .collect();
+        roots.sort();
+        roots.dedup();
+        w.lsp.roots(roots);
+    }
+
+    /// A window's project changed, so some open files are in a different one
+    /// now. Each of those is closed on the server it was announced to and
+    /// announced again on the one that owns it — the others are not touched,
+    /// which is the difference between this and restarting every server.
+    ///
+    /// Bounded by the documents that are open, not by the project.
+    fn resync_lsp_roots(&mut self, w: &Workers) {
+        let moved: Vec<(DocId, PathBuf, Language, Option<PathBuf>)> = self
+            .docs
+            .iter()
+            .filter(|(_, doc)| doc.lsp_open)
+            .filter_map(|(id, doc)| {
+                let path = doc.path.clone()?;
+                let root = self.root_for(&path);
+                (root != doc.lsp_root).then_some((id, path, doc.language, doc.lsp_root.clone()))
+            })
+            .collect();
+        for (id, path, language, was) in moved {
+            w.lsp.did_close(path, language, was);
+            if let Some(doc) = self.docs.get_mut(id) {
+                doc.lsp_open = false;
+                doc.lsp_root = None;
+            }
+            self.notify_lsp_open(id, w);
+        }
+        self.sync_lsp_roots(w);
+    }
+
     fn notify_lsp_open(&mut self, doc: DocId, w: &Workers) {
-        let Some(document) = self.docs.get_mut(doc) else {
+        let Some(document) = self.docs.get(doc) else {
             return;
         };
         let (Some(path), false) = (document.path.clone(), document.lsp_open) else {
             return;
         };
+        // Decided here and kept: every later message about this document goes
+        // to the server it was announced to, so a `didChange` can never arrive
+        // at a server that never heard of the file.
+        let root = self.root_for(&path);
+        let Some(document) = self.docs.get_mut(doc) else {
+            return;
+        };
         document.lsp_open = true;
-        w.lsp
-            .did_open(path, document.language, document.version, document.text.clone());
+        document.lsp_root = root.clone();
+        w.lsp.did_open(
+            path,
+            document.language,
+            root,
+            document.version,
+            document.text.clone(),
+        );
+        self.sync_lsp_roots(w);
     }
 
     fn notify_lsp_change(&mut self, doc: DocId, w: &Workers) {
@@ -4029,8 +4118,13 @@ impl AppState {
         let Some(path) = document.path.clone() else {
             return;
         };
-        w.lsp
-            .did_change(path, document.language, document.version, document.text.clone());
+        w.lsp.did_change(
+            path,
+            document.language,
+            document.lsp_root.clone(),
+            document.version,
+            document.text.clone(),
+        );
     }
 
     // ---- language-server queries and the popups that carry their answers ---
@@ -4101,7 +4195,8 @@ impl AppState {
         // A server that never answers must not leave a growing map behind.
         // Only the newest few can still be interesting.
         self.asks.retain(|id, _| id + 32 > request);
-        w.lsp.query(request, kind, path, language, line, character);
+        let root = self.root_for(&path);
+        w.lsp.query(request, kind, path, language, root, line, character);
         if !auto {
             self.set_status(format!("{}…", kind.label()));
         }
@@ -4423,8 +4518,16 @@ impl AppState {
             tree.selected.sort();
             tree.selected.dedup();
         }
-        if let Some(workspace) = self.workspace.clone().and_then(|p| moved_path(&p)) {
-            self.workspace = Some(workspace);
+        // Every window's project, not one: a folder renamed above two windows
+        // moves both, and a window rooted elsewhere is untouched.
+        for index in 0..self.windows.len() {
+            if let Some(moved) = self.windows[index]
+                .workspace
+                .clone()
+                .and_then(|p| moved_path(&p))
+            {
+                self.windows[index].workspace = Some(moved);
+            }
         }
         // A file that moves is still that file, so where it was read from is
         // still where it was left: the remembered places move too, whether or
@@ -4473,11 +4576,15 @@ impl AppState {
             doc.highlights.stale();
             doc.dirty_from = 0;
             doc.lsp_open = false;
+            // The project it belongs to is decided again on the way back in:
+            // a file moved from one window's project into another's talks to
+            // that one's server now.
+            let was_root = doc.lsp_root.take();
 
             // The server was told about a file at the old path; that file is
             // gone as far as it is concerned.
             if was_open {
-                w.lsp.did_close(old.clone(), doc.language);
+                w.lsp.did_close(old.clone(), doc.language, was_root);
             }
             // And the claim on the path follows it, or a second process asked
             // to open the new name would be sent to whoever held it before.
@@ -4532,7 +4639,7 @@ impl AppState {
             if let Some(path) = doc.path {
                 w.ipc.retract(path.clone());
                 if doc.lsp_open {
-                    w.lsp.did_close(path, doc.language);
+                    w.lsp.did_close(path, doc.language, doc.lsp_root.clone());
                 }
             }
         }
@@ -4631,7 +4738,7 @@ impl AppState {
     /// Several places: a popup listing them, one per line. It is an ordinary
     /// read-only document, so it scrolls, selects and copies like anything else.
     fn open_locations(&mut self, ask: &PendingAsk, locations: Vec<Loc>, w: &Workers) {
-        let root = self.workspace.clone();
+        let root = self.win().workspace.clone();
         let mut text = String::new();
         for loc in &locations {
             let shown = root
@@ -5113,7 +5220,7 @@ impl AppState {
             if let Some(path) = document.path.clone() {
                 w.ipc.retract(path.clone());
                 if document.lsp_open {
-                    w.lsp.did_close(path, document.language);
+                    w.lsp.did_close(path, document.language, document.lsp_root.clone());
                 }
             }
         }
@@ -7229,7 +7336,7 @@ mod tests {
     fn renaming_a_folder_carries_everything_under_it() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.workspace = Some(PathBuf::from("/p"));
+        state.win_mut().workspace = Some(PathBuf::from("/p"));
         state.win_mut().tree.roots = vec![PathBuf::from("/p")];
         state.win_mut().tree.expanded.insert(PathBuf::from("/p/src"));
         state
@@ -7721,7 +7828,7 @@ mod tests {
         use crate::state::filetree::{DirListing, FsEntry};
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.workspace = Some(PathBuf::from("/p"));
+        state.win_mut().workspace = Some(PathBuf::from("/p"));
         assert_eq!(state.cwd(), Some(PathBuf::from("/p")));
 
         // A file in the editor: a dialog starts in the folder holding it.
@@ -8916,6 +9023,67 @@ mod tests {
         let session = state.session();
         assert_eq!(session.tree_roots, vec![here]);
         assert!(session.windows[0].tree_roots.is_empty());
+    }
+
+    /// Two windows are two projects. Opening a folder in one leaves the other
+    /// where it was working — its tree, its searches and its language servers
+    /// — and each file talks to the server rooted at the project it is in,
+    /// whichever window happens to be showing it.
+    #[test]
+    fn each_window_works_in_its_own_project() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let first = state.win().id;
+        state.win_mut().workspace = Some(PathBuf::from("/a"));
+
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+        assert_eq!(
+            state.win().workspace,
+            Some(PathBuf::from("/a")),
+            "a new window opens on the project the one it came from was in"
+        );
+        state.win_mut().workspace = Some(PathBuf::from("/b"));
+        assert_eq!(
+            state.win_by(first).unwrap().workspace,
+            Some(PathBuf::from("/a")),
+            "and the window it came from stays where it was working"
+        );
+
+        // A file is filed under the project that holds it, not under the
+        // window that is in front.
+        assert_eq!(state.root_for(Path::new("/a/src/x.rs")), Some(PathBuf::from("/a")));
+        assert_eq!(state.root_for(Path::new("/b/src/x.rs")), Some(PathBuf::from("/b")));
+        // Under neither: the project of the window in front.
+        assert_eq!(state.root_for(Path::new("/elsewhere/x.rs")), Some(PathBuf::from("/b")));
+        // And the innermost of two that both hold it — a folder opened inside
+        // another one is its own project.
+        state.win_mut().workspace = Some(PathBuf::from("/a/inner"));
+        assert_eq!(
+            state.root_for(Path::new("/a/inner/x.rs")),
+            Some(PathBuf::from("/a/inner"))
+        );
+
+        // The document keeps the root it was announced under, so a change can
+        // never land on a server that never heard of the file.
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/a/src/x.rs")),
+            Rope::from_str("fn main() {}\n"),
+        ));
+        state.notify_lsp_open(doc, &w);
+        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/a")));
+        state.window = second;
+        state.notify_lsp_change(doc, &w);
+        assert_eq!(
+            state.docs[doc].lsp_root,
+            Some(PathBuf::from("/a")),
+            "looking at it from the other window does not move it"
+        );
+
+        // And a session carries a project per window.
+        let session = state.session();
+        assert_eq!(session.workspace, Some(PathBuf::from("/a")));
+        assert_eq!(session.windows[0].workspace, Some(PathBuf::from("/a/inner")));
     }
 
     /// A tab dragged out of its window goes to the window it was dropped on —
