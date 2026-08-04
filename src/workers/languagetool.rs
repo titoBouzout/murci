@@ -335,6 +335,16 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
         if misspelling && check.config.ignores_word(matched.trim()) {
             continue;
         }
+        // An identifier is not a word. `hello_there`, `MAX_CHARS`, `__init__`
+        // — an underscore is how code spells a space, and no natural language
+        // spells anything that way, so a complaint about a run of text with
+        // one in it is a complaint about a name the writer meant exactly as
+        // typed. The alternative is a squiggle under every symbol a comment
+        // mentions, and a dictionary that fills up with the project's own
+        // vocabulary one "ignore word" at a time.
+        if matched.contains('_') {
+            continue;
+        }
         if check.config.disabled_rules.iter().any(|r| *r == rule_id) {
             continue;
         }
@@ -478,6 +488,19 @@ mod tests {
         assert!(convert(&check, &text, &body).is_empty());
     }
 
+    /// A name is not a word, and an underscore is how code spells a space.
+    #[test]
+    fn an_identifier_is_never_a_misspelling() {
+        let check = check(vec![prose("the hello_there value")]);
+        let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
+        let body = json!({
+            "matches": [{ "offset": 4, "length": 11,
+                          "rule": { "id": "M", "issueType": "misspelling",
+                                    "category": { "id": "TYPOS" } } }]
+        });
+        assert!(convert(&check, &text, &body).is_empty());
+    }
+
     /// The one test that needs the thing this module talks to. Ignored by
     /// default — a suite that fails because a container is not running is a
     /// suite nobody trusts — and run by hand with
@@ -497,10 +520,17 @@ mod tests {
         assert_eq!(teh.start_u16, 23);
         assert!(teh.replacements.iter().any(|r| r == "the"));
         assert!(teh.misspelling);
-        // And the one that is not a word at all: two spaces for one.
+        // And the repeated word, which is grammar rather than spelling.
         assert!(
-            out.iter().any(|c| c.text == "  " && c.replacements.first().is_some_and(|r| r == " ")),
-            "no double space: {messages:?}"
+            out.iter().any(|c| c.text.trim() == "a a"),
+            "no repeated word: {messages:?}"
+        );
+        // The two spaces are not reported: `WHITESPACE_RULE` and
+        // `CONSECUTIVE_SPACES` ship off, because two spaces in a file of code
+        // are a column somebody aligned.
+        assert!(
+            !out.iter().any(|c| c.text.trim().is_empty()),
+            "whitespace was reported: {messages:?}"
         );
     }
 

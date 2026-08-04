@@ -55,6 +55,38 @@ const SKIP_SCOPES: &str = "markup.raw, markup.underline.link, meta.embedded, \
                            punctuation.definition.tag, string.quoted.other, \
                            comment.block.documentation.directive";
 
+/// The rules that are about *prose on a page* and are wrong about a file of
+/// code, off from the start rather than switched off one report at a time.
+///
+/// Every one of them is right where it came from and noise here: a comment
+/// does not start with a capital or end with a full stop, `->` is an operator
+/// and not an arrow the writer failed to type, `3x4` is a size, `id` is a
+/// field name and not the abbreviation, two spaces are a column somebody
+/// aligned, and an unpaired bracket or quote in a comment is nearly always
+/// code being talked about. What is left is the part worth hearing: spelling,
+/// agreement, repeated words, the sentence that does not parse.
+///
+/// The ids are English where the rule is (`EN_…`); a rule that the language
+/// being checked does not have is simply not there to disable, which costs
+/// nothing. Remove a line to hear from it again.
+const DISABLED_RULES: &[&str] = &[
+    "UPPERCASE_SENTENCE_START",
+    "PUNCTUATION_PARAGRAPH_END",
+    "SENTENCE_WHITESPACE",
+    "WHITESPACE_RULE",
+    "CONSECUTIVE_SPACES",
+    "COMMA_PARENTHESIS_WHITESPACE",
+    "EN_QUOTES",
+    "EN_UNPAIRED_QUOTES",
+    "EN_UNPAIRED_BRACKETS",
+    "DASH_RULE",
+    "ELLIPSIS",
+    "ARROWS",
+    "MULTIPLICATION_SIGN",
+    "ID_CASING",
+    "FILE_EXTENSIONS_CASE",
+];
+
 pub const LANGUAGE_TOOL: &str = "language-tool.json";
 pub const DEFAULT_LANGUAGE_TOOL: &str = include_str!("../../assets/language-tool.json");
 
@@ -147,7 +179,7 @@ impl Default for LanguageTool {
             scopes: SCOPES.to_string(),
             skip_scopes: SKIP_SCOPES.to_string(),
             ignored_words: Vec::new(),
-            disabled_rules: Vec::new(),
+            disabled_rules: DISABLED_RULES.iter().map(|r| r.to_string()).collect(),
             enabled_rules: Vec::new(),
             disabled_categories: Vec::new(),
             enabled_categories: Vec::new(),
@@ -253,7 +285,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("scopes", "Where prose lives, as one scope selector — the same thing a colour scheme writes, terms divided by commas and \" - \" to exclude: \"comment\" is every language's comments, \"string.quoted\" their string literals, \"text.html.markdown\" a markdown file. Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. Empty checks nothing, and then the colourer does not even look."),
     ("skip_scopes", "What is not prose even when the selector above covers it, written the same way: a fenced code block is inside the markdown that says the file is prose, and a URL is not a sentence. This one wins, and \"Stop Checking This\" in a report adds to it."),
     ("ignored_words", "Words the checker accepts. \"Ignore Word\" in the editor's menu adds to it. Matched without regard to case, so a word ignored mid-sentence is ignored at the start of one."),
-    ("disabled_rules", "Rules never to hear from again, by id: \"MORFOLOGIK_RULE_EN_US\" (spelling), \"WHITESPACE_RULE\", \"UPPERCASE_SENTENCE_START\", \"COMMA_PARENTHESIS_WHITESPACE\", \"EN_QUOTES\". \"Ignore Rule\" adds the id of whatever you right-clicked."),
+    ("disabled_rules", "Rules never to hear from again, by id. What ships here is the set that is about prose on a page and wrong about a file of code: a comment does not start with a capital or end with a full stop, \"->\" is an operator and not an arrow, \"3x4\" is a size, \"id\" is a field name, two spaces are a column somebody aligned, and an unpaired bracket in a comment is code being talked about. Delete a line to hear from that rule again; \"Disable Rule\" in a report adds one. Spelling is \"MORFOLOGIK_RULE_EN_US\", if you ever want it off."),
     ("enabled_rules", "Rules to switch on that the server leaves off, by the same ids."),
     ("disabled_categories", "Whole categories to silence: \"TYPOS\", \"CASING\", \"PUNCTUATION\", \"TYPOGRAPHY\", \"REDUNDANCY\", \"STYLE\", \"COLLOQUIALISMS\", \"CONFUSED_WORDS\", \"SEMANTICS\", \"MISC\"."),
     ("enabled_categories", "Whole categories to switch on, by the same names."),
