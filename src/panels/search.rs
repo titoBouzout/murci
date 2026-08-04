@@ -95,7 +95,11 @@ impl Panel for SearchPanel {
         );
         ui.separator();
 
-        let row_h = ui.text_style_height(&egui::TextStyle::Body) * 2.0 + 6.0;
+        // A hit is two lines — the file, then the line it matched on — so the
+        // theme's row height is doubled and its padding counted once.
+        let metrics = &cx.state.theme.metrics;
+        let row_h = (metrics.row_height * 2.0)
+            .max(ui.text_style_height(&egui::TextStyle::Body) * 2.0 + metrics.row_padding.vertical());
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show_rows(ui, row_h, count, |ui, range| {

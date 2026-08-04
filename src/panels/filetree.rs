@@ -14,9 +14,6 @@ use super::{Panel, PanelId};
 /// folder never folds it away.
 const NAME_OFFSET: f32 = 14.0;
 
-/// How far one level of nesting shifts a row.
-const INDENT: f32 = 12.0;
-
 /// How much of the name's line a symlink's mark takes before it.
 const LINK_WIDTH: f32 = 12.0;
 
@@ -45,6 +42,7 @@ impl Panel for FileTreePanel {
         if rows.is_empty() {
             return None;
         }
+        let metrics = &cx.state.theme.metrics;
         let font = egui::FontId::proportional(13.0);
         let widest = ctx.fonts_mut(|fonts| {
             rows.iter()
@@ -54,12 +52,17 @@ impl Panel for FileTreePanel {
                         .size()
                         .x;
                     let link = if row.entry.is_link { LINK_WIDTH } else { 0.0 };
-                    4.0 + row.depth as f32 * INDENT + NAME_OFFSET + link + name
+                    metrics.row_padding.left
+                        + row.depth as f32 * metrics.row_indent
+                        + NAME_OFFSET
+                        + metrics.row_icon_gap
+                        + link
+                        + name
                 })
                 .fold(0.0f32, f32::max)
         });
         // Room for the panel's own margins and the scrollbar beside the names.
-        Some(widest + 28.0)
+        Some(widest + metrics.sidebar_padding.horizontal() + metrics.row_padding.horizontal() + 16.0)
     }
 
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {
@@ -103,8 +106,13 @@ impl Panel for FileTreePanel {
             }
         }
 
+        let metrics = &theme.metrics;
         let rows = state.tree().rows(&state.tree_cache);
-        let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+        // The theme names a row height; the text still has to fit in it, so it
+        // is a floor rather than the answer.
+        let row_h = metrics
+            .row_height
+            .max(ui.text_style_height(&egui::TextStyle::Body) + metrics.row_padding.vertical());
 
         // A locate asks for a row that may not have existed yet when it was
         // asked for. Fill the request the frame the row turns up, and say so,
@@ -131,18 +139,19 @@ impl Panel for FileTreePanel {
         area.show_rows(ui, row_h, rows.len(), |ui, range| {
             for index in range {
                 let row = &rows[index];
-                let indent = 4.0 + row.depth as f32 * INDENT;
+                let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
 
                 let (rect, response) = ui.allocate_exact_size(
                     Vec2::new(ui.available_width().max(120.0), row_h),
                     Sense::click(),
                 );
                 let selected = state.tree().is_selected(&row.entry.path);
+                let rounding = crate::user::theme::rounding(metrics.row_rounding);
                 if selected {
-                    ui.painter().rect_filled(rect, 3.0, theme.chrome_active);
+                    ui.painter().rect_filled(rect, rounding, theme.chrome_active);
                 } else if response.hovered() {
                     ui.painter()
-                        .rect_filled(rect, 3.0, theme.chrome_active.gamma_multiply(0.6));
+                        .rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(0.6));
                 }
 
                 // Painted rather than glyphs: disclosure arrows are exactly
@@ -180,7 +189,8 @@ impl Panel for FileTreePanel {
                 }
                 // A link is marked where the name begins, and pushes the name
                 // along: the mark belongs to the row, not on top of its text.
-                let mut name_at = rect.left_center() + Vec2::new(indent + NAME_OFFSET, 0.0);
+                let mut name_at =
+                    rect.left_center() + Vec2::new(indent + NAME_OFFSET + metrics.row_icon_gap, 0.0);
                 if row.entry.is_link {
                     paint_link(ui.painter(), name_at, theme.text_dim);
                     name_at.x += LINK_WIDTH;

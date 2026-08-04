@@ -167,10 +167,14 @@ fn draw(
     let theme: &Theme = &state.theme;
     let mut actions: Vec<Action> = Vec::new();
 
+    let metrics = &theme.metrics;
     let font = FontId::monospace(state.font_size);
     let (row_h, char_w) = ui.ctx().fonts_mut(|f| {
         (
-            f.row_height(&font).max(1.0),
+            // `line_spacing` is air the theme adds to every row, so a file can
+            // be read at the density the reader wants rather than the one the
+            // font shipped with.
+            (f.row_height(&font) + metrics.line_spacing).max(1.0),
             f.glyph_width(&font, 'M').max(1.0),
         )
     });
@@ -179,9 +183,9 @@ fn draw(
     // No gutter means the text starts at the edge, and every x below follows
     // from this one number — hit testing included.
     let gutter_w = if chrome.gutter {
-        digits(line_count) as f32 * char_w + 18.0
+        digits(line_count) as f32 * char_w + metrics.gutter_padding.horizontal() + 2.0
     } else {
-        4.0
+        metrics.editor_padding.left
     };
 
     let size = ui.available_size();
@@ -516,7 +520,7 @@ fn draw(
                 theme.gutter_text
             };
             painter.text(
-                Pos2::new(rect.left() + gutter_w - 9.0, y),
+                Pos2::new(rect.left() + gutter_w - metrics.gutter_padding.right, y),
                 Align2::RIGHT_TOP,
                 format!("{}", line + 1),
                 font.clone(),

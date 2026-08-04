@@ -85,9 +85,9 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // rail when there turns out to be more text than fits.
     let chrome = popup.content.chrome();
     let gutter_w = if chrome.gutter {
-        digits(lines) as f32 * char_w + 18.0
+        digits(lines) as f32 * char_w + state.theme.metrics.gutter_padding.horizontal() + 2.0
     } else {
-        4.0
+        state.theme.metrics.editor_padding.left
     };
     let floor = if titled { MIN_W } else { MIN_W_BARE };
     let wanted_h = lines as f32 * row_h + chrome_h + pad * 2.0;
@@ -128,7 +128,8 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
             // bar paints its own chrome over the top of it.
             egui::Frame::NONE
                 .fill(theme.bg)
-                .stroke(Stroke::new(1.0, border))
+                .stroke(Stroke::new(theme.metrics.border, border))
+                .corner_radius(crate::user::theme::rounding(theme.metrics.popup_rounding))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 2],
                     blur: 8,

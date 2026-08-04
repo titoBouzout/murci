@@ -24,7 +24,7 @@ pub fn attach(
     actions: &mut Vec<Action>,
 ) {
     response.context_menu(|ui| {
-        scrolled(ui, |ui| {
+        scrolled(state, ui, |ui| {
             entries(state, ui, state.menus.get(id), &target, actions);
         });
     });
@@ -37,10 +37,13 @@ pub fn attach(
 /// entries genuinely do not fit — a short window, or a submenu with a language
 /// per row. Without it the entries past the edge are drawn where no pointer can
 /// reach them, which is a menu that lies about what it offers.
-pub fn scrolled(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    // The window, less the margin a popup is kept inside of. Anything shorter
-    // than this is laid out exactly as it was before.
-    let room = (ui.ctx().viewport_rect().height() - 16.0).max(64.0);
+pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    // Whichever is smaller: what the theme allows, and the window less the
+    // margin a popup is kept inside of. Anything shorter than that is laid out
+    // exactly as it was before.
+    let room = (ui.ctx().viewport_rect().height() - 16.0)
+        .min(state.theme.metrics.menu_max_height)
+        .max(64.0);
     egui::ScrollArea::vertical()
         .max_height(room)
         .show(ui, add);
@@ -60,7 +63,7 @@ fn entries(
             }
             Entry::Submenu { caption, children } => {
                 ui.menu_button(caption, |ui| {
-                    scrolled(ui, |ui| {
+                    scrolled(state, ui, |ui| {
                         entries(state, ui, children, target, actions);
                     });
                 });

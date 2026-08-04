@@ -10,6 +10,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let small = |text: String| egui::RichText::new(text).size(11.0).color(theme.text_dim);
 
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme.metrics.statusbar_gap;
         // The focused view, not the active tab: while a popup is up, that is
         // where the caret the user is moving actually is. Except when the
         // focus is a *composed* document — a hover reply, an install offer —

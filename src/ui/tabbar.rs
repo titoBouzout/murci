@@ -7,12 +7,6 @@ use crate::user::menus::MenuId;
 
 use super::Ctx;
 
-/// Height of the strip, and of everything in it.
-const H: f32 = 30.0;
-/// What a tab is worth when there is room: its name plus the close affordance,
-/// between these two.
-const NATURAL_MIN: f32 = 80.0;
-const NATURAL_MAX: f32 = 260.0;
 /// The narrowest a tab may be squeezed: the close affordance and nothing else.
 /// Past this the name is gone anyway, so shrinking further would only be
 /// throwing away the target you click to close it.
@@ -38,21 +32,28 @@ const SCROLL_PER_NOTCH: f32 = 60.0;
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = &state.theme;
+    let metrics = &theme.metrics;
     let full = ui.max_rect();
     let count = state.win().tabs.len();
+    // Everything in the strip is the strip's height, less whatever
+    // `theme.json` asked to be left around it.
+    let h = (full.height() - metrics.tabbar_padding.vertical()).max(1.0);
+    // What a tab is worth when there is room, between the two the theme names.
+    let (natural_min, natural_max) = (metrics.tab_min_width, metrics.tab_max_width);
+    let gap = metrics.tab_spacing;
 
     // The right-hand end belongs to the buttons; the tabs get what is left.
     let close_rect = Rect::from_min_size(
         Pos2::new(full.right() - BUTTON_W, full.top()),
-        Vec2::new(BUTTON_W, H),
+        Vec2::new(BUTTON_W, h),
     );
     let new_rect = Rect::from_min_size(
         Pos2::new(close_rect.left() - BUTTON_W, full.top()),
-        Vec2::new(BUTTON_W, H),
+        Vec2::new(BUTTON_W, h),
     );
     let strip = Rect::from_min_max(
         full.left_top(),
-        Pos2::new(new_rect.left().max(full.left()), full.top() + H),
+        Pos2::new(new_rect.left().max(full.left()), full.top() + h),
     );
 
     // What each tab would like to be, then what it gets. Shrinking is
@@ -74,10 +75,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             let text_w = ui
                 .ctx()
                 .fonts_mut(|f| title.chars().map(|c| f.glyph_width(&font, c)).sum::<f32>());
-            (text_w + 46.0).clamp(NATURAL_MIN, NATURAL_MAX)
+            (text_w + metrics.tab_padding.horizontal() + 30.0).clamp(natural_min, natural_max)
         })
         .collect();
-    let wanted: f32 = natural.iter().sum::<f32>() + count.saturating_sub(1) as f32;
+    let wanted: f32 = natural.iter().sum::<f32>() + count.saturating_sub(1) as f32 * gap;
     let room = strip.width();
     let squeeze = if wanted > room && wanted > 0.0 {
         room / wanted
@@ -92,7 +93,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // Past the squeeze the bar slides. `max` is what the wheel is allowed to
     // move it by, and the same number clamps the offset already stored — a tab
     // closing can leave the strip scrolled further than there is strip.
-    let total: f32 = widths.iter().sum::<f32>() + count.saturating_sub(1) as f32;
+    let total: f32 = widths.iter().sum::<f32>() + count.saturating_sub(1) as f32 * gap;
     let max_scroll = (total - room).max(0.0);
     let scroll = state.win().tab_scroll.clamp(0.0, max_scroll);
     if state.win().tab_scroll != scroll {
@@ -143,8 +144,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut x = strip.left() - scroll;
     for index in 0..count {
         let width = widths[index];
-        let rect = Rect::from_min_size(Pos2::new(x, full.top()), Vec2::new(width, H));
-        x += width + 1.0;
+        let rect = Rect::from_min_size(Pos2::new(x, full.top()), Vec2::new(width, h));
+        x += width + gap;
         // Entirely off either end: nothing to draw, and nothing to interact
         // with either — the cost of the bar is the tabs you can see.
         if !rect.intersects(strip) {
@@ -173,7 +174,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         } else {
             theme.chrome
         };
-        painter.rect_filled(rect, 0.0, bg);
+        painter.rect_filled(rect, crate::user::theme::rounding(metrics.tab_rounding), bg);
         if active {
             painter.rect_filled(
                 Rect::from_min_size(rect.left_top(), Vec2::new(rect.width(), 2.0)),
@@ -184,8 +185,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
         if width >= NAMED {
             let label_rect = Rect::from_min_max(
-                rect.left_top() + Vec2::new(10.0, 0.0),
-                rect.right_bottom() - Vec2::new(24.0, 0.0),
+                rect.left_top() + Vec2::new(metrics.tab_padding.left, metrics.tab_padding.top),
+                rect.right_bottom()
+                    - Vec2::new(metrics.tab_padding.right + 16.0, metrics.tab_padding.bottom),
             );
             painter
                 .with_clip_rect(label_rect.intersect(strip))
@@ -199,7 +201,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
 
         // Close affordance: a dot while dirty, an × on hover.
-        let close_center = rect.right_center() - Vec2::new(13.0, 0.0);
+        let close_center = rect.right_center() - Vec2::new(metrics.tab_padding.right + 5.0, 0.0);
         let close_hit = Rect::from_center_size(close_center, Vec2::splat(16.0));
         let close_hovered = ui
             .input(|i| i.pointer.hover_pos())
@@ -207,7 +209,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             .unwrap_or(false);
 
         if close_hovered {
-            painter.rect_filled(close_hit, 3.0, theme.chrome_active);
+            painter.rect_filled(
+                close_hit,
+                crate::user::theme::rounding(metrics.row_rounding),
+                theme.chrome_active,
+            );
             painter.text(
                 close_center,
                 Align2::CENTER_CENTER,
