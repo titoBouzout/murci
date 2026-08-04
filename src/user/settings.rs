@@ -63,13 +63,16 @@ pub struct Settings {
     pub format_code: bool,
     /// Columns that formatter is told to fit into.
     pub popup_code_width: usize,
-    /// The largest a popup may open, in points. `null` until one is dragged by
-    /// its corner, and a ceiling rather than a size even then: a popup always
-    /// measures itself around what it shows, and these only hold it back. A
-    /// three-line hover opened at the size of a fifty-line one would be mostly
-    /// blank, which is the thing the drag was trying to fix.
+    /// The widest a popup may open, in points. `null` until one is dragged by
+    /// its edge, and a ceiling rather than a width even then: a popup always
+    /// measures itself around what it shows, and this only holds it back. A
+    /// two-word hover opened at the width of a paragraph would be mostly blank,
+    /// which is the thing the drag was trying to fix.
+    ///
+    /// There is no matching height. A popup is as tall as its answer, held back
+    /// by whatever is left of the screen below the word it points at, and past
+    /// that it scrolls.
     pub popup_width: Option<f32>,
-    pub popup_height: Option<f32>,
     /// Characters that end a word. Everything that is not one of these and not
     /// whitespace is *in* a word, which is what a double click takes, what
     /// "select word" selects, and what the occurrence commands match whole
@@ -127,7 +130,6 @@ impl Default for Settings {
             format_code: true,
             popup_code_width: 60,
             popup_width: None,
-            popup_height: None,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             copy_path_absolute: false,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
@@ -194,7 +196,6 @@ impl Settings {
         // A popup narrower than a few words, or bigger than any screen, is a
         // number that came from a file rather than from a drag.
         self.popup_width = self.popup_width.map(|w| w.clamp(120.0, 2400.0));
-        self.popup_height = self.popup_height.map(|h| h.clamp(40.0, 2400.0));
         // Below a tenth of a second a hover fires while the pointer is still
         // travelling; past a few seconds nobody waits for it.
         if self.hover_delay_ms > 0 {
@@ -228,8 +229,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
     ("format_code", "Run code in a hover through that language's own formatter, so a signature written as one huge line arrives wrapped."),
     ("popup_code_width", "How many columns that formatter is told to fit into."),
-    ("popup_width", "The widest a popup may open, in points. null until one is dragged by its corner."),
-    ("popup_height", "The tallest a popup may open, in points. null until one is dragged by its corner."),
+    ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
     ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),
@@ -290,7 +290,6 @@ mod tests {
         assert_eq!(from_template.format_code, defaults.format_code);
         assert_eq!(from_template.popup_code_width, defaults.popup_code_width);
         assert_eq!(from_template.popup_width, defaults.popup_width);
-        assert_eq!(from_template.popup_height, defaults.popup_height);
         assert_eq!(from_template.syntax_source, defaults.syntax_source);
     }
 

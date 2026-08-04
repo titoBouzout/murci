@@ -283,7 +283,7 @@ pub enum Action {
     PinPopup { view: TabId },
     /// The size a popup was dragged to by its corner. From then on it is that
     /// size, whatever it holds.
-    ResizePopup { view: TabId, w: f32, h: f32 },
+    ResizePopup { view: TabId, w: f32 },
     /// Show a place in a popup rather than a tab: a live view onto the real
     /// document, so everything that works in a tab works in there too.
     PeekLocation { origin: TabId, anchor: usize, loc: Loc },

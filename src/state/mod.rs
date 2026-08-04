@@ -210,7 +210,6 @@ pub struct AppState {
     /// ceiling. A popup always measures itself around what it shows; these
     /// only stop it growing past what the user said was too big.
     pub popup_width: Option<f32>,
-    pub popup_height: Option<f32>,
     /// Where "Update Sublime Syntaxes" fetches definitions from.
     pub syntax_source: String,
     /// What a word stops at: everything not listed here and not whitespace is
@@ -330,7 +329,6 @@ impl Default for AppState {
             format_code: true,
             popup_code_width: 60,
             popup_width: None,
-            popup_height: None,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             word_separators: crate::user::settings::DEFAULT_WORD_SEPARATORS.to_string(),
             copy_path_absolute: false,
@@ -1556,16 +1554,17 @@ impl AppState {
                     popup.transient = false;
                 }
             }
-            Action::ResizePopup { view, w, h } => {
+            Action::ResizePopup { view, w } => {
                 if let Some(popup) = self.win_mut().popups.iter_mut().find(|p| p.id == view) {
-                    popup.size = Some((w, h));
+                    popup.width = Some(w);
                 }
-                // How big a popup may get is a preference, not a property of
+                // How wide a popup may get is a preference, not a property of
                 // the one that happened to be dragged: `settings.json`
-                // remembers it, and the next hover opens no bigger than this —
-                // smaller whenever it has less to show.
+                // remembers it, and the next hover opens no wider than this —
+                // narrower whenever it has less to show. There is no height to
+                // remember: a popup is as tall as its answer, or as tall as the
+                // screen leaves room for.
                 self.popup_width = Some(w);
-                self.popup_height = Some(h);
             }
             Action::ClosePopupsOf { view } => {
                 if let Some(index) = self.win().popups.iter().position(|p| p.origin == view) {
@@ -2145,7 +2144,6 @@ impl AppState {
         self.display_server = settings.display_server;
         self.popup_code_width = settings.popup_code_width;
         self.popup_width = settings.popup_width;
-        self.popup_height = settings.popup_height;
         self.zoom = settings.zoom;
         self.word_wrap = settings.word_wrap;
         self.minimap = settings.minimap;
@@ -2188,7 +2186,6 @@ impl AppState {
             format_code: self.format_code,
             popup_code_width: self.popup_code_width,
             popup_width: self.popup_width,
-            popup_height: self.popup_height,
             syntax_source: self.syntax_source.clone(),
             word_separators: self.word_separators.clone(),
             copy_path_absolute: self.copy_path_absolute,
@@ -3825,7 +3822,7 @@ impl AppState {
             content: Box::new(EditorTab { doc, chrome }),
             kind,
             transient,
-            size: None,
+            width: None,
         });
         self.request_highlight(doc, w);
     }

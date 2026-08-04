@@ -33,10 +33,17 @@ pub struct Popup {
     /// its own — and it goes away when the pointer moves off. Clicking in it
     /// pins it, and from then on it is an ordinary popup.
     pub transient: bool,
-    /// The size the user dragged it to, in points. `None` until then: a popup
+    /// The width the user dragged it to, in points. `None` until then: a popup
     /// sizes itself around what it shows, and stops doing so the moment
     /// somebody says otherwise.
-    pub size: Option<(f32, f32)>,
+    ///
+    /// Width only. How *tall* a popup is was never a choice worth keeping — it
+    /// is what the answer comes to, held back by whatever is left of the screen
+    /// below the word it points at, and past that the editor inside scrolls the
+    /// way it scrolls anything taller than its window. A remembered height only
+    /// ever meant a two-line hover in a box sized for a fifty-line one, or a
+    /// long one cut short with room going spare underneath it.
+    pub width: Option<f32>,
 }
 
 /// What a long-running job that reports into a popup is *about*.
