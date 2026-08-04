@@ -74,6 +74,13 @@ pub enum Command {
     /// intact — it is the same view, in a different shell. What dragging a tab
     /// off the bar and dropping it on the desktop means.
     TearOffTab,
+    /// Put this tab wherever it was let go of: into the window the pointer is
+    /// over, or into a window of its own when that is nowhere at all. What
+    /// dragging a tab off the bar means, and the only thing that resolves it —
+    /// it is a *drop*, so it has no meaning without a pointer, which is why it
+    /// is not in the catalogue. `tear_off_tab` is the name to bind for the
+    /// half of it a keyboard can ask for.
+    DropTab,
     /// Re-read the file from disk, discarding unsaved changes.
     Reload,
     NextTab,
@@ -435,6 +442,7 @@ impl Command {
             "undo_close_tab" | "reopen_closed_tab" => Command::ReopenClosedTab,
             "clone_tab" | "clone" => Command::CloneTab,
             "tear_off_tab" | "move_tab_to_new_window" => Command::TearOffTab,
+            "drop_tab" => Command::DropTab,
             // Two names, one operation: you *revert* a file you edited and
             // *reload* one that changed under you, and both re-read the disk.
             "reload" | "revert" => Command::Reload,
@@ -699,6 +707,7 @@ impl Command {
                 }
                 Action::TabToNewWindow(index?)
             }
+            Command::DropTab => Action::DropTab(index?),
             Command::Reload => Action::ReloadTab(index?),
 
             Command::Open => Action::OpenPaths(some_paths()?),

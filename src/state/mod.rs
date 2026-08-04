@@ -67,6 +67,26 @@ struct PendingAsk {
     formatted: bool,
 }
 
+/// A tab that has been let go of outside the window it was in, waiting to hear
+/// which window it landed on.
+///
+/// It has to wait because of how a pointer works: for as long as a button is
+/// held the pointer belongs to the window the drag started in, so the window it
+/// was let go over learns that it has the pointer only once the button is up —
+/// a frame or two after the drop. Rather than guess from screen coordinates
+/// (which the display server does not always tell a window at all), every
+/// window says when it has the pointer, and the first to say so takes the tab.
+struct PendingDrop {
+    view: TabId,
+    from: WindowId,
+    at: std::time::Instant,
+}
+
+/// How long a dropped tab waits for a window to claim it. Long enough for the
+/// pointer to arrive, short enough that a drop onto the desktop still feels
+/// like it opened a window straight away.
+const DROP_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// A peek whose file is still being read.
 struct PendingPeek {
     path: PathBuf,
@@ -194,6 +214,9 @@ pub struct AppState {
     pending_goto: Option<(PathBuf, usize, usize, bool)>,
     /// Version captured at the moment a save was dispatched.
     saving: HashMap<PathBuf, u64>,
+    /// A tab let go of outside its window, waiting to find out which window it
+    /// was let go over. At most one — a pointer drops one thing at a time.
+    pending_drop: Option<PendingDrop>,
     /// Unsaved text a session is bringing back, by the path it belongs to,
     /// waiting for that path to be claimed. Emptied by the claim either way:
     /// a file another window turned out to hold is a file we do not put text
@@ -264,6 +287,7 @@ impl Default for AppState {
             pending_goto: None,
             saving: HashMap::new(),
             restoring: HashMap::new(),
+            pending_drop: None,
             close_after_save: HashMap::new(),
             asks: HashMap::new(),
             next_ask: 1,
@@ -809,6 +833,42 @@ impl AppState {
                 }
             }
             Action::TabToNewWindow(index) => self.tab_to_new_window(index, w),
+            Action::DropTab(index) => {
+                let Some(view) = self.win().tabs.get(index).map(|t| t.id) else {
+                    return;
+                };
+                // The only tab of the only window has nowhere to go that is not
+                // where it already is.
+                if self.win().tabs.len() < 2 && self.windows.len() < 2 {
+                    return;
+                }
+                self.pending_drop = Some(PendingDrop {
+                    view,
+                    from: self.win().id,
+                    at: std::time::Instant::now(),
+                });
+            }
+            Action::TakeDroppedTab(to) => {
+                let Some(drop) = self.pending_drop.take() else { return };
+                // Back over the window it came from: it never left.
+                if drop.from == to {
+                    return;
+                }
+                self.move_view_to_window(drop.view, to, w);
+            }
+            Action::DropTabGaveUp => {
+                let Some(drop) = self.pending_drop.take() else { return };
+                let Some((window, index)) = self.locate_view(drop.view) else {
+                    return;
+                };
+                // A window whose only tab was dropped on the desktop would be
+                // an empty shell and a new window saying the same thing.
+                if self.win_by(window).map(|w| w.tabs.len()).unwrap_or(0) < 2 {
+                    return;
+                }
+                self.window = window;
+                self.tab_to_new_window(index, w);
+            }
             Action::NewWindow => {
                 let id = self.open_window();
                 self.window = id;
@@ -2058,6 +2118,61 @@ impl AppState {
         self.window = to;
         self.win_mut().tabs.push(tab);
         self.win_mut().active_tab = Some(0);
+    }
+
+    /// Is a dropped tab still looking for the window it was dropped on? The
+    /// frame loop asks, because only it can keep the windows repainting while
+    /// the answer is on its way.
+    pub fn dropped_tab_waiting(&self) -> bool {
+        self.pending_drop.is_some()
+    }
+
+    /// Has it waited long enough to conclude that it was dropped on nothing?
+    pub fn dropped_tab_gave_up(&self) -> bool {
+        self.pending_drop
+            .as_ref()
+            .is_some_and(|drop| drop.at.elapsed() > DROP_WAIT)
+    }
+
+    /// Move a tab into another window that already exists.
+    ///
+    /// The view is carried, not rebuilt — `views` is one map for the whole
+    /// program, so the carets, the selection and the scroll arrive with it and
+    /// nothing is read from disk. The same thing `tab_to_new_window` does, with
+    /// the window already there.
+    fn move_view_to_window(&mut self, view: TabId, to: WindowId, w: &Workers) {
+        let Some((from, index)) = self.locate_view(view) else {
+            return;
+        };
+        if from == to || self.win_by(to).is_none() {
+            return;
+        }
+        self.window = from;
+        // What the tab opened hangs off a view in *this* window's chain, and
+        // the view is leaving. Take it down rather than strand it.
+        self.apply(Action::ClosePopupsOf { view }, w);
+        let tab = self.win_mut().tabs.remove(index);
+        let active = self.win().active_tab;
+        let left = self.win().tabs.len();
+        self.win_mut().active_tab = match active {
+            Some(at) if at > index => Some(at - 1),
+            Some(at) if at == index => (left > 0).then(|| at.min(left - 1)),
+            other => other,
+        };
+        // A window left with nothing is one more window to close by hand — but
+        // the first one is the platform's own, and closing that is closing the
+        // editor, which is not what dragging a tab somewhere else meant.
+        let empty = left == 0 && self.windows.first().map(|win| win.id) != Some(from);
+
+        self.window = to;
+        self.win_mut().tabs.push(tab);
+        self.win_mut().active_tab = Some(self.win().tabs.len() - 1);
+        if empty {
+            self.close_window(from, w);
+        }
+        // It was dropped there on purpose: that is the window to be looking at.
+        self.window = to;
+        self.should_raise = Some(to);
     }
 
     /// A new shell, empty. It shares `docs` and `views` with every other
@@ -5198,6 +5313,67 @@ mod tests {
         state.apply(Action::CloseView(first), &w);
         assert!(state.win().tabs.is_empty());
         assert!(state.should_quit);
+    }
+
+    /// A tab dragged out of its window goes to the window it was dropped on —
+    /// the same view, carets and scroll and all — and nothing at all happens
+    /// until some window says it has the pointer.
+    #[test]
+    fn a_dropped_tab_goes_to_the_window_that_has_the_pointer() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::NewFile, &w);
+        let first = state.win().id;
+        let moving = state.win().tabs[1].id;
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+        state.apply(Action::FocusWindow(first), &w);
+
+        state.apply(Action::DropTab(1), &w);
+        assert_eq!(
+            state.win().tabs.len(),
+            2,
+            "a drop moves nothing until a window claims it"
+        );
+
+        state.apply(Action::TakeDroppedTab(second), &w);
+        assert_eq!(state.win_by(first).unwrap().tabs.len(), 1);
+        assert_eq!(state.win_by(second).unwrap().tabs.len(), 1);
+        assert_eq!(state.win_by(second).unwrap().tabs[0].id, moving);
+        assert!(
+            state.views.contains_key(&moving),
+            "the same view moved, it was not rebuilt"
+        );
+    }
+
+    /// Dropped back over the window it came from, it stays where it was.
+    #[test]
+    fn a_tab_dropped_back_home_does_not_move() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::NewFile, &w);
+        let first = state.win().id;
+        state.apply(Action::DropTab(1), &w);
+        state.apply(Action::TakeDroppedTab(first), &w);
+        assert_eq!(state.windows().len(), 1);
+        assert_eq!(state.win().tabs.len(), 2);
+    }
+
+    /// Dropped where no window is, it becomes one.
+    #[test]
+    fn a_tab_dropped_on_nothing_becomes_a_window() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::NewFile, &w);
+        let moving = state.win().tabs[1].id;
+        state.apply(Action::DropTab(1), &w);
+        state.apply(Action::DropTabGaveUp, &w);
+        assert_eq!(state.windows().len(), 2);
+        assert_eq!(state.windows()[0].tabs.len(), 1);
+        assert_eq!(state.windows()[1].tabs[0].id, moving);
     }
 
     /// A buffer nobody saved is part of what was open: quitting with `asd`

@@ -138,6 +138,20 @@ pub enum Action {
     /// Move a tab into a window of its own. Not a clone and not a re-open: the
     /// *same* view moves, so its carets, selection and scroll arrive with it.
     TabToNewWindow(usize),
+    /// A tab let go of outside the window it was in.
+    ///
+    /// Where it lands is not something this frame can know: while a drag is on,
+    /// the pointer belongs to the window it started in, and the window it was
+    /// let go over does not hear about the pointer until that ends — a frame or
+    /// two later. So the tab waits, every window says when it has the pointer,
+    /// and a tab nobody claims becomes a window of its own.
+    DropTab(usize),
+    /// This window has the pointer and a dropped tab is looking for a home. The
+    /// window it came from claiming it back means the drop is off.
+    TakeDroppedTab(crate::state::window::WindowId),
+    /// Long enough: no window has the pointer, so the drop was onto the desktop
+    /// and the tab gets a window of its own.
+    DropTabGaveUp,
     /// Reopen the most recently closed file.
     ReopenClosedTab,
     /// Re-read one tab's file from disk, discarding unsaved changes and keeping
