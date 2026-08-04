@@ -60,14 +60,22 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     // The right-hand end belongs to the buttons; then the grip, which is blank
     // on purpose; the tabs get what is left.
-    let close_rect = Rect::from_min_size(
-        Pos2::new(full.right() - BUTTON_W, full.top()),
-        Vec2::new(BUTTON_W, h),
-    );
-    let new_rect = Rect::from_min_size(
-        Pos2::new(close_rect.left() - BUTTON_W, full.top()),
-        Vec2::new(BUTTON_W, h),
-    );
+    //
+    // The buttons are centred on the *bar*, not on the padded rect the tabs
+    // are laid out in. A tab is grown from the top down — its bottom edge has
+    // to meet the document — so `tabbar_padding` is all at the top, and a
+    // button centred inside that rect sits half the padding low. Nothing else
+    // in the bar has a middle to disagree with, so it is the one that shows.
+    let pad = metrics.tabbar_padding;
+    let buttons_y = full.center().y - (pad.top - pad.bottom) * 0.5;
+    let button = |right: f32| {
+        Rect::from_center_size(
+            Pos2::new(right - BUTTON_W * 0.5, buttons_y),
+            Vec2::new(BUTTON_W, h),
+        )
+    };
+    let close_rect = button(full.right());
+    let new_rect = button(close_rect.left());
     let grip_rect = Rect::from_min_max(
         Pos2::new((new_rect.left() - metrics.tabbar_grip).max(full.left()), full.top()),
         Pos2::new(new_rect.left(), full.top() + h),
@@ -373,19 +381,18 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.extend(crate::keymap::Command::NewFile.to_action(state));
         }
     }
-    // What makes the grip read as a grip rather than as a gap: two short
-    // hairlines, the way a drag handle is drawn everywhere else.
+    // What makes the grip read as a grip rather than as a gap: the drag handle
+    // every toolkit draws, from the same icon font as the buttons beside it —
+    // it used to be two hairlines this file painted itself, which is the one
+    // mark in the chrome that was nobody's glyph.
     if grip_rect.width() >= 12.0 {
-        let mid = grip_rect.center();
-        for dx in [-2.0, 2.0] {
-            ui.painter().line_segment(
-                [
-                    Pos2::new(mid.x + dx, mid.y - 4.0),
-                    Pos2::new(mid.x + dx, mid.y + 4.0),
-                ],
-                Stroke::new(1.0, theme.border),
-            );
-        }
+        ui.painter().text(
+            Pos2::new(grip_rect.center().x, buttons_y),
+            Align2::CENTER_CENTER,
+            super::icon::DRAG,
+            FontId::proportional(metrics.icon_size),
+            theme.text_dim.gamma_multiply(0.7),
+        );
     }
 
     if super::button::icon_at(

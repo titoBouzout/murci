@@ -43,6 +43,8 @@ pub const CLOSE: &str = "\u{e5cd}";
 pub const ADD: &str = "\u{e145}";
 pub const FOLDER: &str = "\u{e2c7}";
 pub const FOLDER_TREE: &str = "\u{e97a}";
+/// The handle you drag something by — the tab bar's grip.
+pub const DRAG: &str = "\u{e945}";
 pub const SEARCH: &str = "\u{e8b6}";
 pub const WARNING: &str = "\u{e002}";
 pub const ERROR: &str = "\u{e000}";
