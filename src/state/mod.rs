@@ -186,6 +186,15 @@ pub struct AppState {
     /// Whether a view may scroll past its last line. Off, the end of the file
     /// stops at the bottom of the window.
     pub scroll_past_end: bool,
+    /// Whether the windows wear the desktop's title bar. Read at start and
+    /// carried here so a second window is built like the first; changing it
+    /// takes effect on the next start, because a window's decorations are
+    /// decided when the window is made.
+    pub window_decorations: bool,
+    /// Which display server the session was told to use, kept only so that
+    /// writing `settings.json` back does not lose it. Nothing reads it after
+    /// `main` has chosen.
+    pub display_server: Option<String>,
     /// Air between a popup's frame and what it shows, in points.
     pub popup_padding: f32,
     /// Whether a popup bands the line its caret is on, as a tab does. Off: a
@@ -221,6 +230,10 @@ pub struct AppState {
     /// A window the user has started dragging by its tab bar. The window
     /// manager moves it; all we can do is say when it began.
     pub should_drag: Option<WindowId>,
+    /// The same, for a resize started at one of the window's own edges — which
+    /// is how an undecorated window is resized, there being no frame around it
+    /// to grab.
+    pub should_resize: Option<(WindowId, egui::ResizeDirection)>,
 
     /// Recently closed tabs, newest last — what `undo_close_tab` reopens, each
     /// with the scroll, carets and per-view preferences it had when it went.
@@ -310,6 +323,8 @@ impl Default for AppState {
             tab_width: 4,
             hover_delay_ms: 450,
             scroll_past_end: false,
+            window_decorations: false,
+            display_server: None,
             popup_padding: 6.0,
             popup_current_line: false,
             format_code: true,
@@ -323,6 +338,7 @@ impl Default for AppState {
             last_command: None,
             should_raise: None,
             should_drag: None,
+            should_resize: None,
             closed: Vec::new(),
             opening: HashMap::new(),
             pending_goto: None,
@@ -1132,6 +1148,7 @@ impl AppState {
             // Only the frame loop can talk to the window manager, so this is
             // left for it to pick up, exactly as `should_raise` is.
             Action::DragWindow(id) => self.should_drag = Some(id),
+            Action::ResizeWindow(id, direction) => self.should_resize = Some((id, direction)),
             Action::ReopenClosedTab => match self.closed.pop() {
                 Some((path, view)) => {
                     // The view goes in first: the read is asynchronous, and by
@@ -2124,6 +2141,8 @@ impl AppState {
         self.syntax_source = settings.syntax_source;
         self.word_separators = settings.word_separators;
         self.copy_path_absolute = settings.copy_path_absolute;
+        self.window_decorations = settings.window_decorations;
+        self.display_server = settings.display_server;
         self.popup_code_width = settings.popup_code_width;
         self.popup_width = settings.popup_width;
         self.popup_height = settings.popup_height;
@@ -2173,6 +2192,8 @@ impl AppState {
             syntax_source: self.syntax_source.clone(),
             word_separators: self.word_separators.clone(),
             copy_path_absolute: self.copy_path_absolute,
+            window_decorations: self.window_decorations,
+            display_server: self.display_server.clone(),
             zoom: self.zoom,
             word_wrap: self.word_wrap,
             minimap: self.minimap,

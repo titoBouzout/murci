@@ -31,3 +31,12 @@ syntect = { version = "5.3.0", default-features = false, features = [
     "regex-onig",
 ] }
 two-face = { version = "0.5.1", default-features = false, features = ["syntect-onig"] }
+
+# The window layer eframe already runs on, named here for one thing only: the
+# `with_x11` / `with_wayland` extension traits, which eframe does not re-export.
+# `display_server` in `settings.json` picks one, because winit has no
+# drag-and-drop on Wayland and a file dragged from a file manager is refused
+# there. Must stay on the version eframe resolves, or there would be two event
+# loops in the binary.
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = "0.30.13"

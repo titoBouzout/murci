@@ -86,6 +86,23 @@ pub struct Settings {
     /// top directory of `<Package>/<Name>.sublime-syntax` files. Point it at
     /// any repository of definitions you would rather have.
     pub syntax_source: String,
+    /// Whether the window wears the desktop's title bar. Off: the tab strip is
+    /// the title bar — it already carries the window's close button, and
+    /// dragging the blank part of it moves the window — so a second bar above
+    /// it is a strip of height spent saying the name of the file the tab under
+    /// it already says.
+    pub window_decorations: bool,
+    /// Which display server to talk to on Linux, when the session offers both.
+    /// `null` takes whatever is running, which on a Wayland session is
+    /// Wayland.
+    ///
+    /// The one reason to say `"x11"`: winit — the window layer under all of
+    /// this — has no drag-and-drop implementation for Wayland at all, so a
+    /// file dragged from a file manager is refused by the compositor before
+    /// the editor ever hears about it. Under X11 (XWayland on a Wayland
+    /// session) the drop arrives. The cost is XWayland's: fractional scaling
+    /// is resampled rather than native, and a mixed-DPI desk is worse.
+    pub display_server: Option<String>,
 }
 
 impl Default for Settings {
@@ -114,6 +131,8 @@ impl Default for Settings {
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             copy_path_absolute: false,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
+            window_decorations: false,
+            display_server: None,
         }
     }
 }
@@ -214,6 +233,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
     ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),
+    ("window_decorations", "Whether the window wears the desktop's title bar. Off means the tab strip is the title bar; takes effect on the next start."),
+    ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Say \"x11\" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Takes effect on the next start."),
 ];
 
 #[cfg(test)]

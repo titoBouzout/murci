@@ -138,6 +138,11 @@ pub enum Action {
     /// Hand the window to the window manager to be moved: what dragging blank
     /// tab bar means. There is no title bar to drag — the tab bar is it.
     DragWindow(crate::state::window::WindowId),
+    /// Hand the window to the window manager to be *resized*, from the edge
+    /// named. The other half of having no title bar: a window with no frame
+    /// has no frame to drag either, so the outermost points of the shell are
+    /// the frame, and this is what they say.
+    ResizeWindow(crate::state::window::WindowId, egui::ResizeDirection),
     /// Close every tab but this one. `force` closes tabs with unsaved changes
     /// too; without it a modified tab stays open.
     CloseOtherTabs { keep: usize, force: bool },

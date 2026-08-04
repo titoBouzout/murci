@@ -66,5 +66,11 @@
   "copy_path_absolute": false,
 
   // Where "Update Sublime Syntaxes" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax.
-  "syntax_source": "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master"
+  "syntax_source": "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master",
+
+  // Whether the window wears the desktop's title bar. Off means the tab strip is the title bar; takes effect on the next start.
+  "window_decorations": false,
+
+  // Linux only: "wayland", "x11", or null for whatever the session runs. Say "x11" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Takes effect on the next start.
+  "display_server": null
 }

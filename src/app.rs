@@ -274,6 +274,9 @@ impl eframe::App for App {
                 .with_inner_size([1100.0, 760.0])
                 .with_min_inner_size([700.0, 420.0])
                 .with_title(window_title(state, id))
+                // Whatever the first window wears, so a second one is the same
+                // program rather than a differently-shaped one.
+                .with_decorations(state.window_decorations)
                 .with_icon(ui::icon::app_icon());
             ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
                 state.apply(Action::FocusWindow(id), workers);
@@ -343,6 +346,15 @@ impl eframe::App for App {
         // grab, so the bar is it, and only here can the window manager be told.
         if let Some(id) = state.should_drag.take() {
             ctx.send_viewport_cmd_to(viewport_of(&windows, id), egui::ViewportCommand::StartDrag);
+        }
+
+        // And the edges resize it, for the same reason: an undecorated window
+        // has no frame of its own for the pointer to find.
+        if let Some((id, direction)) = state.should_resize.take() {
+            ctx.send_viewport_cmd_to(
+                viewport_of(&windows, id),
+                egui::ViewportCommand::BeginResize(direction),
+            );
         }
 
         // Another process sent us a file one of our windows already holds.
