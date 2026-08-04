@@ -606,7 +606,14 @@ fn draw(
         let t = ui.input(|i| i.time);
         // Every caret blinks on the same beat: out of phase they read as
         // separate cursors rather than one multi-caret edit.
-        let on = (t * 1.6).fract() < 0.6;
+        //
+        // And it fades rather than snaps. An edge that appears and vanishes
+        // between two frames is exactly the event peripheral vision is built to
+        // catch, which is the wrong thing to spend on a mark that is only there
+        // to say where typing lands. `alpha` holds at 1 and at 0 for most of
+        // the cycle — a caret that spent every frame mid-fade would be a caret
+        // that is never quite drawn — and eases between the two.
+        let alpha = caret_alpha(t, state.caret_blink_ms);
         let span = layout.span();
         let mut any = false;
         for caret in carets_touching(carets, span.0, span.1) {
@@ -615,18 +622,22 @@ fn draw(
                 continue;
             };
             let y = rect.top() + index as f32 * row_h - frac * row_h;
-            if x >= rect.left() + gutter_w - 1.0 && on {
+            if x >= rect.left() + gutter_w - 1.0 && alpha > 0.0 {
                 painter.rect_filled(
                     Rect::from_min_size(Pos2::new(x, y), Vec2::new(2.0, row_h)),
                     0.0,
-                    theme.cursor,
+                    theme.cursor.gamma_multiply(alpha),
                 );
             }
         }
-        if any {
-            // Blinking means the frame after next always differs.
+        if any && state.caret_blink_ms > 0 {
+            // Blinking means the frame after next always differs — but only
+            // during a fade is that difference worth a frame each. On the
+            // plateaus the caret is the same caret, so the editor idles there
+            // instead of repainting sixty times a second to draw it unchanged.
+            let next = if alpha > 0.0 && alpha < 1.0 { 16 } else { 80 };
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(120));
+                .request_repaint_after(std::time::Duration::from_millis(next));
         }
     }
 
@@ -1275,6 +1286,21 @@ struct Layout {
 /// a binary search for the first one that reaches `start`, then forward until
 /// one starts past `end`. That keeps per-row caret work proportional to the
 /// carets actually on that row, not to how many exist.
+/// How solid the caret is drawn this frame: `1.0` on, `0.0` off, and a smooth
+/// ramp between the two. `period` of zero is a caret that does not blink.
+///
+/// The raised cosine gives the ramp; stretching it and clipping gives the
+/// plateaus, so most of a cycle is spent fully drawn or fully gone and only the
+/// short passage between them costs frames.
+fn caret_alpha(time: f64, period_ms: u64) -> f32 {
+    if period_ms == 0 {
+        return 1.0;
+    }
+    let phase = (time * 1000.0 / period_ms as f64).rem_euclid(1.0);
+    let wave = (std::f64::consts::TAU * phase).cos() * 0.5 + 0.5;
+    ((wave as f32) * 1.8 - 0.4).clamp(0.0, 1.0)
+}
+
 fn carets_touching(
     carets: &[Caret],
     start: usize,
@@ -1876,6 +1902,35 @@ fn hrail_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A blink that is mostly plateau: solid at the start of the cycle, gone at
+    /// the middle, and never stuck at some permanent half-drawn grey.
+    #[test]
+    fn the_caret_holds_at_both_ends_of_a_blink() {
+        assert_eq!(caret_alpha(0.0, 1000), 1.0);
+        assert_eq!(caret_alpha(0.5, 1000), 0.0);
+        // A whole cycle later is the same caret.
+        assert_eq!(caret_alpha(3.0, 1000), 1.0);
+        // The ramp between them is a ramp.
+        let mid = caret_alpha(0.25, 1000);
+        assert!(mid > 0.0 && mid < 1.0, "{mid}");
+        // Most of a cycle is spent at one end or the other.
+        let held = (0..100)
+            .filter(|i| {
+                let a = caret_alpha(*i as f64 / 100.0, 1000);
+                a == 0.0 || a == 1.0
+            })
+            .count();
+        assert!(held > 55, "only {held} of 100 samples were fully on or off");
+    }
+
+    /// Zero is a caret that stays put.
+    #[test]
+    fn a_blink_of_zero_never_blinks() {
+        for i in 0..20 {
+            assert_eq!(caret_alpha(i as f64 * 0.13, 0), 1.0);
+        }
+    }
 
     fn metrics(first_line: usize, frac: f32) -> Metrics {
         Metrics {

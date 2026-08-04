@@ -186,6 +186,9 @@ pub struct AppState {
     /// Whether a view may scroll past its last line. Off, the end of the file
     /// stops at the bottom of the window.
     pub scroll_past_end: bool,
+    /// How long one whole blink of the caret takes, in milliseconds. Zero
+    /// leaves it solid.
+    pub caret_blink_ms: u64,
     /// Whether the windows wear the desktop's title bar. Read at start and
     /// carried here so a second window is built like the first; changing it
     /// takes effect on the next start, because a window's decorations are
@@ -331,6 +334,7 @@ impl Default for AppState {
             tab_width: 4,
             hover_delay_ms: 450,
             scroll_past_end: false,
+            caret_blink_ms: 1600,
             window_decorations: false,
             display_server: None,
             popup_padding: 6.0,
@@ -2228,6 +2232,7 @@ impl AppState {
         self.tab_width = settings.tab_width;
         self.hover_delay_ms = settings.hover_delay_ms;
         self.scroll_past_end = settings.scroll_past_end;
+        self.caret_blink_ms = settings.caret_blink_ms;
         self.popup_padding = settings.popup_padding;
         self.popup_current_line = settings.popup_current_line;
         self.format_code = settings.format_code;
@@ -2276,6 +2281,7 @@ impl AppState {
             tab_width: self.tab_width,
             hover_delay_ms: self.hover_delay_ms,
             scroll_past_end: self.scroll_past_end,
+            caret_blink_ms: self.caret_blink_ms,
             popup_padding: self.popup_padding,
             popup_current_line: self.popup_current_line,
             format_code: self.format_code,

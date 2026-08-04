@@ -41,6 +41,9 @@
   // Let a view scroll past the last line, leaving the end of the file above the bottom.
   "scroll_past_end": false,
 
+  // How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid.
+  "caret_blink_ms": 1600,
+
   // Air between a popup's frame and the text inside it, in points.
   "popup_padding": 6.0,
 

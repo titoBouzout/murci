@@ -51,6 +51,12 @@ pub struct Settings {
     /// file above the bottom of the window. Off means the last line stops at
     /// the bottom, which is where scrolling ends.
     pub scroll_past_end: bool,
+    /// How long one whole blink of the caret takes, in milliseconds — on,
+    /// faded out, off, faded back. `0` leaves the caret solid, which is what a
+    /// blink that distracts more than it locates is worth. It fades rather than
+    /// snaps either way: an edge appearing and vanishing in one frame is what
+    /// the eye is built to notice, and the caret is not the thing being read.
+    pub caret_blink_ms: u64,
     /// Air between a popup's frame and the text inside it, in points.
     pub popup_padding: f32,
     /// Whether a popup bands the line its caret is on, the way `current_line`
@@ -134,6 +140,7 @@ impl Default for Settings {
             panel: PanelId::Files,
             hover_delay_ms: 450,
             scroll_past_end: false,
+            caret_blink_ms: 1600,
             popup_padding: 6.0,
             popup_current_line: false,
             format_code: true,
@@ -199,6 +206,10 @@ impl Settings {
         // Narrower than this the diagram is a smear; wider and it is a second
         // editor nobody can read.
         self.minimap_width = self.minimap_width.clamp(30.0, 600.0);
+        // Faster than this the caret strobes; slower and it reads as broken.
+        if self.caret_blink_ms > 0 {
+            self.caret_blink_ms = self.caret_blink_ms.clamp(200, 10_000);
+        }
         // Past this a popup is more margin than answer.
         self.popup_padding = self.popup_padding.clamp(0.0, 40.0);
         // Narrower than this a formatter produces a column of fragments.
@@ -235,6 +246,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("panel", "Which sidebar panel a new window opens on: \"files\", \"search\" or \"diagnostics\"."),
     ("hover_delay_ms", "How long the pointer rests on a word before asking the language server what it is. 0 turns it off; the chord still works."),
     ("scroll_past_end", "Let a view scroll past the last line, leaving the end of the file above the bottom."),
+    ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),
     ("popup_padding", "Air between a popup's frame and the text inside it, in points."),
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
     ("format_code", "Run code in a hover through that language's own formatter, so a signature written as one huge line arrives wrapped."),
