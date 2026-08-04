@@ -817,14 +817,14 @@ impl Command {
             // so the pair reads as the state of the row it was opened on.
             Command::Promote => {
                 let path = path()?;
-                if state.file_tree.is_root(&path) || !path.is_dir() {
+                if state.tree().is_root(&path) || !path.is_dir() {
                     return None;
                 }
                 Action::AddTreeRoot(path)
             }
             Command::Unpromote => {
                 let path = path()?;
-                if !state.file_tree.is_root(&path) {
+                if !state.tree().is_root(&path) {
                     return None;
                 }
                 Action::RemoveTreeRoot(path)

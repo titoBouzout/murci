@@ -36,22 +36,32 @@ pub struct Session {
     /// window keeps the plain `files`/`active` fields rather than becoming
     /// element zero of this list.
     pub windows: Vec<WindowSession>,
-    /// Every folder the sidebar showed at the top level, in order. The
-    /// workspace is normally the first of them — but it is a root the user can
-    /// close like any other, so it is listed rather than assumed.
+    /// The first window's sidebar: every folder it showed at the top level, in
+    /// order. The workspace is normally the first of them — but it is a root
+    /// the user can close like any other, so it is listed rather than assumed.
+    ///
+    /// Here rather than inside `windows[0]` for the same reason `files` is: a
+    /// build that knew nothing about a second window wrote these two fields,
+    /// and can still read them.
     pub tree_roots: Vec<PathBuf>,
     /// Expanded directories, so the tree comes back the shape you left it.
     pub expanded: Vec<PathBuf>,
 }
 
-/// One more window, and what it was showing. The tree is shared by every
-/// window, so there is nothing about it here.
+/// One more window, and what it was showing — its tabs *and* its sidebar.
+///
+/// The listings are shared by every window, but which folders a window shows
+/// and which of them are open are that window's own: two windows are two
+/// places you are working, and coming back to find them both showing the first
+/// one's folders is one of them lost.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowSession {
     pub files: Vec<PathBuf>,
     pub active: Option<usize>,
     pub tabs: Vec<TabSession>,
+    pub tree_roots: Vec<PathBuf>,
+    pub expanded: Vec<PathBuf>,
 }
 
 /// One tab, and what it takes to bring it back.

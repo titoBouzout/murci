@@ -171,7 +171,7 @@ fn window_title(state: &AppState, id: WindowId) -> String {
     // What the tab calls itself, not what its document is called: a welcome
     // tab or an untitled buffer has a name too, and a window showing one that
     // said only the folder's name would be the folder's window.
-    win.title(&state.file_tree, |index| {
+    win.title(|index| {
         win.tabs.get(index).map(|tab| {
             tab.content.title(&crate::ui::Ctx {
                 state,

@@ -29,6 +29,12 @@ pub struct Window {
     /// Per window because a popup hangs off a view, and a view is in a window.
     pub popups: Vec<Popup>,
     pub sidebar: Sidebar,
+    /// Which folders this window shows, which of them are open, and what is
+    /// picked. Per window like the tabs: two windows are two places you are
+    /// working, and one of them opening a folder is not the other one saying
+    /// anything. What the disk said is *not* here — that is one shared cache
+    /// and one shared set of watches, in `AppState.tree_cache`.
+    pub tree: FileTree,
     pub status: String,
     /// Which tab a restored session wants showing, applied as its files arrive.
     pub pending_active: Option<usize>,
@@ -55,6 +61,7 @@ impl Window {
             active_tab: None,
             popups: Vec::new(),
             sidebar: Sidebar::default(),
+            tree: FileTree::default(),
             status: String::new(),
             pending_active: None,
             palette: None,
@@ -84,9 +91,10 @@ impl Window {
     /// The title bar: what is on show, and the folder it is in. Every window
     /// says what *it* is showing, or two of them are indistinguishable in the
     /// task switcher.
-    pub fn title(&self, tree: &FileTree, doc_title: impl Fn(usize) -> Option<String>) -> String {
+    pub fn title(&self, doc_title: impl Fn(usize) -> Option<String>) -> String {
         let shown = self.active_tab.and_then(&doc_title);
-        let root = tree
+        let root = self
+            .tree
             .roots
             .first()
             .and_then(|r| r.file_name())

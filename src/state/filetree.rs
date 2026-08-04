@@ -30,16 +30,33 @@ pub enum SelectMode {
     Range,
 }
 
+/// What the disk said, shared by every window.
+///
+/// One listing per directory and one watch per directory, however many windows
+/// happen to be showing it: the listings are a cache of the same disk, and a
+/// second copy would be a second watch on every folder for no gain. What each
+/// window owns is the *shape* it is showing — which roots, which of them are
+/// open, what is selected — and that is `FileTree`, which lives in `Window`.
 #[derive(Default)]
+pub struct TreeCache {
+    pub listings: HashMap<PathBuf, DirListing>,
+    /// Directories with a listing in flight. Shared for the same reason: two
+    /// windows expanding one folder is one listing, asked for once.
+    pub loading: HashSet<PathBuf>,
+}
+
+/// One window's view of the tree: which folders it shows, which are open, and
+/// what is picked. Per window, like the tabs and the sidebar's shape — two
+/// windows are two places you are working, and one of them expanding a folder
+/// is not the other one saying anything.
+#[derive(Default, Clone)]
 pub struct FileTree {
     /// Every folder the sidebar shows at the top level, in the order they were
     /// added — the workspace first, then whatever the user promoted or a locate
     /// had to reach for. They are roots side by side rather than one tree with
     /// guests, so one flatten and one virtualized list still covers the screen.
     pub roots: Vec<PathBuf>,
-    pub listings: HashMap<PathBuf, DirListing>,
     pub expanded: HashSet<PathBuf>,
-    pub loading: HashSet<PathBuf>,
     /// Everything selected, sorted and unique. Sorted because `Path`'s order is
     /// component-wise, which puts a folder immediately before everything under
     /// it — that is what makes both "is this row selected" a binary search and
@@ -64,10 +81,12 @@ pub struct Row {
 }
 
 impl FileTree {
+    /// Show this folder and nothing else. The listings are not cleared: they
+    /// are a cache of what the disk said, shared with every other window, and
+    /// one window changing what it looks at is not a reason to make another
+    /// re-read a folder it is still showing.
     pub fn reset(&mut self, root: PathBuf) {
-        self.listings.clear();
         self.expanded.clear();
-        self.loading.clear();
         self.selected.clear();
         self.anchor = None;
         self.reveal = None;
@@ -84,7 +103,7 @@ impl FileTree {
     /// Apply a click to the selection. Everything a command later acts on comes
     /// out of here, so the three gestures live in one place rather than in the
     /// panel that happens to draw the rows.
-    pub fn select(&mut self, path: PathBuf, mode: SelectMode) {
+    pub fn select(&mut self, path: PathBuf, mode: SelectMode, cache: &TreeCache) {
         match mode {
             SelectMode::Replace => {
                 self.selected.clear();
@@ -105,12 +124,12 @@ impl FileTree {
             // shift-click about re-picks the run instead of growing it forever.
             SelectMode::Range => {
                 let Some(anchor) = self.anchor.clone() else {
-                    return self.select(path, SelectMode::Replace);
+                    return self.select(path, SelectMode::Replace, cache);
                 };
-                let rows = self.rows();
+                let rows = self.rows(cache);
                 let index = |wanted: &Path| rows.iter().position(|r| r.entry.path == wanted);
                 let (Some(from), Some(to)) = (index(&anchor), index(&path)) else {
-                    return self.select(path, SelectMode::Replace);
+                    return self.select(path, SelectMode::Replace, cache);
                 };
                 let (first, last) = (from.min(to), from.max(to));
                 self.selected = rows[first..=last]
@@ -233,8 +252,9 @@ impl FileTree {
         out
     }
 
-    /// Flatten the open subtree into display order.
-    pub fn rows(&self) -> Vec<Row> {
+    /// Flatten the open subtree into display order, reading the shared cache
+    /// for what each open directory contains.
+    pub fn rows(&self, cache: &TreeCache) -> Vec<Row> {
         let mut out = Vec::new();
         // Every root carries a row of its own — the workspace included. It is a
         // folder like any other: it can be collapsed, selected, right-clicked
@@ -254,17 +274,17 @@ impl FileTree {
                 },
                 depth: 0,
                 expanded,
-                loading: self.loading.contains(root),
+                loading: cache.loading.contains(root),
             });
             if expanded {
-                self.push_rows(root, 1, &mut out);
+                self.push_rows(root, 1, cache, &mut out);
             }
         }
         out
     }
 
-    fn push_rows(&self, dir: &Path, depth: usize, out: &mut Vec<Row>) {
-        let Some(listing) = self.listings.get(dir) else {
+    fn push_rows(&self, dir: &Path, depth: usize, cache: &TreeCache, out: &mut Vec<Row>) {
+        let Some(listing) = cache.listings.get(dir) else {
             return;
         };
         for entry in &listing.entries {
@@ -273,10 +293,10 @@ impl FileTree {
                 entry: entry.clone(),
                 depth,
                 expanded,
-                loading: self.loading.contains(&entry.path),
+                loading: cache.loading.contains(&entry.path),
             });
             if expanded {
-                self.push_rows(&entry.path, depth + 1, out);
+                self.push_rows(&entry.path, depth + 1, cache, out);
             }
         }
     }
@@ -342,23 +362,25 @@ mod tests {
     #[test]
     fn extra_root_gets_its_own_row() {
         let mut tree = FileTree::default();
+        let mut cache = TreeCache::default();
         let (root, root_listing) = listing("/project", &[("src", true), ("main.rs", false)]);
         tree.reset(root.clone());
-        tree.listings.insert(root, root_listing);
+        cache.listings.insert(root, root_listing);
 
         let (user, user_listing) = listing("/user", &[("keymap.json", false)]);
         assert!(tree.add_root(user.clone()));
         // Adding the same folder twice must not stack two copies of it.
         assert!(!tree.add_root(user.clone()));
-        tree.listings.insert(user.clone(), user_listing);
+        cache.listings.insert(user.clone(), user_listing);
 
-        let names: Vec<String> = tree.rows().iter().map(|r| r.entry.name.clone()).collect();
+        let names: Vec<String> =
+            tree.rows(&cache).iter().map(|r| r.entry.name.clone()).collect();
         // The workspace is a row too, with its contents indented under it.
         assert_eq!(names, ["project", "src", "main.rs", "user"]);
-        assert_eq!(tree.rows()[1].depth, 1);
+        assert_eq!(tree.rows(&cache)[1].depth, 1);
 
         tree.expanded.insert(user);
-        let rows = tree.rows();
+        let rows = tree.rows(&cache);
         assert_eq!(rows.last().unwrap().entry.name, "keymap.json");
         assert_eq!(rows.last().unwrap().depth, 1);
     }
@@ -367,12 +389,14 @@ mod tests {
     #[test]
     fn the_root_row_collapses() {
         let mut tree = FileTree::default();
+        let mut cache = TreeCache::default();
         let (root, root_listing) = listing("/project", &[("src", true)]);
         tree.reset(root.clone());
-        tree.listings.insert(root.clone(), root_listing);
+        cache.listings.insert(root.clone(), root_listing);
         tree.expanded.remove(&root);
 
-        let names: Vec<String> = tree.rows().iter().map(|r| r.entry.name.clone()).collect();
+        let names: Vec<String> =
+            tree.rows(&cache).iter().map(|r| r.entry.name.clone()).collect();
         assert_eq!(names, ["project"]);
     }
 
@@ -403,26 +427,27 @@ mod tests {
     fn clicks_replace_toggle_and_range() {
         let mut tree = FileTree::default();
         let (root, root_listing) = listing("/p", &[("a.rs", false), ("b.rs", false), ("c.rs", false)]);
+        let mut cache = TreeCache::default();
         tree.reset(root.clone());
-        tree.listings.insert(root, root_listing);
+        cache.listings.insert(root, root_listing);
 
-        tree.select(PathBuf::from("/p/a.rs"), SelectMode::Replace);
+        tree.select(PathBuf::from("/p/a.rs"), SelectMode::Replace, &cache);
         assert_eq!(tree.selected, [PathBuf::from("/p/a.rs")]);
 
-        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Toggle);
+        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Toggle, &cache);
         assert_eq!(
             tree.selected,
             [PathBuf::from("/p/a.rs"), PathBuf::from("/p/c.rs")]
         );
         // Ctrl-clicking the same row again takes it back out.
-        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Toggle);
+        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Toggle, &cache);
         assert_eq!(tree.selected, [PathBuf::from("/p/a.rs")]);
         assert!(!tree.is_selected(Path::new("/p/c.rs")));
 
         // The anchor is the last click — the run reaches back to it, and the
         // root row above `a.rs` is not in it.
-        tree.select(PathBuf::from("/p/a.rs"), SelectMode::Replace);
-        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Range);
+        tree.select(PathBuf::from("/p/a.rs"), SelectMode::Replace, &cache);
+        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Range, &cache);
         assert_eq!(
             tree.selected,
             [
@@ -432,7 +457,7 @@ mod tests {
             ]
         );
         // Re-picking the run shrinks it rather than growing it.
-        tree.select(PathBuf::from("/p/b.rs"), SelectMode::Range);
+        tree.select(PathBuf::from("/p/b.rs"), SelectMode::Range, &cache);
         assert_eq!(
             tree.selected,
             [PathBuf::from("/p/a.rs"), PathBuf::from("/p/b.rs")]
@@ -487,7 +512,7 @@ mod tests {
         // The last root leaving takes everything with it.
         assert!(tree.remove_root(Path::new("/project")));
         assert!(!tree.covered(Path::new("/project/src")));
-        assert!(tree.rows().is_empty());
+        assert!(tree.rows(&TreeCache::default()).is_empty());
     }
 
     /// Only what is on screen is watched — never a whole tree.

@@ -139,11 +139,12 @@ pub struct AppState {
     next_window_id: u64,
 
     pub panels: Vec<Box<dyn Panel>>,
-    /// Shared by every window on purpose: the listings, the watches and the
-    /// expanded set are one lazy tree of the same disk, and a second copy would
-    /// be a second watch on every folder. What each window owns is the *shape*
-    /// of its sidebar, which is in `Window`.
-    pub file_tree: FileTree,
+    /// What the disk said, shared by every window on purpose: the listings and
+    /// the watches are one lazy view of the same disk, and a second copy would
+    /// be a second watch on every folder. Which folders a window *shows*, which
+    /// of them are open and what is selected is the shape of that window's
+    /// sidebar, and lives in `Window.tree`.
+    pub tree_cache: crate::state::filetree::TreeCache,
     pub search: SearchState,
     pub lsp: HashMap<Language, LspStatus>,
 
@@ -286,7 +287,7 @@ impl Default for AppState {
             window: WindowId(1),
             next_window_id: 2,
             panels: default_panels(),
-            file_tree: FileTree::default(),
+            tree_cache: Default::default(),
             search: SearchState::default(),
             lsp: HashMap::new(),
             workspace: None,
@@ -357,6 +358,28 @@ impl AppState {
             Some(index) => &mut self.windows[index],
             None => &mut self.windows[0],
         }
+    }
+
+    /// This window's tree: which folders it shows and what is open in them.
+    /// The listings behind them are `tree_cache`, which every window shares.
+    pub fn tree(&self) -> &FileTree {
+        &self.win().tree
+    }
+
+    fn tree_mut(&mut self) -> &mut FileTree {
+        &mut self.win_mut().tree
+    }
+
+    /// Apply a click to this window's selection. Here rather than straight on
+    /// the tree because a shift-click measures its run in *rows*, and the rows
+    /// come from the shared listings — two fields of `self`, which only a
+    /// method on `self` can hand to each other.
+    fn select_path(&mut self, path: PathBuf, mode: SelectMode) {
+        let id = self.window;
+        let index = self.windows.iter().position(|w| w.id == id).unwrap_or(0);
+        self.windows[index]
+            .tree
+            .select(path, mode, &self.tree_cache);
     }
 
     pub fn win_by(&self, id: WindowId) -> Option<&Window> {
@@ -476,8 +499,23 @@ impl AppState {
     /// Both are bounded by what is on screen: the rows the user expanded and
     /// the tabs they have open, never by the size of the project.
     fn sync_tree_watches(&mut self, w: &Workers) {
-        let dirs = self.file_tree.visible_dirs();
+        // Every window's visible directories, as one set: the trees are per
+        // window but the watches are not, so two windows showing one folder is
+        // one inotify watch, and a folder still shown by *any* window keeps it.
+        let mut dirs: Vec<PathBuf> = self
+            .windows
+            .iter()
+            .flat_map(|win| win.tree.visible_dirs())
+            .collect();
+        dirs.sort();
+        dirs.dedup();
         self.sync_watches(WatchScope::Tree, dirs, w);
+    }
+
+    /// Whether any window still shows this path — what says if the listings
+    /// under it are worth keeping when one window drops a root.
+    fn covered_anywhere(&self, path: &Path) -> bool {
+        self.windows.iter().any(|win| win.tree.covered(path))
     }
 
     /// The user folder itself, always: it is one directory, so one watch, and
@@ -861,44 +899,45 @@ impl AppState {
             Action::AddTreeRoot(path) => {
                 let path = path.canonicalize().unwrap_or(path);
                 self.apply(Action::RememberFolder(path.clone()), w);
-                if self.file_tree.add_root(path.clone()) {
+                if self.tree_mut().add_root(path.clone()) {
                     self.set_status(format!("showing {}", path.display()));
                 }
-                self.file_tree.select(path.clone(), SelectMode::Replace);
-                if self.file_tree.expanded.insert(path.clone()) {
-                    self.file_tree.loading.insert(path.clone());
+                self.select_path(path.clone(), SelectMode::Replace);
+                if self.tree_mut().expanded.insert(path.clone()) {
+                    self.tree_cache.loading.insert(path.clone());
                 }
                 w.fs.list_dir(path);
                 self.sync_tree_watches(w);
             }
             Action::RemoveTreeRoot(path) => {
-                if !self.file_tree.remove_root(&path) {
+                if !self.tree_mut().remove_root(&path) {
                     return;
                 }
                 self.set_status(format!("closed {}", path.display()));
-                // Still under a root that stays? Then nothing left the screen
-                // and its listings and watches are as live as they were.
-                if self.file_tree.covered(&path) {
+                // Still under a root that stays — here or in another window?
+                // Then nothing left the screen and its listings and watches are
+                // as live as they were.
+                if self.covered_anywhere(&path) {
                     self.sync_tree_watches(w);
                     return;
                 }
                 // Otherwise drop exactly what that root was keeping alive —
                 // bounded by what is expanded, never by what is on disk.
                 let gone: Vec<PathBuf> = self
-                    .file_tree
+                    .tree()
                     .expanded
                     .iter()
                     .filter(|dir| dir.starts_with(&path))
                     .cloned()
                     .collect();
                 for dir in gone {
-                    self.file_tree.expanded.remove(&dir);
-                    self.file_tree.loading.remove(&dir);
+                    self.tree_mut().expanded.remove(&dir);
+                    self.tree_cache.loading.remove(&dir);
                 }
-                self.file_tree.listings.retain(|dir, _| !dir.starts_with(&path));
-                self.file_tree.selected.retain(|p| !p.starts_with(&path));
-                if self.file_tree.anchor.as_ref().is_some_and(|a| a.starts_with(&path)) {
-                    self.file_tree.anchor = None;
+                self.tree_cache.listings.retain(|dir, _| !dir.starts_with(&path));
+                self.tree_mut().selected.retain(|p| !p.starts_with(&path));
+                if self.tree_mut().anchor.as_ref().is_some_and(|a| a.starts_with(&path)) {
+                    self.tree_mut().anchor = None;
                 }
                 self.sync_tree_watches(w);
             }
@@ -1198,7 +1237,7 @@ impl AppState {
                 // comparison downstream depend on one canonical spelling.
                 let root = root.canonicalize().unwrap_or(root);
                 self.apply(Action::RememberFolder(root.clone()), w);
-                self.file_tree.reset(root.clone());
+                self.tree_mut().reset(root.clone());
                 // The old tree is gone, and so are the reasons to watch it:
                 // declaring the new set drops every watch the old one held.
                 w.fs.list_dir(root.clone());
@@ -1490,24 +1529,24 @@ impl AppState {
             // Watches follow what is on screen: one per visible directory,
             // dropped again on collapse. Nothing here walks the tree.
             Action::ToggleDir(path) => {
-                if self.file_tree.expanded.contains(&path) {
-                    self.file_tree.expanded.remove(&path);
+                if self.tree_mut().expanded.contains(&path) {
+                    self.tree_mut().expanded.remove(&path);
                 } else {
-                    self.file_tree.expanded.insert(path.clone());
+                    self.tree_mut().expanded.insert(path.clone());
                     // The rows appear this frame from the listing we already
                     // have — no wait, no spinner. The relist behind them is
                     // what keeps "already have" from meaning "stale": while
                     // the folder was closed it was not watched, so anything
                     // could have happened in it.
-                    if !self.file_tree.listings.contains_key(&path) {
-                        self.file_tree.loading.insert(path.clone());
+                    if !self.tree_cache.listings.contains_key(&path) {
+                        self.tree_cache.loading.insert(path.clone());
                     }
                     w.fs.list_dir(path);
                 }
                 self.sync_tree_watches(w);
             }
-            Action::SelectPath { path, mode } => self.file_tree.select(path, mode),
-            Action::TreeRevealed => self.file_tree.reveal = None,
+            Action::SelectPath { path, mode } => self.select_path(path, mode),
+            Action::TreeRevealed => self.tree_mut().reveal = None,
             Action::RevealInTree(path) => {
                 self.win_mut().sidebar.active = PanelId::Files;
                 self.win_mut().sidebar.visible = true;
@@ -1518,24 +1557,24 @@ impl AppState {
                 // Nothing in the sidebar contains it: rather than fail to
                 // locate what the user asked for, its folder becomes a root of
                 // its own. One added row, no walk.
-                if !self.file_tree.covered(&path) {
+                if !self.tree_mut().covered(&path) {
                     if let Some(dir) = path.parent().map(|p| p.to_path_buf()) {
                         self.apply(Action::AddTreeRoot(dir), w);
                     }
                 }
                 // Expand every ancestor that is inside a root we already show,
                 // which is a walk *up* a single path — never a walk down a tree.
-                for dir in self.file_tree.ancestors_within_roots(&path) {
-                    if self.file_tree.expanded.insert(dir.clone()) {
-                        self.file_tree.loading.insert(dir.clone());
+                for dir in self.tree_mut().ancestors_within_roots(&path) {
+                    if self.tree_mut().expanded.insert(dir.clone()) {
+                        self.tree_cache.loading.insert(dir.clone());
                         w.fs.list_dir(dir);
                     }
                 }
                 self.sync_tree_watches(w);
-                self.file_tree.select(path.clone(), SelectMode::Replace);
+                self.select_path(path.clone(), SelectMode::Replace);
                 // The row does not exist until the listings arrive, so the
                 // scroll is a standing request the panel fills when it can.
-                self.file_tree.reveal = Some(path);
+                self.tree_mut().reveal = Some(path);
             }
             Action::NewFileIn(dir) => self.ask_for_name(w, dir, false),
             Action::NewFolderIn(dir) => self.ask_for_name(w, dir, true),
@@ -1617,7 +1656,7 @@ impl AppState {
             Action::CopyPathTo { from, to } => w.fs.copy(from, to),
             Action::RemovePath(path) => w.fs.remove(path),
             Action::RefreshTree => {
-                for dir in self.file_tree.visible_dirs() {
+                for dir in self.tree_mut().visible_dirs() {
                     w.fs.list_dir(dir);
                 }
                 // Re-arm the watches too: a directory that was deleted and
@@ -1684,8 +1723,8 @@ impl AppState {
 
             // ---- worker replies ------------------------------------------
             Action::DirListed { path, listing } => {
-                self.file_tree.loading.remove(&path);
-                self.file_tree.listings.insert(path, listing);
+                self.tree_cache.loading.remove(&path);
+                self.tree_cache.listings.insert(path, listing);
             }
             Action::PathClaimed { path, elsewhere } => {
                 if !elsewhere {
@@ -1891,13 +1930,13 @@ impl AppState {
                 // inside a collapsed one, has no rows to correct.
                 for path in &paths {
                     if let Some(parent) = path.parent() {
-                        if self.file_tree.expanded.contains(parent)
-                            && self.file_tree.is_shown(parent)
+                        if self.tree_mut().expanded.contains(parent)
+                            && self.tree_mut().is_shown(parent)
                         {
                             dirs.insert(parent.to_path_buf());
                         }
                     }
-                    if self.file_tree.expanded.contains(path) && self.file_tree.is_shown(path) {
+                    if self.tree_mut().expanded.contains(path) && self.tree_mut().is_shown(path) {
                         dirs.insert(path.clone());
                     }
                 }
@@ -2126,15 +2165,6 @@ impl AppState {
         let mut windows = self.windows.iter().map(|win| self.window_session(win));
         let first = windows.next().unwrap_or_default();
 
-        let mut expanded: Vec<PathBuf> = self
-            .file_tree
-            .expanded
-            .iter()
-            .take(session::MAX_EXPANDED)
-            .cloned()
-            .collect();
-        expanded.sort();
-
         Session {
             workspace: self.workspace.clone(),
             files: first.files,
@@ -2143,8 +2173,10 @@ impl AppState {
             // Every other window, so a two-screen arrangement comes back the
             // way it was left rather than collapsing into one.
             windows: windows.take(session::MAX_WINDOWS - 1).collect(),
-            tree_roots: self.file_tree.roots.clone(),
-            expanded,
+            // The first window's sidebar stays in the top-level fields, where
+            // a build that never knew about a second window still finds it.
+            tree_roots: first.tree_roots,
+            expanded: first.expanded,
         }
     }
 
@@ -2190,21 +2222,38 @@ impl AppState {
         // What is left for a build that does not know about `tabs`: the files,
         // exactly as it always wrote them.
         let files = tabs.iter().filter_map(|t| t.path.clone()).collect();
-        session::WindowSession { files, active, tabs }
+
+        // This window's sidebar: which folders it shows and which are open.
+        let mut expanded: Vec<PathBuf> = win
+            .tree
+            .expanded
+            .iter()
+            .take(session::MAX_EXPANDED)
+            .cloned()
+            .collect();
+        expanded.sort();
+
+        session::WindowSession {
+            files,
+            active,
+            tabs,
+            tree_roots: win.tree.roots.clone(),
+            expanded,
+        }
     }
 
-    /// Everything a session restores goes through `apply`, so restoring cannot
-    /// reach any state that opening the same things by hand would not.
-    fn restore_session(&mut self, session: Session, w: &Workers) {
-        if let Some(root) = session.workspace.clone() {
-            if root.is_dir() {
-                self.apply(Action::SetWorkspace(root), w);
-            }
-        }
-        let roots: Vec<PathBuf> = session
+    /// Put one window's sidebar back: the folders it showed and which of them
+    /// were open. Per window, because the tree is per window — coming back to
+    /// two windows both showing the first one's folders is one of them lost.
+    ///
+    /// Costs one listing per remembered directory, which is what the user
+    /// clicking them open would have cost, and is capped the same way.
+    fn restore_tree(&mut self, window: &session::WindowSession, w: &Workers) {
+        let roots: Vec<PathBuf> = window
             .tree_roots
-            .into_iter()
+            .iter()
             .take(session::MAX_TREE_ROOTS)
+            .cloned()
             .collect();
         for root in roots.iter().filter(|root| root.is_dir()) {
             self.apply(Action::AddTreeRoot(root.clone()), w);
@@ -2217,18 +2266,30 @@ impl AppState {
                 self.apply(Action::RemoveTreeRoot(workspace), w);
             }
         }
-        // One listing per remembered directory — the same cost as the user
-        // clicking them open, and capped either way.
-        for dir in session.expanded.into_iter().take(session::MAX_EXPANDED) {
-            if self.file_tree.expanded.contains(&dir) || !dir.is_dir() {
+        for dir in window.expanded.iter().take(session::MAX_EXPANDED) {
+            if self.tree().expanded.contains(dir) || !dir.is_dir() {
                 continue;
             }
-            self.file_tree.expanded.insert(dir.clone());
-            self.file_tree.loading.insert(dir.clone());
-            w.fs.list_dir(dir);
+            self.tree_mut().expanded.insert(dir.clone());
+            // Another window may already be listing it; one listing serves
+            // both, so ask only when nobody has.
+            if self.tree_cache.loading.insert(dir.clone())
+                && !self.tree_cache.listings.contains_key(dir)
+            {
+                w.fs.list_dir(dir.clone());
+            }
         }
         self.sync_tree_watches(w);
+    }
 
+    /// Everything a session restores goes through `apply`, so restoring cannot
+    /// reach any state that opening the same things by hand would not.
+    fn restore_session(&mut self, session: Session, w: &Workers) {
+        if let Some(root) = session.workspace.clone() {
+            if root.is_dir() {
+                self.apply(Action::SetWorkspace(root), w);
+            }
+        }
         // The first window is the one we already have; the rest are opened as
         // they are restored. Each file is asked for by the window it belongs
         // to, and `opening` remembers which, so a slow read still lands there.
@@ -2241,6 +2302,8 @@ impl AppState {
                 files: session.files,
                 active: session.active,
                 tabs: session.tabs,
+                tree_roots: session.tree_roots,
+                expanded: session.expanded,
             },
         )];
         for window in extra {
@@ -2249,6 +2312,7 @@ impl AppState {
         for (id, window) in restoring {
             self.window = id;
             self.win_mut().pending_active = window.active;
+            self.restore_tree(&window, w);
             // `tabs` is the whole list and `files` is what is left of it for
             // an older build; a file written by one of those has only `files`,
             // so it stands in when there are no tabs to read.
@@ -2443,6 +2507,18 @@ impl AppState {
         // looking like the one it was opened from rather than like a default.
         let mut window = Window::new(id);
         window.sidebar = self.win().sidebar.clone();
+        // And showing the same folders, opened the same way: a second window
+        // onto the project you are in is the common case, and one that came up
+        // with an empty sidebar would be a folder to find again. The selection
+        // is not carried — what is picked is a gesture, not a place, and the
+        // new window has had no gestures. Nothing is read: the listings are
+        // shared, so this is two windows over one set of watches.
+        window.tree = FileTree {
+            selected: Vec::new(),
+            anchor: None,
+            reveal: None,
+            ..self.win().tree.clone()
+        };
         self.windows.push(window);
         id
     }
@@ -6035,6 +6111,43 @@ mod tests {
             state.reopening.is_empty(),
             "it is taken, so the next view of the same file starts fresh"
         );
+    }
+
+    /// The tree is per window: a second window comes up showing what the first
+    /// one showed, and from then on the two disagree freely. What the disk
+    /// said stays shared — one listing and one watch per folder, however many
+    /// windows are looking at it.
+    #[test]
+    fn each_window_has_its_own_tree_over_one_set_of_listings() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let here = std::env::temp_dir();
+        state.apply(Action::AddTreeRoot(here.clone()), &w);
+        let first = state.win().id;
+
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+        assert_eq!(
+            state.win_by(second).unwrap().tree.roots,
+            state.win_by(first).unwrap().tree.roots,
+            "a new window opens on the folders the one it came from was showing"
+        );
+        assert!(
+            state.win_by(second).unwrap().tree.selected.is_empty(),
+            "what is picked is a gesture, and the new window has had none"
+        );
+
+        // The second window closes the root. The first still has it, so the
+        // listings and the watch under it are as live as they were.
+        state.apply(Action::RemoveTreeRoot(here.clone()), &w);
+        assert!(state.win_by(second).unwrap().tree.roots.is_empty());
+        assert_eq!(state.win_by(first).unwrap().tree.roots, vec![here.clone()]);
+        assert!(state.covered_anywhere(&here));
+
+        // And a session carries each window's sidebar separately.
+        let session = state.session();
+        assert_eq!(session.tree_roots, vec![here]);
+        assert!(session.windows[0].tree_roots.is_empty());
     }
 
     /// A tab dragged out of its window goes to the window it was dropped on —

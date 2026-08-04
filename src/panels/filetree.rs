@@ -41,7 +41,7 @@ impl Panel for FileTreePanel {
     /// measure, and it only runs when they ask for it by double-clicking the
     /// edge, never per frame.
     fn preferred_width(&self, cx: &Ctx<'_>, ctx: &egui::Context) -> Option<f32> {
-        let rows = cx.state.file_tree.rows();
+        let rows = cx.state.tree().rows(&cx.state.tree_cache);
         if rows.is_empty() {
             return None;
         }
@@ -69,7 +69,7 @@ impl Panel for FileTreePanel {
 
         // Empty because no folder was opened, or because the user closed every
         // root: either way there is nothing to show but the way back.
-        if state.file_tree.roots.is_empty() {
+        if state.tree().roots.is_empty() {
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new("No folder open")
@@ -92,9 +92,9 @@ impl Panel for FileTreePanel {
         // that — so the row count is bounded twice over.
         // A root that cannot be listed says so — the rest of the tree is still
         // fine, and one line per root is bounded by the rows above it.
-        for root in &state.file_tree.roots {
+        for root in &state.tree().roots {
             if let Some(error) = state
-                .file_tree
+                .tree_cache
                 .listings
                 .get(root)
                 .and_then(|l| l.error.as_ref())
@@ -103,14 +103,14 @@ impl Panel for FileTreePanel {
             }
         }
 
-        let rows = state.file_tree.rows();
+        let rows = state.tree().rows(&state.tree_cache);
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
 
         // A locate asks for a row that may not have existed yet when it was
         // asked for. Fill the request the frame the row turns up, and say so,
         // so it is not re-scrolled on every frame after.
         let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
-        if let Some(wanted) = &state.file_tree.reveal {
+        if let Some(wanted) = &state.tree().reveal {
             match rows.iter().position(|row| &row.entry.path == wanted) {
                 Some(index) => {
                     let middle = (ui.available_height() - row_h) * 0.5;
@@ -119,7 +119,7 @@ impl Panel for FileTreePanel {
                 }
                 // Nothing left to list and still no row: the path is not in the
                 // tree at all, so stop looking rather than scan for it forever.
-                None if state.file_tree.loading.is_empty() => {
+                None if state.tree_cache.loading.is_empty() => {
                     actions.push(Action::TreeRevealed);
                 }
                 None => {}
@@ -137,7 +137,7 @@ impl Panel for FileTreePanel {
                     Vec2::new(ui.available_width().max(120.0), row_h),
                     Sense::click(),
                 );
-                let selected = state.file_tree.is_selected(&row.entry.path);
+                let selected = state.tree().is_selected(&row.entry.path);
                 if selected {
                     ui.painter().rect_filled(rect, 3.0, theme.chrome_active);
                 } else if response.hovered() {
@@ -203,7 +203,7 @@ impl Panel for FileTreePanel {
                     });
                 }
                 let targets = if selected {
-                    state.file_tree.targets()
+                    state.tree().targets()
                 } else {
                     vec![row.entry.path.clone()]
                 };
