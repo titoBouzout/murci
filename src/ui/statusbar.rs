@@ -68,11 +68,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // does, and shows what would run before running anything.
             match status {
                 LspStatus::NotInstalled(_) => {
-                    if ui
-                        .selectable_label(false, label)
-                        .on_hover_text("no server: click to install one")
-                        .clicked()
-                    {
+                    let response = ui.selectable_label(false, label);
+                    super::tooltip::on(state, &response, "no server: click to install one");
+                    if response.clicked() {
                         if let Some(view) = state.focus() {
                             actions.push(Action::OfferInstall { view });
                         }

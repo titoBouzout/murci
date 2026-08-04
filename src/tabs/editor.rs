@@ -568,15 +568,19 @@ fn draw(
     }
 
     // The squiggle's own tooltip, for the moment before a hover popup exists —
-    // and only then. Once the pointer's own popup is up it carries the
-    // complaint at the top of the answer, and a tooltip repeating it beside
-    // the popup is the same sentence twice in two places.
-    let answered_by_popup = state.popup_for(tab).is_some_and(|p| p.transient);
+    // and only then. Once a hover popup is up it carries the complaint at the
+    // top of the answer, and a tooltip repeating it beside the popup is the
+    // same sentence twice in two places.
+    //
+    // *Any* hover popup, not only one the pointer is still holding open:
+    // pinning one, or resizing it, clears `transient` without changing a word
+    // of what it says, and that used to be enough to bring the tooltip back
+    // beside it. What decides is what kind of popup it is.
+    let answered_by_popup = state
+        .popup_for(tab)
+        .is_some_and(|p| matches!(p.kind, crate::state::popup::PopupKind::Info));
     if let (Some((_, text)), false) = (hover_message, answered_by_popup) {
-        response.clone().show_tooltip_ui(|ui| {
-            ui.set_max_width(520.0);
-            ui.label(text);
-        });
+        crate::ui::tooltip::show(state, &response, text);
     }
 
     if let Some(rail) = &rail {

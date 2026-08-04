@@ -7,6 +7,7 @@ pub mod sidebar;
 pub mod statusbar;
 pub mod tabbar;
 pub mod theme;
+pub mod tooltip;
 
 use crate::state::action::Action;
 use crate::state::tab::TabId;

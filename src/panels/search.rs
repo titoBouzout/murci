@@ -77,13 +77,12 @@ impl Panel for SearchPanel {
             if ui.button("Search").clicked() || submitted {
                 actions.push(Action::RunSearch);
             }
-            if !names
-                && ui
-                    .button("Replace All")
-                    .on_hover_text("Rewrite every match on disk")
-                    .clicked()
-            {
-                actions.push(Action::ReplaceAll);
+            if !names {
+                let response = ui.button("Replace All");
+                crate::ui::tooltip::on(state, &response, "Rewrite every match on disk");
+                if response.clicked() {
+                    actions.push(Action::ReplaceAll);
+                }
             }
             if state.search.running {
                 ui.spinner();
