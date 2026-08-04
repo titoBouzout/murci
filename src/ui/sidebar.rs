@@ -63,7 +63,18 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             if grip.drag_started() {
                 actions.push(Action::DragWindow(state.win().id));
             }
-            ui.horizontal(|ui| {
+            // The strip is exactly one button tall, and said so rather than
+            // left to `ui.horizontal`, which sizes a row to egui's
+            // `interact_size` — 18 points, where an icon button is 24. The
+            // icons allocated left to right grew the row past it and the group
+            // allocated right to left centred itself in what was left, so the
+            // two ends of one strip sat on two different middles. One band, one
+            // middle, and both ends land on it.
+            let row = egui::vec2(ui.available_width(), state.theme.metrics.icon_button);
+            ui.allocate_ui_with_layout(
+                row,
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for panel in &state.panels {
                     let selected = state.win().sidebar.active == panel.id();
@@ -86,7 +97,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         actions.push(Action::SetSidebarSide(flip.1));
                     }
                 });
-            });
+            },
+            );
             ui.separator();
 
             // Claiming the width, still: a panel reports the width of what is
