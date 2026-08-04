@@ -20,7 +20,7 @@
 
 pub mod folders;
 pub mod jsonc;
-pub mod language;
+pub mod language_tool;
 pub mod menus;
 pub mod schemes;
 pub mod session;
@@ -60,7 +60,7 @@ pub const FONTS_README: &str = "fonts/README.md";
 const TEMPLATES: &[(&str, &str)] = &[
     (SETTINGS, settings::DEFAULT_SETTINGS),
     (THEME, theme::DEFAULT_THEME),
-    (language::LANGUAGE, language::DEFAULT_LANGUAGE),
+    (language_tool::LANGUAGE_TOOL, language_tool::DEFAULT_LANGUAGE_TOOL),
     (KEYMAP, DEFAULT_KEYMAP),
     (MOUSEMAP, DEFAULT_MOUSEMAP),
     (
@@ -96,6 +96,9 @@ const TEMPLATES: &[(&str, &str)] = &[
 /// The move happens once; after it the old names are simply absent.
 const MOVED: &[(&str, &str)] = &[
     ("keymap.json", KEYMAP),
+    // The prose checker's file, named for what it configures rather than for
+    // the word "language", which in an editor means the language of the code.
+    ("language.json", language_tool::LANGUAGE_TOOL),
     ("mousemap.json", MOUSEMAP),
     ("menu-tab.json", "menus/tab.json"),
     ("menu-editor.json", "menus/editor.json"),
@@ -292,8 +295,8 @@ pub fn theme_path() -> Option<PathBuf> {
 
 /// What the prose checker asks and where. Watched like the rest, because the
 /// editor writes it too: "ignore this word" is a line appended to it.
-pub fn language_path() -> Option<PathBuf> {
-    dir().map(|d| d.join(language::LANGUAGE))
+pub fn language_tool_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(language_tool::LANGUAGE_TOOL))
 }
 
 /// The folder of colour schemes. One `.json` per scheme, listed when the
@@ -319,7 +322,7 @@ pub fn is_settings_file(path: &Path) -> bool {
     let menu_files = menus::MenuId::ALL
         .iter()
         .map(|id| dir().map(|d| d.join(id.file_name())));
-    [settings_path(), theme_path(), keymap_path(), mousemap_path(), language_path()]
+    [settings_path(), theme_path(), keymap_path(), mousemap_path(), language_tool_path()]
         .into_iter()
         .chain(menu_files)
         .flatten()

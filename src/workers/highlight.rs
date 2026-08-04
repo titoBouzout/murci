@@ -60,7 +60,7 @@ pub struct HighlightRequest {
     /// Lines the editor wants coloured, end exclusive.
     pub window: (usize, usize),
     /// Which scopes hold prose, and which of them are not prose after all —
-    /// `scopes` and `skip_scopes` from `language.json`. Empty when the prose
+    /// `scopes` and `skip_scopes` from `language-tool.json`. Empty when the prose
     /// checker is off, and then nothing here does any extra work at all.
     pub prose_scopes: Vec<String>,
     pub skip_scopes: Vec<String>,

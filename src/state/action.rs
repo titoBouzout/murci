@@ -442,7 +442,7 @@ pub enum Action {
     /// every other derived thing: an answer about text that has since been
     /// typed over is dropped, never drawn.
     Corrections { doc: DocId, version: u64, items: Vec<Correction> },
-    /// Turn the prose checker on or off. Writes `language.json`, because a
+    /// Turn the prose checker on or off. Writes `language-tool.json`, because a
     /// checker switched off in the middle of something has to still be off
     /// tomorrow.
     ToggleLanguageTool,

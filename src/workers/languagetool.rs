@@ -9,7 +9,7 @@
 //! offsets that come back still mean something.
 //!
 //! The server is not ours to start. It is a thing the user runs — a container,
-//! a jar, a public instance — and `language.json` says where. When it is not
+//! a jar, a public instance — and `language-tool.json` says where. When it is not
 //! there the editor says so once and carries on: a checker that cannot be
 //! reached costs the squiggles and nothing else.
 
@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 use crate::state::action::Action;
 use crate::state::document::{Correction, DocId};
-use crate::user::language::LanguageTool;
+use crate::user::language_tool::LanguageTool;
 
 /// A run of the text being checked, and whether the server is to read it.
 ///
@@ -149,7 +149,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
 }
 
 /// One round trip. Everything about it — the URL, the language, the rules —
-/// came out of `language.json`; nothing is decided here.
+/// came out of `language-tool.json`; nothing is decided here.
 fn ask(check: &Check) -> Result<Vec<Correction>, String> {
     let config = &check.config;
     let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
@@ -482,7 +482,7 @@ mod tests {
     /// default — a suite that fails because a container is not running is a
     /// suite nobody trusts — and run by hand with
     /// `cargo test -- --ignored languagetool` against a server on the port
-    /// `language.json` names.
+    /// `language-tool.json` names.
     #[test]
     #[ignore = "needs a LanguageTool server"]
     fn a_live_server_finds_the_mistake_in_a_comment() {

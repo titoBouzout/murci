@@ -1,4 +1,4 @@
-//! `language.json`: what the prose checker asks, and where it asks it.
+//! `language-tool.json`: what the prose checker asks, and where it asks it.
 //!
 //! Spelling and grammar are not a language server's job and not a syntax's —
 //! they are a question about the *prose* in a file, which is a different thing
@@ -19,8 +19,8 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const LANGUAGE: &str = "language.json";
-pub const DEFAULT_LANGUAGE: &str = include_str!("../../assets/language.json");
+pub const LANGUAGE_TOOL: &str = "language-tool.json";
+pub const DEFAULT_LANGUAGE_TOOL: &str = include_str!("../../assets/language-tool.json");
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -150,8 +150,8 @@ impl LanguageTool {
     /// parse loses only itself.
     pub fn load() -> LanguageTool {
         let mut config: LanguageTool =
-            super::jsonc::from_str(DEFAULT_LANGUAGE).unwrap_or_default();
-        if let Some(path) = super::dir().map(|d| d.join(LANGUAGE)) {
+            super::jsonc::from_str(DEFAULT_LANGUAGE_TOOL).unwrap_or_default();
+        if let Some(path) = super::dir().map(|d| d.join(LANGUAGE_TOOL)) {
             if let Ok(text) = std::fs::read_to_string(path) {
                 if let Ok(user) = super::jsonc::from_str(&text) {
                     config = user;
@@ -164,7 +164,7 @@ impl LanguageTool {
     /// Writes the file. Called from a worker: everything in this module
     /// touches the filesystem.
     pub fn save(&self) -> Result<(), String> {
-        let path = super::dir().map(|d| d.join(LANGUAGE)).ok_or("no config directory")?;
+        let path = super::dir().map(|d| d.join(LANGUAGE_TOOL)).ok_or("no config directory")?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
@@ -238,15 +238,15 @@ mod tests {
     #[test]
     fn the_template_is_what_we_would_write() {
         crate::user::expect_asset(
-            "assets/language.json",
-            DEFAULT_LANGUAGE,
+            "assets/language-tool.json",
+            DEFAULT_LANGUAGE_TOOL,
             &LanguageTool::default().to_jsonc().unwrap(),
         );
     }
 
     #[test]
     fn the_template_parses_into_the_defaults() {
-        let from_template: LanguageTool = crate::user::jsonc::from_str(DEFAULT_LANGUAGE).unwrap();
+        let from_template: LanguageTool = crate::user::jsonc::from_str(DEFAULT_LANGUAGE_TOOL).unwrap();
         assert_eq!(from_template, LanguageTool::default());
     }
 

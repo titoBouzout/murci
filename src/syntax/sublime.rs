@@ -264,7 +264,7 @@ impl Styler {
     }
 }
 
-/// Which scope stacks hold prose, as `language.json` names them.
+/// Which scope stacks hold prose, as `language-tool.json` names them.
 ///
 /// The same shape as [`Styler`] and for the same reason: it is asked once per
 /// token, the stacks repeat on every line, and the answer is memoised. It

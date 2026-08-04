@@ -103,7 +103,7 @@ pub struct HighlightMap {
     pub first: usize,
     pub lines: Vec<Box<[Span]>>,
     /// The runs in this window that are prose — a comment, a docstring, the
-    /// paragraphs of a markdown file — as the scopes in `language.json` name
+    /// paragraphs of a markdown file — as the scopes in `language-tool.json` name
     /// them. Empty when the prose checker is off, and computed here because
     /// this is the one place the scope stack exists: asking a second parser
     /// what a character is inside of would be the same work twice.

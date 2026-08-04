@@ -242,7 +242,7 @@ pub enum Command {
     /// Never run the rule that produced this complaint again.
     IgnoreRule,
     /// Stop checking the kind of text this was found in — the scope, added to
-    /// `skip_scopes` in `language.json`.
+    /// `skip_scopes` in `language-tool.json`.
     SkipScope,
 
     // ---- language server ---------------------------------------------------

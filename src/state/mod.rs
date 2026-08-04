@@ -165,11 +165,11 @@ pub struct AppState {
     pub theme_errors: Vec<String>,
     pub keymap: Keymap,
     pub menus: Menus,
-    /// What the prose checker asks and where — `language.json`, whole. Shared
+    /// What the prose checker asks and where — `language-tool.json`, whole. Shared
     /// with the worker as it stands rather than copied field by field: it is
     /// one question ("what does the checker do here?") and it travels with
     /// every check.
-    pub language_tool: std::sync::Arc<crate::user::language::LanguageTool>,
+    pub language_tool: std::sync::Arc<crate::user::language_tool::LanguageTool>,
     /// Clipboard work for the frame loop: egui owns the clipboard, not us.
     pub clipboard: Vec<ClipboardJob>,
     pub font_size: f32,
@@ -352,7 +352,7 @@ impl Default for AppState {
             theme_errors: Vec::new(),
             keymap: Keymap::default(),
             menus: Menus::default(),
-            language_tool: std::sync::Arc::new(crate::user::language::LanguageTool::default()),
+            language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
             clipboard: Vec::new(),
             font_size: 14.0,
             minimap: true,
@@ -2484,7 +2484,7 @@ impl AppState {
     fn reload_settings(&mut self) {
         self.keymap = Keymap::load();
         self.menus = Menus::load();
-        self.set_language_tool(crate::user::language::LanguageTool::load());
+        self.set_language_tool(crate::user::language_tool::LanguageTool::load());
         self.folders = crate::user::folders::load();
         self.apply_settings(Settings::load());
         let first_error = self
@@ -3653,13 +3653,13 @@ impl AppState {
         });
     }
 
-    /// `language.json` changed: the checker, its scopes, its ignore lists.
+    /// `language-tool.json` changed: the checker, its scopes, its ignore lists.
     ///
     /// Everything derived from it is dropped rather than kept and hoped for —
     /// a squiggle produced under the old rules is exactly the stale answer the
     /// derived layer exists to prevent — and the next window that is coloured
     /// asks again.
-    fn set_language_tool(&mut self, config: crate::user::language::LanguageTool) {
+    fn set_language_tool(&mut self, config: crate::user::language_tool::LanguageTool) {
         self.language_tool = std::sync::Arc::new(config.clamped());
         // Bounded by what is open, which is bounded by the tabs there are.
         for doc in self.docs.values_mut() {
@@ -3672,7 +3672,7 @@ impl AppState {
         }
     }
 
-    /// Write `language.json` back. Off the UI thread — it is a file — and the
+    /// Write `language-tool.json` back. Off the UI thread — it is a file — and the
     /// state layer has already been updated, so the write is the slow half of
     /// something that has visibly happened already.
     fn save_language_tool(&self, w: &Workers) {
@@ -3680,7 +3680,7 @@ impl AppState {
         let tx = w.actions.clone();
         std::thread::spawn(move || {
             if let Err(err) = config.save() {
-                let _ = tx.send(Action::Error(format!("language.json: {err}")));
+                let _ = tx.send(Action::Error(format!("language-tool.json: {err}")));
             }
         });
     }
