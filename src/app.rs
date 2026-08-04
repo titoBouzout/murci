@@ -42,7 +42,7 @@ impl App {
 
         let args: Vec<std::path::PathBuf> = std::env::args()
             .skip(1)
-            .map(std::path::PathBuf::from)
+            .map(|arg| path_arg(&arg))
             .filter(|p| p.exists())
             .collect();
         let files: Vec<_> = args.iter().filter(|p| p.is_file()).cloned().collect();
@@ -68,7 +68,19 @@ impl App {
 
         // A workspace root first: the file tree and every language server need
         // one, and a bare file argument should still land inside a project.
-        let root = explicit_root.or_else(|| std::env::current_dir().ok());
+        // The working directory is the right guess only when the file is
+        // *under* it — that is a shell in a project. A file manager launches us
+        // from wherever it happens to be, and rooting the tree and every
+        // language server at `/` because of that helps nobody, so the file's
+        // own folder wins.
+        let root = explicit_root.or_else(|| {
+            let cwd = std::env::current_dir().ok();
+            let Some(file) = files.first() else { return cwd };
+            match cwd.filter(|cwd| file.starts_with(cwd)) {
+                Some(cwd) => Some(cwd),
+                None => file.parent().map(|p| p.to_path_buf()),
+            }
+        });
         if let Some(root) = root {
             app.state.apply(Action::SetWorkspace(root), &app.workers);
         }
@@ -83,6 +95,52 @@ impl App {
 
         app
     }
+}
+
+/// One command-line argument, as a path.
+///
+/// A file manager launching us through the desktop entry does not always hand
+/// over a path: KDE hands the `Open With` menu a `file://` URI, percent-escaped
+/// and all, and an argument we cannot read is an argument we drop — which looks
+/// from the outside like the editor opening the folder and losing the file.
+fn path_arg(arg: &str) -> std::path::PathBuf {
+    let Some(rest) = arg.strip_prefix("file://") else {
+        return std::path::PathBuf::from(arg);
+    };
+    // `file:///x` and `file://localhost/x` are the same file. Any other
+    // authority names a machine that is not this one, so it stays as it came
+    // and fails the `exists` test like any other argument we cannot open.
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return std::path::PathBuf::from(arg);
+    }
+    match unescape(rest) {
+        Some(path) => std::path::PathBuf::from(path),
+        None => std::path::PathBuf::from(arg),
+    }
+}
+
+/// Percent-decoding, over bytes, because a path is bytes. `None` when what
+/// comes out is not a string this platform can name a file with.
+fn unescape(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // Bounded by the length of one argument, which is the length of one
+        // path — nothing here grows with anything the editor holds.
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
 }
 
 /// What a window calls itself: what it is showing, and the folder it is in.
@@ -268,5 +326,34 @@ impl eframe::App for App {
         // Same reason: the files this window held are nobody's now, and a
         // claim left behind costs the next window a failed connect to clear.
         self.workers.ipc.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_arg;
+    use std::path::PathBuf;
+
+    /// What a file manager hands us through the desktop entry, and what a
+    /// shell hands us, are the same file.
+    #[test]
+    fn a_uri_argument_is_a_path() {
+        assert_eq!(
+            path_arg("file:///home/a/My%20Notes.md"),
+            PathBuf::from("/home/a/My Notes.md")
+        );
+        assert_eq!(
+            path_arg("file://localhost/tmp/x.rs"),
+            PathBuf::from("/tmp/x.rs")
+        );
+        assert_eq!(path_arg("/tmp/x.rs"), PathBuf::from("/tmp/x.rs"));
+        // A percent that is not an escape is a character in a file name.
+        assert_eq!(path_arg("file:///tmp/100%"), PathBuf::from("/tmp/100%"));
+        // Not this machine: left alone, so it fails as an argument rather
+        // than opening some unrelated local path.
+        assert_eq!(
+            path_arg("file://elsewhere/tmp/x"),
+            PathBuf::from("file://elsewhere/tmp/x")
+        );
     }
 }
