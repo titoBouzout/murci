@@ -152,6 +152,11 @@ pub struct Document {
     /// `[the docs](https://…)`, once the target is gone. Sorted by line, and
     /// empty for a file, where a link is whatever the text plainly says.
     pub links: Vec<crate::syntax::Link>,
+    /// Lines that are a horizontal rule: empty in the text, and drawn as a line
+    /// across the view. A hover's `---` separates the complaint from the answer
+    /// and the signature from the prose, so it is drawn as a separator rather
+    /// than left as three hyphens. Sorted, and empty for a file.
+    pub rules: Vec<usize>,
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,
@@ -182,6 +187,7 @@ impl Document {
             segments: Vec::new(),
             emphasis: Vec::new(),
             links: Vec::new(),
+            rules: Vec::new(),
             read_only: false,
         }
     }

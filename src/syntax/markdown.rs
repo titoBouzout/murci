@@ -31,6 +31,10 @@ pub struct Rendered {
     /// coordinates, same ordering, and for the same reason: the target left the
     /// text, so the words that are left have to carry it.
     pub links: Vec<Link>,
+    /// Lines that were a `---`. They are left empty in the text and named here
+    /// instead: a horizontal rule is a line drawn across the popup, not three
+    /// hyphens for the reader to recognise. Sorted, like everything else here.
+    pub rules: Vec<usize>,
 }
 
 /// Turn markdown into the text a popup shows, the segments that colour it and
@@ -43,6 +47,7 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
     let mut segments: Vec<Segment> = Vec::new();
     let mut emphasis: Vec<Emphasis> = Vec::new();
     let mut links: Vec<Link> = Vec::new();
+    let mut rules: Vec<usize> = Vec::new();
     // The language covering the run of lines being accumulated.
     let mut run: Option<(usize, Language)> = None;
 
@@ -88,6 +93,18 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
                     let language = Language::from_id(&tag).unwrap_or(default);
                     run = Some((lines.len(), language));
                     fence = Some((marker, language));
+                    continue;
+                }
+                // A horizontal rule is a mark, not text: the line is left empty
+                // and named, and the popup draws a line across it. Three
+                // hyphens for the reader to recognise as a divider is markdown
+                // showing through the thing that was supposed to render it.
+                if is_rule(trimmed) {
+                    if run.is_none() {
+                        run = Some((lines.len(), Language::Markdown));
+                    }
+                    rules.push(lines.len());
+                    lines.push(String::new());
                     continue;
                 }
                 // A blank run of any length reads as one blank line.
@@ -164,6 +181,11 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
         l.end = l.end.saturating_sub(indent as u32);
         kept && l.end > l.start
     });
+    rules.retain_mut(|r| {
+        let kept = *r >= lead && *r - lead < lines.len();
+        *r = r.saturating_sub(lead);
+        kept
+    });
     // The pops at either end can leave a segment reaching past what is left of
     // the document, and the drain moved every line up by `lead`.
     let count = lines.len();
@@ -177,6 +199,7 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
         segments,
         emphasis,
         links,
+        rules,
     }
 }
 
@@ -425,6 +448,23 @@ mod tests {
         assert!(render("[a][b] and [c](./d.md)", Language::PlainText)
             .links
             .is_empty());
+    }
+
+    /// A rule between two paragraphs is a line drawn across the popup: the text
+    /// is left empty and the line is named, so nobody has to read three hyphens
+    /// as a divider.
+    #[test]
+    fn a_rule_becomes_a_line_rather_than_three_hyphens() {
+        let rendered = render("above\n\n---\n\nbelow", Language::PlainText);
+        assert!(!rendered.text.contains('-'), "{:?}", rendered.text);
+        let lines: Vec<&str> = rendered.text.lines().collect();
+        assert_eq!(lines.first(), Some(&"above"));
+        assert_eq!(lines.last(), Some(&"below"));
+        // Named, and naming a line that is really there and really empty.
+        assert_eq!(rendered.rules.len(), 1);
+        let at = rendered.rules[0];
+        assert!(lines[at].is_empty());
+        assert!(at > 0 && at + 1 < lines.len());
     }
 
     /// What a popup shows starts and ends with text: no leading blank lines,

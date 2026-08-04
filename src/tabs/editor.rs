@@ -496,6 +496,27 @@ fn draw(
         }
     }
 
+    // The rules a composed document marked: an empty line the renderer left
+    // where a `---` was, drawn as the line across the popup that it means.
+    // Bounded by the rows on screen and found by binary search, so a document
+    // with a rule between every paragraph costs one lookup per row.
+    if !doc.rules.is_empty() {
+        for (index, row) in layout.rows.iter().enumerate() {
+            let line = layout.lines[row.line].line;
+            if row.range.0 != 0 || doc.rules.binary_search(&line).is_err() {
+                continue;
+            }
+            let y = rect.top() + (index as f32 + 0.5) * row_h - frac * row_h;
+            painter.line_segment(
+                [
+                    Pos2::new(rect.left() + gutter_w, y),
+                    Pos2::new(text_right, y),
+                ],
+                Stroke::new(1.0, theme.border),
+            );
+        }
+    }
+
     // Links in a document that is read rather than edited — a hover reply, a
     // list of locations — are live without a modifier, so they are underlined
     // wherever they are rather than only under the pointer: a thing that

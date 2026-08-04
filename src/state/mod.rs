@@ -3364,6 +3364,7 @@ impl AppState {
         );
         composed.emphasis = rendered.emphasis;
         composed.links = rendered.links;
+        composed.rules = rendered.rules;
         let doc = self.docs.insert(composed);
         let mut view = self.new_view(doc);
         // A hover always wraps, whatever `settings.json` says about documents.
