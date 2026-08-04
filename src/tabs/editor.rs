@@ -914,14 +914,47 @@ fn draw(
                 actions.push(Action::PinPopup { view: tab });
             }
 
+            // Whether this drag began on the *second* click of a double click:
+            // the gesture where you take a word and then keep going, and the
+            // selection grows a word at a time rather than a character at a
+            // time. egui cannot answer it — a click is counted when the button
+            // comes back up, and the whole point of this one is that it does
+            // not — so the release of the first click is remembered here and a
+            // press soon enough afterwards, close enough to it, is the second.
+            //
+            // In egui's own transient memory rather than in `AppState`, for the
+            // same reason the rail's grab offset is: it is a property of one
+            // gesture, and a gesture is over by the next frame the state layer
+            // would care about.
+            let last_click = response.id.with("last_click");
+            let word_drag = response.id.with("word_drag");
+            let now = ui.input(|i| i.time);
+            if response.clicked_by(egui::PointerButton::Primary) {
+                ui.data_mut(|d| d.insert_temp(last_click, (now, pos)));
+            }
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                let window = ui
+                    .ctx()
+                    .options(|o| o.input_options.max_double_click_delay);
+                let near = ui
+                    .data(|d| d.get_temp::<(f64, Pos2)>(last_click))
+                    .is_some_and(|(at, was)| {
+                        now - at < window && (was - pos).length() < 6.0
+                    });
+                ui.data_mut(|d| d.insert_temp(word_drag, near && on_text));
+            }
+
             // A drag continues whatever its press started — it is not a chord
             // of its own, so it stretches the caret that press left primary.
             // Down the gutter it stretches by whole lines, which is what the
-            // press there selected in the first place.
+            // press there selected in the first place, and out of a double
+            // click by whole words, which is what *that* press selected.
             if response.dragged() && !response.drag_started() {
-                actions.push(match on_text {
-                    true => Action::ExtendCursor { tab, pos: target },
-                    false => Action::ExtendCursorLines { tab, pos: target },
+                let by_word = ui.data(|d| d.get_temp::<bool>(word_drag)) == Some(true);
+                actions.push(match (on_text, by_word) {
+                    (true, true) => Action::ExtendCursorWords { tab, pos: target },
+                    (true, false) => Action::ExtendCursor { tab, pos: target },
+                    (false, _) => Action::ExtendCursorLines { tab, pos: target },
                 });
             }
         }

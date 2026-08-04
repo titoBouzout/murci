@@ -1554,6 +1554,54 @@ impl AppState {
                     view.set_carets(carets);
                 }
             }
+            // Exactly `ExtendCursorLines`, in words instead of lines: the same
+            // "origin, then wherever the pointer is now, whole units, either
+            // direction" shape, because it is the same gesture at a different
+            // grain. What a drag out of a double click means.
+            Action::ExtendCursorWords { tab, pos } => {
+                let separators = self.word_separators.clone();
+                let carets = self.views.get(&tab).and_then(|view| {
+                    let doc = self.docs.get(view.doc)?;
+                    let text = &doc.text;
+                    let len = doc.len_chars();
+                    let (at_start, at_end) = word_at(text, pos.min(len), &separators);
+                    Some(
+                        view.carets()
+                            .iter()
+                            .map(|caret| {
+                                // Only the primary end moves: the carets a
+                                // modified click placed stay where they are.
+                                if !caret.primary {
+                                    return *caret;
+                                }
+                                // Where the double click landed. Dragging left,
+                                // the anchor sits at the *end* of that word, so
+                                // the character before it is the one inside it.
+                                let anchored = if caret.cursor >= caret.anchor {
+                                    caret.anchor.min(len)
+                                } else {
+                                    caret.anchor.min(len).saturating_sub(1)
+                                };
+                                let (from, to) = word_at(text, anchored, &separators);
+                                let (anchor, cursor) = if at_end >= to {
+                                    (from, at_end)
+                                } else {
+                                    (to, at_start)
+                                };
+                                Caret {
+                                    anchor,
+                                    cursor,
+                                    goal_col: None,
+                                    primary: true,
+                                }
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                });
+                if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
+                    view.set_carets(carets);
+                }
+            }
             // Pointed at a character, the word there and only there; otherwise
             // every caret takes the word it sits in.
             Action::SelectWord { tab, pos, add } => {
@@ -4316,6 +4364,7 @@ fn pane_of(action: &Action) -> Option<Pane> {
         | Action::PlaceCursor { .. }
         | Action::ExtendCursor { .. }
         | Action::ExtendCursorLines { .. }
+        | Action::ExtendCursorWords { .. }
         | Action::AddCaret { .. }
         | Action::MoveCursor { .. }
         | Action::Edit { .. } => Some(Pane::Editor),
@@ -5720,6 +5769,77 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
+    }
+
+    /// Double click, keep the button down, and the selection grows by whole
+    /// words in either direction — the word you started on always stays in it.
+    #[test]
+    fn dragging_out_of_a_double_click_selects_whole_words() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.doc_of(tab).unwrap().version;
+        let _ = doc;
+        state.apply(
+            Action::Edit {
+                tab,
+                op: EditOp::Paste("hello there world".into()),
+            },
+            &w,
+        );
+
+        let selection = |state: &AppState| {
+            let view = state.view(tab).unwrap();
+            let caret = view.carets()[0];
+            let (from, to) = caret.range();
+            state.doc_of(tab).unwrap().text.slice(from..to).to_string()
+        };
+
+        // The double click takes "hello".
+        state.apply(Action::SelectWord { tab, pos: Some(2), add: false }, &w);
+        assert_eq!(selection(&state), "hello");
+
+        // Dragging right into "there" takes it whole, from the middle of it.
+        state.apply(Action::ExtendCursorWords { tab, pos: 8 }, &w);
+        assert_eq!(selection(&state), "hello there");
+
+        // Further right, and the third word comes too.
+        state.apply(Action::ExtendCursorWords { tab, pos: 14 }, &w);
+        assert_eq!(selection(&state), "hello there world");
+
+        // Back to the word it started on, and that is all that is left.
+        state.apply(Action::ExtendCursorWords { tab, pos: 3 }, &w);
+        assert_eq!(selection(&state), "hello");
+    }
+
+    /// The same gesture the other way: the word it started on is still in it.
+    #[test]
+    fn a_word_drag_leftwards_keeps_the_word_it_started_on() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(
+            Action::Edit {
+                tab,
+                op: EditOp::Paste("hello there world".into()),
+            },
+            &w,
+        );
+
+        state.apply(Action::SelectWord { tab, pos: Some(13), add: false }, &w);
+        let view = state.view(tab).unwrap();
+        let (from, to) = view.carets()[0].range();
+        assert_eq!(state.doc_of(tab).unwrap().text.slice(from..to).to_string(), "world");
+
+        state.apply(Action::ExtendCursorWords { tab, pos: 1 }, &w);
+        let view = state.view(tab).unwrap();
+        let (from, to) = view.carets()[0].range();
+        assert_eq!(
+            state.doc_of(tab).unwrap().text.slice(from..to).to_string(),
+            "hello there world"
+        );
     }
 
     /// The complaints above a hover's rule are washed in the colour of their
