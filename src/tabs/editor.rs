@@ -1375,12 +1375,14 @@ fn hover_watch(
     // A report the pointer opened is dismissed the same way it appeared.
     let hovered_report = report.filter(|r| r.transient);
 
-    // Over the gutter, off the widget, or dragging: not a question.
+    // Over the gutter, off the widget, dragging, or out in the blank beyond
+    // the end of a line: not a question. Resting past the last word of a line
+    // is the pointer being nowhere, not the pointer being on that word.
     let target = response
         .hover_pos()
         .filter(|pos| pos.x >= m.rect.left() + gutter_w)
         .filter(|_| !ui.input(|i| i.pointer.any_down()))
-        .map(|pos| (pos, layout.char_at(m, pos)));
+        .and_then(|pos| Some((pos, layout.char_under(m, pos)?)));
 
     let Some((pos, at)) = target else {
         // The report goes with the pointer, unless the pointer went *into* it.
@@ -1839,6 +1841,40 @@ impl Layout {
             }
         };
         line.start + idx.clamp(row_start, row_end)
+    }
+
+    /// Character index under a point, or `None` when the point is not over a
+    /// character at all: past the end of that row's text, before its first
+    /// column, or below the last row.
+    ///
+    /// `char_at` clamps, and has to — a click past the end of a line means the
+    /// end of that line. A *hover* there means nothing, and answering it with
+    /// the last character is how a popup about the last word of a line came up
+    /// with the pointer sitting out in the blank margin beside it.
+    fn char_under(&self, m: &Metrics, pos: Pos2) -> Option<usize> {
+        let rel = (pos.y - m.top) / m.row_h + m.frac;
+        if rel < 0.0 {
+            return None;
+        }
+        let row = self.rows.get(rel.floor() as usize)?;
+        let line = &self.lines[row.line];
+        let (row_start, row_end) = row.range;
+        let n = line.end - line.start;
+        let base = line.cols[row_start.min(n)];
+        let x = (pos.x - m.text_x0) / m.char_w;
+        if x < 0.0 {
+            return None;
+        }
+        // The column the pointer is *in*, not the boundary it is nearest: this
+        // is a containment test, so the cell after the last character is out.
+        let col = x.floor() as u32 + base;
+        if col >= line.cols[row_end.min(n)] {
+            return None;
+        }
+        // `char_at` rounds to the nearest boundary, which past the middle of
+        // the last character is the position after it; the pointer is over the
+        // character itself.
+        Some(self.char_at(m, pos).min(line.start + row_end.saturating_sub(1)))
     }
 
     /// Where a character sits across a given row. Only ever asked about a
@@ -2556,6 +2592,39 @@ mod tests {
         // Past the end of the row clamps to the row, not to the line.
         let pos = Pos2::new(m.text_x0 + 400.0, y);
         assert_eq!(layout.char_at(&m, pos), 100 + 19);
+    }
+
+    /// A hover is a containment test, not a nearest-boundary one: the blank
+    /// beyond the last word of a line is not that word, which is what made a
+    /// report about it open with the pointer nowhere near it.
+    #[test]
+    fn nothing_is_under_the_pointer_past_the_end_of_a_line() {
+        let m = metrics(0, 0.0);
+        let text = "the quick brown fox";
+        let (chars, cols) = expand(text, 4);
+        let n = chars.len();
+        let layout = Layout {
+            lines: vec![LineLayout {
+                line: 0,
+                start: 100,
+                end: 100 + n,
+                chars,
+                cols,
+            }],
+            rows: vec![VisualRow { line: 0, range: (0, n) }],
+        };
+        let y = m.rect.top() + m.row_h * 0.5;
+        // Over the first character, and over the last one.
+        assert_eq!(layout.char_under(&m, Pos2::new(m.text_x0 + 0.1, y)), Some(100));
+        let last = m.text_x0 + (n as f32 - 0.5) * m.char_w;
+        assert_eq!(layout.char_under(&m, Pos2::new(last, y)), Some(100 + n - 1));
+        // One cell past it, and far out in the margin: nothing.
+        let past = m.text_x0 + n as f32 * m.char_w + 0.1;
+        assert_eq!(layout.char_under(&m, Pos2::new(past, y)), None);
+        assert_eq!(layout.char_under(&m, Pos2::new(m.text_x0 + 400.0, y)), None);
+        // And below the last row.
+        let below = m.rect.top() + m.row_h * 1.5;
+        assert_eq!(layout.char_under(&m, Pos2::new(m.text_x0 + 0.1, below)), None);
     }
 
     /// Grabbing the thumb must not move the view: the scroll position the drag
