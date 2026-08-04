@@ -42,6 +42,27 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // the row reads as a row. It used to be a `selectable_label`, a
             // `menu_button` and a `small_button` side by side, which is three
             // widgets' idea of how big an icon is in a strip eight points long.
+            // The blank of this strip drags the window, exactly as the blank
+            // of the tab bar does: with no title bar, every band of chrome
+            // that is not a control is one, and the row of icons is the only
+            // other one there is.
+            //
+            // Claimed *before* the buttons are drawn, over the band they are
+            // about to fill: a later widget wins the pointer, so every icon in
+            // the row still gets its own clicks and only the gaps between them
+            // are left for the drag.
+            let band = ui.available_rect_before_wrap();
+            let grip = ui.interact(
+                egui::Rect::from_min_size(
+                    band.min,
+                    egui::vec2(band.width(), state.theme.metrics.icon_button),
+                ),
+                ui.id().with("sidebar_grip"),
+                egui::Sense::click_and_drag(),
+            );
+            if grip.drag_started() {
+                actions.push(Action::DragWindow(state.win().id));
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for panel in &state.panels {
