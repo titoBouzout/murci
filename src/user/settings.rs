@@ -99,6 +99,19 @@ pub struct Settings {
     /// what is on it, and an unclosed brace at the top of a large file would
     /// otherwise be a search of the whole rope, sixty times a second.
     pub bracket_scan: usize,
+    /// Whether saving first takes the spaces and tabs off the ends of lines.
+    /// The line terminator is not whitespace for this purpose — trimming it
+    /// would join two lines — and neither is a line that is nothing but
+    /// indentation the caret is sitting in, which is a line being written, not
+    /// a line with something wrong with it.
+    ///
+    /// It costs what has been typed rather than what the file holds: the buffer
+    /// remembers which lines have been edited since it last matched the disk,
+    /// so a keystroke at the bottom of a huge file does not turn a save into a
+    /// walk of the whole rope. The first save after opening is the exception,
+    /// and deliberately: the spaces already in the file are the ones this was
+    /// turned on to remove.
+    pub trim_trailing_whitespace_on_save: bool,
     /// Whether "Copy Relative Path" copies the whole path from the root of the
     /// disk instead of the part below the folder it is in. Either way it is
     /// percent-encoded a segment at a time, the way `encodeURIComponent` does,
@@ -163,6 +176,7 @@ impl Default for Settings {
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             bracket_pairs: "()[]{}".to_string(),
             bracket_scan: 20_000,
+            trim_trailing_whitespace_on_save: false,
             copy_path_absolute: false,
             syntax_by_extension: std::collections::BTreeMap::new(),
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
@@ -280,6 +294,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
     ("bracket_pairs", "Which characters are brackets, read two at a time: \"()[]{}\" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off."),
     ("bracket_scan", "How many characters either side of the caret the hunt for the matching bracket may read. A partner further away than this is left unmarked rather than paid for."),
+    ("trim_trailing_whitespace_on_save", "Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of."),
     ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),

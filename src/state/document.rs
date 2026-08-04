@@ -91,6 +91,69 @@ impl Severity {
     }
 }
 
+/// The lines that could have picked up trailing whitespace since the buffer
+/// last agreed with the disk.
+///
+/// It exists so that trimming on save costs what was typed rather than what the
+/// file contains: a keystroke at the bottom of a hundred-thousand-line file
+/// must not turn Ctrl+S into a walk of the whole rope looking for spaces nobody
+/// put there. A document read off disk starts as `All`, because the spaces
+/// already in the file are nobody's edit and are exactly what the setting was
+/// turned on to remove; from the first save onwards it is the handful of lines
+/// that have been edited since.
+///
+/// Line numbers move under the edits below them, so they are shifted as those
+/// edits land. That costs one pass over a small list per splice — and past
+/// [`MAX_TOUCHED`] the list stops being small, so it collapses back to `All`
+/// rather than growing into the thing it exists to avoid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Touched {
+    /// Every line: the state a file arrives in.
+    All,
+    /// These lines, sorted and unique.
+    Lines(Vec<usize>),
+}
+
+/// Past this many separate lines, remembering which ones costs more than
+/// reading them all would.
+const MAX_TOUCHED: usize = 4096;
+
+impl Default for Touched {
+    fn default() -> Self {
+        Touched::All
+    }
+}
+
+impl Touched {
+    /// A splice starting on `line` that inserted `added` newlines and changed
+    /// the line count by `delta`.
+    pub fn edited(&mut self, line: usize, added: usize, delta: isize) {
+        let Touched::Lines(lines) = self else { return };
+        if delta != 0 {
+            for at in lines.iter_mut() {
+                // The line the splice starts on does not move; the ones after
+                // it do, by however many lines it added or took away.
+                if *at > line {
+                    *at = at.saturating_add_signed(delta);
+                }
+            }
+        }
+        // The line it started on, and every line the inserted text spans: text
+        // pasted over four lines can leave trailing whitespace on all four.
+        lines.extend(line..=line + added);
+        lines.sort_unstable();
+        lines.dedup();
+        if lines.len() > MAX_TOUCHED {
+            *self = Touched::All;
+        }
+    }
+
+    /// The buffer agrees with the disk again: nothing has been typed since.
+    pub fn saved(&mut self) {
+        *self = Touched::Lines(Vec::new());
+    }
+}
+
 /// A run of lines washed with the colour of one severity, in a document the
 /// editor composed. `to` is exclusive.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -178,6 +241,10 @@ pub struct Document {
     /// disjoint, and empty for a file — a document read off disk has no
     /// severity, only the squiggles the server put in it.
     pub bands: Vec<Band>,
+    /// Lines that could have picked up trailing whitespace since this buffer
+    /// last matched the disk. What `trim_trailing_whitespace_on_save` reads, so
+    /// that saving costs what was typed rather than what the file holds.
+    pub touched: Touched,
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,
@@ -211,6 +278,7 @@ impl Document {
             links: Vec::new(),
             rules: Vec::new(),
             bands: Vec::new(),
+            touched: Touched::All,
             read_only: false,
         }
     }
@@ -493,6 +561,9 @@ impl Document {
         self.version += 1;
         self.lsp_dirty = true;
         self.dirty_from = self.dirty_from.min(line);
+        let was = edit.removed.matches('\n').count();
+        let now = edit.inserted.matches('\n').count();
+        self.touched.edited(line, now, now as isize - was as isize);
     }
 
     /// Record a transaction whose edits were already applied. A multi-caret

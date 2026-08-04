@@ -231,6 +231,9 @@ pub struct AppState {
     /// hunt for a partner may read. See `Settings::bracket_pairs`.
     pub bracket_pairs: String,
     pub bracket_scan: usize,
+    /// Whether saving first takes the trailing whitespace off the lines that
+    /// have been edited. See `Settings::trim_trailing_whitespace_on_save`.
+    pub trim_on_save: bool,
     /// Whether "Copy Relative Path" copies a whole path rather than one below
     /// the folder it is in. See `Settings::copy_path_absolute`.
     pub copy_path_absolute: bool,
@@ -352,6 +355,7 @@ impl Default for AppState {
             word_separators: crate::user::settings::DEFAULT_WORD_SEPARATORS.to_string(),
             bracket_pairs: "()[]{}".to_string(),
             bracket_scan: 20_000,
+            trim_on_save: false,
             copy_path_absolute: false,
             should_quit: false,
             last_command: None,
@@ -2105,6 +2109,7 @@ impl AppState {
                 doc.text = Rope::from_str(&text);
                 doc.version += 1;
                 doc.saved_version = doc.version;
+                doc.touched.saved();
                 doc.undo.clear();
                 doc.redo.clear();
                 doc.dirty_from = 0;
@@ -2132,6 +2137,10 @@ impl AppState {
                     if let Some(id) = self.doc_by_path(&path) {
                         if let Some(doc) = self.docs.get_mut(id) {
                             doc.saved_version = version;
+                            // The buffer matches the disk again, so the lines
+                            // worth trimming on the next save are the lines
+                            // typed in from here.
+                            doc.touched.saved();
                             let language = doc.language;
                             if doc.lsp_open {
                                 w.lsp.did_save(path.clone(), language);
@@ -2312,6 +2321,7 @@ impl AppState {
         self.word_separators = settings.word_separators;
         self.bracket_pairs = settings.bracket_pairs;
         self.bracket_scan = settings.bracket_scan;
+        self.trim_on_save = settings.trim_trailing_whitespace_on_save;
         self.copy_path_absolute = settings.copy_path_absolute;
         self.window_decorations = settings.window_decorations;
         self.display_server = settings.display_server;
@@ -2365,6 +2375,7 @@ impl AppState {
             word_separators: self.word_separators.clone(),
             bracket_pairs: self.bracket_pairs.clone(),
             bracket_scan: self.bracket_scan,
+            trim_trailing_whitespace_on_save: self.trim_on_save,
             copy_path_absolute: self.copy_path_absolute,
             window_decorations: self.window_decorations,
             display_server: self.display_server.clone(),
@@ -3248,10 +3259,118 @@ impl AppState {
         }
 
         let path = path.expect("checked above");
+        if self.trim_on_save {
+            self.trim_trailing(tab, doc_id, w);
+        }
+        let Some(doc) = self.docs.get(doc_id) else { return };
         self.saving.insert(path.clone(), doc.version);
         self.self_writes
             .insert(path.clone(), std::time::Instant::now());
         w.fs.write_file(path, doc.text.clone());
+    }
+
+    /// Take the trailing whitespace off the lines that have been edited, as one
+    /// undoable transaction, on the way to disk.
+    ///
+    /// Bounded by what has been typed, not by what the file holds: `touched`
+    /// carries the lines that have been edited since the buffer last matched
+    /// the disk, and only those are read. A file just opened is `All` — the
+    /// spaces already in it are the ones this was turned on to remove — and
+    /// after that a save costs the lines somebody actually wrote in.
+    ///
+    /// A line a caret is sitting at the end of is left alone. Indenting a blank
+    /// line and then saving would otherwise delete the indent out from under
+    /// the caret, which is the editor undoing the thing you just did.
+    fn trim_trailing(&mut self, tab: TabId, doc_id: DocId, w: &Workers) {
+        let carets: Vec<usize> = self
+            .views
+            .values()
+            .filter(|v| v.doc == doc_id)
+            .flat_map(|v| v.carets().iter().map(|c| c.cursor))
+            .collect();
+        let before: Vec<Caret> = self
+            .views
+            .get(&tab)
+            .map(|v| v.carets().to_vec())
+            .unwrap_or_default();
+
+        let Some(doc) = self.docs.get(doc_id) else { return };
+        if doc.read_only {
+            return;
+        }
+        let text = &doc.text;
+        let last = text.len_lines();
+        let lines: Vec<usize> = match &doc.touched {
+            document::Touched::All => (0..last).collect(),
+            document::Touched::Lines(lines) => {
+                lines.iter().copied().filter(|l| *l < last).collect()
+            }
+        };
+
+        // Built against the text as it stands, then applied back to front, so
+        // that every `start` is still true when its splice runs.
+        let mut edits: Vec<Edit> = Vec::new();
+        for line in lines {
+            let start = text.line_to_char(line);
+            let end = start + text.line(line).len_chars();
+            // The terminator is not trailing whitespace: taking it would join
+            // this line to the next one.
+            let end = {
+                let mut end = end;
+                while end > start {
+                    match text.char(end - 1) {
+                        '\n' | '\r' => end -= 1,
+                        _ => break,
+                    }
+                }
+                end
+            };
+            let mut from = end;
+            while from > start {
+                match text.char(from - 1) {
+                    ' ' | '\t' => from -= 1,
+                    _ => break,
+                }
+            }
+            if from == end {
+                continue;
+            }
+            // Somebody is typing here.
+            if carets.iter().any(|c| *c > from && *c <= end) {
+                continue;
+            }
+            edits.push(Edit {
+                start: from,
+                removed: text.slice(from..end).to_string(),
+                inserted: String::new(),
+            });
+        }
+        if edits.is_empty() {
+            return;
+        }
+        edits.reverse();
+
+        let Some(doc) = self.docs.get_mut(doc_id) else { return };
+        for edit in &edits {
+            doc.apply_edit(edit);
+        }
+        let after: Vec<Caret> = before
+            .iter()
+            .map(|caret| Caret {
+                anchor: document::map_position(caret.anchor, &edits),
+                cursor: document::map_position(caret.cursor, &edits),
+                ..*caret
+            })
+            .collect();
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.set_carets(after.clone());
+        }
+        self.follow_edits(tab, doc_id, &edits);
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            doc.record(Transaction { edits, before, after });
+        }
+        self.request_highlight(doc_id, w);
+        self.notify_lsp_change(doc_id, w);
     }
 
     /// Ask where a document goes and write it there, off this thread, then
@@ -5779,6 +5898,81 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
+    }
+
+    /// Saving with the setting on takes the spaces off the ends of lines —
+    /// without touching the terminator, and without pulling the indent out from
+    /// under a caret that is sitting on it.
+    #[test]
+    fn saving_trims_the_ends_of_lines_but_not_the_line_being_typed() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.trim_on_save = true;
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+
+        state.docs.get_mut(doc).unwrap().text =
+            Rope::from_str("one   \ntwo\t\nthree\n    \n");
+        // A caret at the end of the indented blank line: somebody is writing
+        // there, and the indent is the thing they just typed.
+        let at = state.docs.get(doc).unwrap().text.line_to_char(3) + 4;
+        state
+            .views
+            .get_mut(&tab)
+            .unwrap()
+            .set_carets(vec![Caret { anchor: at, cursor: at, goal_col: None, primary: true }]);
+
+        state.trim_trailing(tab, doc, &w);
+        assert_eq!(
+            state.docs.get(doc).unwrap().text.to_string(),
+            "one\ntwo\nthree\n    \n"
+        );
+        // And it is one undo, not three.
+        assert_eq!(state.docs.get(doc).unwrap().undo.len(), 1);
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(
+            state.docs.get(doc).unwrap().text.to_string(),
+            "one   \ntwo\t\nthree\n    \n"
+        );
+    }
+
+    /// After a save, only the lines typed in since are looked at again — the
+    /// point of remembering them at all.
+    #[test]
+    fn a_saved_buffer_only_trims_what_has_been_typed_since() {
+        use crate::state::document::Touched;
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.trim_on_save = true;
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+
+        state.docs.get_mut(doc).unwrap().text = Rope::from_str("a  \nb  \nc  \n");
+        // As if it had just been written out: nothing has been typed since.
+        state.docs.get_mut(doc).unwrap().touched.saved();
+        state.trim_trailing(tab, doc, &w);
+        assert_eq!(
+            state.docs.get(doc).unwrap().text.to_string(),
+            "a  \nb  \nc  \n",
+            "no line has been edited, so no line is read"
+        );
+
+        // Type on the second line, and that is the one that gets trimmed.
+        let at = state.docs.get(doc).unwrap().text.line_to_char(1) + 1;
+        state
+            .views
+            .get_mut(&tab)
+            .unwrap()
+            .set_carets(vec![Caret { anchor: at, cursor: at, goal_col: None, primary: true }]);
+        state.apply(Action::Edit { tab, op: EditOp::Paste("X".into()) }, &w);
+        assert_eq!(
+            state.docs.get(doc).unwrap().touched,
+            Touched::Lines(vec![1])
+        );
+        state.trim_trailing(tab, doc, &w);
+        assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "a  \nbX\nc  \n");
     }
 
     /// Double click, keep the button down, and the selection grows by whole
