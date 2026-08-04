@@ -2452,9 +2452,7 @@ impl AppState {
                 let scope = self.correction_for(view, at).map(|(_, c)| c.scope.to_string());
                 if let Some(scope) = scope {
                     let mut config = (*self.language_tool).clone();
-                    if !config.skip_scopes.contains(&scope) {
-                        config.skip_scopes.push(scope.clone());
-                    }
+                    config.skip_scope(&scope);
                     self.set_language_tool(config);
                     self.save_language_tool(w);
                     self.set_status(format!("not checking {scope}"));
@@ -3644,11 +3642,11 @@ impl AppState {
             // even look: a file nobody is checking pays nothing for this.
             prose_scopes: match enabled {
                 true => prose_scopes,
-                false => Vec::new(),
+                false => String::new(),
             },
             skip_scopes: match enabled {
                 true => skip_scopes,
-                false => Vec::new(),
+                false => String::new(),
             },
         });
     }
@@ -3692,7 +3690,7 @@ impl AppState {
     /// which is most code — sends nothing.
     fn request_corrections(&mut self, doc: DocId, w: &Workers) {
         let config = self.language_tool.clone();
-        if !config.enabled || config.scopes.is_empty() {
+        if !config.enabled || config.checks_nothing() {
             return;
         }
         let Some(document) = self.docs.get_mut(doc) else {

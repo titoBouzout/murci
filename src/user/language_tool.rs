@@ -19,6 +19,42 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A scope selector, however it was written down.
+///
+/// One string is what the editor writes and what the template ships. A list of
+/// strings is what it used to write, and a folder that has one is not an error
+/// to shout about: the terms are joined with the comma that divides them and
+/// the file means exactly what it meant before. Anything else falls back to
+/// nothing rather than taking the whole file down with it — a mistyped scope
+/// costs the checking, not the settings.
+fn selector<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Written::deserialize(d) {
+        Ok(Written::One(text)) => text,
+        Ok(Written::Many(list)) => list.join(", "),
+        Err(_) => String::new(),
+    })
+}
+
+/// Where prose lives, as one selector. Comments in every language, the string
+/// literals that are sentences rather than keys, and the file formats that are
+/// prose from end to end.
+const SCOPES: &str = "comment, string.quoted, text.html.markdown, text.plain, \
+                      text.restructuredtext, text.asciidoc, text.tex, text.git, \
+                      markup.heading, markup.quote, markup.list";
+
+/// And what is not prose however the above covers it: a fenced code block, a
+/// URL, a tag, an embedded language. This selector wins over that one.
+const SKIP_SCOPES: &str = "markup.raw, markup.underline.link, meta.embedded, \
+                           constant.other.reference, entity.name.tag, \
+                           punctuation.definition.tag, string.quoted.other, \
+                           comment.block.documentation.directive";
+
 pub const LANGUAGE_TOOL: &str = "language-tool.json";
 pub const DEFAULT_LANGUAGE_TOOL: &str = include_str!("../../assets/language-tool.json");
 
@@ -50,11 +86,18 @@ pub struct LanguageTool {
     /// sent as markup — it holds the offsets apart, and the server does not
     /// read it — so a comment inside a function is checked and the function is
     /// not.
-    pub scopes: Vec<String>,
+    ///
+    /// One scope selector, the way a colour scheme writes one — terms divided
+    /// by commas, ` - ` to exclude — rather than a list of them, because that
+    /// is the language the thing being queried already speaks and it makes a
+    /// whole rule fit on one line.
+    #[serde(deserialize_with = "selector")]
+    pub scopes: String,
     /// Scopes that are *not* prose even when something in `scopes` covers
     /// them: a fenced code block in a markdown file is inside the markdown,
-    /// and a URL is not a sentence. This list wins.
-    pub skip_scopes: Vec<String>,
+    /// and a URL is not a sentence. This one wins.
+    #[serde(deserialize_with = "selector")]
+    pub skip_scopes: String,
     /// Words the checker is to accept. "Ignore Word" adds to it.
     pub ignored_words: Vec<String>,
     /// Rules never to hear from again, by id (`MORFOLOGIK_RULE_EN_US`,
@@ -101,35 +144,8 @@ impl Default for LanguageTool {
             .collect(),
             mother_tongue: String::new(),
             picky: false,
-            scopes: [
-                "comment",
-                "string.quoted",
-                "text.html.markdown",
-                "text.plain",
-                "text.restructuredtext",
-                "text.asciidoc",
-                "text.tex",
-                "text.git",
-                "markup.heading",
-                "markup.quote",
-                "markup.list",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            skip_scopes: [
-                "markup.raw",
-                "markup.underline.link",
-                "meta.embedded",
-                "constant.other.reference",
-                "entity.name.tag",
-                "punctuation.definition.tag",
-                "string.quoted.other",
-                "comment.block.documentation.directive",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
+            scopes: SCOPES.to_string(),
+            skip_scopes: SKIP_SCOPES.to_string(),
             ignored_words: Vec::new(),
             disabled_rules: Vec::new(),
             enabled_rules: Vec::new(),
@@ -197,6 +213,31 @@ impl LanguageTool {
             .iter()
             .any(|w| w.eq_ignore_ascii_case(word))
     }
+
+    /// Nothing to check for: no selector, so the colourer never even looks.
+    pub fn checks_nothing(&self) -> bool {
+        self.scopes.trim().is_empty()
+    }
+
+    /// Is this term already one of the ones being skipped? Compared as it was
+    /// written, because that is what "Stop Checking This" put there.
+    pub fn skips_scope(&self, scope: &str) -> bool {
+        self.skip_scopes
+            .split([',', '|'])
+            .any(|term| term.trim() == scope.trim())
+    }
+
+    /// Add a term to `skip_scopes`, which is a selector rather than a list, so
+    /// adding to it is a comma and the term.
+    pub fn skip_scope(&mut self, scope: &str) {
+        if self.skips_scope(scope) {
+            return;
+        }
+        if !self.skip_scopes.trim().is_empty() {
+            self.skip_scopes.push_str(", ");
+        }
+        self.skip_scopes.push_str(scope.trim());
+    }
 }
 
 /// Every entry, in the order the file lists them, and the line each gets above
@@ -209,8 +250,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("preferred_variants", "Which variant \"auto\" settles on for a language that has several. Only read when language is \"auto\", and it is an error to name two variants of one language. Add or remove freely: \"en-US\", \"en-GB\", \"en-AU\", \"en-CA\", \"en-NZ\", \"en-ZA\", \"de-DE\", \"de-AT\", \"de-CH\", \"pt-BR\", \"pt-PT\", \"pt-AO\", \"pt-MZ\", \"ca-ES\", \"ca-ES-valencia\", \"nl-NL\", \"nl-BE\"."),
     ("mother_tongue", "Your first language, so the server can look for the mistakes its speakers make in the language you are writing: \"es\", \"de\", \"fr\", \"pt\", \"it\", \"nl\", \"pl\", \"ru\", \"uk\", \"ca\", \"zh\", \"ja\"… Empty for nobody in particular."),
     ("picky", "Ask for the rules that are off by default because they are opinionated: style, typography, a comma on this side of a clause. More suggestions, more of them arguable."),
-    ("scopes", "Where prose lives, as scopes a .sublime-syntax gives text written for a person: \"comment\" is every language's comments, \"string.quoted\" their string literals, \"text.html.markdown\" a markdown file. Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. \"Stop Checking\" in the editor's menu adds the scope you right-clicked to skip_scopes."),
-    ("skip_scopes", "Scopes that are not prose even when something in scopes covers them, which is how a markdown file gets checked without its fenced code blocks being checked. This list wins over the one above."),
+    ("scopes", "Where prose lives, as one scope selector — the same thing a colour scheme writes, terms divided by commas and \" - \" to exclude: \"comment\" is every language's comments, \"string.quoted\" their string literals, \"text.html.markdown\" a markdown file. Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. Empty checks nothing, and then the colourer does not even look."),
+    ("skip_scopes", "What is not prose even when the selector above covers it, written the same way: a fenced code block is inside the markdown that says the file is prose, and a URL is not a sentence. This one wins, and \"Stop Checking This\" in a report adds to it."),
     ("ignored_words", "Words the checker accepts. \"Ignore Word\" in the editor's menu adds to it. Matched without regard to case, so a word ignored mid-sentence is ignored at the start of one."),
     ("disabled_rules", "Rules never to hear from again, by id: \"MORFOLOGIK_RULE_EN_US\" (spelling), \"WHITESPACE_RULE\", \"UPPERCASE_SENTENCE_START\", \"COMMA_PARENTHESIS_WHITESPACE\", \"EN_QUOTES\". \"Ignore Rule\" adds the id of whatever you right-clicked."),
     ("enabled_rules", "Rules to switch on that the server leaves off, by the same ids."),
@@ -255,6 +296,30 @@ mod tests {
         let config: LanguageTool = serde_json::from_str(r#"{ "picky": true }"#).unwrap();
         assert!(config.picky);
         assert_eq!(config.server, LanguageTool::default().server);
+    }
+
+    /// A folder written before the scopes were one selector still means what
+    /// it said: the terms are joined by the comma that divides them.
+    #[test]
+    fn a_list_of_scopes_still_reads_as_a_selector() {
+        let config: LanguageTool =
+            serde_json::from_str(r#"{ "scopes": ["comment", "text.html.markdown"] }"#).unwrap();
+        assert_eq!(config.scopes, "comment, text.html.markdown");
+    }
+
+    /// "Stop Checking This" appends a term rather than pushing to a list, and
+    /// never appends one that is already there.
+    #[test]
+    fn skipping_a_scope_appends_one_term() {
+        let mut config = LanguageTool {
+            skip_scopes: String::new(),
+            ..LanguageTool::default()
+        };
+        config.skip_scope("markup.raw");
+        config.skip_scope("markup.raw");
+        config.skip_scope("comment.line");
+        assert_eq!(config.skip_scopes, "markup.raw, comment.line");
+        assert!(config.skips_scope("comment.line"));
     }
 
     /// A trailing slash on the server is the one typo that would otherwise

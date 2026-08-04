@@ -60,10 +60,11 @@ pub struct HighlightRequest {
     /// Lines the editor wants coloured, end exclusive.
     pub window: (usize, usize),
     /// Which scopes hold prose, and which of them are not prose after all —
-    /// `scopes` and `skip_scopes` from `language-tool.json`. Empty when the prose
-    /// checker is off, and then nothing here does any extra work at all.
-    pub prose_scopes: Vec<String>,
-    pub skip_scopes: Vec<String>,
+    /// `scopes` and `skip_scopes` from `language-tool.json`, one selector each.
+    /// Empty when the prose checker is off, and then nothing here does any
+    /// extra work at all.
+    pub prose_scopes: String,
+    pub skip_scopes: String,
     /// Line runs with a syntax of their own. Empty for a file, which is one
     /// language throughout; non-empty only for a composed document, where each
     /// run is parsed separately and the maps are stacked back up.
@@ -627,7 +628,7 @@ mod tests {
             window: (usize, usize),
             dirty_from: usize,
         ) -> HighlightMap {
-            self.ask_prose(source, language, window, dirty_from, &[], &[])
+            self.ask_prose(source, language, window, dirty_from, "", "")
         }
 
         fn ask_prose(
@@ -636,10 +637,9 @@ mod tests {
             language: Language,
             window: (usize, usize),
             dirty_from: usize,
-            prose_scopes: &[&str],
-            skip_scopes: &[&str],
+            prose_scopes: &str,
+            skip_scopes: &str,
         ) -> HighlightMap {
-            let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
             highlight(
                 &self.syntaxes,
                 &mut self.styler,
@@ -654,8 +654,8 @@ mod tests {
                     dirty_from,
                     window,
                     segments: Vec::new(),
-                    prose_scopes: owned(prose_scopes),
-                    skip_scopes: owned(skip_scopes),
+                    prose_scopes: prose_scopes.to_string(),
+                    skip_scopes: skip_scopes.to_string(),
                 },
             )
             .0
@@ -835,7 +835,7 @@ mod tests {
     #[test]
     fn prose_runs_cover_the_comment_and_not_the_code() {
         let source = "let x = 1; // a sentence here\n";
-        let map = Worker::new().ask_prose(source, Language::Rust, (0, 1), 0, &["comment"], &[]);
+        let map = Worker::new().ask_prose(source, Language::Rust, (0, 1), 0, "comment", "");
         assert_eq!(map.prose.len(), 1, "{:?}", map.prose);
         let run = &map.prose[0];
         assert_eq!(run.line, 0);
@@ -849,14 +849,14 @@ mod tests {
     #[test]
     fn a_skipped_scope_is_not_prose_however_it_is_covered() {
         let source = "A paragraph of prose.\n\n```\nlet code = 1;\n```\n";
-        let scopes = ["text.html.markdown"];
+        let scopes = "text.html.markdown";
         let mut worker = Worker::new();
-        let all = worker.ask_prose(source, Language::Markdown, (0, 5), 0, &scopes, &[]);
+        let all = worker.ask_prose(source, Language::Markdown, (0, 5), 0, scopes, "");
         let fenced = |map: &HighlightMap| map.prose.iter().any(|p| p.line == 3);
         assert!(fenced(&all), "the fence is inside the markdown: {:?}", all.prose);
 
         let mut worker = Worker::new();
-        let some = worker.ask_prose(source, Language::Markdown, (0, 5), 0, &scopes, &["markup.raw"]);
+        let some = worker.ask_prose(source, Language::Markdown, (0, 5), 0, scopes, "markup.raw");
         assert!(!fenced(&some), "the code was checked anyway: {:?}", some.prose);
         assert!(some.prose.iter().any(|p| p.line == 0), "the prose went too");
     }
@@ -866,7 +866,7 @@ mod tests {
     #[test]
     fn no_scopes_means_no_prose() {
         let source = "// a sentence here\n";
-        let map = Worker::new().ask_prose(source, Language::Rust, (0, 1), 0, &[], &[]);
+        let map = Worker::new().ask_prose(source, Language::Rust, (0, 1), 0, "", "");
         assert!(map.prose.is_empty());
     }
 

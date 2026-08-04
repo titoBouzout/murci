@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use syntect::highlighting::ScopeSelector;
 use syntect::parsing::{Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 use super::{Language, Style};
@@ -271,32 +272,41 @@ impl Styler {
 /// answers with the *selector that matched* rather than with a yes — the user
 /// says "stop checking this" about a kind of text, and by the time a squiggle
 /// is on screen this string is all that is left of the parse.
+///
+/// The two lists arrive as one selector string each, in the syntax a colour
+/// scheme writes them in: `comment, string.quoted, text.html.markdown`, with
+/// ` - ` to exclude — `text.html.markdown - markup.raw` is a whole rule in one
+/// clause. Splitting it back into its terms is what keeps "stop checking this
+/// kind of text" able to name what matched.
 pub struct Proser {
-    check: Vec<(ScopeStack, std::sync::Arc<str>)>,
+    check: Vec<(ScopeSelector, std::sync::Arc<str>)>,
     /// Beats `check` however specific the match: a fenced code block is inside
     /// the markdown that says the file is prose, and it is not prose.
-    skip: Vec<ScopeStack>,
+    skip: Vec<ScopeSelector>,
     cache: HashMap<Box<[Scope]>, Option<std::sync::Arc<str>>>,
 }
 
+/// One selector string as its terms, each with the text it was written as.
+/// Commas and pipes both divide, exactly as they do in `ScopeSelectors`, and a
+/// term that will not parse is dropped rather than fatal: it came out of a file
+/// the user hand-edited, and the rest of the line still says something useful.
+pub fn selectors(list: &str) -> Vec<(ScopeSelector, std::sync::Arc<str>)> {
+    list.split([',', '|'])
+        .map(str::trim)
+        .filter(|term| !term.is_empty())
+        .filter_map(|term| {
+            term.parse::<ScopeSelector>()
+                .ok()
+                .map(|selector| (selector, std::sync::Arc::from(term)))
+        })
+        .collect()
+}
+
 impl Proser {
-    /// A selector that will not parse is dropped rather than fatal: it came
-    /// out of a file the user hand-edited, and the rest of the list still
-    /// says something useful.
-    pub fn new(check: &[String], skip: &[String]) -> Proser {
-        let parse = |list: &[String]| -> Vec<(ScopeStack, std::sync::Arc<str>)> {
-            list.iter()
-                .filter_map(|selector| {
-                    selector
-                        .parse::<ScopeStack>()
-                        .ok()
-                        .map(|stack| (stack, std::sync::Arc::from(selector.as_str())))
-                })
-                .collect()
-        };
+    pub fn new(check: &str, skip: &str) -> Proser {
         Proser {
-            check: parse(check),
-            skip: parse(skip).into_iter().map(|(stack, _)| stack).collect(),
+            check: selectors(check),
+            skip: selectors(skip).into_iter().map(|(s, _)| s).collect(),
             cache: HashMap::new(),
         }
     }
@@ -340,6 +350,36 @@ impl Proser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two lists are one selector each, in the syntax the rest of the
+    /// world writes them in: commas divide, ` - ` excludes, and the term that
+    /// matched comes back as it was written so a report can name it.
+    #[test]
+    fn one_string_says_what_a_list_used_to() {
+        let syntaxes = syntaxes();
+        let mut proser = Proser::new("comment, text.html.markdown - markup.raw", "");
+        let stack = |source: &str, language: Language, at: usize| -> Vec<Scope> {
+            let syntax = syntaxes.resolve(None, language, None, source);
+            let mut parser = syntect::parsing::ParseState::new(syntax);
+            let mut stack = ScopeStack::new();
+            let ops = parser.parse_line(source, syntaxes.set()).unwrap();
+            let mut here = Vec::new();
+            let mut column = 0usize;
+            for (offset, op) in ops {
+                if offset > at && column <= at {
+                    break;
+                }
+                column = offset;
+                stack.apply(&op).unwrap();
+                here = stack.as_slice().to_vec();
+            }
+            here
+        };
+        let comment = stack("// a sentence\n", Language::Rust, 5);
+        assert_eq!(proser.prose(&comment).as_deref(), Some("comment"));
+        let code = stack("let x = 1;\n", Language::Rust, 5);
+        assert_eq!(proser.prose(&code), None);
+    }
 
     fn syntaxes() -> Syntaxes {
         Syntaxes {

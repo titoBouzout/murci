@@ -17,11 +17,11 @@
   // Ask for the rules that are off by default because they are opinionated: style, typography, a comma on this side of a clause. More suggestions, more of them arguable.
   "picky": false,
 
-  // Where prose lives, as scopes a .sublime-syntax gives text written for a person: "comment" is every language's comments, "string.quoted" their string literals, "text.html.markdown" a markdown file. Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. "Stop Checking" in the editor's menu adds the scope you right-clicked to skip_scopes.
-  "scopes": ["comment","string.quoted","text.html.markdown","text.plain","text.restructuredtext","text.asciidoc","text.tex","text.git","markup.heading","markup.quote","markup.list"],
+  // Where prose lives, as one scope selector — the same thing a colour scheme writes, terms divided by commas and " - " to exclude: "comment" is every language's comments, "string.quoted" their string literals, "text.html.markdown" a markdown file. Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. Empty checks nothing, and then the colourer does not even look.
+  "scopes": "comment, string.quoted, text.html.markdown, text.plain, text.restructuredtext, text.asciidoc, text.tex, text.git, markup.heading, markup.quote, markup.list",
 
-  // Scopes that are not prose even when something in scopes covers them, which is how a markdown file gets checked without its fenced code blocks being checked. This list wins over the one above.
-  "skip_scopes": ["markup.raw","markup.underline.link","meta.embedded","constant.other.reference","entity.name.tag","punctuation.definition.tag","string.quoted.other","comment.block.documentation.directive"],
+  // What is not prose even when the selector above covers it, written the same way: a fenced code block is inside the markdown that says the file is prose, and a URL is not a sentence. This one wins, and "Stop Checking This" in a report adds to it.
+  "skip_scopes": "markup.raw, markup.underline.link, meta.embedded, constant.other.reference, entity.name.tag, punctuation.definition.tag, string.quoted.other, comment.block.documentation.directive",
 
   // Words the checker accepts. "Ignore Word" in the editor's menu adds to it. Matched without regard to case, so a word ignored mid-sentence is ignored at the start of one.
   "ignored_words": [],
