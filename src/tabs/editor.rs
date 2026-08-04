@@ -504,18 +504,35 @@ fn draw(
             theme.gutter,
         );
         for (index, row) in layout.rows.iter().enumerate() {
-            // A wrapped line is numbered once: continuation rows carry no
-            // number, exactly as they carry no new line.
-            if row.range.0 != 0 {
-                continue;
-            }
             let entry = &layout.lines[row.line];
-            let line = entry.line;
             let y = rect.top() + index as f32 * row_h - frac * row_h;
             // Every line holding a caret reads as active, not just the
             // primary's: the gutter is where you check which lines you are
             // about to edit.
             let active = carets_touching(carets, entry.start, entry.end).next().is_some();
+            // The band the text got, carried across the gutter: a current line
+            // that stops at the line number is a band that stops halfway. Every
+            // row of a wrapped line, like the text side, which is what keeps
+            // one line reading as one line.
+            if banding
+                && carets_touching(carets, entry.start, entry.end)
+                    .any(|c| c.cursor >= entry.start && c.cursor <= entry.end)
+            {
+                let band =
+                    Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(gutter_w, row_h));
+                // The editor's own background under it first: `current_line` is
+                // usually translucent, and over the gutter's darker fill the
+                // same colour would come out a different one — two shades of
+                // "this line" across one band.
+                painter.rect_filled(band, 0.0, theme.bg);
+                painter.rect_filled(band, 0.0, theme.current_line);
+            }
+            // A wrapped line is numbered once: continuation rows carry no
+            // number, exactly as they carry no new line.
+            if row.range.0 != 0 {
+                continue;
+            }
+            let line = entry.line;
             let color = if active {
                 theme.gutter_text_active
             } else {
