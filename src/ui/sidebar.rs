@@ -117,8 +117,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 /// Built from `state.folders`, which is `folders.json` — so the menu is the
 /// file, and editing the file is how you curate the menu. Every row resolves a
 /// `Command` like any other menu entry: a folder that is already in the sidebar
-/// resolves to nothing and shows greyed, which is what "existing folders are
-/// not replaced" looks like from the outside.
+/// resolves to nothing, and clicking it does nothing — but it is drawn as the
+/// plain menu item it is. This list is the places you work, not a set of
+/// offers some of which are off: greying half of it says "unavailable" about
+/// folders that are perfectly available, they are simply already here.
 ///
 /// Bounded by the list, and drawn only while the menu is open — nothing here
 /// runs on a frame where it is not.
@@ -156,8 +158,10 @@ fn folders_menu(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // it adds a root rather than replacing what is there.
                 Command::Promote,
                 Target::Paths(vec![folder.clone()]),
-                // Already in the sidebar: nothing to do, and greyed says so.
-                !state.file_tree.is_root(folder),
+                // Always a live row. Already in the sidebar means `Promote`
+                // resolves to no action, so the click is a no-op — which is
+                // the whole of "existing folders are not replaced".
+                true,
             );
         }
         ui.separator();
