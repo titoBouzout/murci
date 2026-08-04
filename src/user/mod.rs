@@ -22,6 +22,7 @@ pub mod folders;
 pub mod jsonc;
 pub mod language_tool;
 pub mod menus;
+pub mod places;
 pub mod schemes;
 pub mod session;
 pub mod settings;
@@ -314,6 +315,13 @@ pub fn fonts_dir() -> Option<PathBuf> {
 
 pub fn session_path() -> Option<PathBuf> {
     dir().map(|d| d.join(SESSION))
+}
+
+/// Where the editor keeps its memory of files that are *not* open — a cache,
+/// not a template: it is created by the editor and never by `ensure`, because
+/// an empty one and a missing one mean the same thing.
+pub fn places_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(places::PLACES))
 }
 
 /// True for a file whose contents change how input is interpreted, so saving

@@ -108,6 +108,9 @@ pub enum Action {
     /// Put back what `session.json` remembered. Boxed: it is the one large
     /// action, and every other variant would pay for its size.
     RestoreSession(Box<crate::user::session::Session>),
+    /// The editor's memory of where it was in files that are *not* open. Read
+    /// once, at start; boxed for the same reason.
+    RestorePlaces(Box<crate::user::places::Places>),
     Status(String),
     Quit,
 

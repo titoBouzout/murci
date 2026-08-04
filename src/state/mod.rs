@@ -273,6 +273,12 @@ pub struct AppState {
     /// with the scroll, carets and per-view preferences it had when it went.
     /// Bounded: a long session must not accumulate a list.
     closed: Vec<(PathBuf, session::ViewSession)>,
+    /// The same thing for files that closed long ago: where the editor was in
+    /// every file it has been in lately, read once at start and written once
+    /// on the way out. `closed` is a list of *tabs* and answers "undo that";
+    /// this is a map of *files* and answers "put me back where I was", which
+    /// is why it is a cache with a ceiling rather than a stack of thirty-two.
+    places: crate::user::places::Places,
     /// Reads already dispatched, and every window waiting on each — a read is
     /// slow enough that the focus can move while it is in flight, so a file
     /// opens where it was asked for rather than wherever the user drifted to,
@@ -389,6 +395,7 @@ impl Default for AppState {
             should_drag: None,
             should_resize: None,
             closed: Vec::new(),
+            places: crate::user::places::Places::default(),
             opening: HashMap::new(),
             pending_goto: None,
             saving: HashMap::new(),
@@ -1095,6 +1102,7 @@ impl AppState {
                 self.sync_tree_watches(w);
             }
             Action::RestoreSession(session) => self.restore_session(*session, w),
+            Action::RestorePlaces(places) => self.places = *places,
             Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op)),
             Action::CopyText(text) => {
                 self.set_status(format!("copied {text}"));
@@ -2790,6 +2798,38 @@ impl AppState {
         }
     }
 
+    /// Every place worth keeping, as the editor goes: what it remembered while
+    /// it ran, plus where each tab still open is looking.
+    ///
+    /// The open ones are here as well as in `session.json` because the session
+    /// is not always read — start the editor with a file argument and it opens
+    /// that file and nothing else — and a tab that was open at the end is the
+    /// most recent look anyone had at that file.
+    ///
+    /// Tabs, not `views`: a popup is a view too, and a peek at a file is not
+    /// where you were in it.
+    pub fn places(&self) -> crate::user::places::Places {
+        let mut places = self.places.clone();
+        for win in self.windows.iter() {
+            for tab in win.tabs.iter() {
+                let Some(view) = self.views.get(&tab.id) else {
+                    continue;
+                };
+                let Some(doc) = self.docs.get(view.doc) else {
+                    continue;
+                };
+                // Composed text a server sent has no file to come back to.
+                if doc.read_only {
+                    continue;
+                }
+                if let Some(path) = doc.path.clone() {
+                    places.record(path, view.session());
+                }
+            }
+        }
+        places
+    }
+
     fn window_session(&self, win: &Window) -> session::WindowSession {
         let written: Vec<(usize, session::TabSession)> = win
             .tabs
@@ -3008,7 +3048,15 @@ impl AppState {
         // is put back where it was looking. Taken, not read: the next tab onto
         // the same file is a new view and starts where a new view starts.
         if let Some(path) = self.docs.get(doc).and_then(|d| d.path.clone()) {
-            if let Some(session) = self.reopening.remove(&path) {
+            // A second tab onto a file that is already open is a second view,
+            // and a second view starts where a new view starts: the remembered
+            // place is where *this file* was left, and it has not been left —
+            // it is on screen. Only the tab that brings a file back consults
+            // it, and the session's own answer beats it either way.
+            let remembered = (!self.views.values().any(|v| v.doc == doc))
+                .then(|| self.places.get(&path).cloned())
+                .flatten();
+            if let Some(session) = self.reopening.remove(&path).or(remembered) {
                 let len = self.docs.get(doc).map(|d| d.text.len_chars()).unwrap_or(0);
                 view.restore(&session, len);
             }
@@ -3167,6 +3215,26 @@ impl AppState {
             .map(|t| t.id)
             .chain(self.windows[index].popups.iter().map(|p| p.id))
             .collect();
+        // Where each of this window's tabs was looking, before they go: a
+        // window closing closes every file in it, and the one route that
+        // remembers a file's place — `close_tab` — is not the route taken
+        // here. Tabs only: a popup is a view too, and a peek at a file is not
+        // where you were in it.
+        let remember: Vec<(PathBuf, session::ViewSession)> = self.windows[index]
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let view = self.views.get(&tab.id)?;
+                let doc = self.docs.get(view.doc)?;
+                (!doc.read_only)
+                    .then(|| doc.path.clone())
+                    .flatten()
+                    .map(|path| (path, view.session()))
+            })
+            .collect();
+        for (path, view) in remember {
+            self.places.record(path, view);
+        }
         let closing = self.window;
         self.window = id;
         for view in views {
@@ -3570,7 +3638,19 @@ impl AppState {
 
         // Remembered so `undo_close_tab` has something to reopen. Bounded, and
         // only files: an untitled buffer has nothing to reopen from.
-        if let Some(path) = doc.and_then(|d| self.docs.get(d)).and_then(|d| d.path.clone()) {
+        //
+        // And remembered *twice*: `undo_close_tab` wants the last few tabs,
+        // and `places` wants this file's last look for as long as it can hold
+        // it, so that opening it again next week — by any route, from the tree
+        // or the palette or the command line — lands where this tab was.
+        // Composed text a server sent has no file to come back to.
+        let composed = doc.and_then(|d| self.docs.get(d)).is_some_and(|d| d.read_only);
+        if let Some(path) = doc
+            .and_then(|d| self.docs.get(d))
+            .and_then(|d| d.path.clone())
+            .filter(|_| !composed)
+        {
+            self.places.record(path.clone(), view.clone());
             self.closed.retain(|(p, _)| *p != path);
             self.closed.push((path, view));
             if self.closed.len() > 32 {
@@ -4346,6 +4426,11 @@ impl AppState {
         if let Some(workspace) = self.workspace.clone().and_then(|p| moved_path(&p)) {
             self.workspace = Some(workspace);
         }
+        // A file that moves is still that file, so where it was read from is
+        // still where it was left: the remembered places move too, whether or
+        // not anything under the moved path happens to be open — which is why
+        // this is above the early return below.
+        self.places.retarget(from, to);
         // Which open buffers the move covers, and where each one lands. The
         // path itself, and — when it is a folder — everything below it.
         let moved: Vec<(DocId, PathBuf, PathBuf)> = self
@@ -8727,6 +8812,73 @@ mod tests {
             state.reopening.is_empty(),
             "it is taken, so the next view of the same file starts fresh"
         );
+    }
+
+    /// A file opened long after it was closed still comes back where it was:
+    /// `closed` holds the last thirty-two tabs, and this holds the file
+    /// itself, for as long as the ceiling lets it.
+    #[test]
+    fn a_file_reopened_from_scratch_lands_where_it_was_left() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str(&"line\n".repeat(200));
+        let path = state.docs[doc].path.clone().unwrap();
+        {
+            let view = state.views.get_mut(&tab).unwrap();
+            view.scroll_y = 90.0;
+            view.set_carets(vec![Caret::at(25), Caret::at(60)]);
+            view.word_wrap = true;
+        }
+        state.apply(Action::CloseTab(0), &w);
+
+        // Far more files than the undo-close list holds go by, so nothing of
+        // that tab is left anywhere but `places`.
+        for i in 0..40 {
+            let other = state.docs.insert(Document::new(
+                Some(PathBuf::from(format!("/tmp/filler-{i}.rs"))),
+                Rope::from_str("x\n"),
+            ));
+            state.open_doc_tab(other);
+            state.apply(Action::CloseTab(0), &w);
+        }
+        assert!(
+            !state.closed.iter().any(|(p, _)| *p == path),
+            "the tab itself is long gone from the undo-close list"
+        );
+
+        // Opened again the ordinary way — a read that produced a document.
+        let doc = state.docs.insert(Document::new(
+            Some(path.clone()),
+            Rope::from_str(&"line\n".repeat(200)),
+        ));
+        state.open_doc_tab(doc);
+        let view = &state.views[&state.active_tab_id().unwrap()];
+        assert_eq!(view.scroll_y, 90.0);
+        assert_eq!(view.carets().len(), 2);
+        assert_eq!(view.carets()[1].cursor, 60);
+        assert!(view.word_wrap);
+
+        // A *second* view of the file that is now open starts where a new view
+        // starts: the place is where the file was left, and it has not been
+        // left — it is on screen.
+        state.open_doc_tab(doc);
+        let second = &state.views[&state.active_tab_id().unwrap()];
+        assert_eq!(second.scroll_y, 0.0);
+        assert_eq!(second.carets().len(), 1);
+    }
+
+    /// The places survive the round trip through the file the editor writes on
+    /// the way out, and a file that is still open is in it too — the session
+    /// is not always read, and a tab open at the end is the freshest look
+    /// anyone had at that file.
+    #[test]
+    fn what_is_open_at_the_end_is_remembered_as_a_place() {
+        let (mut state, _w, tab) = with_a_file();
+        let path = state.docs[state.views[&tab].doc].path.clone().unwrap();
+        state.views.get_mut(&tab).unwrap().scroll_y = 42.0;
+
+        let places = crate::user::places::decode(&state.places().encode());
+        assert_eq!(places.get(&path).unwrap().scroll_y, 42.0);
     }
 
     /// The tree is per window: a second window comes up showing what the first

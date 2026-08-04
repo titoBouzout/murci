@@ -197,8 +197,9 @@ assets/
 The editor is **portable**: everything it keeps lives beside the binary, in
 `<install>/user/` (`$TEXTEDITOR_USER_DIR` overrides; the platform's config
 directory only when the install folder cannot be written to). It holds
-`settings.json`, `theme.json`, `folders.json`, `session.json`, and four
-folders: `shortcuts/` (`keymap.json`, `mousemap.json`), `menus/` (`tab.json`,
+`settings.json`, `theme.json`, `folders.json`, `session.json`, `places.bin` —
+the one file here the editor writes for itself, a bounded binary cache of where
+it was in each file it has been in lately — and four folders: `shortcuts/` (`keymap.json`, `mousemap.json`), `menus/` (`tab.json`,
 `editor.json`, `tree.json`), `color-schemes/` and `syntaxes/`. The last two are
 files the user drops in — a `.json` scheme, a `.sublime-syntax` — and both are
 listed with a `user: ` prefix wherever they are named.

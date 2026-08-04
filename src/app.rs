@@ -46,6 +46,17 @@ impl App {
         // The user's maps, layered over the built-in ones.
         app.state.apply(Action::ReloadSettings, &app.workers);
 
+        // Where the editor was in the files it has been in. Read here, before
+        // the first frame and before anything can be opened, for the same
+        // reason the session is: the very next thing this function may do is
+        // open a file from the command line, and a place that arrives after
+        // the tab does is a view that jumps under the user. One read of a file
+        // with a ceiling on its size, on the startup path that already reads
+        // the session and the settings — never from the frame loop.
+        let places = crate::user::places::Places::load();
+        app.state
+            .apply(Action::RestorePlaces(Box::new(places)), &app.workers);
+
         // Then the folder itself, on a thread of its own: it creates any
         // template that is missing and carries a folder laid out by an older
         // build across to the layout this one reads. A user whose keymap sat
@@ -386,6 +397,12 @@ impl eframe::App for App {
         // would lose the file it was asked to write.
         if let Err(err) = self.state.session().save() {
             eprintln!("session: {err}");
+        }
+        // And where every file was, including the ones no tab holds any more.
+        // A cache, so a failure to write it is a line on stderr and nothing
+        // else — there is nothing here the user typed.
+        if let Err(err) = self.state.places().save() {
+            eprintln!("places: {err}");
         }
         // Preferences changed with a chord (zoom, font size, word wrap) are
         // still preferences, so they go back to the file they came from.
