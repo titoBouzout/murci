@@ -62,6 +62,9 @@
   // Characters that end a word. Everything else that is not whitespace is inside one.
   "word_separators": "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?",
 
+  // Make "Copy Relative Path" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way.
+  "copy_path_absolute": false,
+
   // Where "Update Sublime Syntaxes" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax.
   "syntax_source": "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master"
 }

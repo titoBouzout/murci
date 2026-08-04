@@ -207,6 +207,9 @@ pub struct AppState {
     /// What a word stops at: everything not listed here and not whitespace is
     /// part of one. See `Settings::word_separators`.
     pub word_separators: String,
+    /// Whether "Copy Relative Path" copies a whole path rather than one below
+    /// the folder it is in. See `Settings::copy_path_absolute`.
+    pub copy_path_absolute: bool,
     pub should_quit: bool,
     /// The command the palette last ran. What it opens on next time, so a
     /// command you use twice in a row is the chord and Enter.
@@ -315,6 +318,7 @@ impl Default for AppState {
             popup_height: None,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             word_separators: crate::user::settings::DEFAULT_WORD_SEPARATORS.to_string(),
+            copy_path_absolute: false,
             should_quit: false,
             last_command: None,
             should_raise: None,
@@ -2093,6 +2097,7 @@ impl AppState {
         self.format_code = settings.format_code;
         self.syntax_source = settings.syntax_source;
         self.word_separators = settings.word_separators;
+        self.copy_path_absolute = settings.copy_path_absolute;
         self.popup_code_width = settings.popup_code_width;
         self.popup_width = settings.popup_width;
         self.popup_height = settings.popup_height;
@@ -2141,6 +2146,7 @@ impl AppState {
             popup_height: self.popup_height,
             syntax_source: self.syntax_source.clone(),
             word_separators: self.word_separators.clone(),
+            copy_path_absolute: self.copy_path_absolute,
             zoom: self.zoom,
             word_wrap: self.word_wrap,
             minimap: self.minimap,
@@ -2158,6 +2164,32 @@ impl AppState {
     /// workspace.
     fn search_root(&self) -> Option<PathBuf> {
         self.search.scope.clone().or_else(|| self.workspace.clone())
+    }
+
+    /// A path as it is worth writing down: below the folder it is shown under,
+    /// so it still names that file in someone else's copy of the project.
+    ///
+    /// The root taken is the *innermost* one that holds it — a folder promoted
+    /// to a root of its own is the folder its files are under, which is what
+    /// promoting it said. Nothing holds it, or `copy_path_absolute` is set, and
+    /// it is the whole path, which always starts at the root of the disk.
+    /// Bounded by how many roots the sidebar shows, which is what a person put
+    /// there by hand.
+    pub fn relative_path(&self, path: &Path) -> PathBuf {
+        if self.copy_path_absolute {
+            return path.to_path_buf();
+        }
+        let root = self
+            .tree()
+            .roots
+            .iter()
+            .chain(self.workspace.iter())
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count());
+        match root.and_then(|root| path.strip_prefix(root).ok()) {
+            Some(below) => below.to_path_buf(),
+            None => path.to_path_buf(),
+        }
     }
 
     fn is_tab_dirty(&self, index: usize) -> bool {
@@ -5312,6 +5344,43 @@ mod tests {
         // Typing is a different list, so the pick goes back to the top of it.
         state.apply(Action::SetPaletteQuery("save".into()), &w);
         assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
+    }
+
+    /// A path is copied relative to the folder it is shown under — the
+    /// innermost one, so promoting a folder changes what its files are below —
+    /// and `copy_path_absolute` says to copy the whole thing instead.
+    #[test]
+    fn a_relative_path_is_relative_to_the_folder_it_is_shown_under() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.tree_mut().roots = vec![
+            PathBuf::from("/p"),
+            PathBuf::from("/p/deep/nested"),
+        ];
+        let file = PathBuf::from("/p/deep/nested/a b.rs");
+        assert_eq!(state.relative_path(&file), PathBuf::from("a b.rs"));
+        assert_eq!(
+            state.relative_path(Path::new("/p/src/main.rs")),
+            PathBuf::from("src/main.rs")
+        );
+        // Nothing in the sidebar holds it, so there is nothing to be below.
+        assert_eq!(
+            state.relative_path(Path::new("/elsewhere/x.rs")),
+            PathBuf::from("/elsewhere/x.rs")
+        );
+
+        // The command copies it escaped, and the setting makes it absolute.
+        let target = crate::keymap::command::Target::Paths(vec![file.clone()]);
+        let copied = |state: &AppState| match crate::keymap::Command::CopyRelativePath
+            .to_action_for(state, &target)
+        {
+            Some(Action::CopyText(text)) => text,
+            _ => panic!("a path to copy resolves to copying text"),
+        };
+        assert_eq!(copied(&state), "a%20b.rs");
+        state.copy_path_absolute = true;
+        assert_eq!(copied(&state), "/p/deep/nested/a%20b.rs");
+        let _ = w;
     }
 
     /// A drag down the line numbers takes whole lines, in either direction, and

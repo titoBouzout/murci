@@ -8,7 +8,7 @@
 //!
 //! Adding a command is one variant, one arm in `parse`, one arm in `to_action`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -117,6 +117,9 @@ pub enum Command {
     /// Take a root folder back out of the sidebar's top level.
     Unpromote,
     CopyPath,
+    /// The target's path from the folder it is shown under, percent-encoded —
+    /// or the whole path, when `copy_path_absolute` says so.
+    CopyRelativePath,
     CopyName,
     /// Expand the tree down to the target, select it and scroll to it.
     Locate,
@@ -536,6 +539,7 @@ impl Command {
             "promote" | "add_folder_to_sidebar" => Command::Promote,
             "unpromote" | "remove_folder_from_sidebar" => Command::Unpromote,
             "copy_path" => Command::CopyPath,
+            "copy_relative_path" => Command::CopyRelativePath,
             "copy_name" => Command::CopyName,
             "locate" | "reveal_in_tree" => Command::Locate,
             "select_path" | "select_file" => Command::Select(SelectMode::Replace),
@@ -838,6 +842,15 @@ impl Command {
             Command::CopyPath => Action::CopyText(join(
                 some_paths()?.iter().map(|p| p.display().to_string()),
             )),
+            // What a link in a document or a build file wants: the part below
+            // the folder the file is shown under, so it still means that file
+            // in someone else's checkout, and escaped so a name with a space
+            // or a `#` in it survives being pasted into a URL.
+            Command::CopyRelativePath => Action::CopyText(join(
+                some_paths()?
+                    .iter()
+                    .map(|path| encode_path(&state.relative_path(path))),
+            )),
             Command::CopyName => Action::CopyText(join(
                 some_paths()?
                     .iter()
@@ -1069,4 +1082,34 @@ impl Command {
 /// Several things on the clipboard are several lines.
 fn join(parts: impl Iterator<Item = String>) -> String {
     parts.collect::<Vec<_>>().join("\n")
+}
+
+/// A path escaped the way `encodeURIComponent` escapes a string — one segment
+/// at a time.
+///
+/// Per segment because the separators are the one part of a path that has to
+/// stay legible: a path whose slashes came out as `%2F` is a string that no
+/// longer names a file to anything that reads it. So `a b/c#d.rs` becomes
+/// `a%20b/c%23d.rs`, which is what a URL, a Markdown link and a shell all want,
+/// and a leading `/` survives as a leading `/`.
+fn encode_path(path: &Path) -> String {
+    let mut out = String::new();
+    // `Path::components` normalises away the root and the separators, so the
+    // text is split rather than parsed: what is copied is the path as written.
+    for (index, segment) in path.to_string_lossy().split('/').enumerate() {
+        if index > 0 {
+            out.push('/');
+        }
+        for byte in segment.bytes() {
+            // The unreserved set `encodeURIComponent` leaves alone, exactly.
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => out.push(byte as char),
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => {
+                    out.push(byte as char)
+                }
+                other => out.push_str(&format!("%{other:02X}")),
+            }
+        }
+    }
+    out
 }

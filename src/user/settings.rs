@@ -76,6 +76,12 @@ pub struct Settings {
     /// words against. Written as a plain string so a language whose identifiers
     /// use `-` is one character away.
     pub word_separators: String,
+    /// Whether "Copy Relative Path" copies the whole path from the root of the
+    /// disk instead of the part below the folder it is in. Either way it is
+    /// percent-encoded a segment at a time, the way `encodeURIComponent` does,
+    /// so a name with a space or a `#` in it can be pasted into a URL or a
+    /// Markdown link and still mean that file.
+    pub copy_path_absolute: bool,
     /// Where "Update Sublime Syntaxes" fetches from: a `.tar.gz` holding one
     /// top directory of `<Package>/<Name>.sublime-syntax` files. Point it at
     /// any repository of definitions you would rather have.
@@ -106,6 +112,7 @@ impl Default for Settings {
             popup_width: None,
             popup_height: None,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
+            copy_path_absolute: false,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
         }
     }
@@ -205,6 +212,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_width", "The widest a popup may open, in points. null until one is dragged by its corner."),
     ("popup_height", "The tallest a popup may open, in points. null until one is dragged by its corner."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
+    ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),
 ];
 
