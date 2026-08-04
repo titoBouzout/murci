@@ -66,6 +66,14 @@ impl Syntaxes {
             .set
             .syntaxes()
             .iter()
+            // Not the ones a definition marks `hidden`. Those are the pieces
+            // other definitions `include` — the regular expression inside a
+            // JavaScript file, the string inside a shell script — and they are
+            // hidden precisely because nobody ever means to colour a *file*
+            // with one. Sublime's own syntax menu leaves them out for the same
+            // reason. Nothing else is filtered: a definition that says it can
+            // colour a file is offered, however obscure the file.
+            .filter(|s| !s.hidden)
             .map(|s| std::sync::Arc::from(s.name.as_str()))
             .collect();
         names.sort_unstable_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
@@ -488,5 +496,22 @@ mod tests {
             let syntax = syntaxes.resolve(None, Language::PlainText, Some(Path::new(file)), "");
             assert_eq!(syntax.name, expected, "{file}");
         }
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    /// The list the status bar offers is the syntaxes a *file* can be, not the
+    /// fragments the definitions include in each other — `Regular Expressions
+    /// (Javascript)` is a piece of the JavaScript definition, never a file.
+    #[test]
+    fn the_syntax_list_leaves_the_fragments_out() {
+        let syntaxes = super::Syntaxes {
+            set: two_face::syntax::extra_newlines(),
+        };
+        let names = syntaxes.names();
+        assert!(names.iter().any(|n| &**n == "JavaScript"));
+        assert!(!names.iter().any(|n| n.starts_with("Regular Expressions")));
+        assert!(names.len() < syntaxes.set.syntaxes().len());
     }
 }
