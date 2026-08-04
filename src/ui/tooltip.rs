@@ -22,6 +22,7 @@
 //! Nothing here costs anything on a frame where the pointer is not resting on
 //! something — egui only calls the closure while a tooltip is actually up.
 
+use crate::state::action::Action;
 use crate::state::AppState;
 
 /// How wide a tooltip may get before it wraps. Wide enough for a sentence of a
@@ -53,6 +54,29 @@ pub fn show(state: &AppState, response: &egui::Response, around: egui::Rect, tex
         around,
     );
     raise(state, tip, text.to_string());
+}
+
+/// A tooltip's text is very often the *whole* of a name that did not fit — a
+/// path, a message, a command about to be run — so the reason it is up at all
+/// is sometimes to take a copy of it. Selecting and dragging works, and for the
+/// common case where the whole of it is wanted, a right-click takes the lot.
+///
+/// Which needs somewhere to put the request. A tooltip is raised from nine
+/// places, most of them widgets that hand back a `Response` and have nowhere to
+/// return an `Action` from — threading one out of all of them would be nine
+/// changed signatures for one gesture. So the gesture leaves its text here, in
+/// egui's own per-frame store, and [`taken`] turns it into the `Action` it is at
+/// the end of the render pass, where actions are collected anyway. Nothing is
+/// mutated on the way: this is a widget saying what happened, exactly like
+/// returning it would have been.
+const PENDING: &str = "tooltip_copy";
+
+/// The copy a right-click asked for this frame, as the action it means. Called
+/// once, by [`super::render`].
+pub fn taken(ctx: &egui::Context) -> Option<Action> {
+    let id = egui::Id::new(PENDING);
+    ctx.data_mut(|d| d.remove_temp::<String>(id))
+        .map(Action::CopyText)
 }
 
 /// Where a tooltip is put and what it is drawn in — the half that is the same
@@ -91,5 +115,16 @@ fn body(ui: &mut egui::Ui, color: egui::Color32, text: &str) {
     // the selectable label being interactive that makes egui keep the box up
     // long enough for the pointer to arrive.
     ui.style_mut().interaction.selectable_labels = true;
-    ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(color)).selectable(true));
+    let label = ui.add(
+        egui::Label::new(egui::RichText::new(text).size(11.5).color(color))
+            .selectable(true)
+            // Click *and* drag: the drag is what selects part of the text, and
+            // asking only for clicks would trade the finer gesture for the
+            // coarser one.
+            .sense(egui::Sense::click_and_drag()),
+    );
+    if label.secondary_clicked() {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new(PENDING), text.to_string()));
+    }
 }

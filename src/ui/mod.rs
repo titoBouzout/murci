@@ -162,6 +162,10 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     drop_hint(state, ui);
     actions.extend(edges(state, ui));
+    // A tooltip is raised from too many places to hand each of them somewhere
+    // to return an action from, so a right-click on one leaves its text where
+    // this picks it up — once, here, with the rest of the frame's actions.
+    actions.extend(tooltip::taken(ui.ctx()));
 
     actions
 }
