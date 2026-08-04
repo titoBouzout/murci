@@ -176,6 +176,15 @@ pub enum Action {
     /// Re-read one tab's file from disk, discarding unsaved changes and keeping
     /// the cursor and scroll position.
     ReloadTab(usize),
+    /// Re-read a file from disk by path rather than by tab. What the "changed
+    /// on disk" question resolves to: it is answered on the user's own time,
+    /// by which point the tab may have moved or be in another window, but the
+    /// file it was about is still that file.
+    ReloadPath(PathBuf),
+    /// "Keep Mine": the other answer to that question. Nothing is re-read; the
+    /// file simply stops being one we have already asked about, so the *next*
+    /// change to it asks again.
+    KeepBuffer(PathBuf),
     MoveTab { from: usize, to: usize },
     /// Slide the tab strip. Only reachable once the tabs have shrunk as far as
     /// they may and still overflow; `max` is how far the bar can go, which only

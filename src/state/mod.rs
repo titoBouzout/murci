@@ -302,6 +302,12 @@ pub struct AppState {
     /// like anyone else's, and reloading a file we just wrote would throw away
     /// its undo history for nothing.
     self_writes: HashMap<PathBuf, std::time::Instant>,
+    /// Files that changed on disk while the buffer held unsaved work, and
+    /// which the user has already been asked about. A watcher reports a save
+    /// by another program as a burst of events, and asking the same question
+    /// four times is four modal dialogs to dismiss; the path stays here until
+    /// the question is answered one way or the other.
+    conflicts: HashSet<PathBuf>,
     /// What each watch scope last asked the fs worker for, so a resync that
     /// changes nothing costs one comparison instead of a message and a diff.
     watching: HashMap<WatchScope, Vec<PathBuf>>,
@@ -378,6 +384,7 @@ impl Default for AppState {
             next_ask: 1,
             pending_peek: None,
             self_writes: HashMap::new(),
+            conflicts: HashSet::new(),
             watching: HashMap::new(),
             jumps: History::default(),
             applying: 0,
@@ -1240,6 +1247,15 @@ impl AppState {
                 None => self.set_status("no recently closed file"),
             },
             Action::ReloadTab(index) => self.reload_tab(index, w),
+            Action::KeepBuffer(path) => {
+                self.conflicts.remove(&path);
+            }
+            Action::ReloadPath(path) => {
+                self.conflicts.remove(&path);
+                if self.doc_by_path(&path).is_some() {
+                    w.fs.reload_file(path);
+                }
+            }
             Action::MoveTab { from, to } => {
                 if from < self.win().tabs.len() && to < self.win().tabs.len() && from != to {
                     let tab = self.win_mut().tabs.remove(from);
@@ -2175,6 +2191,9 @@ impl AppState {
                         }
                     }
                 }
+                // Written out: whatever the disagreement was, it is settled,
+                // and the next change to this file is a new question.
+                self.conflicts.remove(&path);
                 self.set_status(format!("saved {}", path.display()));
                 // A Save As moved the document; its new folder is what to
                 // watch, and its old one may no longer be wanted.
@@ -2208,18 +2227,59 @@ impl AppState {
                     self.folders = crate::user::folders::load();
                 }
                 for path in &paths {
-                    // A file we have open and have not touched follows what is
-                    // on disk — lazy, but never stale. One that *has* unsaved
-                    // edits is left alone: they are the user's.
-                    let reload = self
+                    let Some(dirty) = self
                         .doc_by_path(path)
                         .and_then(|id| self.docs.get(id))
-                        .map(|d| !d.is_dirty())
-                        .unwrap_or(false)
-                        && !self.was_written_here(path);
-                    if reload && path.is_file() {
-                        w.fs.reload_file(path.clone());
+                        .map(|d| d.is_dirty())
+                    else {
+                        continue;
+                    };
+                    // Our own save coming back round is not news.
+                    if self.was_written_here(path) || !path.is_file() {
+                        continue;
                     }
+                    if !dirty {
+                        // Open, untouched: it follows what is on disk. Lazy,
+                        // but never stale.
+                        w.fs.reload_file(path.clone());
+                        continue;
+                    }
+                    // Open *and* edited here. Two versions of one file now
+                    // exist and the editor cannot know which is wanted, so it
+                    // is the one thing it has to ask about rather than decide:
+                    // reloading silently would throw away work that was never
+                    // written down, and staying silent would let a save later
+                    // overwrite whatever the other program wrote.
+                    //
+                    // Asked once. A save by another program arrives as a burst
+                    // of watcher events, and one question per event is a stack
+                    // of modal dialogs about the same fact.
+                    if !self.conflicts.insert(path.clone()) {
+                        continue;
+                    }
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string());
+                    self.ask(dialog::Dialog {
+                        title: "Changed on disk".into(),
+                        message: format!(
+                            "{name} was changed by something else, and this \
+                             buffer has unsaved changes.\n\nReload it, and \
+                             lose what is not saved?"
+                        ),
+                        buttons: vec![
+                            dialog::Button::new("Reload", Action::ReloadPath(path.clone())),
+                            dialog::Button::new(
+                                "Keep Mine",
+                                Action::KeepBuffer(path.clone()),
+                            ),
+                        ],
+                        // Keeping the unsaved work is the answer that cannot
+                        // lose anything, so it is what Enter and Escape both do.
+                        default: 1,
+                        cancel: 1,
+                    });
                 }
                 // Relist only what is actually on screen. A change in a folder
                 // watched for an open file's sake, or remembered as expanded
@@ -3251,6 +3311,8 @@ impl AppState {
                         // Nobody here holds it any more, so the next window
                         // that wants it should get it rather than be sent here.
                         w.ipc.retract(path.clone());
+                        // No buffer to disagree with the disk any more.
+                        self.conflicts.remove(&path);
                         if document.lsp_open {
                             w.lsp.did_close(path, document.language);
                         }
@@ -6089,6 +6151,53 @@ mod tests {
             &w,
         );
         assert_eq!(state.docs.get(doc).unwrap().undo.len(), undos);
+    }
+
+    /// A file changed by something else follows the disk when nothing here
+    /// would be lost, and asks when something would — once per change, not once
+    /// per watcher event.
+    #[test]
+    fn a_file_changed_underneath_asks_only_when_there_is_work_to_lose() {
+        let dir = std::env::temp_dir().join(format!("te-conflict-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "on disk\n").unwrap();
+        let path = path.canonicalize().unwrap();
+
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state
+            .docs
+            .insert(Document::new(Some(path.clone()), Rope::from_str("on disk\n")));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+
+        // Clean: no question, and the reload is simply asked for.
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        assert!(state.win().dialog.is_none(), "nothing to lose, nothing to ask");
+        assert!(state.conflicts.is_empty());
+
+        // Dirty: it asks, and the answer that loses nothing is the default.
+        state.apply(Action::Edit { tab, op: EditOp::Paste("mine".into()) }, &w);
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        let dialog = state.win().dialog.as_ref().expect("it asks");
+        assert_eq!(dialog.buttons.len(), 2);
+        assert_eq!(dialog.default, dialog.cancel, "Enter and Escape both keep the work");
+
+        // A second event about the same change does not ask again.
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        assert!(state.win().dialog.is_some());
+
+        // "Keep Mine" leaves the buffer alone and lets the *next* change ask.
+        state.apply(Action::AnswerDialog(1), &w);
+        assert!(state.win().dialog.is_none());
+        assert!(state.conflicts.is_empty());
+        assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "mineon disk\n");
+
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        assert!(state.win().dialog.is_some(), "a new change is a new question");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A word typed is one undo, not one undo per letter. Moving the caret in
