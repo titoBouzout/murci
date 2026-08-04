@@ -496,6 +496,25 @@ fn draw(
         }
     }
 
+    // Links in a document that is read rather than edited — a hover reply, a
+    // list of locations — are live without a modifier, so they are underlined
+    // wherever they are rather than only under the pointer: a thing that
+    // behaves like a link has to look like one before it is clicked. Bounded by
+    // the lines on screen, each of them capped at a couple of hundred columns
+    // by the renderer that composed them.
+    if doc.read_only {
+        let mut done = usize::MAX;
+        for row in &layout.rows {
+            if row.line == done {
+                continue;
+            }
+            done = row.line;
+            for (start, end, _) in doc.links_on(layout.lines[row.line].line) {
+                underline(&painter, &m, &layout, (start, end), theme.accent);
+            }
+        }
+    }
+
     // Gutter, painted last so text scrolled horizontally slides under it.
     if chrome.gutter {
         painter.rect_filled(
@@ -1118,7 +1137,11 @@ fn link_under(
     m: &Metrics,
     gutter_w: f32,
 ) -> Option<(usize, usize, String)> {
-    if !ui.input(|i| i.modifiers.command) {
+    // The modifier is what keeps a click in a *file* from being stolen from the
+    // caret. A document that cannot be typed into has no caret to steal from,
+    // so a link in one is simply a link: it is drawn underlined all the time,
+    // and clicking it plainly follows it.
+    if !doc.read_only && !ui.input(|i| i.modifiers.command) {
         return None;
     }
     let pos = response

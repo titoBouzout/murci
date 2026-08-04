@@ -73,6 +73,22 @@ pub struct Emphasis {
     pub end: u32,
 }
 
+/// A run of characters that means a URL the text does not say.
+///
+/// Markdown writes `[the docs](https://…)`, and a popup shows the words rather
+/// than the target — so the thing you would click has nothing in it to read a
+/// URL out of. This is where the target went: the run that is left, and what it
+/// points at. Sorted by line, like [`Emphasis`], so a row finds its own by
+/// binary search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub line: usize,
+    /// Character columns within the line, end exclusive.
+    pub start: u32,
+    pub end: u32,
+    pub url: String,
+}
+
 /// Highlights for a *window* of lines, indexed so the editor can look up a
 /// visible line in O(1).
 ///

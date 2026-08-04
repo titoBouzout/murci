@@ -11,7 +11,7 @@
 //! at [`MAX_LINES`] lines and [`MAX_COLS`] columns, so an enthusiastic server
 //! cannot hand us a megabyte of prose to lay out.
 
-use super::{Emphasis, Language, Segment};
+use super::{Emphasis, Language, Link, Segment};
 
 /// Lines a hover document may hold. Past this it is cut, with a marker.
 pub const MAX_LINES: usize = 400;
@@ -27,6 +27,10 @@ pub struct Rendered {
     /// left. Sorted by line, which is what lets the painter find a row's runs
     /// by binary search.
     pub emphasis: Vec<Emphasis>,
+    /// Where a `[text](url)` used to be, and what it pointed at. Same
+    /// coordinates, same ordering, and for the same reason: the target left the
+    /// text, so the words that are left have to carry it.
+    pub links: Vec<Link>,
 }
 
 /// Turn markdown into the text a popup shows, the segments that colour it and
@@ -38,6 +42,7 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
     let mut lines: Vec<String> = Vec::new();
     let mut segments: Vec<Segment> = Vec::new();
     let mut emphasis: Vec<Emphasis> = Vec::new();
+    let mut links: Vec<Link> = Vec::new();
     // The language covering the run of lines being accumulated.
     let mut run: Option<(usize, Language)> = None;
 
@@ -86,7 +91,7 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
                     continue;
                 }
                 // A blank run of any length reads as one blank line.
-                let (text, strong) = inline(raw);
+                let (text, strong, targets) = inline(raw);
                 if text.trim().is_empty() && lines.last().map(|l| l.trim().is_empty()) == Some(true)
                 {
                     continue;
@@ -99,6 +104,14 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
                         line: lines.len(),
                         start: start as u32,
                         end: end as u32,
+                    });
+                }
+                for (start, end, url) in targets {
+                    links.push(Link {
+                        line: lines.len(),
+                        start: start as u32,
+                        end: end as u32,
+                        url,
                     });
                 }
                 lines.push(clip(&text));
@@ -143,6 +156,14 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
         e.end = e.end.saturating_sub(indent as u32);
         kept && e.end > e.start
     });
+    // Same moves, same reasons.
+    links.retain_mut(|l| {
+        let kept = l.line >= lead && l.line - lead < lines.len();
+        l.line = l.line.saturating_sub(lead);
+        l.start = l.start.saturating_sub(indent as u32);
+        l.end = l.end.saturating_sub(indent as u32);
+        kept && l.end > l.start
+    });
     // The pops at either end can leave a segment reaching past what is left of
     // the document, and the drain moved every line up by `lead`.
     let count = lines.len();
@@ -155,6 +176,7 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
         text,
         segments,
         emphasis,
+        links,
     }
 }
 
@@ -188,10 +210,11 @@ fn fence_start(line: &str) -> Option<(String, String)> {
 /// block markers (`#`, `-`, `>`) that the markdown grammar colours — and say
 /// where the emphasis was, in columns of the text that is left, since the
 /// markers that said so are no longer in it.
-fn inline(line: &str) -> (String, Vec<(usize, usize)>) {
+fn inline(line: &str) -> (String, Vec<(usize, usize)>, Vec<(usize, usize, String)>) {
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
     let mut strong: Vec<(usize, usize)> = Vec::new();
+    let mut links: Vec<(usize, usize, String)> = Vec::new();
     // Column the innermost open emphasis started at, if any.
     let mut open: Option<usize> = None;
     let mut i = 0;
@@ -235,8 +258,16 @@ fn inline(line: &str) -> (String, Vec<(usize, usize)>) {
             }
             // `[text](target)` keeps its text; the target is noise in a popup.
             '[' => match link(&chars, i) {
-                Some((text, next)) => {
+                Some((text, target, next)) => {
+                    // The words stay and the target leaves, so the words are
+                    // where the target now lives: measured in the text that is
+                    // left, exactly as emphasis is.
+                    let at = out.chars().count();
                     out.push_str(&text);
+                    let end = out.chars().count();
+                    if let Some(target) = target.filter(|_| end > at) {
+                        links.push((at, end, target));
+                    }
                     i = next;
                 }
                 None => {
@@ -250,24 +281,39 @@ fn inline(line: &str) -> (String, Vec<(usize, usize)>) {
             }
         }
     }
-    (out, strong)
+    (out, strong, links)
 }
 
-/// The text of a link starting at `open`, and where to carry on from.
-fn link(chars: &[char], open: usize) -> Option<(String, usize)> {
+/// The text of a link starting at `open`, where it points, and where to carry
+/// on from.
+///
+/// The target leaves the text — a URL in the middle of a sentence is noise to
+/// read — but it is handed back rather than thrown away, because the words that
+/// replace it are what the reader is going to click.
+fn link(chars: &[char], open: usize) -> Option<(String, Option<String>, usize)> {
     let close = (open + 1..chars.len()).find(|&i| chars[i] == ']')?;
     let text: String = chars[open + 1..close].iter().collect();
     let mut next = close + 1;
-    // An inline `(target)` or a reference `[label]` after it is dropped.
+    let mut target = None;
+    // An inline `(target)`; a reference `[label]` points at a definition this
+    // renderer never collected, so it has nothing to give back.
     if let Some(&opener) = chars.get(next) {
         if opener == '(' || opener == '[' {
             let closer = if opener == '(' { ')' } else { ']' };
             if let Some(end) = (next + 1..chars.len()).find(|&i| chars[i] == closer) {
+                if opener == '(' {
+                    // `[a](url "title")` — the title is not part of the URL.
+                    let inside: String = chars[next + 1..end].iter().collect();
+                    let url = inside.split_whitespace().next().unwrap_or("").to_string();
+                    if url.contains("://") || url.starts_with("www.") {
+                        target = Some(url);
+                    }
+                }
                 next = end + 1;
             }
         }
     }
-    Some((text, next))
+    Some((text, target, next))
 }
 
 fn clip(line: &str) -> String {
@@ -360,6 +406,25 @@ mod tests {
                 .collect();
             assert!(slice == "bold" || slice == "one", "{slice:?}");
         }
+    }
+
+    /// A markdown link shows its words and keeps its target: the URL leaves the
+    /// text, so the words that replaced it are where it now lives. Without this
+    /// a hover's "see the docs" is prose that points at nothing.
+    #[test]
+    fn a_link_keeps_its_target_under_the_words_that_replaced_it() {
+        let rendered = render("see [the docs](https://x/y \"t\") now", Language::PlainText);
+        assert_eq!(rendered.text, "see the docs now");
+        assert_eq!(rendered.links.len(), 1);
+        let link = &rendered.links[0];
+        assert_eq!((link.line, link.start, link.end), (0, 4, 12));
+        assert_eq!(link.url, "https://x/y");
+        // A reference link points at a definition nothing here collected, and a
+        // relative target is not a URL: neither becomes a link that goes
+        // nowhere.
+        assert!(render("[a][b] and [c](./d.md)", Language::PlainText)
+            .links
+            .is_empty());
     }
 
     /// What a popup shows starts and ends with text: no leading blank lines,

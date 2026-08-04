@@ -148,6 +148,10 @@ pub struct Document {
     /// Runs drawn heavier than the rest — a hover's `**bold**`, once the
     /// markers are gone. Sorted by line, and empty for a file.
     pub emphasis: Vec<crate::syntax::Emphasis>,
+    /// Runs that mean a URL the text does not spell — a hover's
+    /// `[the docs](https://…)`, once the target is gone. Sorted by line, and
+    /// empty for a file, where a link is whatever the text plainly says.
+    pub links: Vec<crate::syntax::Link>,
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,
@@ -177,6 +181,7 @@ impl Document {
             lsp_dirty: false,
             segments: Vec::new(),
             emphasis: Vec::new(),
+            links: Vec::new(),
             read_only: false,
         }
     }
@@ -307,8 +312,18 @@ impl Document {
     /// ends, so asking about a character costs the same in a one-line 10MB
     /// file as anywhere else — it is asked every frame the modifier is held.
     pub fn link_at(&self, at: usize) -> Option<(usize, usize, String)> {
-        let (line_start, line_end) = self.line_range(self.text.char_to_line(at.min(self.len_chars())));
+        let line = self.text.char_to_line(at.min(self.len_chars()));
+        let (line_start, line_end) = self.line_range(line);
         let at = at.clamp(line_start, line_end);
+        // A run that carries a URL the text does not say wins: those words are
+        // the whole of what the reader can see of the link, so a scan of the
+        // text they were left in would find something else or nothing at all.
+        for link in self.recorded_links_on(line) {
+            let (start, end) = (line_start + link.start as usize, line_start + link.end as usize);
+            if at >= start && at < end.min(line_end) {
+                return Some((start, end.min(line_end), link.url.clone()));
+            }
+        }
         let is_url = |c: char| {
             !c.is_whitespace() && !c.is_control() && !"()<>\"'`{}|\\^[]".contains(c)
         };
@@ -368,6 +383,63 @@ impl Document {
             return None;
         }
         Some((start, end, trimmed.to_string()))
+    }
+
+    /// Every link on one line, as absolute character ranges.
+    ///
+    /// For the documents that are read rather than edited — a hover reply, a
+    /// list of locations — where a URL is live without a modifier and so has to
+    /// say so before the click: it is underlined wherever it is, not only under
+    /// the pointer. Bounded by the line, and only ever asked about the lines on
+    /// screen; a composed document is capped at [`markdown::MAX_COLS`] columns
+    /// anyway.
+    ///
+    /// [`markdown::MAX_COLS`]: crate::syntax::markdown::MAX_COLS
+    pub fn links_on(&self, line: usize) -> Vec<(usize, usize, String)> {
+        let (start, end) = self.line_range(line);
+        let chars: Vec<char> = self.text.slice(start..end).chars().collect();
+        let mut out: Vec<(usize, usize, String)> = self
+            .recorded_links_on(line)
+            .iter()
+            .map(|l| {
+                (
+                    start + l.start as usize,
+                    (start + l.end as usize).min(end),
+                    l.url.clone(),
+                )
+            })
+            .filter(|(s, e, _)| e > s)
+            .collect();
+        let mut at = 0;
+        while at < chars.len() {
+            // Only the two shapes `link_at` recognises are worth asking about,
+            // so a line of prose costs a scan and no more.
+            let anchored = chars[at..].starts_with(&[':', '/', '/'])
+                || chars[at..].starts_with(&['w', 'w', 'w', '.']);
+            if anchored {
+                if let Some(link) = self.link_at(start + at) {
+                    at = link.1 - start;
+                    // A recorded run whose words happen to *be* the URL is the
+                    // same link found twice, not two of them.
+                    if !out.iter().any(|(s, e, _)| link.0 < *e && *s < link.1) {
+                        out.push(link);
+                    }
+                    continue;
+                }
+            }
+            at += 1;
+        }
+        out.sort_by_key(|(s, _, _)| *s);
+        out
+    }
+
+    /// The runs on one line that carry a URL of their own, as a contiguous
+    /// slice: they are sorted by line, so a row's are found by binary search
+    /// rather than by a walk of the whole document's.
+    fn recorded_links_on(&self, line: usize) -> &[crate::syntax::Link] {
+        let lo = self.links.partition_point(|l| l.line < line);
+        let hi = self.links[lo..].partition_point(|l| l.line == line);
+        &self.links[lo..lo + hi]
     }
 
     /// Apply one splice, and remember the line it starts on.
