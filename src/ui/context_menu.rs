@@ -24,8 +24,26 @@ pub fn attach(
     actions: &mut Vec<Action>,
 ) {
     response.context_menu(|ui| {
-        entries(state, ui, state.menus.get(id), &target, actions);
+        scrolled(ui, |ui| {
+            entries(state, ui, state.menus.get(id), &target, actions);
+        });
     });
+}
+
+/// A menu no taller than the screen it is on.
+///
+/// A list of names is normally shorter than the window and this costs nothing:
+/// the scroll area shrinks to its content, so the bar appears only when the
+/// entries genuinely do not fit — a short window, or a submenu with a language
+/// per row. Without it the entries past the edge are drawn where no pointer can
+/// reach them, which is a menu that lies about what it offers.
+fn scrolled(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    // The window, less the margin a popup is kept inside of. Anything shorter
+    // than this is laid out exactly as it was before.
+    let room = (ui.ctx().viewport_rect().height() - 16.0).max(64.0);
+    egui::ScrollArea::vertical()
+        .max_height(room)
+        .show(ui, add);
 }
 
 fn entries(
@@ -42,7 +60,9 @@ fn entries(
             }
             Entry::Submenu { caption, children } => {
                 ui.menu_button(caption, |ui| {
-                    entries(state, ui, children, target, actions);
+                    scrolled(ui, |ui| {
+                        entries(state, ui, children, target, actions);
+                    });
                 });
             }
             Entry::Item { caption, command } => {
