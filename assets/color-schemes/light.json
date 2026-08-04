@@ -8,8 +8,8 @@
   // The same, for the piece of chrome under the pointer or in force.
   "chrome_active": "#e2e2df",
 
-  // Behind the tab strip: the chrome, a shade darker, so the tabs sit on something.
-  "tabbar": "#e0e0dd",
+  // Behind the tab strip: darker than the document, so the tab in force reads as sitting on the bar rather than in it.
+  "tabbar": "#cdcdc8",
 
   // Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.
   "tooltip": "#fdfdfc",
