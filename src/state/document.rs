@@ -91,6 +91,32 @@ impl Severity {
     }
 }
 
+/// What kind of continuous action an edit is part of, for undo.
+///
+/// Undo that steps one character at a time is undo nobody uses: a sentence
+/// typed and then thought better of takes forty presses to take back. So a run
+/// of the same kind of keystroke collapses into one transaction — but only a
+/// run that really is continuous, which is what the other two conditions in
+/// [`Document::record_as`] check.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Grouping {
+    /// Never joins to anything, and nothing joins to it: an indent, a paste, a
+    /// line moved, a newline. Each is one action already, and the whole point
+    /// of grouping is that one press should be one undo.
+    Alone,
+    /// Ordinary characters going in.
+    Typing,
+    /// Backspace.
+    Deleting,
+    /// Delete, which eats forwards and so cannot be the same run as backspace.
+    DeletingForward,
+}
+
+/// How long a run of typing may pause before the next character starts a new
+/// one. Long enough to think mid-sentence, short enough that coming back to a
+/// buffer and carrying on is a separate thing to undo.
+const GROUP_IDLE: std::time::Duration = std::time::Duration::from_millis(1200);
+
 /// The lines that could have picked up trailing whitespace since the buffer
 /// last agreed with the disk.
 ///
@@ -245,6 +271,10 @@ pub struct Document {
     /// last matched the disk. What `trim_trailing_whitespace_on_save` reads, so
     /// that saving costs what was typed rather than what the file holds.
     pub touched: Touched,
+    /// The run of keystrokes the last edit belonged to, and when it landed. An
+    /// edit of the same kind, from where the last one left the carets, soon
+    /// enough after it, joins that transaction instead of starting another.
+    open_group: Option<(Grouping, std::time::Instant)>,
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,
@@ -279,6 +309,7 @@ impl Document {
             rules: Vec::new(),
             bands: Vec::new(),
             touched: Touched::All,
+            open_group: None,
             read_only: false,
         }
     }
@@ -570,8 +601,39 @@ impl Document {
     /// edit has to apply each caret's splice before the next caret's offsets
     /// can be read, so it applies as it goes and records at the end.
     pub fn record(&mut self, tx: Transaction) {
-        self.undo.push(tx);
+        self.record_as(tx, Grouping::Alone);
+    }
+
+    /// The same, saying what kind of run this edit belongs to.
+    ///
+    /// It joins the transaction already at the top of the history when all
+    /// three of these hold, and starts a new one otherwise:
+    ///
+    /// - it is the same kind of run, and a kind that groups at all;
+    /// - the carets it started from are exactly the carets the last one left
+    ///   behind, so nothing was clicked, moved or selected in between — this is
+    ///   also what keeps a group from spanning two different places in the file;
+    /// - it arrived within [`GROUP_IDLE`] of the last one.
+    ///
+    /// The result is that a word typed is one undo, a word typed after a pause
+    /// is two, and typing here and then over there is two wherever the pause
+    /// fell.
+    pub fn record_as(&mut self, tx: Transaction, group: Grouping) {
+        let now = std::time::Instant::now();
+        let joins = group != Grouping::Alone
+            && self
+                .open_group
+                .is_some_and(|(kind, at)| kind == group && now.duration_since(at) < GROUP_IDLE)
+            && self.undo.last().is_some_and(|last| last.after == tx.before);
+        self.open_group = Some((group, now));
         self.redo.clear();
+        if joins {
+            let last = self.undo.last_mut().expect("checked by `joins`");
+            last.edits.extend(tx.edits);
+            last.after = tx.after;
+            return;
+        }
+        self.undo.push(tx);
         // Bounded history — an editor left open for days must not grow forever.
         if self.undo.len() > 4096 {
             self.undo.drain(0..1024);
@@ -582,6 +644,9 @@ impl Document {
     /// order they ran — other views onto this document map their own carets
     /// through them.
     pub fn undo(&mut self) -> Option<(Vec<Caret>, Vec<Edit>)> {
+        // Undoing ends the run being typed: the next character starts a
+        // transaction of its own rather than joining the one just taken back.
+        self.open_group = None;
         let tx = self.undo.pop()?;
         // Undoing runs the inverses backwards: the last edit applied is the
         // first one taken back, or the offsets underneath it have moved.
@@ -595,6 +660,7 @@ impl Document {
     }
 
     pub fn redo(&mut self) -> Option<(Vec<Caret>, Vec<Edit>)> {
+        self.open_group = None;
         let tx = self.redo.pop()?;
         for edit in &tx.edits {
             self.apply_edit(edit);

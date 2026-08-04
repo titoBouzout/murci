@@ -4323,11 +4323,14 @@ impl AppState {
         }
         self.follow_edits(tab, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.record(Transaction {
-                edits,
-                before,
-                after,
-            });
+            doc.record_as(
+                Transaction {
+                    edits,
+                    before,
+                    after,
+                },
+                grouping(&op),
+            );
         }
 
         self.request_highlight(doc_id, w);
@@ -4596,6 +4599,22 @@ fn word_right(text: &Rope, mut pos: usize) -> usize {
 /// The word the caret sits in or beside: the run of identifier characters
 /// around it, with no trailing whitespace. Unlike `word_right`, which is a
 /// *motion* and skips the gap to the next word.
+/// Which run of keystrokes an operation belongs to, for undo.
+///
+/// Only the three that a person performs by *repeating* a key group at all.
+/// Everything else — a paste, an indent, a line duplicated, a newline — is one
+/// deliberate action already, and one action is one undo. A newline in
+/// particular ends the run rather than extending it: a line finished is the
+/// natural place for Ctrl+Z to stop.
+fn grouping(op: &EditOp) -> document::Grouping {
+    match op {
+        EditOp::Insert(text) if !text.contains('\n') => document::Grouping::Typing,
+        EditOp::Backspace => document::Grouping::Deleting,
+        EditOp::Delete => document::Grouping::DeletingForward,
+        _ => document::Grouping::Alone,
+    }
+}
+
 fn word_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize) {
     let len = text.len_chars();
     let pos = pos.min(len);
@@ -5898,6 +5917,96 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
+    }
+
+    /// A word typed is one undo, not one undo per letter. Moving the caret in
+    /// the middle of it ends the run, so typing here and then over there is two
+    /// things to take back, in the order they were done.
+    #[test]
+    fn a_run_of_typing_is_one_thing_to_undo() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        let text = |state: &AppState| state.docs.get(doc).unwrap().text.to_string();
+
+        for c in "hello".chars() {
+            state.apply(
+                Action::Edit { tab, op: EditOp::Insert(c.to_string()) },
+                &w,
+            );
+        }
+        assert_eq!(text(&state), "hello");
+        assert_eq!(state.docs.get(doc).unwrap().undo.len(), 1, "one run, one undo");
+
+        // Enter is one action of its own, and ends the run.
+        state.apply(Action::Edit { tab, op: EditOp::Newline }, &w);
+        for c in "there".chars() {
+            state.apply(
+                Action::Edit { tab, op: EditOp::Insert(c.to_string()) },
+                &w,
+            );
+        }
+        assert_eq!(text(&state), "hello\nthere");
+        assert_eq!(state.docs.get(doc).unwrap().undo.len(), 3);
+
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(text(&state), "hello\n");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(text(&state), "hello");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(text(&state), "");
+    }
+
+    /// Backspace is its own run, and does not join the typing it is undoing by
+    /// hand — otherwise typing a word and rubbing it out would collapse into
+    /// one transaction that does nothing at all.
+    #[test]
+    fn deleting_is_a_different_run_from_typing() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+
+        for c in "abc".chars() {
+            state.apply(
+                Action::Edit { tab, op: EditOp::Insert(c.to_string()) },
+                &w,
+            );
+        }
+        state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
+        assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "a");
+        assert_eq!(state.docs.get(doc).unwrap().undo.len(), 2);
+
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "abc");
+    }
+
+    /// Moving the caret between two keystrokes means they are two separate
+    /// pieces of work, however quickly they followed each other.
+    #[test]
+    fn moving_the_caret_ends_the_run() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+
+        state.apply(Action::Edit { tab, op: EditOp::Paste("one two".into()) }, &w);
+        // Back to the front of the line, then type there.
+        state
+            .views
+            .get_mut(&tab)
+            .unwrap()
+            .set_carets(vec![Caret { anchor: 0, cursor: 0, goal_col: None, primary: true }]);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("X".into()) }, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("Y".into()) }, &w);
+        assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "XYone two");
+        // The paste, then the run of typing: two, not one and not three.
+        assert_eq!(state.docs.get(doc).unwrap().undo.len(), 2);
     }
 
     /// Saving with the setting on takes the spaces off the ends of lines —
