@@ -366,6 +366,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         Pos2::new((strip.left() + total - scroll).max(strip.left()), strip.top()),
         strip.right_bottom(),
     );
+    let mut grip_hovered = false;
     for (rect, id) in [(blank, "tabbar_blank"), (grip_rect, "tabbar_grip")] {
         if rect.width() <= 0.0 {
             continue;
@@ -373,6 +374,17 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let response = ui.interact(rect, ui.id().with(id), Sense::click_and_drag());
         if response.drag_started() {
             actions.push(Action::DragWindow(state.win().id));
+        }
+        // The grip is a control, not a gap, so it answers the pointer the way
+        // the icons beside it do: a wash behind it, and the hand that says this
+        // is the thing you take hold of to move the window.
+        if id == "tabbar_grip" && (response.hovered() || response.dragged()) {
+            grip_hovered = true;
+            ui.ctx().set_cursor_icon(if response.dragged() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
         }
         // Double-clicking the empty end of the strip is how every tabbed
         // program asks for one more tab, so it resolves `new_file` rather than
@@ -386,12 +398,27 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // it used to be two hairlines this file painted itself, which is the one
     // mark in the chrome that was nobody's glyph.
     if grip_rect.width() >= 12.0 {
-        ui.painter().text(
+        let square = Rect::from_center_size(
             Pos2::new(grip_rect.center().x, buttons_y),
+            Vec2::splat(metrics.icon_button.min(grip_rect.width())),
+        );
+        if grip_hovered {
+            ui.painter().rect_filled(
+                square,
+                crate::user::theme::rounding(metrics.row_rounding),
+                theme.chrome_active.gamma_multiply(0.7),
+            );
+        }
+        ui.painter().text(
+            square.center(),
             Align2::CENTER_CENTER,
             super::icon::DRAG,
             FontId::proportional(metrics.icon_size),
-            theme.text_dim.gamma_multiply(0.7),
+            if grip_hovered {
+                theme.text
+            } else {
+                theme.text_dim.gamma_multiply(0.7)
+            },
         );
     }
 
@@ -485,6 +512,13 @@ fn paint_tab(
         rect.right() - metrics.tab_padding.right - CLOSE_BOX * 0.5,
         rect.center().y,
     );
+    // Two rects around the same centre: the one the affordance is *drawn* in,
+    // which is what the name has to stop short of, and the slightly larger one
+    // the pointer is tested against. The name used to stop short of the hit
+    // box, which is 3 points wider than anything ever drawn in it — so every
+    // tab lost 1.5 points of its title to a target nobody can see, and the
+    // `reserved` width the strip is laid out with was quietly a lie.
+    let close_box = Rect::from_center_size(close_center, Vec2::splat(CLOSE_BOX));
     let close_hit = Rect::from_center_size(close_center, Vec2::splat(CLOSE_BOX + 3.0));
     let close_hovered = ui
         .input(|i| i.pointer.hover_pos())
@@ -495,7 +529,7 @@ fn paint_tab(
         let label_rect = Rect::from_min_max(
             rect.left_top() + Vec2::new(metrics.tab_padding.left, metrics.tab_padding.top),
             Pos2::new(
-                close_hit.left() - CLOSE_GAP,
+                close_box.left() - CLOSE_GAP,
                 rect.bottom() - metrics.tab_padding.bottom,
             ),
         );
