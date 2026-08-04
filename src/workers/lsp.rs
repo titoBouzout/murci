@@ -116,7 +116,15 @@ pub fn candidates(language: Language) -> &'static [Known] {
             row!(
                 "typescript-language-server",
                 &["--stdio"],
-                npm!("typescript-language-server", "typescript"),
+                // `typescript@5`, pinned, and it has to stay pinned: npm's
+                // `typescript` latest is now the 7.x native preview, which
+                // ships a `tsgo` binary and *no* `lib/tsserver.js`. Installing
+                // it leaves typescript-language-server with nothing to drive —
+                // it starts, it answers `initialize`, it reports its bundled
+                // TypeScript as "1.0.0", and every hover comes back `null`. A
+                // server that is up and says nothing is the worst failure to
+                // debug, so the version that has a tsserver in it is named.
+                npm!("typescript-language-server", "typescript@5"),
                 "needs npm"
             ),
             row!("vtsls", &["--stdio"], npm!("@vtsls/language-server"), "needs npm"),
