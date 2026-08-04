@@ -821,7 +821,13 @@ fn draw(
     }
 
     // ---- input ----------------------------------------------------------
-    if response.hovered() {
+    // The wheel, and the report is not allowed to swallow it. A box floating
+    // over the text is a layer above, so egui hands it the pointer and the
+    // view underneath stops being hovered — which would mean a report opened
+    // under the cursor leaves the wheel doing nothing at all. It scrolls the
+    // text instead, and the scroll takes the report with it.
+    let (_, over_report) = report_here(state, ui, tab);
+    if response.hovered() || over_report {
         // The wheel events themselves, not egui's smoothed delta: smoothing
         // spreads one notch over several frames and leaves the view parked on
         // a fraction of a line. A text editor scrolls by rows, not by pixels.
@@ -1205,6 +1211,29 @@ struct Rest {
     asked: Option<(usize, usize)>,
 }
 
+/// The report this view is showing, and whether the pointer is inside it.
+///
+/// Its rect is last frame's, out of egui's memory, which is what it is for a
+/// popup too: the box is drawn after the view it hangs off, so this frame's
+/// rect does not exist yet, and one frame late is right — it keeps the box
+/// from being dismissed by the pointer moving *onto* it.
+fn report_here(
+    state: &crate::state::AppState,
+    ui: &egui::Ui,
+    tab: TabId,
+) -> (Option<crate::state::popup::Report>, bool) {
+    let report = state.win().report.filter(|r| r.view == tab);
+    let inside = report
+        .and_then(|r| {
+            ui.ctx()
+                .memory(|mem| mem.area_rect(egui::Id::new(("report", r.view, r.at))))
+        })
+        .zip(ui.ctx().pointer_latest_pos())
+        .map(|(rect, pos)| rect.contains(pos))
+        .unwrap_or(false);
+    (report, inside)
+}
+
 /// When the pointer stopped being over the thing a transient popup answers
 /// about. Kept beside [`Rest`], in egui's memory, for the same reason.
 #[derive(Copy, Clone)]
@@ -1265,15 +1294,7 @@ fn hover_watch(
     // stop on a mark is a question about the mark, and the answer is already
     // in hand — the checker said it when the window was coloured — so it is
     // shown rather than asked for.
-    let report = state.win().report.filter(|r| r.view == tab);
-    let over_report = report
-        .and_then(|r| {
-            ui.ctx()
-                .memory(|mem| mem.area_rect(egui::Id::new(("report", r.view, r.at))))
-        })
-        .zip(ui.ctx().pointer_latest_pos())
-        .map(|(rect, pos)| rect.contains(pos))
-        .unwrap_or(false);
+    let (report, over_report) = report_here(state, ui, tab);
     // Where the mark it is about actually is now, so the pointer wandering off
     // it is a thing that can be noticed. `None` once the text has moved on.
     let mark = report.and_then(|r| doc.correction_at(r.at).map(|c| doc.correction_range(c)));

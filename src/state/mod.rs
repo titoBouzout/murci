@@ -1794,6 +1794,11 @@ impl AppState {
             // come from: a fractional offset is a half-drawn row, and the
             // caret ends up a line off from where the pointer is.
             Action::Scroll { tab, dx, dy } => {
+                // The report points at a character on screen. Moving the text
+                // under it makes it a box pointing at whatever slid into that
+                // place, so scrolling — by wheel, by bar, by anything — puts
+                // it away. It is a glance, not a panel.
+                self.close_report_of(tab);
                 let max = self.max_scroll_line(tab);
                 if let Some(view) = self.views.get_mut(&tab) {
                     view.scroll_y = (view.scroll_y + dy).round().clamp(0.0, max);
@@ -1802,6 +1807,7 @@ impl AppState {
                 }
             }
             Action::ScrollTo { tab, y, x } => {
+                self.close_report_of(tab);
                 let max = self.max_scroll_line(tab);
                 if let Some(view) = self.views.get_mut(&tab) {
                     view.scroll_y = y.round().clamp(0.0, max);
@@ -3751,6 +3757,16 @@ impl AppState {
             pieces,
             config,
         });
+    }
+
+    /// Put away the report, if the one on screen is about this view. Called
+    /// wherever the text under it moves.
+    fn close_report_of(&mut self, tab: TabId) {
+        for window in self.windows.iter_mut() {
+            if window.report.is_some_and(|r| r.view == tab) {
+                window.report = None;
+            }
+        }
     }
 
     /// The same, with the document it belongs to: what the commands that
