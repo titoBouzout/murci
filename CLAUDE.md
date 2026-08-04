@@ -107,8 +107,8 @@ Concretely, adding behaviour means:
   `mousemap.json` without touching Rust;
 - a row in `Command::catalogue()` when a person would go looking for it by
   name — that list *is* the menu bar, since there is no menu bar;
-- a default binding in `assets/keymap.json` when it deserves a chord;
-- a line in the relevant `assets/menu-*.json` when it deserves a menu entry.
+- a default binding in `assets/shortcuts/keymap.json` when it deserves a chord;
+- a line in the relevant `assets/menus/*.json` when it deserves a menu entry.
 
 Never show a shortcut label in a menu, never call an `Action` constructor from a
 menu when a command already resolves to it, and never build a feature that can
@@ -159,23 +159,38 @@ src/
   syntax/         language registry, .sublime-syntax set, scope -> color
 assets/
   settings.json   compiled-in default preferences, and the user template
-  keymap.json     compiled-in default key bindings, and the user template
-  mousemap.json   compiled-in default wheel bindings, and the user template
+  theme.json      every padding and margin in the interface, likewise
+  shortcuts/      keymap.json + mousemap.json: the default bindings
+  menus/          tab.json, editor.json, tree.json: the context menus
+  color-schemes/  the built-in schemes, and the README the user gets
   text-editor.{desktop,svg}   Linux desktop integration
 ```
 
 ## The user folder
 
 `~/.config/text-editor/` (`$TEXTEDITOR_USER_DIR` overrides) holds
-`settings.json`, `keymap.json`, `mousemap.json`, `menu-tab.json`,
-`menu-editor.json`, `menu-tree.json`, `session.json` and a `syntaxes/` folder
-for `.sublime-syntax` files of the user's own — hand-written, or fetched by the
-`update_syntaxes` command. Preferences
-(zoom, font size, word wrap, the sidebar's shape) live in `settings.json`;
-`session.json` holds only what was open. It is created on demand from the compiled-in
-templates in `assets/`, and existing files are never rewritten. Anything new the
-user should be able to configure belongs here, as a template in `assets/` plus a
-loader in `src/user/`.
+`settings.json`, `theme.json`, `folders.json`, `session.json`, and four
+folders: `shortcuts/` (`keymap.json`, `mousemap.json`), `menus/` (`tab.json`,
+`editor.json`, `tree.json`), `color-schemes/` and `syntaxes/`. The last two are
+files the user drops in — a `.json` scheme, a `.sublime-syntax` — and both are
+listed with a `user: ` prefix wherever they are named.
+
+Preferences (zoom, font size, word wrap, the sidebar's shape, which scheme)
+live in `settings.json`; geometry — every padding and margin — in `theme.json`;
+colours in a scheme; `session.json` holds only what was open. It is created on
+demand from the compiled-in templates in `assets/`, existing files are never
+rewritten, and a folder laid out the old way is migrated on the next start
+(`user::MOVED`).
+
+**Every file here is JSON with comments**, read through `user::jsonc` — `//`,
+`/* … */` and a trailing comma. `settings.json` and `theme.json` are *written*
+by `user::documented` from a `DOCS` table, one line above each entry saying
+what it does, so the documentation survives the editor rewriting the file and a
+test fails if an entry is undescribed or the shipped template has drifted
+(`TEXTEDITOR_REGEN=1 cargo test` regenerates it).
+
+Anything new the user should be able to configure belongs here, as a template
+in `assets/` plus a loader in `src/user/`.
 
 ## Non-negotiable invariants
 
@@ -207,10 +222,11 @@ even if it compiles.
 
 - **A command/shortcut:** one `Command` variant, one `parse` arm, one
   `to_action` arm in `src/keymap/command.rs`, a row in `Command::catalogue()`
-  so the palette lists it, plus a default binding in `assets/keymap.json` (or
-  `assets/mousemap.json` for a wheel chord). Menus carry captions only —
-  chords live in the keymap and are not repeated in UI.
-- **A context menu entry:** add it to the relevant `assets/menu-*.json` (and
+  so the palette lists it, plus a default binding in
+  `assets/shortcuts/keymap.json` (or `assets/shortcuts/mousemap.json` for a
+  wheel chord). Menus carry captions only — chords live in the keymap and are
+  not repeated in UI.
+- **A context menu entry:** add it to the relevant `assets/menus/*.json` (and
   the user's copy, per rule 3). If it needs a command that does not exist yet,
   add the `Command` variant first; commands that act on what was right-clicked
   read `Target` in `Command::to_action_for`.
@@ -230,6 +246,16 @@ even if it compiles.
   `$XDG_DATA_HOME/text-editor/servers`, `$TEXTEDITOR_SERVERS_DIR` overrides —
   or a hint when the only way is a distro package. Never a global install,
   never root. Runtime override: `TEXTEDITOR_LSP_<LANG>` (empty disables).
+- **A preference:** a field on `Settings`, a line in `settings::DOCS`, then
+  `TEXTEDITOR_REGEN=1 cargo test` to rewrite `assets/settings.json`. A gap in
+  the interface is the same, on `Metrics` and `theme::DOCS`. Never a literal
+  padding in the middle of a widget.
+- **A list to pick from:** a `palette::Kind`, a way to build its `Row`s, and
+  the `Action` a row resolves to — never a second widget that looks like the
+  palette.
+- **A question the user has to answer:** a `Dialog` raised with `AppState::ask`,
+  buttons in the order they are drawn, each carrying its `Action`. Never a
+  native message box, and never a question about an empty buffer.
 - **A popup:** it is a view like a tab — `AppState::open_popup` with a
   `TabContent`; `src/ui/popup.rs` only draws the frame around it. `Chrome` says
   what the editor inside draws (gutter, minimap); `transient` marks one the
