@@ -8,23 +8,34 @@ use crate::user::menus::MenuId;
 
 use super::{Panel, PanelId};
 
-/// Where the name starts, measured from the row's indent: the disclosure arrow
-/// lives to the left of it. Clicking before this expands, clicking after it
-/// selects, so walking the tree never disturbs the selection and picking a
-/// folder never folds it away.
-const NAME_OFFSET: f32 = 14.0;
+/// Where the name starts, measured from the row's indent: the icon lives to
+/// the left of it. Clicking before this expands, clicking after it selects, so
+/// walking the tree never disturbs the selection and picking a folder never
+/// folds it away.
+///
+/// Proportional to the glyph, because that is what is in the column: the
+/// theme's `icon_size` is the em the icon is drawn at, and a Material icon
+/// fills its em.
+fn name_offset(metrics: &crate::user::theme::Metrics) -> f32 {
+    metrics.icon_size
+}
 
-/// How much of the name's line a symlink's mark takes before it.
-const LINK_WIDTH: f32 = 12.0;
-
-/// The mark on a row that is a symlink: two little chain rings, painted rather
-/// than typed for the same reason the disclosure arrows are — a chain glyph is
-/// exactly the character a bitmap font tends not to carry.
-fn paint_link(painter: &egui::Painter, left: egui::Pos2, color: Color32) {
-    let stroke = egui::Stroke::new(1.1, color);
-    let c = left + Vec2::new(3.4, 0.0);
-    painter.circle_stroke(c, 2.5, stroke);
-    painter.circle_stroke(c + Vec2::new(3.4, 0.0), 2.5, stroke);
+/// What a row is drawn with. A folder says whether it is open, and a symlink
+/// says so on the icon itself rather than by pinning a second mark beside the
+/// name — one column, one glyph, whatever the row is.
+///
+/// A symlinked folder shows the linked-folder glyph in both states: Material
+/// has no open form of it, and whether a folder is open is already on screen
+/// underneath it, in the rows that are or are not indented below.
+fn glyph(entry: &crate::state::filetree::FsEntry, expanded: bool) -> &'static str {
+    use crate::ui::icon;
+    match (entry.is_dir, entry.is_link, expanded) {
+        (true, true, _) => icon::FOLDER_LINK,
+        (true, false, true) => icon::FOLDER_OPEN,
+        (true, false, false) => icon::FOLDER,
+        (false, true, _) => icon::LINK,
+        (false, false, _) => icon::FILE,
+    }
 }
 
 pub struct FileTreePanel;
@@ -58,12 +69,10 @@ impl Panel for FileTreePanel {
                         .layout_no_wrap(row.entry.name.clone(), font.clone(), Color32::WHITE)
                         .size()
                         .x;
-                    let link = if row.entry.is_link { LINK_WIDTH } else { 0.0 };
                     metrics.row_padding.left
                         + row.depth as f32 * metrics.row_indent
-                        + NAME_OFFSET
+                        + name_offset(metrics)
                         + metrics.row_icon_gap
-                        + link
                         + name
                 })
                 .fold(0.0f32, f32::max)
@@ -161,47 +170,31 @@ impl Panel for FileTreePanel {
                         .rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(0.6));
                 }
 
-                // Painted rather than glyphs: disclosure arrows are exactly
-                // the characters bitmap fonts tend not to carry.
+                // The icon column. A folder's icon *is* its disclosure control
+                // — open or shut is the picture, not an arrow beside it — so
+                // there is one glyph per row and it comes from the same font
+                // as every other icon in the chrome.
                 let color: Color32 = if row.entry.is_dir {
                     theme.text
                 } else {
                     theme.text_dim
                 };
-                if row.entry.is_dir {
-                    let c = rect.left_center() + Vec2::new(indent + 4.0, 0.0);
-                    if row.loading {
-                        ui.painter()
-                            .circle_stroke(c, 3.5, egui::Stroke::new(1.2, theme.text_dim));
-                    } else {
-                        let (a, b, t) = if row.expanded {
-                            (
-                                c + Vec2::new(-4.0, -2.0),
-                                c + Vec2::new(4.0, -2.0),
-                                c + Vec2::new(0.0, 3.5),
-                            )
-                        } else {
-                            (
-                                c + Vec2::new(-2.0, -4.0),
-                                c + Vec2::new(-2.0, 4.0),
-                                c + Vec2::new(3.5, 0.0),
-                            )
-                        };
-                        ui.painter().add(egui::Shape::convex_polygon(
-                            vec![a, b, t],
-                            theme.text_dim,
-                            egui::Stroke::NONE,
-                        ));
-                    }
+                let offset = name_offset(metrics);
+                let icon_at = rect.left_center() + Vec2::new(indent + offset * 0.5, 0.0);
+                if row.loading {
+                    ui.painter()
+                        .circle_stroke(icon_at, 3.5, egui::Stroke::new(1.2, theme.text_dim));
+                } else {
+                    ui.painter().text(
+                        icon_at,
+                        egui::Align2::CENTER_CENTER,
+                        glyph(&row.entry, row.expanded),
+                        egui::FontId::proportional(metrics.icon_size),
+                        theme.text_dim,
+                    );
                 }
-                // A link is marked where the name begins, and pushes the name
-                // along: the mark belongs to the row, not on top of its text.
-                let mut name_at =
-                    rect.left_center() + Vec2::new(indent + NAME_OFFSET + metrics.row_icon_gap, 0.0);
-                if row.entry.is_link {
-                    paint_link(ui.painter(), name_at, theme.text_dim);
-                    name_at.x += LINK_WIDTH;
-                }
+                let name_at =
+                    rect.left_center() + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0);
                 ui.painter().text(
                     name_at,
                     egui::Align2::LEFT_CENTER,
@@ -232,15 +225,15 @@ impl Panel for FileTreePanel {
                     &mut actions,
                 );
 
-                // The arrow column expands, the name selects — with the same
+                // The icon column expands, the name selects — with the same
                 // three gestures a file manager has. Opening a file is still a
                 // double click, so walking the tree with the mouse does not
                 // litter the tab bar with files you were only looking at.
                 if response.clicked() {
-                    let on_arrow = response
+                    let on_icon = response
                         .interact_pointer_pos()
-                        .is_some_and(|pos| pos.x < rect.left() + indent + NAME_OFFSET);
-                    if row.entry.is_dir && on_arrow {
+                        .is_some_and(|pos| pos.x < rect.left() + indent + offset);
+                    if row.entry.is_dir && on_icon {
                         actions.push(Action::ToggleDir(row.entry.path.clone()));
                     } else {
                         actions.push(Action::SelectPath {

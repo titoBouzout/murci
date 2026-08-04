@@ -54,7 +54,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    super::button::icon_menu(state, ui, super::icon::FOLDER_TREE, "Folders", |ui| {
+                    super::button::icon_menu(state, ui, super::icon::FOLDERS, "Folders", |ui| {
                         actions.extend(folders_menu(state, ui));
                     });
                     let flip = match state.win().sidebar.side {

@@ -42,7 +42,16 @@ pub fn install(ctx: &egui::Context) {
 pub const CLOSE: &str = "\u{e5cd}";
 pub const ADD: &str = "\u{e145}";
 pub const FOLDER: &str = "\u{e2c7}";
-pub const FOLDER_TREE: &str = "\u{e97a}";
+/// A folder standing open — a directory the tree has expanded.
+pub const FOLDER_OPEN: &str = "\u{e2c8}";
+/// A folder that is a symlink: marked on the folder itself, so a link needs no
+/// second mark beside its name.
+pub const FOLDER_LINK: &str = "\u{e617}";
+/// The stack of folders on the button that lists the folders this editor knows.
+pub const FOLDERS: &str = "\u{ebbd}";
+/// One file in the tree, and one that is a symlink.
+pub const FILE: &str = "\u{e873}";
+pub const LINK: &str = "\u{e157}";
 /// The handle you drag something by — the tab bar's grip.
 pub const DRAG: &str = "\u{e945}";
 pub const SEARCH: &str = "\u{e8b6}";
