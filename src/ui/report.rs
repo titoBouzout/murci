@@ -28,10 +28,12 @@ use crate::state::AppState;
 /// rather than answers, and a box of forty buttons is not a box you read.
 pub const SUGGESTIONS: usize = 3;
 
-/// How far above the pointer the first suggestion is centred, in points. Just
-/// enough that the pointer sits at the button's lower edge: the answer is one
-/// twitch upwards, not a diagonal across the box.
-const AIM_GAP: f32 = 10.0;
+/// How far above the pointer the first suggestion's lower edge sits, in
+/// points. Clear of the pointer rather than under it — a box that opens with a
+/// button already beneath the cursor is a box you can press by accident, and
+/// it hides the word it is about — but close enough that the answer is one
+/// twitch upwards rather than a diagonal across the box.
+const AIM_GAP: f32 = 14.0;
 
 /// Draw the report.
 ///
@@ -75,7 +77,16 @@ pub fn show(
         .filter(|(measured, mark, _)| *measured == view && *mark == at)
         .map(|(_, _, aim)| aim);
     let mut pos = match (pointer, aim) {
-        (Some(p), Some(aim)) => Pos2::new(p.x - aim.x, p.y - AIM_GAP - aim.y),
+        (Some(p), Some(aim)) => {
+            // Above the pointer where there is room for it, and below when
+            // there is not: pushed back down by `constrain_to` it would end up
+            // under the cursor again, which is the one place it must not be.
+            let above = Pos2::new(p.x - aim.x, p.y - AIM_GAP - aim.y);
+            match above.y >= screen.top() {
+                true => above,
+                false => Pos2::new(above.x, p.y + AIM_GAP),
+            }
+        }
         // Laid out to be measured, not to be looked at.
         (Some(p), None) => Pos2::new(p.x - width * 0.5, p.y),
         (None, _) => anchor,
@@ -128,8 +139,11 @@ pub fn show(
     // its own bottom-left instead, so it still sits above the pointer.
     if measuring {
         let corner = response.rect.min;
+        // Across: the middle of the button, so it sits square over the
+        // pointer. Down: its *lower* edge, so the gap above the pointer is the
+        // gap that was asked for rather than half a button less.
         let aim = match first_button {
-            Some(button) => button.center() - corner,
+            Some(button) => Vec2::new(button.center().x - corner.x, button.max.y - corner.y),
             None => Vec2::new(AIM_GAP * 2.0, response.rect.height()),
         };
         ui.ctx().data_mut(|d| d.insert_temp(aim_id, (view, at, aim)));

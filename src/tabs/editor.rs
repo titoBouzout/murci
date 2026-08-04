@@ -626,23 +626,11 @@ fn draw(
                     );
                     x += step;
                 }
-                if let Some(pos) = response.hover_pos() {
-                    let band = Rect::from_min_max(Pos2::new(x1, y - row_h), Pos2::new(x2, y));
-                    if band.contains(pos) && hover_message.is_none() {
-                        // The complaint, and under it what fired — the rule is
-                        // what "never this again" names, so seeing it before
-                        // asking for that is the difference between silencing
-                        // one thing and silencing a category of them.
-                        let text = match item.rule.is_empty() {
-                            true => item.message.clone(),
-                            false => format!(
-                                "{}\n{} · {}",
-                                item.message, item.category, item.rule
-                            ),
-                        };
-                        hover_message = Some((band, text));
-                    }
-                }
+                // No tooltip: the pointer resting here opens the report, and
+                // the report says all of this and more — the complaint, the
+                // rule, and the buttons that answer it. A tooltip alongside
+                // would be the same sentence twice, in two boxes, one of which
+                // cannot be clicked.
             }
         }
     }
@@ -788,10 +776,11 @@ fn draw(
         }
     }
 
-    // The squiggle's own tooltip, for the moment before a hover popup exists —
-    // and only then. Once a hover popup is up it carries the complaint at the
-    // top of the answer, and a tooltip repeating it beside the popup is the
-    // same sentence twice in two places.
+    // The diagnostic squiggle's tooltip, for the moment before a hover popup
+    // exists — and only then. Once a hover popup is up it carries the
+    // complaint at the top of the answer, and a tooltip repeating it beside
+    // the popup is the same sentence twice in two places. (The prose checker's
+    // marks have no tooltip at all: resting on one opens the report.)
     //
     // *Any* hover popup, not only one the pointer is still holding open:
     // pinning one, or resizing it, clears `transient` without changing a word
