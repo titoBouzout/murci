@@ -325,8 +325,8 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         let _ = actions.send(Action::FileSaved { path });
                     }
                     Err(e) => {
-                        let _ =
-                            actions.send(Action::Error(format!("save {}: {e}", path.display())));
+                        let error = format!("save {}: {e}", path.display());
+                        let _ = actions.send(Action::SaveFailed { path, error });
                     }
                 }
             }

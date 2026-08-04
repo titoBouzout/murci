@@ -100,7 +100,18 @@ pub enum Action {
 
     // ---- tabs ------------------------------------------------------------
     SelectTab(usize),
+    /// Close a tab, asking first when closing it is how the work in it would
+    /// be lost — a modified document no other view is holding.
     CloseTab(usize),
+    /// Close a view outright, unsaved changes and all: what "Don't Save"
+    /// answers. By view rather than by index because the question is answered
+    /// on another thread, and by then the tab may have moved or the window it
+    /// was in may not be the focused one any more.
+    CloseView(crate::state::tab::TabId),
+    /// Write the document under a view, then close it once the write has
+    /// landed: what "Save" answers. The write belongs to a worker, so the
+    /// close waits for the reply rather than racing it.
+    SaveAndCloseView(crate::state::tab::TabId),
     /// A second shell — its own tab bar, sidebar and status line — sharing
     /// every document with the first. Not a second process: that could not
     /// share a rope, and two ropes for one file is what this editor refuses.
@@ -287,6 +298,10 @@ pub enum Action {
     /// A file re-read from disk for a document that is already open.
     FileReloaded { path: PathBuf, text: String },
     FileSaved { path: PathBuf },
+    /// A write that did not land. Named, like a failed read, because things
+    /// wait on a save by path — a tab closing after it, in particular, which
+    /// must not close later on the back of some other successful write.
+    SaveFailed { path: PathBuf, error: String },
     /// The answer to asking the other windows for a file. `elsewhere` means
     /// one of them already holds it and has been told to show it — this window
     /// must not read it, because a second buffer onto one file is two ideas of

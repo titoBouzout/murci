@@ -194,6 +194,12 @@ pub struct AppState {
     pending_goto: Option<(PathBuf, usize, usize, bool)>,
     /// Version captured at the moment a save was dispatched.
     saving: HashMap<PathBuf, u64>,
+    /// Views whose tab goes as soon as the file under it is on disk: what
+    /// answering "Save" to a modified tab's closing question means. Bounded by
+    /// the tabs that are open, and emptied by the save's reply either way — a
+    /// write that failed must not close the tab later, on the back of some
+    /// other write to the same file.
+    close_after_save: HashMap<PathBuf, Vec<TabId>>,
     /// Language-server queries waiting for an answer, by request id, with the
     /// document and version they were asked about. A reply whose document has
     /// moved on since is dropped — the same rule the derived layer lives by.
@@ -252,6 +258,7 @@ impl Default for AppState {
             opening: HashMap::new(),
             pending_goto: None,
             saving: HashMap::new(),
+            close_after_save: HashMap::new(),
             asks: HashMap::new(),
             next_ask: 1,
             pending_peek: None,
@@ -707,7 +714,37 @@ impl AppState {
                     self.win_mut().active_tab = Some(index);
                 }
             }
-            Action::CloseTab(index) => self.close_tab(index, w),
+            Action::CloseTab(index) => self.close_tab_asking(index, w),
+            Action::CloseView(view) => {
+                let Some((window, index)) = self.locate_view(view) else {
+                    return;
+                };
+                self.window = window;
+                self.close_last_tab(index, w);
+            }
+            Action::SaveAndCloseView(view) => {
+                let Some((window, index)) = self.locate_view(view) else {
+                    return;
+                };
+                self.window = window;
+                match self.doc_of(view).and_then(|d| d.path.clone()) {
+                    // A file: the write goes to the worker and the close waits
+                    // for its reply, so a save that fails leaves the tab — and
+                    // the work in it — exactly where it was.
+                    Some(path) => {
+                        self.close_after_save.entry(path).or_default().push(view);
+                        self.save_tab(index, w, false);
+                    }
+                    // Untitled: it has nowhere to go until the user says where,
+                    // and cancelling that dialog cancels the close with it.
+                    None => {
+                        let Some(doc) = self.views.get(&view).map(|v| v.doc) else {
+                            return;
+                        };
+                        self.save_as_dialog(w, doc, vec![Action::CloseView(view)]);
+                    }
+                }
+            }
             Action::CloseOtherTabs { keep, force } => {
                 // Back to front: closing shifts every later index. Without
                 // `force` a tab with unsaved changes stays — "close others" is
@@ -1506,6 +1543,18 @@ impl AppState {
                 if crate::user::is_settings_file(&path) {
                     self.reload_settings();
                 }
+                // Tabs that were waiting on this write to go.
+                for view in self.close_after_save.remove(&path).unwrap_or_default() {
+                    self.apply(Action::CloseView(view), w);
+                }
+            }
+            Action::SaveFailed { path, error } => {
+                self.saving.remove(&path);
+                // Nothing was written, so nothing that was waiting for it may
+                // happen — least of all a tab closing over changes still only
+                // in memory.
+                self.close_after_save.remove(&path);
+                self.set_status(format!("error: {error}"));
             }
             Action::FsChanged(paths) => {
                 let mut dirs: HashSet<PathBuf> = HashSet::new();
@@ -2017,6 +2066,93 @@ impl AppState {
         }
     }
 
+    /// Where a view is: the window holding it, and its place in that window's
+    /// strip. Both are needed and both move, so an answer that arrives from a
+    /// dialog thread looks them up again rather than trusting the index it was
+    /// asked with. Bounded by the tabs on screen, like everything else here.
+    fn locate_view(&self, view: TabId) -> Option<(WindowId, usize)> {
+        self.windows.iter().find_map(|win| {
+            win.tabs
+                .iter()
+                .position(|t| t.id == view)
+                .map(|index| (win.id, index))
+        })
+    }
+
+    /// True when closing this view is how the work in it would be lost: the
+    /// document has changes, and this is the only view holding them. A second
+    /// tab or another window's view onto the same rope keeps them, so closing
+    /// one of those asks nothing.
+    fn would_lose_work(&self, view: TabId) -> bool {
+        let Some(this) = self.views.get(&view) else {
+            return false;
+        };
+        let Some(doc) = self.docs.get(this.doc) else {
+            return false;
+        };
+        if !doc.is_dirty() || doc.read_only {
+            return false;
+        }
+        !self
+            .views
+            .iter()
+            .any(|(id, other)| *id != view && other.doc == this.doc)
+    }
+
+    /// Close a tab, asking first when that would throw work away.
+    ///
+    /// The question is a dialog, so it happens on a thread of its own and the
+    /// answer comes back as an action like every other reply. Nothing is closed
+    /// while it is up: the tab the user is being asked about stays exactly as
+    /// it was, and a cancelled question leaves no trace.
+    fn close_tab_asking(&mut self, index: usize, w: &Workers) {
+        let Some(view) = self.win().tabs.get(index).map(|t| t.id) else {
+            return;
+        };
+        if !self.would_lose_work(view) {
+            self.close_last_tab(index, w);
+            return;
+        }
+        let name = self
+            .doc_of(view)
+            .map(|d| d.title())
+            .unwrap_or_else(|| "this file".into());
+        let tx = w.actions.clone();
+        std::thread::spawn(move || {
+            let answer = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title("Unsaved changes")
+                .set_description(format!("Save changes to {name} before closing?"))
+                .set_buttons(rfd::MessageButtons::YesNoCancel)
+                .show();
+            let action = match answer {
+                rfd::MessageDialogResult::Yes => Action::SaveAndCloseView(view),
+                rfd::MessageDialogResult::No => Action::CloseView(view),
+                // Cancel, or the dialog dismissed: the tab stays.
+                _ => return,
+            };
+            let _ = tx.send(action);
+        });
+    }
+
+    /// Close one tab — and the window with it, when it was the last one.
+    ///
+    /// A window with no tabs in it is a tab bar and a sidebar showing nothing,
+    /// which is not a thing anybody asked to be left with: closing what you
+    /// were looking at, and finding the shell it was in still there, is one
+    /// more window to close by hand. The last window going is the editor going,
+    /// exactly as its close button already means.
+    ///
+    /// Only the gestures that close *one* tab go through here. "Close all
+    /// tabs" empties the window on purpose and keeps it.
+    fn close_last_tab(&mut self, index: usize, w: &Workers) {
+        self.close_tab(index, w);
+        if self.win().tabs.is_empty() {
+            let id = self.win().id;
+            self.close_window(id, w);
+        }
+    }
+
     fn close_tab(&mut self, index: usize, w: &Workers) {
         if index >= self.win().tabs.len() {
             return;
@@ -2084,20 +2220,7 @@ impl AppState {
 
         let path = doc.path.clone();
         if force_dialog || path.is_none() {
-            let tx = w.actions.clone();
-            let text = doc.text.clone();
-            let start = self.workspace.clone();
-            let suggested = doc.title();
-            std::thread::spawn(move || {
-                let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
-                if let Some(dir) = start {
-                    dialog = dialog.set_directory(dir);
-                }
-                if let Some(path) = dialog.save_file() {
-                    let _ = std::fs::write(&path, text.to_string());
-                    let _ = tx.send(Action::OpenPath(path));
-                }
-            });
+            self.save_as_dialog(w, doc_id, Vec::new());
             return;
         }
 
@@ -2106,6 +2229,34 @@ impl AppState {
         self.self_writes
             .insert(path.clone(), std::time::Instant::now());
         w.fs.write_file(path, doc.text.clone());
+    }
+
+    /// Ask where a document goes and write it there, off this thread, then
+    /// hand back `then` — what the answer to a question was waiting on, a tab
+    /// closing after being saved in particular. A cancelled dialog produces
+    /// nothing at all, which cancels whatever was waiting with it.
+    fn save_as_dialog(&self, w: &Workers, doc: DocId, then: Vec<Action>) {
+        let Some(document) = self.docs.get(doc) else { return };
+        let tx = w.actions.clone();
+        let text = document.text.clone();
+        let start = self.workspace.clone();
+        let suggested = document.title();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
+            if let Some(dir) = start {
+                dialog = dialog.set_directory(dir);
+            }
+            let Some(path) = dialog.save_file() else { return };
+            if let Err(e) = std::fs::write(&path, text.to_string()) {
+                let error = format!("save {}: {e}", path.display());
+                let _ = tx.send(Action::SaveFailed { path, error });
+                return;
+            }
+            let _ = tx.send(Action::OpenPath(path));
+            for action in then {
+                let _ = tx.send(action);
+            }
+        });
     }
 
     /// Ask the colourer for the window this document is showing, or mark for
@@ -4908,5 +5059,66 @@ mod tests {
             state.views[&tab].doc,
             "a peek shows the document itself, not a second copy of it"
         );
+    }
+
+    /// Closing a tab with changes in it does not close it: the question goes
+    /// to a dialog, and until it is answered the tab — and the work in it — is
+    /// exactly where it was. A tab with nothing to lose closes at once, and
+    /// the window goes with the last of them.
+    #[test]
+    fn closing_a_modified_tab_asks_before_it_closes() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::NewFile, &w);
+        let first = state.win().tabs[0].id;
+        assert_eq!(state.win().tabs.len(), 2);
+
+        // Untouched: nothing to ask about.
+        state.apply(Action::CloseTab(1), &w);
+        assert_eq!(state.win().tabs.len(), 1);
+
+        state.apply(
+            Action::Edit {
+                tab: first,
+                op: EditOp::Insert("asd".into()),
+            },
+            &w,
+        );
+        state.apply(Action::CloseTab(0), &w);
+        assert_eq!(
+            state.win().tabs.len(),
+            1,
+            "the tab stays up while the question is out"
+        );
+
+        // "Don't Save" is what actually closes it — and it was the last tab,
+        // so the window it was in goes too. This is the only window, which
+        // makes that the editor going.
+        state.apply(Action::CloseView(first), &w);
+        assert!(state.win().tabs.is_empty());
+        assert!(state.should_quit);
+    }
+
+    /// A second view onto the same rope holds the changes, so closing one of
+    /// them loses nothing and asks nothing.
+    #[test]
+    fn closing_one_of_two_views_asks_nothing() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let first = state.win().tabs[0].id;
+        state.apply(
+            Action::Edit {
+                tab: first,
+                op: EditOp::Insert("asd".into()),
+            },
+            &w,
+        );
+        state.apply(Action::CloneTab(0), &w);
+        assert_eq!(state.win().tabs.len(), 2);
+        state.apply(Action::CloseTab(1), &w);
+        assert_eq!(state.win().tabs.len(), 1);
+        assert!(!state.should_quit);
     }
 }
