@@ -273,7 +273,8 @@ impl eframe::App for App {
             let builder = egui::ViewportBuilder::default()
                 .with_inner_size([1100.0, 760.0])
                 .with_min_inner_size([700.0, 420.0])
-                .with_title(window_title(state, id));
+                .with_title(window_title(state, id))
+                .with_icon(ui::icon::app_icon());
             ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
                 state.apply(Action::FocusWindow(id), workers);
                 let mut actions = Vec::new();

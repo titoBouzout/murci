@@ -43,3 +43,196 @@ pub const CLOSE: &str = "\u{e5cd}";
 pub const ADD: &str = "\u{e145}";
 pub const WARNING: &str = "\u{e002}";
 pub const ERROR: &str = "\u{e000}";
+
+// ---------------------------------------------------------------------------
+// The application icon, for the windows themselves.
+// ---------------------------------------------------------------------------
+
+/// The same file the desktop entry installs, compiled in: one icon, so the
+/// window in the task switcher and the launcher entry cannot drift apart.
+const APP_SVG: &str = include_str!("../../assets/text-editor.svg");
+
+/// How big the window icon is rasterised, in pixels. Twice the artwork's 64,
+/// because a title bar on a scaled desktop asks for more than 64 and scaling a
+/// bitmap up is what makes an icon look like a screenshot of an icon.
+const APP_PX: usize = 128;
+
+/// The icon every window wears, drawn from the SVG rather than from a bitmap
+/// checked in beside it.
+///
+/// The artwork is rounded rectangles and nothing else, so this reads the rects
+/// out of it and paints them in order — no SVG library, no build step, and no
+/// second copy of the icon to keep in step with the first. Anything it cannot
+/// parse simply is not painted: a window with the platform's default icon is a
+/// cosmetic loss, never a reason not to start.
+/// Rasterised once and handed out as an `Arc` after that: a second window
+/// rebuilds its `ViewportBuilder` every frame, and painting the icon again for
+/// each of those frames is work proportional to nothing at all.
+pub fn app_icon() -> std::sync::Arc<egui::IconData> {
+    static ICON: std::sync::OnceLock<std::sync::Arc<egui::IconData>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let scale = APP_PX as f32 / 64.0;
+        let mut rgba = vec![0u8; APP_PX * APP_PX * 4];
+        for rect in rects(APP_SVG) {
+            paint(&mut rgba, &rect, scale);
+        }
+        std::sync::Arc::new(egui::IconData {
+            rgba,
+            width: APP_PX as u32,
+            height: APP_PX as u32,
+        })
+    })
+    .clone()
+}
+
+struct Rect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    fill: [u8; 3],
+}
+
+/// Every `<rect>` in the document, in the order they are drawn, each carrying
+/// the fill it was given or the one its `<g>` hands down.
+fn rects(svg: &str) -> Vec<Rect> {
+    let mut out = Vec::new();
+    // The only inheritance this artwork uses: a group that names a colour for
+    // the rects inside it. It ends at `</g>`, which is the whole of the model.
+    let mut group: Option<[u8; 3]> = None;
+    for tag in svg.split('<').skip(1) {
+        if let Some(rest) = tag.strip_prefix("g ") {
+            group = attr(rest, "fill").and_then(colour);
+            continue;
+        }
+        if tag.starts_with("/g") {
+            group = None;
+            continue;
+        }
+        let Some(rest) = tag.strip_prefix("rect ") else { continue };
+        let Some(fill) = attr(rest, "fill").and_then(colour).or(group) else {
+            continue;
+        };
+        let number = |name| attr(rest, name).and_then(|v| v.parse::<f32>().ok());
+        let (Some(w), Some(h)) = (number("width"), number("height")) else {
+            continue;
+        };
+        out.push(Rect {
+            x: number("x").unwrap_or(0.0),
+            y: number("y").unwrap_or(0.0),
+            w,
+            h,
+            r: number("rx").unwrap_or(0.0),
+            fill,
+        });
+    }
+    out
+}
+
+/// The value of one attribute of a tag: `name="value"`, which is how this file
+/// is written and how the icon is checked in.
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag;
+    loop {
+        let at = rest.find(name)?;
+        let after = &rest[at + name.len()..];
+        // `width` must not answer for `stroke-width`, nor `x` for `rx`.
+        let before_ok = at == 0 || !rest[..at].ends_with(|c: char| c.is_alphanumeric() || c == '-');
+        match after.strip_prefix("=\"") {
+            Some(value) if before_ok => return Some(&value[..value.find('"')?]),
+            _ => rest = after,
+        }
+    }
+}
+
+fn colour(value: &str) -> Option<[u8; 3]> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// One rounded rectangle, blended over what is already there.
+///
+/// Coverage is sampled on a 4×4 grid inside each pixel rather than computed
+/// exactly: it is what gives the corners and the edges their smoothness, and at
+/// sixteen points per pixel of a 128-pixel square it is a few hundred thousand
+/// tests, once, at startup.
+fn paint(rgba: &mut [u8], rect: &Rect, scale: f32) {
+    let (x0, y0) = (rect.x * scale, rect.y * scale);
+    let (x1, y1) = (x0 + rect.w * scale, y0 + rect.h * scale);
+    let r = rect.r * scale;
+    // Only the pixels the rectangle can reach, never the whole square.
+    let first_col = (x0.floor().max(0.0)) as usize;
+    let last_col = (x1.ceil().min(APP_PX as f32)) as usize;
+    let first_row = (y0.floor().max(0.0)) as usize;
+    let last_row = (y1.ceil().min(APP_PX as f32)) as usize;
+    const N: usize = 4;
+    for row in first_row..last_row {
+        for col in first_col..last_col {
+            let mut hits = 0;
+            for sy in 0..N {
+                for sx in 0..N {
+                    let px = col as f32 + (sx as f32 + 0.5) / N as f32;
+                    let py = row as f32 + (sy as f32 + 0.5) / N as f32;
+                    if inside(px, py, x0, y0, x1, y1, r) {
+                        hits += 1;
+                    }
+                }
+            }
+            if hits == 0 {
+                continue;
+            }
+            let a = hits as f32 / (N * N) as f32;
+            let at = (row * APP_PX + col) * 4;
+            for channel in 0..3 {
+                let under = rgba[at + channel] as f32;
+                rgba[at + channel] = (under + (rect.fill[channel] as f32 - under) * a) as u8;
+            }
+            let under = rgba[at + 3] as f32;
+            rgba[at + 3] = (under + (255.0 - under) * a) as u8;
+        }
+    }
+}
+
+fn inside(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> bool {
+    if px < x0 || px > x1 || py < y0 || py > y1 {
+        return false;
+    }
+    // Outside the corner boxes there is nothing to round.
+    let dx = (x0 + r - px).max(px - (x1 - r)).max(0.0);
+    let dy = (y0 + r - py).max(py - (y1 - r)).max(0.0);
+    dx * dx + dy * dy <= r * r
+}
+
+#[cfg(test)]
+mod tests {
+    /// The icon the windows wear is the icon on disk: every rectangle in the
+    /// file is read, and the artwork actually lands in the pixels.
+    #[test]
+    fn the_app_icon_is_the_svg_that_is_shipped() {
+        let rects = super::rects(super::APP_SVG);
+        assert_eq!(
+            rects.len(),
+            super::APP_SVG.matches("<rect").count(),
+            "every rect in the file is painted"
+        );
+        // The three inside the `<g>` are the ones with no fill of their own.
+        assert!(rects.iter().all(|r| r.fill != [0, 0, 0] || r.w == 0.0));
+
+        let icon = super::app_icon();
+        let at = |x: usize, y: usize| {
+            let at = (y * super::APP_PX + x) * 4;
+            &icon.rgba[at..at + 4]
+        };
+        // The middle of the plate is the plate's colour, opaque.
+        assert_eq!(at(super::APP_PX / 2, super::APP_PX - 12), [30, 32, 36, 255]);
+        // A corner is rounded away, so nothing was painted there at all.
+        assert_eq!(at(0, 0)[3], 0);
+        // And the top line of "code" is the colour the file gives it.
+        assert_eq!(at(70, 31)[..3], [198, 120, 221]);
+    }
+}
