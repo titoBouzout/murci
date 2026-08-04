@@ -147,6 +147,11 @@ pub struct AppState {
     pub lsp: HashMap<Language, LspStatus>,
 
     pub workspace: Option<PathBuf>,
+    /// Every root folder this editor has ever been pointed at, sorted, as it
+    /// stands in `folders.json`. Shared by every window: it is a list of places
+    /// to work, not a property of a shell. Read from the file and written back
+    /// by a worker — never grown here, or two windows would disagree with disk.
+    pub folders: Vec<PathBuf>,
     pub theme: Theme,
     pub keymap: Keymap,
     pub menus: Menus,
@@ -270,6 +275,7 @@ impl Default for AppState {
             search: SearchState::default(),
             lsp: HashMap::new(),
             workspace: None,
+            folders: Vec::new(),
             theme: Theme::default(),
             keymap: Keymap::default(),
             menus: Menus::default(),
@@ -456,6 +462,14 @@ impl AppState {
         self.sync_watches(WatchScope::Tree, dirs, w);
     }
 
+    /// The user folder itself, always: it is one directory, so one watch, and
+    /// it is what makes a keymap or a folder list edited from anywhere — this
+    /// editor, another one, a script — take effect without a restart.
+    fn sync_user_watches(&mut self, w: &Workers) {
+        let dirs = crate::user::dir().into_iter().collect();
+        self.sync_watches(WatchScope::User, dirs, w);
+    }
+
     /// A file open in a tab follows what is on disk whether or not the sidebar
     /// happens to show its folder, so the editor keeps a watch scope of its
     /// own. One watch per containing directory, shared with the tree's when
@@ -597,7 +611,49 @@ impl AppState {
                     }
                 }
             }
-            Action::ReloadSettings => self.reload_settings(),
+            Action::ReloadSettings => {
+                self.reload_settings();
+                // Startup goes through here, so this is where the one watch on
+                // the user folder is armed.
+                self.sync_user_watches(w);
+            }
+            Action::FoldersChanged(folders) => self.folders = folders,
+            Action::RememberFolder(folder) => {
+                // Already in the list is the common case — every folder opened
+                // twice — and `remember` writes nothing then. Off the UI thread
+                // either way, because it reads and may write a file.
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    if let Ok(folders) = crate::user::folders::remember(folder) {
+                        let _ = tx.send(Action::FoldersChanged(folders));
+                    }
+                });
+            }
+            Action::ClearMissingFolders => {
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(match crate::user::folders::clear_missing() {
+                        Ok(folders) => Action::FoldersChanged(folders),
+                        Err(err) => Action::Error(err),
+                    });
+                });
+            }
+            Action::AddFolderDialog => {
+                // Adds a root rather than replacing the workspace: this is the
+                // "and this one too" door, so what is already in the sidebar
+                // stays where it is.
+                let tx = w.actions.clone();
+                let start = self.workspace.clone();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new();
+                    if let Some(dir) = start {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    if let Some(path) = dialog.pick_folder() {
+                        let _ = tx.send(Action::AddTreeRoot(path));
+                    }
+                });
+            }
             Action::OpenPalette => {
                 // Opened on what it last ran, so a command used twice running
                 // is the chord and Enter. With an empty query every row
@@ -715,6 +771,7 @@ impl AppState {
             }
             Action::AddTreeRoot(path) => {
                 let path = path.canonicalize().unwrap_or(path);
+                self.apply(Action::RememberFolder(path.clone()), w);
                 if self.file_tree.add_root(path.clone()) {
                     self.set_status(format!("showing {}", path.display()));
                 }
@@ -1045,6 +1102,7 @@ impl AppState {
                 // Absolute, symlink-resolved: `file://` URIs and every path
                 // comparison downstream depend on one canonical spelling.
                 let root = root.canonicalize().unwrap_or(root);
+                self.apply(Action::RememberFolder(root.clone()), w);
                 self.file_tree.reset(root.clone());
                 // The old tree is gone, and so are the reasons to watch it:
                 // declaring the new set drops every watch the old one held.
@@ -1718,6 +1776,11 @@ impl AppState {
                 if paths.iter().any(|p| crate::user::is_settings_file(p)) {
                     self.reload_settings();
                 }
+                // So does the folder list, which is the point of it being a
+                // file: edit it in a tab, and the menu is the file.
+                if paths.iter().any(|p| crate::user::folders::is_folders_file(p)) {
+                    self.folders = crate::user::folders::load();
+                }
                 for path in &paths {
                     // A file we have open and have not touched follows what is
                     // on disk — lazy, but never stale. One that *has* unsaved
@@ -1820,6 +1883,7 @@ impl AppState {
     fn reload_settings(&mut self) {
         self.keymap = Keymap::load();
         self.menus = Menus::load();
+        self.folders = crate::user::folders::load();
         self.apply_settings(Settings::load());
         let first_error = self
             .keymap

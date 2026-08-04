@@ -29,6 +29,9 @@ pub enum WatchScope {
     Tree,
     /// The directories containing open documents.
     Docs,
+    /// The user folder: one directory, watched for the whole run, so a config
+    /// file edited anywhere takes effect without a restart.
+    User,
 }
 
 pub enum FsRequest {

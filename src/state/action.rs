@@ -189,6 +189,14 @@ pub enum Action {
     RevealLocation { path: PathBuf, line: usize, col: usize, utf16: bool },
     OpenFileDialog,
     OpenFolderDialog,
+    /// Pick a folder to *add* to the sidebar, leaving the roots already there.
+    AddFolderDialog,
+    /// Put a folder in `folders.json`, the list of every root ever opened.
+    RememberFolder(PathBuf),
+    /// Drop the entries in that list whose folders no longer exist.
+    ClearMissingFolders,
+    /// The list as it now stands, from the worker that read or wrote it.
+    FoldersChanged(Vec<PathBuf>),
     SetWorkspace(PathBuf),
     Save,
     SaveAs,

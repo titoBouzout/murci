@@ -1,6 +1,6 @@
 //! The user folder: one directory holding everything the editor reads that the
 //! user owns — `settings.json`, `keymap.json`, `mousemap.json`, the context
-//! menus, and `session.json`.
+//! menus, `folders.json` and `session.json`.
 //!
 //! It is created on demand, and created *from the built-in templates*, so the
 //! defaults are the documentation: the first time you open it you are looking
@@ -11,6 +11,7 @@
 //! Every function here touches the filesystem, so none of them may be called
 //! from the UI thread — dispatch through the fs worker or a one-shot thread.
 
+pub mod folders;
 pub mod menus;
 pub mod session;
 pub mod settings;
@@ -53,6 +54,15 @@ const TEMPLATES: &[(&str, &str)] = &[
         include_str!("../../assets/syntaxes/README.md"),
     ),
 ];
+
+/// Files the folder is created *with* but that are not defaults of ours to put
+/// back: they hold what the user has accumulated, not what the editor does.
+/// `restore_default_config` leaves these alone — an empty `folders.json` is a
+/// correct default and a terrible thing to restore over a list of projects.
+const DATA_FILES: &[(&str, &str)] = &[(
+    folders::FOLDERS,
+    include_str!("../../assets/folders.json"),
+)];
 
 pub fn dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("TEXTEDITOR_USER_DIR") {
@@ -149,7 +159,7 @@ pub fn ensure() -> Result<PathBuf, String> {
 
 fn ensure_in(dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for (name, template) in TEMPLATES {
+    for (name, template) in TEMPLATES.iter().chain(DATA_FILES) {
         let path = dir.join(name);
         if !path.exists() {
             // A template may live in a folder of its own — the folder is part
@@ -195,6 +205,7 @@ pub fn ensure_file(name: &str) -> Result<PathBuf, String> {
     if !path.exists() {
         let template = TEMPLATES
             .iter()
+            .chain(DATA_FILES)
             .find(|(n, _)| *n == name)
             .map(|(_, t)| *t)
             .unwrap_or("[]\n");
@@ -238,6 +249,7 @@ mod tests {
 fn path_for(name: &str) -> Option<PathBuf> {
     match name {
         SETTINGS => settings_path(),
+        folders::FOLDERS => folders::path(),
         KEYMAP => keymap_path(),
         MOUSEMAP => mousemap_path(),
         SESSION => session_path(),

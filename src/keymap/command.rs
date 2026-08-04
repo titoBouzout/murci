@@ -51,6 +51,14 @@ pub enum Command {
     NewFile,
     OpenFile,
     OpenFolder,
+    /// Add a folder to the sidebar without disturbing the ones already there —
+    /// the picker behind the folder-list button.
+    AddFolder,
+    /// Forget the folders in the list that are not there any more.
+    ClearMissingFolders,
+    /// Open `folders.json` itself: the list is a file, so editing it is
+    /// editing a file, and there is nothing else to learn.
+    EditFolders,
     /// Open the target in a second window. The file is not read again: a
     /// window is a shell, so what opens there is a clone of the one buffer,
     /// with its own carets and scroll.
@@ -245,6 +253,12 @@ impl Command {
             ("New File".into(), Command::NewFile),
             ("Open File…".into(), Command::OpenFile),
             ("Open Folder…".into(), Command::OpenFolder),
+            ("Add Folder to Sidebar…".into(), Command::AddFolder),
+            ("Edit Folder List…".into(), Command::EditFolders),
+            (
+                "Clear Missing Folders".into(),
+                Command::ClearMissingFolders,
+            ),
             ("New Window".into(), Command::NewWindow),
             ("Open in New Window".into(), Command::OpenInNewWindow),
             ("Close Window".into(), Command::CloseWindow),
@@ -465,6 +479,9 @@ impl Command {
             "new_file" => Command::NewFile,
             "open_file" => Command::OpenFile,
             "open_folder" => Command::OpenFolder,
+            "add_folder" | "load_folder" => Command::AddFolder,
+            "clear_missing_folders" => Command::ClearMissingFolders,
+            "edit_folders" | "open_folders" => Command::EditFolders,
             "open_in_new_window" => Command::OpenInNewWindow,
             "new_window" => Command::NewWindow,
             "close_window" => Command::CloseWindow,
@@ -735,6 +752,11 @@ impl Command {
             Command::NewFile => Action::NewFile,
             Command::OpenFile => Action::OpenFileDialog,
             Command::OpenFolder => Action::OpenFolderDialog,
+            Command::AddFolder => Action::AddFolderDialog,
+            Command::ClearMissingFolders => Action::ClearMissingFolders,
+            Command::EditFolders => {
+                Action::OpenUserFile(crate::user::folders::FOLDERS)
+            }
             Command::OpenInNewWindow => Action::OpenInNewWindow(path()),
             Command::NewWindow => Action::NewWindow,
             Command::CloseWindow => Action::CloseWindow(state.win().id),

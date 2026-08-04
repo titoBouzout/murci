@@ -43,6 +43,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button(super::icon::FOLDER_TREE, |ui| {
+                        actions.extend(folders_menu(state, ui));
+                    })
+                    .response
+                    .on_hover_text("Folders");
                     let flip = match state.win().sidebar.side {
                         Side::Left => (super::icon::CHEVRON_RIGHT, Side::Right, "Move sidebar right"),
                         Side::Right => (super::icon::CHEVRON_LEFT, Side::Left, "Move sidebar left"),
@@ -104,5 +109,65 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
     }
 
+    actions
+}
+
+/// The folder list, as a menu: every root this editor has ever been opened on.
+///
+/// Built from `state.folders`, which is `folders.json` — so the menu is the
+/// file, and editing the file is how you curate the menu. Every row resolves a
+/// `Command` like any other menu entry: a folder that is already in the sidebar
+/// resolves to nothing and shows greyed, which is what "existing folders are
+/// not replaced" looks like from the outside.
+///
+/// Bounded by the list, and drawn only while the menu is open — nothing here
+/// runs on a frame where it is not.
+fn folders_menu(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+    use crate::keymap::command::{Command, Target};
+
+    let mut actions = Vec::new();
+    // Resolved on click, never per frame: `promote` asks the filesystem whether
+    // the target is a directory, and a menu that stats every folder it lists on
+    // every frame it is open is filesystem work on the UI thread. What a row
+    // shows is decided from state alone.
+    let mut entry = |ui: &mut egui::Ui, caption: &str, command: Command, target: Target, enabled: bool| {
+        if ui
+            .add_enabled(enabled, egui::Button::new(caption))
+            .clicked()
+        {
+            ui.close();
+            actions.extend(command.to_action_for(state, &target));
+        }
+    };
+
+    super::context_menu::scrolled(ui, |ui| {
+        entry(ui, "Load Folder…", Command::AddFolder, Target::None, true);
+        entry(ui, "Edit Folders…", Command::EditFolders, Target::None, true);
+        ui.separator();
+        if state.folders.is_empty() {
+            ui.add_enabled(false, egui::Button::new("No folders yet"));
+        }
+        for folder in &state.folders {
+            entry(
+                ui,
+                &folder.display().to_string(),
+                // The same command the tree's "Add Folder to Sidebar" uses:
+                // one name, one behaviour, wherever it is invoked from — and
+                // it adds a root rather than replacing what is there.
+                Command::Promote,
+                Target::Paths(vec![folder.clone()]),
+                // Already in the sidebar: nothing to do, and greyed says so.
+                !state.file_tree.is_root(folder),
+            );
+        }
+        ui.separator();
+        entry(
+            ui,
+            "Clear Missing Folders",
+            Command::ClearMissingFolders,
+            Target::None,
+            true,
+        );
+    });
     actions
 }

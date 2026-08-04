@@ -37,7 +37,7 @@ pub fn attach(
 /// entries genuinely do not fit — a short window, or a submenu with a language
 /// per row. Without it the entries past the edge are drawn where no pointer can
 /// reach them, which is a menu that lies about what it offers.
-fn scrolled(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+pub fn scrolled(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     // The window, less the margin a popup is kept inside of. Anything shorter
     // than this is laid out exactly as it was before.
     let room = (ui.ctx().viewport_rect().height() - 16.0).max(64.0);

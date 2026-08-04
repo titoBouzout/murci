@@ -1,0 +1,117 @@
+//! Every root folder the editor has ever been pointed at, in one file.
+//!
+//! `folders.json` is a JSON array of paths, and that is the whole format: a
+//! list you can read, sort, paste into, or delete a line from with the editor
+//! itself. Opening a folder adds it; nothing ever removes one behind your back,
+//! because a project you have not touched this month is still a project. The
+//! two ways to shorten the list are both explicit — edit the file, or ask for
+//! the folders that no longer exist to be dropped.
+//!
+//! It is not a session: `session.json` says what was open last time and is
+//! rewritten on exit, this says where you work and outlives any window. Which
+//! is also why it is not a setting — `settings.json` is preferences, and a list
+//! that grows on its own does not belong in a file you hand-edit for taste.
+//!
+//! Every function here touches the filesystem, so none may be called from the
+//! UI thread except the small synchronous read that the settings reload already
+//! does for the keymap and the menus.
+
+use std::path::{Path, PathBuf};
+
+pub const FOLDERS: &str = "folders.json";
+
+pub fn path() -> Option<PathBuf> {
+    super::dir().map(|d| d.join(FOLDERS))
+}
+
+pub fn is_folders_file(candidate: &Path) -> bool {
+    path().is_some_and(|p| p == candidate)
+}
+
+/// The list as it is on disk: sorted, without duplicates, and without the
+/// entries that are not absolute paths. A file that will not parse reads as an
+/// empty list rather than as an error — the menu it feeds is a convenience, and
+/// the user has the file open in front of them either way.
+///
+/// Sorted here rather than at each place that shows it, so the file, the menu
+/// and what gets written back all agree on one order.
+pub fn load() -> Vec<PathBuf> {
+    let Some(path) = path() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let raw: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+    let mut out: Vec<PathBuf> = raw
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .collect();
+    sort(&mut out);
+    out
+}
+
+/// Alphabetical by the path as it is written, which is the order the menu
+/// shows and the order the file is written back in.
+pub fn sort(folders: &mut Vec<PathBuf>) {
+    folders.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    folders.dedup();
+}
+
+pub fn save(folders: &[PathBuf]) -> Result<(), String> {
+    super::ensure()?;
+    let path = path().ok_or("no config directory")?;
+    let lines: Vec<String> = folders.iter().map(|p| p.display().to_string()).collect();
+    let text = serde_json::to_string_pretty(&lines).map_err(|e| e.to_string())?;
+    std::fs::write(&path, format!("{text}\n")).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Add a folder and hand back the list as it now stands. Already there means
+/// nothing is written — this runs on every folder that is opened, and the
+/// common case is one that has been opened before.
+pub fn remember(folder: PathBuf) -> Result<Vec<PathBuf>, String> {
+    let mut folders = load();
+    if folders.contains(&folder) {
+        return Ok(folders);
+    }
+    folders.push(folder);
+    sort(&mut folders);
+    save(&folders)?;
+    Ok(folders)
+}
+
+/// Drop the entries that are not folders any more — deleted, renamed, or on a
+/// disk that is not mounted. One `is_dir` per entry, on a worker thread, and
+/// only when the user asks for it.
+pub fn clear_missing() -> Result<Vec<PathBuf>, String> {
+    let folders = load();
+    let kept: Vec<PathBuf> = folders.iter().filter(|p| p.is_dir()).cloned().collect();
+    if kept.len() != folders.len() {
+        save(&kept)?;
+    }
+    Ok(kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The list is sorted and deduplicated wherever it came from, so the file,
+    /// the menu and what is written back cannot disagree about the order.
+    #[test]
+    fn sorting_is_alphabetical_and_drops_duplicates() {
+        let mut folders: Vec<PathBuf> = ["/z/project", "/a/project", "/z/project", "/m/x"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        sort(&mut folders);
+        assert_eq!(
+            folders,
+            ["/a/project", "/m/x", "/z/project"]
+                .iter()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        );
+    }
+}
