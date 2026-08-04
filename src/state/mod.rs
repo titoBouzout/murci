@@ -194,6 +194,11 @@ pub struct AppState {
     pending_goto: Option<(PathBuf, usize, usize, bool)>,
     /// Version captured at the moment a save was dispatched.
     saving: HashMap<PathBuf, u64>,
+    /// Unsaved text a session is bringing back, by the path it belongs to,
+    /// waiting for that path to be claimed. Emptied by the claim either way:
+    /// a file another window turned out to hold is a file we do not put text
+    /// into. Bounded by the tabs one session had open.
+    restoring: HashMap<PathBuf, String>,
     /// Views whose tab goes as soon as the file under it is on disk: what
     /// answering "Save" to a modified tab's closing question means. Bounded by
     /// the tabs that are open, and emptied by the save's reply either way — a
@@ -258,6 +263,7 @@ impl Default for AppState {
             opening: HashMap::new(),
             pending_goto: None,
             saving: HashMap::new(),
+            restoring: HashMap::new(),
             close_after_save: HashMap::new(),
             asks: HashMap::new(),
             next_ask: 1,
@@ -431,6 +437,7 @@ impl AppState {
     /// sits pending until something else happens to resolve it.
     fn abandon_open(&mut self, path: &Path) {
         self.opening.remove(path);
+        self.restoring.remove(path);
         if self.pending_peek.as_ref().is_some_and(|p| p.path == path) {
             self.pending_peek = None;
         }
@@ -835,6 +842,31 @@ impl AppState {
                 let doc = self.docs.insert(Document::new(None, Rope::new()));
                 self.open_doc_tab(doc);
             }
+            Action::RestoreBuffer { path, text } => match path {
+                // Its file is the wrong text — the session file has the newer
+                // one — so the claim still happens and the read does not: the
+                // text is put down when the claim comes back.
+                Some(path) => {
+                    let path = path.canonicalize().unwrap_or(path);
+                    // One file, one buffer: a second window's tab onto the
+                    // same file is a second view of the text already restored,
+                    // never a second copy of it.
+                    if self.doc_by_path(&path).is_none() {
+                        self.restoring.insert(path.clone(), text);
+                    }
+                    self.open_path(path, w);
+                }
+                // Nothing on disk ever held this. It is a document the moment
+                // it is made, and unsaved from the first frame.
+                None => {
+                    let doc = self.docs.insert(Document::new(None, Rope::from_str(&text)));
+                    if let Some(document) = self.docs.get_mut(doc) {
+                        document.saved_version = 0;
+                    }
+                    self.open_doc_tab(doc);
+                    self.request_highlight(doc, w);
+                }
+            },
             Action::OpenPath(path) => self.open_path(path, w),
             Action::OpenPaths(paths) => {
                 for path in paths {
@@ -1401,9 +1433,26 @@ impl AppState {
             }
             Action::PathClaimed { path, elsewhere } => {
                 if !elsewhere {
-                    w.fs.read_file(path);
+                    // A session's unsaved buffer is newer than its file, so
+                    // the text it came back with is what the document says —
+                    // the disk is not read at all, and it opens unsaved.
+                    match self.restoring.remove(&path) {
+                        Some(text) => {
+                            self.apply(Action::FileLoaded { path: path.clone(), text }, w);
+                            if let Some(doc) = self
+                                .doc_by_path(&path)
+                                .and_then(|id| self.docs.get_mut(id))
+                            {
+                                doc.saved_version = 0;
+                            }
+                        }
+                        None => w.fs.read_file(path),
+                    }
                     return;
                 }
+                // That window has the file; the text we were going to put in
+                // it is not ours to place there.
+                self.restoring.remove(&path);
                 // Another window has it. Nothing to open here — and nothing
                 // waiting on it either, or a peek would sit pending forever.
                 self.abandon_open(&path);
@@ -1792,9 +1841,11 @@ impl AppState {
         });
     }
 
-    /// What to write to `session.json`: the shell's shape plus the files that
-    /// have one on disk. Unsaved buffers are deliberately not persisted — this
-    /// records what was open, it is not a crash-recovery store.
+    /// What to write to `session.json`: the shell's shape, and every tab in
+    /// it. A tab that is exactly its file is written as a path, because the
+    /// file is where its text lives; a tab whose buffer says something the
+    /// file does not — unsaved work, or a buffer that never had a file —
+    /// carries its text, because nowhere else has it.
     pub fn session(&self) -> Session {
         let mut windows = self.windows.iter().map(|win| self.window_session(win));
         let first = windows.next().unwrap_or_default();
@@ -1812,6 +1863,7 @@ impl AppState {
             workspace: self.workspace.clone(),
             files: first.files,
             active: first.active,
+            tabs: first.tabs,
             // Every other window, so a two-screen arrangement comes back the
             // way it was left rather than collapsing into one.
             windows: windows.take(session::MAX_WINDOWS - 1).collect(),
@@ -1821,21 +1873,41 @@ impl AppState {
     }
 
     fn window_session(&self, win: &Window) -> session::WindowSession {
-        let files: Vec<PathBuf> = win
+        let written: Vec<(usize, session::TabSession)> = win
             .tabs
             .iter()
-            .filter_map(|t| self.doc_of(t.id).and_then(|d| d.path.clone()))
+            .enumerate()
+            .filter_map(|(index, t)| {
+                let doc = self.doc_of(t.id)?;
+                // Composed documents — what a server said, shown in a tab —
+                // have no file and nothing to come back to.
+                if doc.read_only {
+                    return None;
+                }
+                // The text, only when the file does not already say it. An
+                // enormous unsaved buffer is left as its path rather than
+                // copied into the session file on every exit; that is the one
+                // case where reopening shows the file instead of the work.
+                let text = (doc.is_dirty() || doc.path.is_none())
+                    .then(|| doc.text.to_string())
+                    .filter(|text| text.len() <= session::MAX_UNSAVED);
+                (doc.path.is_some() || text.is_some()).then_some((
+                    index,
+                    session::TabSession { path: doc.path.clone(), text },
+                ))
+            })
             .take(session::MAX_FILES)
             .collect();
-        // Tab indices shift when a tab has no file, so remember the position
-        // within the list we are actually writing.
+        // Tab indices shift when a tab is not written at all, so remember the
+        // position within the list we are actually writing.
         let active = win
             .active_tab
-            .and_then(|i| win.tabs.get(i))
-            .and_then(|t| self.doc_of(t.id))
-            .and_then(|d| d.path.as_ref())
-            .and_then(|p| files.iter().position(|f| f == p));
-        session::WindowSession { files, active }
+            .and_then(|at| written.iter().position(|(index, _)| *index == at));
+        let tabs: Vec<session::TabSession> = written.into_iter().map(|(_, tab)| tab).collect();
+        // What is left for a build that does not know about `tabs`: the files,
+        // exactly as it always wrote them.
+        let files = tabs.iter().filter_map(|t| t.path.clone()).collect();
+        session::WindowSession { files, active, tabs }
     }
 
     /// Everything a session restores goes through `apply`, so restoring cannot
@@ -1882,7 +1954,11 @@ impl AppState {
             session.windows.into_iter().take(session::MAX_WINDOWS - 1).collect();
         let mut restoring = vec![(
             first,
-            session::WindowSession { files: session.files, active: session.active },
+            session::WindowSession {
+                files: session.files,
+                active: session.active,
+                tabs: session.tabs,
+            },
         )];
         for window in extra {
             restoring.push((self.open_window(), window));
@@ -1890,8 +1966,32 @@ impl AppState {
         for (id, window) in restoring {
             self.window = id;
             self.win_mut().pending_active = window.active;
-            for path in window.files.into_iter().take(session::MAX_FILES) {
-                self.apply(Action::OpenPath(path), w);
+            // `tabs` is the whole list and `files` is what is left of it for
+            // an older build; a file written by one of those has only `files`,
+            // so it stands in when there are no tabs to read.
+            let tabs: Vec<session::TabSession> = if window.tabs.is_empty() {
+                window
+                    .files
+                    .into_iter()
+                    .map(|path| session::TabSession { path: Some(path), text: None })
+                    .collect()
+            } else {
+                window.tabs
+            };
+            for tab in tabs.into_iter().take(session::MAX_FILES) {
+                match tab.text {
+                    // Text of its own: the session file is where it lives, so
+                    // it comes back from there and stays marked unsaved.
+                    Some(text) => self.apply(
+                        Action::RestoreBuffer { path: tab.path, text },
+                        w,
+                    ),
+                    // Nothing but a path: it is its file, read like any other.
+                    None => match tab.path {
+                        Some(path) => self.apply(Action::OpenPath(path), w),
+                        None => {}
+                    },
+                }
             }
         }
         self.window = first;
@@ -5098,6 +5198,112 @@ mod tests {
         state.apply(Action::CloseView(first), &w);
         assert!(state.win().tabs.is_empty());
         assert!(state.should_quit);
+    }
+
+    /// A buffer nobody saved is part of what was open: quitting with `asd`
+    /// typed into an untitled tab and starting again brings `asd` back, still
+    /// unsaved. The session file is the only place that text ever was.
+    #[test]
+    fn an_untitled_buffer_comes_back_with_its_text() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.win().tabs[0].id;
+        state.apply(
+            Action::Edit {
+                tab,
+                op: EditOp::Insert("asd".into()),
+            },
+            &w,
+        );
+
+        let session = state.session();
+        assert_eq!(session.tabs.len(), 1);
+        assert!(session.tabs[0].path.is_none());
+        assert_eq!(session.tabs[0].text.as_deref(), Some("asd"));
+        assert_eq!(session.active, Some(0));
+        // Nothing for a build that only knows about files to open, which is
+        // exactly what an untitled buffer is.
+        assert!(session.files.is_empty());
+
+        let mut back = AppState::default();
+        back.apply(Action::RestoreSession(Box::new(session)), &w);
+        let tab = back.win().tabs[0].id;
+        let doc = back.doc_of(tab).unwrap();
+        assert_eq!(doc.text.to_string(), "asd");
+        assert!(doc.is_dirty(), "it was never saved, and still is not");
+    }
+
+    /// The same for a file with unsaved changes in it: the tab comes back as
+    /// what was typed, not as what the file on disk still says, and it is not
+    /// read from disk at all.
+    #[test]
+    fn a_modified_file_comes_back_modified() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join("session-unsaved-test.rs");
+        state.apply(
+            Action::FileLoaded {
+                path: path.clone(),
+                text: "on disk\n".into(),
+            },
+            &w,
+        );
+        let tab = state.win().tabs[0].id;
+        state.apply(
+            Action::Edit {
+                tab,
+                op: EditOp::Insert("asd".into()),
+            },
+            &w,
+        );
+
+        let session = state.session();
+        assert_eq!(session.tabs[0].path.as_deref(), Some(path.as_path()));
+        assert_eq!(session.tabs[0].text.as_deref(), Some("asdon disk\n"));
+        // An older build still finds a file it knows how to open.
+        assert_eq!(session.files, vec![path.clone()]);
+
+        let mut back = AppState::default();
+        back.apply(Action::RestoreSession(Box::new(session)), &w);
+        // Claimed like any other open — and then answered from the session
+        // rather than from the disk.
+        back.apply(
+            Action::PathClaimed {
+                path: path.clone(),
+                elsewhere: false,
+            },
+            &w,
+        );
+        let tab = back.win().tabs[0].id;
+        let doc = back.doc_of(tab).unwrap();
+        assert_eq!(doc.text.to_string(), "asdon disk\n");
+        assert!(doc.is_dirty());
+    }
+
+    /// A tab that is exactly its file carries no text: the file is where it
+    /// lives, and reading it is fresher than a copy taken on the way out.
+    #[test]
+    fn an_unmodified_file_is_only_a_path() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join("session-saved-test.rs");
+        state.apply(
+            Action::FileLoaded {
+                path: path.clone(),
+                text: "on disk\n".into(),
+            },
+            &w,
+        );
+        let session = state.session();
+        assert_eq!(session.tabs[0].path.as_deref(), Some(path.as_path()));
+        assert_eq!(session.tabs[0].text, None);
     }
 
     /// A second view onto the same rope holds the changes, so closing one of

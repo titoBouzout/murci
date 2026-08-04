@@ -1,6 +1,12 @@
 //! The session: what was open last time, restored on the next start.
 //!
-//! Only that. Preferences — zoom, font size, word wrap, the sidebar's shape —
+//! Only that — but "what was open" includes what was *typed*: a buffer with
+//! changes nobody saved is part of what was open, and coming back to find it
+//! gone is the editor having thrown work away on the way out. Text is carried
+//! here only when it differs from the file, so the ordinary tab is still a
+//! path and the file is still read from disk.
+//!
+//! Preferences — zoom, font size, word wrap, the sidebar's shape —
 //! live in `settings.json`, because they are choices rather than the residue of
 //! one work session, and this file is rewritten on every exit.
 //!
@@ -18,9 +24,12 @@ use serde::{Deserialize, Serialize};
 pub struct Session {
     pub workspace: Option<PathBuf>,
     /// Open files of the first window, in tab order. Unsaved buffers have no
-    /// path and are skipped.
+    /// path and are skipped — `tabs` is the whole truth, and this is what is
+    /// left of it that an older build knows how to open.
     pub files: Vec<PathBuf>,
     pub active: Option<usize>,
+    /// Every tab of the first window, in order, whether it has a file or not.
+    pub tabs: Vec<TabSession>,
     /// The windows opened on top of the first one, in the order they were
     /// opened. Empty in the ordinary one-window case, and absent from a file
     /// written by a build that had no second window — which is why the first
@@ -42,6 +51,21 @@ pub struct Session {
 pub struct WindowSession {
     pub files: Vec<PathBuf>,
     pub active: Option<usize>,
+    pub tabs: Vec<TabSession>,
+}
+
+/// One tab, and what it takes to bring it back.
+///
+/// A tab that is exactly its file is a path and nothing else: the file is
+/// where the text lives, and re-reading it is the cheapest, freshest way to
+/// get it. A tab whose buffer says something the file does not — work in
+/// progress, or a buffer that was never given a name — carries that text
+/// here, because this file is the only place it exists.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabSession {
+    pub path: Option<PathBuf>,
+    pub text: Option<String>,
 }
 
 /// Restoring must never cost more than opening the same things by hand would,
@@ -54,6 +78,11 @@ pub const MAX_TREE_ROOTS: usize = 32;
 /// Windows are cheap, but a session that reopens forty of them is a session
 /// nobody meant to save.
 pub const MAX_WINDOWS: usize = 16;
+/// How much of one unsaved buffer this file will carry. Past it the text is
+/// left out and the tab comes back as its file — a session file is not a
+/// backup service, and a buffer this size is one the editor should be asking
+/// about rather than quietly copying on every exit.
+pub const MAX_UNSAVED: usize = 4 * 1024 * 1024;
 
 impl Session {
     /// `None` when there is no session file, or it is unreadable garbage.

@@ -149,6 +149,12 @@ pub enum Action {
     /// the bar knows, so it comes with the request rather than being guessed.
     ScrollTabs { dx: f32, max: f32 },
     NewFile,
+    /// A buffer back from the session with unsaved changes in it: the text is
+    /// what it said when the editor was closed, not what the file says, and it
+    /// opens still marked as unsaved. With a path it is that file's buffer —
+    /// claimed like any other open, but never read, because the session file
+    /// holds the newer text.
+    RestoreBuffer { path: Option<PathBuf>, text: String },
     OpenPath(PathBuf),
     /// Open several at once — what the sidebar's selection resolves to.
     OpenPaths(Vec<PathBuf>),
