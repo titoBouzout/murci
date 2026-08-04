@@ -1861,6 +1861,12 @@ impl AppState {
                 w.ipc.retract(path);
                 self.set_status(error);
             }
+            Action::FileIsBinary { path } => {
+                self.abandon_open(&path);
+                w.ipc.retract(path.clone());
+                self.set_status(format!("{}: opened with the desktop", path.display()));
+                crate::workers::os::open(&w.actions, vec![path]);
+            }
             Action::RaiseWindow => self.should_raise = Some(self.window),
             Action::FileLoaded { path, text } => {
                 // Every window that asked for it while it was being read, in

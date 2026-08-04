@@ -301,8 +301,14 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
     while let Ok(req) = rx.recv() {
         match req {
             FsRequest::ReadFile(path) => match read_file(&path) {
-                Ok(text) => {
+                Ok(Some(text)) => {
                     let _ = actions.send(Action::FileLoaded { path, text });
+                }
+                // Not ours to show. The desktop knows what opens it, so it
+                // goes there rather than into a tab full of replacement
+                // characters.
+                Ok(None) => {
+                    let _ = actions.send(Action::FileIsBinary { path });
                 }
                 Err(e) => {
                     let error = format!("{}: {e}", path.display());
@@ -310,8 +316,17 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 }
             },
             FsRequest::ReloadFile(path) => match read_file(&path) {
-                Ok(text) => {
+                Ok(Some(text)) => {
                     let _ = actions.send(Action::FileReloaded { path, text });
+                }
+                // A file that has become binary under an open tab: the tab
+                // keeps what it had rather than being handed nonsense, and
+                // says so.
+                Ok(None) => {
+                    let _ = actions.send(Action::Error(format!(
+                        "{}: no longer text, not reloaded",
+                        path.display()
+                    )));
                 }
                 Err(e) => {
                     let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
@@ -494,12 +509,29 @@ fn list_dir(dir: &Path) -> DirListing {
     }
 }
 
-fn read_file(path: &Path) -> std::io::Result<String> {
+/// The file's text, or `None` when it has none: a binary.
+///
+/// A text editor showing a PNG as a screenful of replacement characters is
+/// answering a question nobody asked. The one thing that reliably tells the two
+/// apart without knowing every format is a NUL byte — no text encoding this
+/// editor can show puts one in the middle of a document, and essentially every
+/// binary format has one in its first few hundred bytes. Read here rather than
+/// guessed from the extension, because the extension is a name and this is the
+/// file.
+fn read_file(path: &Path) -> std::io::Result<Option<String>> {
     let mut file = std::fs::File::open(path)?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    if buf.iter().take(BINARY_SNIFF).any(|b| *b == 0) {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
+
+/// How much of a file is looked at to decide whether it is text. A header is
+/// all any format needs to give itself away, and reading the whole of a 4GB
+/// disk image to find that out would be the cost this editor exists to avoid.
+const BINARY_SNIFF: usize = 8192;
 
 /// Copy a file, or a directory and everything under it. A recursive walk, but
 /// on a worker and only because the user asked for exactly this.
@@ -760,6 +792,29 @@ fn replace_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A binary has no text in it, and saying so is what sends it to the
+    /// desktop instead of into a tab of replacement characters. Text that is
+    /// merely not UTF-8 is still text and still opens.
+    #[test]
+    fn a_binary_comes_back_as_no_text_at_all() {
+        let root = std::env::temp_dir().join(format!("te-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("image.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+        std::fs::write(root.join("notes.txt"), "hello\n").unwrap();
+        // Latin-1: bytes no UTF-8 decoder likes, and not one of them a NUL.
+        std::fs::write(root.join("latin.txt"), b"caf\xe9 cr\xe8me\n").unwrap();
+        assert_eq!(read_file(&root.join("image.png")).unwrap(), None);
+        assert_eq!(
+            read_file(&root.join("notes.txt")).unwrap().as_deref(),
+            Some("hello\n")
+        );
+        assert!(read_file(&root.join("latin.txt"))
+            .unwrap()
+            .is_some_and(|t| t.contains("caf")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// The sidebar shows the filesystem, not a filtered view of it: a folder
     /// its parent's `.gitignore` excludes still lists its children, or an

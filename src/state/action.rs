@@ -356,6 +356,11 @@ pub enum Action {
     /// claim taken on that path has to be given back — a file nobody managed
     /// to open must not stay held by the window that failed to.
     FileFailed { path: PathBuf, error: String },
+    /// A read that came back with a binary — an image, an archive, an
+    /// executable. There is no document in it, so it is handed to the desktop
+    /// and the claim on the path is given back, exactly as for a read that
+    /// failed: this editor never held it.
+    FileIsBinary { path: PathBuf },
     /// A file re-read from disk for a document that is already open.
     FileReloaded { path: PathBuf, text: String },
     FileSaved { path: PathBuf },
