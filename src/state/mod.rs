@@ -3343,7 +3343,19 @@ impl AppState {
         );
         composed.emphasis = rendered.emphasis;
         let doc = self.docs.insert(composed);
-        let view = self.new_view(doc);
+        let mut view = self.new_view(doc);
+        // A hover always wraps, whatever `settings.json` says about documents.
+        // The two halves of one of these reply want opposite things: the code
+        // has already been broken into lines by the language's own formatter
+        // and must keep them, while the prose around it arrives as one line
+        // per paragraph — a sentence a server happened to write at 200
+        // characters is not a line, it is a paragraph, and a popup as wide as
+        // one is a popup nobody can read. So the box is measured around the
+        // *code* (see `ui::popup`), and the prose wraps into whatever that
+        // comes to.
+        view.word_wrap = true;
+        // Nothing to point at in a composed document, and no room to spare.
+        view.minimap = false;
         // A hover nobody asked for stays out of the way: no keyboard, and gone
         // when the pointer moves on.
         self.open_popup(ask.view, ask.anchor, title, PopupKind::Info, view, ask.auto, w);

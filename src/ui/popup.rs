@@ -46,19 +46,43 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         )
     });
 
+    // A popup that wraps is measured around the *code* in it and lets the
+    // prose flow into whatever that comes to. A hover reply is two kinds of
+    // text in one document: fenced code the language's own formatter has
+    // already broken to `popup_code_width`, and prose that arrives as one
+    // enormous line per paragraph. Sizing the box to the longest line would
+    // hand the paragraph a box the width of the screen and leave the code
+    // rattling around inside it, so the paragraph's length is capped at the
+    // width the code was formatted to and it wraps there instead.
+    let wraps = state.view(popup.id).is_some_and(|v| v.word_wrap);
     let doc = state
         .view(popup.id)
         .and_then(|v| state.docs.get(v.doc));
+    let cap = if wraps { state.popup_code_width.max(8) } else { usize::MAX };
     let (lines, cols) = match doc {
         Some(doc) => {
             let cols = doc
                 .text
                 .lines()
                 .take(MEASURED)
-                .map(|l| l.len_chars())
+                .map(|l| l.len_chars().min(cap))
                 .max()
                 .unwrap_or(0);
-            (doc.len_lines(), cols)
+            // How many *rows* those lines come to once they have wrapped —
+            // which is what the height has to be measured in. Bounded by
+            // `MEASURED` either way, and everything past it is worth one row,
+            // because the height is capped long before that many rows fit.
+            let rows = if wraps && cols > 0 {
+                doc.text
+                    .lines()
+                    .take(MEASURED)
+                    .map(|l| l.len_chars().max(1).div_ceil(cols))
+                    .sum::<usize>()
+                    + doc.len_lines().saturating_sub(MEASURED)
+            } else {
+                doc.len_lines()
+            };
+            (rows, cols)
         }
         None => (1, 0),
     };
@@ -320,14 +344,12 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
                 } = &popup.kind
                 {
                     let label = if *running { "installing…" } else { "install" };
-                    if ui
-                        .add_enabled(
-                            !*running,
-                            egui::Button::new(egui::RichText::new(label).size(10.0)),
-                        )
-                        .on_hover_text(format!("into {}", plan.root.display()))
-                        .clicked()
-                    {
+                    let response = ui.add_enabled(
+                        !*running,
+                        egui::Button::new(egui::RichText::new(label).size(10.0)),
+                    );
+                    super::tooltip::on(cx.state, &response, format!("into {}", plan.root.display()));
+                    if response.clicked() {
                         actions.push(Action::RunInstall {
                             language: *language,
                         });
@@ -336,11 +358,10 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
                 // A peek can be promoted to a tab, which is the one thing a
                 // popup cannot do by being one.
                 if let PopupKind::Peek(path) = &popup.kind {
-                    if ui
-                        .add(egui::Button::new(egui::RichText::new("open").size(10.0)).frame(false))
-                        .on_hover_text(path.display().to_string())
-                        .clicked()
-                    {
+                    let response = ui
+                        .add(egui::Button::new(egui::RichText::new("open").size(10.0)).frame(false));
+                    super::tooltip::on(cx.state, &response, path.display().to_string());
+                    if response.clicked() {
                         actions.push(Action::OpenPath(path.clone()));
                         actions.push(Action::CloseAllPopups);
                     }
