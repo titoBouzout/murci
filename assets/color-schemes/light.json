@@ -44,6 +44,9 @@
   // The caret itself.
   "cursor": "#1c2024",
 
+  // Behind the bracket the caret is touching, and behind the one that closes it.
+  "bracket_match": "#cbd8e6",
+
   // An error, wherever one is shown.
   "error": "#c1392b",
 

@@ -62,6 +62,12 @@
   // Characters that end a word. Everything else that is not whitespace is inside one.
   "word_separators": "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?",
 
+  // Which characters are brackets, read two at a time: "()[]{}" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off.
+  "bracket_pairs": "()[]{}",
+
+  // How many characters either side of the caret the hunt for the matching bracket may read. A partner further away than this is left unmarked rather than paid for.
+  "bracket_scan": 20000,
+
   // Make "Copy Relative Path" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way.
   "copy_path_absolute": false,
 

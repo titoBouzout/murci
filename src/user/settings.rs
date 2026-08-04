@@ -85,6 +85,20 @@ pub struct Settings {
     /// words against. Written as a plain string so a language whose identifiers
     /// use `-` is one character away.
     pub word_separators: String,
+    /// Which characters are brackets, and which closes which: read two at a
+    /// time, so `"()[]{}"` is three pairs. Touch one with a caret and both it
+    /// and its partner are marked. Empty turns the whole thing off, and a
+    /// language whose blocks are `<` and `>` is one character away.
+    ///
+    /// The match is found by counting depth outwards from the caret, bounded
+    /// by `bracket_scan`: a bracket whose partner is further away than that is
+    /// left unmarked rather than paid for.
+    pub bracket_pairs: String,
+    /// How many characters either side of the caret the search for a partner
+    /// is allowed to read. The cost of drawing a frame has to be the cost of
+    /// what is on it, and an unclosed brace at the top of a large file would
+    /// otherwise be a search of the whole rope, sixty times a second.
+    pub bracket_scan: usize,
     /// Whether "Copy Relative Path" copies the whole path from the root of the
     /// disk instead of the part below the folder it is in. Either way it is
     /// percent-encoded a segment at a time, the way `encodeURIComponent` does,
@@ -147,6 +161,8 @@ impl Default for Settings {
             popup_code_width: 60,
             popup_width: None,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
+            bracket_pairs: "()[]{}".to_string(),
+            bracket_scan: 20_000,
             copy_path_absolute: false,
             syntax_by_extension: std::collections::BTreeMap::new(),
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
@@ -217,6 +233,15 @@ impl Settings {
         // A popup narrower than a few words, or bigger than any screen, is a
         // number that came from a file rather than from a drag.
         self.popup_width = self.popup_width.map(|w| w.clamp(120.0, 2400.0));
+        // A pair is two characters, so an odd tail is half a pair and means
+        // nothing; and a scan of nothing finds nothing, while one of the whole
+        // rope is what this number exists to prevent.
+        if self.bracket_pairs.chars().count() % 2 != 0 {
+            let keep: String = self.bracket_pairs.chars().collect();
+            let n = keep.chars().count() - 1;
+            self.bracket_pairs = keep.chars().take(n).collect();
+        }
+        self.bracket_scan = self.bracket_scan.clamp(64, 1_000_000);
         // Below a tenth of a second a hover fires while the pointer is still
         // travelling; past a few seconds nobody waits for it.
         if self.hover_delay_ms > 0 {
@@ -253,6 +278,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_code_width", "How many columns that formatter is told to fit into."),
     ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
+    ("bracket_pairs", "Which characters are brackets, read two at a time: \"()[]{}\" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off."),
+    ("bracket_scan", "How many characters either side of the caret the hunt for the matching bracket may read. A partner further away than this is left unmarked rather than paid for."),
     ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),

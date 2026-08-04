@@ -227,6 +227,10 @@ pub struct AppState {
     /// What a word stops at: everything not listed here and not whitespace is
     /// part of one. See `Settings::word_separators`.
     pub word_separators: String,
+    /// Which characters pair with which, read two at a time, and how far the
+    /// hunt for a partner may read. See `Settings::bracket_pairs`.
+    pub bracket_pairs: String,
+    pub bracket_scan: usize,
     /// Whether "Copy Relative Path" copies a whole path rather than one below
     /// the folder it is in. See `Settings::copy_path_absolute`.
     pub copy_path_absolute: bool,
@@ -346,6 +350,8 @@ impl Default for AppState {
             syntax_names: Vec::new(),
             syntax_by_extension: std::collections::BTreeMap::new(),
             word_separators: crate::user::settings::DEFAULT_WORD_SEPARATORS.to_string(),
+            bracket_pairs: "()[]{}".to_string(),
+            bracket_scan: 20_000,
             copy_path_absolute: false,
             should_quit: false,
             last_command: None,
@@ -2304,6 +2310,8 @@ impl AppState {
         self.syntax_source = settings.syntax_source;
         self.syntax_by_extension = settings.syntax_by_extension;
         self.word_separators = settings.word_separators;
+        self.bracket_pairs = settings.bracket_pairs;
+        self.bracket_scan = settings.bracket_scan;
         self.copy_path_absolute = settings.copy_path_absolute;
         self.window_decorations = settings.window_decorations;
         self.display_server = settings.display_server;
@@ -2355,6 +2363,8 @@ impl AppState {
             syntax_source: self.syntax_source.clone(),
             syntax_by_extension: self.syntax_by_extension.clone(),
             word_separators: self.word_separators.clone(),
+            bracket_pairs: self.bracket_pairs.clone(),
+            bracket_scan: self.bracket_scan,
             copy_path_absolute: self.copy_path_absolute,
             window_decorations: self.window_decorations,
             display_server: self.display_server.clone(),

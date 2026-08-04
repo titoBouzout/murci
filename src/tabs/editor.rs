@@ -327,6 +327,36 @@ fn draw(
         view.current_line
     };
 
+    // The brackets to mark: the one each caret is touching, and the one that
+    // answers it. Per caret, because every caret is a cursor — put five carets
+    // inside five calls and all five pairs light up.
+    //
+    // Only the carets inside the laid-out span are asked, so this is bounded by
+    // what is on screen, and each answer is bounded by `bracket_scan`. The list
+    // is tiny by construction, which is why the row loop below can scan it
+    // rather than index it.
+    let mut brackets: Vec<usize> = Vec::new();
+    if !state.bracket_pairs.is_empty() && cx.is_active_tab {
+        let span = layout.span();
+        for caret in carets_touching(carets, span.0, span.1) {
+            // Only a caret that is *placed*, not one dragging a selection: a
+            // selection already says what it covers, and marking the bracket at
+            // its far end says it twice in a fainter colour.
+            if caret.anchor != caret.cursor {
+                continue;
+            }
+            if let Some((open, close)) = bracket_pair(
+                &doc.text,
+                caret.cursor,
+                &state.bracket_pairs,
+                state.bracket_scan,
+            ) {
+                brackets.push(open);
+                brackets.push(close);
+            }
+        }
+    }
+
     // The band of squiggle the pointer is on, and what it says: the tooltip is
     // centred on the band, so the box it explains has to be carried with it.
     let mut hover_message: Option<(Rect, String)> = None;
@@ -419,6 +449,26 @@ fn draw(
                     Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
                     0.0,
                     theme.selection,
+                );
+            }
+        }
+
+        // The matched brackets, marked under the text rather than around it: an
+        // outline drawn at one character's width sits between the glyph and the
+        // ones either side of it, and at small sizes that is a smear. `brackets`
+        // holds at most two per caret on screen.
+        for at in brackets.iter().copied() {
+            if at < abs_start || at >= abs_end {
+                continue;
+            }
+            let s = at - line.start;
+            let x1 = x_of(s);
+            let x2 = x_of(s + 1);
+            if x2 > x1 {
+                painter.rect_filled(
+                    Rect::from_min_max(Pos2::new(x1, y), Pos2::new(x2, y + row_h)),
+                    0.0,
+                    theme.bracket_match,
                 );
             }
         }
@@ -1368,6 +1418,89 @@ fn caret_alpha(time: f64, period_ms: u64) -> f32 {
     ((wave as f32) * 1.8 - 0.4).clamp(0.0, 1.0)
 }
 
+/// The two halves of the pair a caret at `at` is touching, if it is touching
+/// one and its partner is close enough to find.
+///
+/// "Touching" is either side of the caret, and an opener is preferred to a
+/// closer when the caret sits between two of them: `|(` reads as being about
+/// to go inside, which is the answer that says more.
+///
+/// Bounded by `budget` characters in the direction it searches, and by nothing
+/// else — never by the length of the document. An unclosed brace at the top of
+/// a large file is a search that finds nothing however far it runs, and this is
+/// a frame's work, so it has to stop.
+fn bracket_pair(text: &ropey::Rope, at: usize, pairs: &str, budget: usize) -> Option<(usize, usize)> {
+    if pairs.is_empty() {
+        return None;
+    }
+    let len = text.len_chars();
+    let at = at.min(len);
+    // Two characters at a time: the opener, then what closes it.
+    let side = |c: char| -> Option<(char, char, bool)> {
+        let mut chars = pairs.chars();
+        while let (Some(open), Some(close)) = (chars.next(), chars.next()) {
+            if c == open {
+                return Some((open, close, true));
+            }
+            if c == close {
+                return Some((open, close, false));
+            }
+        }
+        None
+    };
+
+    let after = (at < len).then(|| text.char(at));
+    let before = (at > 0).then(|| text.char(at - 1));
+    // An opener under the caret first, then a closer behind it, then whichever
+    // of the two is left: the caret goes *into* a block before it goes out of
+    // the one it is leaving.
+    let (here, kind) = [
+        after.and_then(side).filter(|k| k.2).map(|k| (at, k)),
+        before.and_then(side).filter(|k| !k.2).map(|k| (at - 1, k)),
+        after.and_then(side).map(|k| (at, k)),
+        before.and_then(side).map(|k| (at - 1, k)),
+    ]
+    .into_iter()
+    .flatten()
+    .next()?;
+    let (open, close, opening) = kind;
+
+    // Depth over this one pair only. A `)` does not close a `[`, and counting
+    // every kind at once would make one stray bracket of another kind move the
+    // answer.
+    let mut depth = 0i32;
+    if opening {
+        let stop = (here + 1 + budget).min(len);
+        let mut chars = text.chars_at(here);
+        for index in here..stop {
+            let Some(c) = chars.next() else { break };
+            if c == open {
+                depth += 1;
+            } else if c == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((here, index));
+                }
+            }
+        }
+    } else {
+        let stop = here.saturating_sub(budget);
+        let mut chars = text.chars_at(here + 1);
+        for index in (stop..=here).rev() {
+            let Some(c) = chars.prev() else { break };
+            if c == close {
+                depth += 1;
+            } else if c == open {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((index, here));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn carets_touching(
     carets: &[Caret],
     start: usize,
@@ -1969,6 +2102,58 @@ fn hrail_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Either side of the caret counts as touching one, nesting is counted, and
+    /// a bracket of another kind in between does not move the answer.
+    #[test]
+    fn a_caret_touching_a_bracket_finds_its_partner() {
+        let text = ropey::Rope::from_str("a(b[c]d)e");
+        let pairs = "()[]{}";
+        let find = |at: usize| bracket_pair(&text, at, pairs, 1000);
+
+        // Just before the `(`, which is the opener under the caret.
+        assert_eq!(find(1), Some((1, 7)));
+        // Just after it: still touching, and still that pair.
+        assert_eq!(find(2), Some((1, 7)));
+        // The nested pair, from either side.
+        assert_eq!(find(3), Some((3, 5)));
+        assert_eq!(find(6), Some((3, 5)));
+        // Just after the closing `)`, searching backwards.
+        assert_eq!(find(8), Some((1, 7)));
+        // Nowhere near one.
+        assert_eq!(find(0), None);
+    }
+
+    /// An opener under the caret beats a closer behind it: `)|(` is a caret
+    /// about to go into the second block, not one still leaving the first.
+    #[test]
+    fn an_opener_ahead_beats_a_closer_behind() {
+        let text = ropey::Rope::from_str("(a)(b)");
+        assert_eq!(bracket_pair(&text, 3, "()", 1000), Some((3, 5)));
+    }
+
+    /// A bracket whose partner is not there — or is further away than the scan
+    /// is allowed to read — is not marked. The cost of a frame is the cost of
+    /// what is on it, however long the file is.
+    #[test]
+    fn an_unmatched_bracket_is_not_hunted_across_the_file() {
+        let text = ropey::Rope::from_str(&format!("({}", "x".repeat(5_000)));
+        assert_eq!(bracket_pair(&text, 0, "()", 1000), None);
+
+        let closed = ropey::Rope::from_str(&format!("({})", "x".repeat(5_000)));
+        // Past the budget: no answer rather than a long search.
+        assert_eq!(bracket_pair(&closed, 0, "()", 100), None);
+        // Within it: found.
+        assert_eq!(bracket_pair(&closed, 0, "()", 10_000), Some((0, 5_001)));
+    }
+
+    /// No pairs configured is the feature turned off, not a crash and not a
+    /// scan that finds punctuation.
+    #[test]
+    fn no_pairs_means_no_matching() {
+        let text = ropey::Rope::from_str("(a)");
+        assert_eq!(bracket_pair(&text, 0, "", 1000), None);
+    }
 
     /// A blink that is mostly plateau: solid at the start of the cycle, gone at
     /// the middle, and never stuck at some permanent half-drawn grey.

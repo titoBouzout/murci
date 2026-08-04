@@ -71,6 +71,7 @@ colors! {
     current_line = "current_line", "The band across the line a caret is on.", 0x26 0x29 0x2f;
     selection = "selection", "Behind selected text.", 0x2f 0x4c 0x6d;
     cursor = "cursor", "The caret itself.", 0xd8 0xdd 0xe4;
+    bracket_match = "bracket_match", "Behind the bracket the caret is touching, and behind the one that closes it.", 0x40 0x50 0x60;
     error = "error", "An error, wherever one is shown.", 0xe0 0x6c 0x75;
     warning = "warning", "A warning.", 0xe5 0xc0 0x7b;
     info = "info", "An informational diagnostic.", 0x61 0xaf 0xef;
