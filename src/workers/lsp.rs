@@ -288,6 +288,26 @@ pub fn install_plan(language: Language) -> Option<Plan> {
     })
 }
 
+/// What a file is opened *as*, which is not always what it is.
+///
+/// Every JSON file this editor is likely to be pointed at has comments in it —
+/// its own `settings.json`, `theme.json`, every `keymap.json`, and most of what
+/// a project ships as configuration. `vscode-json-language-server` decides
+/// whether `//` is an error or a comment purely from the `languageId` it was
+/// handed: `"json"` means comments and trailing commas are errors, `"jsonc"`
+/// means they are not. Nothing else about the two differs — JSONC is a superset
+/// — so the strict reading buys nothing but a wall of squiggles on files that
+/// are perfectly well formed, and every JSON file goes in as `"jsonc"`.
+///
+/// `lsp_id` itself stays what it is: it is also the name a markdown fence and
+/// `TEXTEDITOR_LSP_*` go by, and neither of those is about comments.
+fn open_id(language: Language) -> &'static str {
+    match language {
+        Language::Json => "jsonc",
+        other => other.lsp_id(),
+    }
+}
+
 /// Where a server's executable actually is: what we installed for ourselves
 /// first, then whatever `PATH` finds. Ours wins so that installing one from
 /// the editor makes the editor use *that* one, and a project or a
@@ -583,7 +603,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         let params = json!({
                             "textDocument": {
                                 "uri": file_uri(&path),
-                                "languageId": language.lsp_id(),
+                                "languageId": open_id(language),
                                 "version": version,
                                 "text": text.to_string(),
                             }
