@@ -39,7 +39,9 @@
   { "keys": "ctrl+shift+up", "command": "move_line_up" },
   { "keys": "ctrl+shift+down", "command": "move_line_down" },
   { "keys": "ctrl+l", "command": "select_line" },
-  { "keys": "ctrl+d", "command": "select_word" },
+  { "keys": "ctrl+d", "command": "select_next_occurrence" },
+  { "keys": "alt+f3", "command": "select_all_occurrences" },
+  { "keys": "ctrl+k", "command": "skip_occurrence" },
 
   { "keys": "ctrl+alt+up", "command": "add_caret_above" },
   { "keys": "ctrl+alt+down", "command": "add_caret_below" },
@@ -72,6 +74,6 @@
   { "keys": "ctrl+alt+0", "command": "set_font_size", "args": { "size": 14 } },
 
   { "keys": "ctrl+,", "command": "open_settings" },
-  { "keys": "ctrl+k", "command": "open_keymap" },
+  { "keys": "ctrl+alt+k", "command": "open_keymap" },
   { "keys": "ctrl+shift+u", "command": "open_user_folder" }
 ]

@@ -294,6 +294,18 @@ pub enum EditOp {
     MoveLines { down: bool },
 }
 
+/// Which way to ask for another place the selection appears.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Occurrence {
+    /// One more caret at the occurrence after the last one found, wrapping.
+    Next,
+    /// Every occurrence in the document, in one press.
+    All,
+    /// Not the one just found — the one after it. The last caret added moves
+    /// on rather than another joining it.
+    Skip,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

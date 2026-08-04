@@ -7,7 +7,7 @@ pub mod popup;
 pub mod window;
 pub mod tab;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use ropey::Rope;
@@ -42,7 +42,7 @@ use document::{DocId, Document, Edit, Transaction};
 use filetree::{FileTree, SearchState, SelectMode};
 use popup::{Job, Popup, PopupKind};
 use window::{Window, WindowId};
-use tab::{Caret, Case, EditOp, EditorView, Motion, Tab, TabId};
+use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Tab, TabId};
 
 /// A query in flight: what it was about, and what to do with the answer.
 struct PendingAsk {
@@ -188,6 +188,9 @@ pub struct AppState {
     pub popup_height: Option<f32>,
     /// Where "Update Sublime Syntaxes" fetches definitions from.
     pub syntax_source: String,
+    /// What a word stops at: everything not listed here and not whitespace is
+    /// part of one. See `Settings::word_separators`.
+    pub word_separators: String,
     pub should_quit: bool,
     /// The command the palette last ran. What it opens on next time, so a
     /// command you use twice in a row is the chord and Enter.
@@ -278,6 +281,7 @@ impl Default for AppState {
             popup_width: None,
             popup_height: None,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
+            word_separators: crate::user::settings::DEFAULT_WORD_SEPARATORS.to_string(),
             should_quit: false,
             last_command: None,
             should_raise: None,
@@ -1133,7 +1137,7 @@ impl AppState {
                 let carets = self.views.get(&tab).and_then(|view| {
                     let doc = self.docs.get(view.doc)?;
                     let pick = |pos: usize, primary: bool| {
-                        let (start, end) = word_at(&doc.text, pos);
+                        let (start, end) = word_at(&doc.text, pos, &self.word_separators);
                         Caret {
                             anchor: start,
                             cursor: end,
@@ -1149,6 +1153,17 @@ impl AppState {
                             .map(|c| pick(c.cursor, c.primary))
                             .collect(),
                     })
+                });
+                if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
+                    view.set_carets(carets);
+                }
+            }
+            // Find what is selected somewhere else and select that too. The
+            // work is in `occurrences`; this only hands it the rope.
+            Action::SelectOccurrence { tab, mode } => {
+                let carets = self.views.get(&tab).and_then(|view| {
+                    let doc = self.docs.get(view.doc)?;
+                    occurrences(&doc.text, view, mode, &self.word_separators)
                 });
                 if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
                     view.set_carets(carets);
@@ -1796,6 +1811,7 @@ impl AppState {
         self.popup_current_line = settings.popup_current_line;
         self.format_code = settings.format_code;
         self.syntax_source = settings.syntax_source;
+        self.word_separators = settings.word_separators;
         self.popup_code_width = settings.popup_code_width;
         self.popup_width = settings.popup_width;
         self.popup_height = settings.popup_height;
@@ -1833,6 +1849,7 @@ impl AppState {
             popup_width: self.popup_width,
             popup_height: self.popup_height,
             syntax_source: self.syntax_source.clone(),
+            word_separators: self.word_separators.clone(),
             zoom: self.zoom,
             word_wrap: self.word_wrap,
             minimap: self.minimap,
@@ -3269,6 +3286,8 @@ impl AppState {
         let doc_id = view.doc;
         let before: Vec<Caret> = view.carets().to_vec();
         let tab_width = self.tab_width;
+        let separators = self.word_separators.clone();
+        let separators = separators.as_str();
         let Some(doc) = self.docs.get_mut(doc_id) else {
             return;
         };
@@ -3278,7 +3297,7 @@ impl AppState {
             self.set_status("read-only");
             return;
         }
-        let Some((edits, after)) = apply_at_carets(doc, &before, &op, tab_width) else {
+        let Some((edits, after)) = apply_at_carets(doc, &before, &op, tab_width, separators) else {
             return;
         };
         if let Some(view) = self.views.get_mut(&tab) {
@@ -3515,15 +3534,14 @@ fn word_right(text: &Rope, mut pos: usize) -> usize {
 /// The word the caret sits in or beside: the run of identifier characters
 /// around it, with no trailing whitespace. Unlike `word_right`, which is a
 /// *motion* and skips the gap to the next word.
-fn word_at(text: &Rope, pos: usize) -> (usize, usize) {
+fn word_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize) {
     let len = text.len_chars();
     let pos = pos.min(len);
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
 
     let mut start = pos;
     let mut chars = text.chars_at(pos);
     while let Some(c) = chars.prev() {
-        if !is_word(c) {
+        if !is_word_char(c, separators) {
             break;
         }
         start -= 1;
@@ -3531,12 +3549,210 @@ fn word_at(text: &Rope, pos: usize) -> (usize, usize) {
     let mut end = pos;
     let mut chars = text.chars_at(pos);
     while let Some(c) = chars.next() {
-        if !is_word(c) {
+        if !is_word_char(c, separators) {
             break;
         }
         end += 1;
     }
     (start, end)
+}
+
+/// What counts as being *inside* a word: anything the user did not list as a
+/// separator and is not whitespace. Stated this way round so a script whose
+/// letters nobody thought about — Greek, Cyrillic, CJK — is words by default
+/// rather than by an alphabet the editor happens to know.
+fn is_word_char(c: char, separators: &str) -> bool {
+    !c.is_whitespace() && !separators.contains(c)
+}
+
+/// Whether `start..end` is a whole word: word characters with something that
+/// is not one on either side.
+fn word_bounded(text: &Rope, start: usize, end: usize, separators: &str) -> bool {
+    let before = text.chars_at(start).prev();
+    let after = text.chars_at(end).next();
+    !before.is_some_and(|c| is_word_char(c, separators))
+        && !after.is_some_and(|c| is_word_char(c, separators))
+}
+
+/// Where `needle` occurs inside `start..end`, in document order.
+///
+/// One pass over the characters in that span — the rope is walked once, and a
+/// window of the needle's length is all that is held. `first_only` stops at the
+/// first hit, which is what "the next occurrence" costs: the distance to it,
+/// not the length of the file. Selecting *every* occurrence is the one place
+/// that reads the whole document, and it does so because the user asked for an
+/// answer about the whole document; nothing draws it, the carets do.
+fn find_in(
+    text: &Rope,
+    needle: &[char],
+    start: usize,
+    end: usize,
+    whole_word: bool,
+    separators: &str,
+    first_only: bool,
+) -> Vec<usize> {
+    let width = needle.len();
+    let end = end.min(text.len_chars());
+    if width == 0 || end.saturating_sub(start) < width {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut window: VecDeque<char> = VecDeque::with_capacity(width);
+    let mut chars = text.chars_at(start);
+    let mut at = start;
+    while at < end {
+        let Some(c) = chars.next() else { break };
+        window.push_back(c);
+        if window.len() > width {
+            window.pop_front();
+        }
+        at += 1;
+        if window.len() == width && window.iter().copied().eq(needle.iter().copied()) {
+            let from = at - width;
+            if !whole_word || word_bounded(text, from, at, separators) {
+                found.push(from);
+                if first_only {
+                    break;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The first occurrence at or after `from`, wrapping past the end of the file
+/// back to the beginning — the search a "next occurrence" chord does.
+fn find_next(
+    text: &Rope,
+    needle: &[char],
+    from: usize,
+    whole_word: bool,
+    separators: &str,
+) -> Option<usize> {
+    let len = text.len_chars();
+    find_in(text, needle, from, len, whole_word, separators, true)
+        .first()
+        .copied()
+        .or_else(|| {
+            find_in(text, needle, 0, from + needle.len(), whole_word, separators, true)
+                .first()
+                .copied()
+        })
+}
+
+/// The carets after "select the next one", "select every one", or "not this
+/// one, the one after it".
+///
+/// What is searched for is the primary caret's selection, and with nothing
+/// selected it is the word each caret sits in — which is why the first press
+/// selects a word and only the next one starts finding others.
+///
+/// Whether it matches whole words is *read back off the selection* rather than
+/// remembered in a mode: a selection that is already a whole word goes on
+/// matching whole words, and one that cuts through a word matches anywhere it
+/// appears, including inside longer words. That is the distinction the two
+/// gestures are asking for, and keeping it in the text means there is no hidden
+/// state to get out of step with what is on screen.
+///
+/// Multi-caret from the first line: every existing caret keeps its selection
+/// and the found one joins them, and `All` is simply all of them at once.
+fn occurrences(
+    text: &Rope,
+    view: &EditorView,
+    mode: Occurrence,
+    separators: &str,
+) -> Option<Vec<Caret>> {
+    // Nothing selected anywhere: this press is the one that takes the word
+    // under each caret. There is nothing to search for yet.
+    let grown: Vec<Caret> = if view.has_selection() {
+        view.carets().to_vec()
+    } else {
+        view.carets()
+            .iter()
+            .map(|c| {
+                let (start, end) = word_at(text, c.cursor, separators);
+                Caret {
+                    anchor: start,
+                    cursor: end,
+                    goal_col: None,
+                    primary: c.primary,
+                }
+            })
+            .collect()
+    };
+    let picked = grown.iter().find(|c| c.primary).copied()?;
+    let (start, end) = picked.range();
+    if end <= start {
+        return Some(grown);
+    }
+    let needle: Vec<char> = text.slice(start..end).chars().collect();
+    let whole_word = word_bounded(text, start, end, separators)
+        && needle.iter().all(|c| is_word_char(*c, separators));
+    // A word just grown under a bare caret is the whole gesture for "next":
+    // the word itself is the first occurrence.
+    if mode == Occurrence::Next && !view.has_selection() {
+        return Some(grown);
+    }
+
+    let caret_at = |at: usize, primary: bool| Caret {
+        anchor: at,
+        cursor: at + needle.len(),
+        goal_col: None,
+        primary,
+    };
+
+    if mode == Occurrence::All {
+        let found = find_in(text, &needle, 0, text.len_chars(), whole_word, separators, false);
+        if found.is_empty() {
+            return Some(grown);
+        }
+        // The caret the view follows stays where the user was reading, so
+        // selecting a hundred occurrences does not scroll them somewhere else.
+        let lead = found.iter().position(|at| *at == start).unwrap_or(0);
+        return Some(
+            found
+                .iter()
+                .enumerate()
+                .map(|(index, at)| caret_at(*at, index == lead))
+                .collect(),
+        );
+    }
+
+    // The ones already selected: an occurrence sitting under one of them is not
+    // a new one, whichever gesture ran into it.
+    let kept: Vec<Caret> = match mode {
+        // Skipping drops the last one found — the primary — and takes the next
+        // instead, so it is the only caret not carried over.
+        Occurrence::Skip => grown.iter().filter(|c| !c.primary).copied().collect(),
+        _ => grown.clone(),
+    };
+    let taken: HashSet<usize> = kept.iter().map(|c| c.range().0).collect();
+
+    // Forward from the end of the last one found, wrapping. At most one attempt
+    // per caret already placed: past that every occurrence is spoken for, and
+    // the search would be going round in circles.
+    let mut from = end;
+    let mut next = None;
+    for _ in 0..=kept.len() {
+        let Some(at) = find_next(text, &needle, from, whole_word, separators) else {
+            break;
+        };
+        if !taken.contains(&at) {
+            next = Some(at);
+            break;
+        }
+        from = at + 1;
+    }
+    let Some(at) = next else { return Some(grown) };
+    let mut carets: Vec<Caret> = kept
+        .iter()
+        .map(|c| Caret {
+            primary: false,
+            ..*c
+        })
+        .collect();
+    carets.push(caret_at(at, true));
+    Some(carets)
 }
 
 fn resolve_motion(doc: &Document, caret: &Caret, motion: Motion) -> (usize, Option<usize>) {
@@ -3645,6 +3861,7 @@ fn apply_at_carets(
     carets: &[Caret],
     op: &EditOp,
     tab_width: usize,
+    separators: &str,
 ) -> Option<(Vec<Edit>, Vec<Caret>)> {
     // A whole-line operation acts on the block of lines a caret touches, so two
     // carets in one block would run it twice — comment a line out and comment
@@ -3678,7 +3895,7 @@ fn apply_at_carets(
             }
             None => op,
         };
-        let Some((built, cursor)) = build_edits(doc, &caret, op, tab_width) else {
+        let Some((built, cursor)) = build_edits(doc, &caret, op, tab_width, separators) else {
             // Nothing to do at this caret — the others still act.
             after.push(caret);
             continue;
@@ -3800,6 +4017,7 @@ fn build_edits(
     caret: &Caret,
     op: &EditOp,
     tab_width: usize,
+    separators: &str,
 ) -> Option<(Vec<Edit>, usize)> {
     let text = &doc.text;
     let len = text.len_chars();
@@ -4029,7 +4247,7 @@ fn build_edits(
             let (start, end) = if has_sel {
                 (sel_start, sel_end)
             } else {
-                word_at(text, cursor_before)
+                word_at(text, cursor_before, separators)
             };
             if end <= start {
                 return None;
@@ -4281,7 +4499,7 @@ mod tests {
             goal_col: None,
             primary: true,
         };
-        let (edits, _) = build_edits(&doc, &caret, &op, 4)?;
+        let (edits, _) = build_edits(&doc, &caret, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS)?;
         for edit in &edits {
             doc.apply_edit(edit);
         }
@@ -4303,7 +4521,7 @@ mod tests {
                 primary: false,
             })
             .collect();
-        let (edits, after) = apply_at_carets(&mut doc, &carets, &op, 4).unwrap();
+        let (edits, after) = apply_at_carets(&mut doc, &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS).unwrap();
         let out = doc.text.to_string();
         // And it undoes as the one action it was.
         doc.record(Transaction { edits, before: carets, after: after.clone() });
@@ -5502,5 +5720,104 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.win().tabs.len(), 1);
         assert!(!state.should_quit);
+    }
+
+    /// One press per occurrence, and the carets already there survive it.
+    fn occur(text: &str, carets: &[(usize, usize)], mode: Occurrence) -> Vec<(usize, usize)> {
+        let rope = Rope::from_str(text);
+        let mut view = EditorView::new(crate::state::document::DocId::default());
+        view.set_carets(
+            carets
+                .iter()
+                .enumerate()
+                .map(|(index, &(anchor, cursor))| Caret {
+                    anchor,
+                    cursor,
+                    goal_col: None,
+                    primary: index == 0,
+                })
+                .collect(),
+        );
+        let seps = crate::user::settings::DEFAULT_WORD_SEPARATORS;
+        let found = occurrences(&rope, &view, mode, seps).unwrap();
+        view.set_carets(found);
+        view.carets().iter().map(|c| c.range()).collect()
+    }
+
+    /// The first press has nothing to look for yet: it takes the word under the
+    /// caret. The second is the one that starts finding the others.
+    #[test]
+    fn the_first_press_selects_a_word_and_the_next_finds_another() {
+        let text = "foo bar foo";
+        assert_eq!(occur(text, &[(1, 1)], Occurrence::Next), vec![(0, 3)]);
+        assert_eq!(
+            occur(text, &[(0, 3)], Occurrence::Next),
+            vec![(0, 3), (8, 11)]
+        );
+    }
+
+    /// A selection that is a whole word matches whole words: `foo` does not
+    /// land inside `foobar`. One that cuts through a word matches anywhere,
+    /// which is the only difference between the two ways of asking.
+    #[test]
+    fn a_whole_word_matches_whole_words_and_a_fragment_matches_anywhere() {
+        let text = "foo foobar foo";
+        assert_eq!(
+            occur(text, &[(0, 3)], Occurrence::Next),
+            vec![(0, 3), (11, 14)]
+        );
+        // "oo" inside "foo" is not word-bounded, so it finds the one in
+        // "foobar" that whole-word matching skipped.
+        assert_eq!(
+            occur(text, &[(1, 3)], Occurrence::Next),
+            vec![(1, 3), (5, 7)]
+        );
+        assert_eq!(
+            occur(text, &[(0, 3)], Occurrence::All),
+            vec![(0, 3), (11, 14)]
+        );
+        assert_eq!(
+            occur(text, &[(1, 3)], Occurrence::All),
+            vec![(1, 3), (5, 7), (12, 14)]
+        );
+    }
+
+    /// Searching wraps, and an occurrence already under a caret is not found
+    /// twice — a third press on a word that appears twice changes nothing.
+    #[test]
+    fn the_search_wraps_and_never_lands_on_a_caret_already_there() {
+        let text = "foo bar foo";
+        assert_eq!(
+            occur(text, &[(8, 11)], Occurrence::Next),
+            vec![(0, 3), (8, 11)]
+        );
+        assert_eq!(
+            occur(text, &[(0, 3), (8, 11)], Occurrence::Next),
+            vec![(0, 3), (8, 11)]
+        );
+    }
+
+    /// Skipping drops the one just found and takes the next instead, leaving
+    /// the earlier carets alone.
+    #[test]
+    fn skipping_moves_the_last_one_on() {
+        let text = "foo foo foo";
+        // Primary is the first listed, so this is "found 0..3, now skip it".
+        assert_eq!(occur(text, &[(0, 3)], Occurrence::Skip), vec![(4, 7)]);
+        assert_eq!(
+            occur(text, &[(4, 7), (0, 3)], Occurrence::Skip),
+            vec![(0, 3), (8, 11)]
+        );
+    }
+
+    /// Every caret takes its own word when nothing is selected: the gesture is
+    /// multi-caret before it has found anything.
+    #[test]
+    fn a_bare_press_grows_every_caret_to_its_word() {
+        let text = "foo bar";
+        assert_eq!(
+            occur(text, &[(1, 1), (5, 5)], Occurrence::Next),
+            vec![(0, 3), (4, 7)]
+        );
     }
 }

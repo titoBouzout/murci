@@ -65,6 +65,12 @@ pub struct Settings {
     /// blank, which is the thing the drag was trying to fix.
     pub popup_width: Option<f32>,
     pub popup_height: Option<f32>,
+    /// Characters that end a word. Everything that is not one of these and not
+    /// whitespace is *in* a word, which is what a double click takes, what
+    /// "select word" selects, and what the occurrence commands match whole
+    /// words against. Written as a plain string so a language whose identifiers
+    /// use `-` is one character away.
+    pub word_separators: String,
     /// Where "Update Sublime Syntaxes" fetches from: a `.tar.gz` holding one
     /// top directory of `<Package>/<Name>.sublime-syntax` files. Point it at
     /// any repository of definitions you would rather have.
@@ -93,10 +99,15 @@ impl Default for Settings {
             popup_code_width: 60,
             popup_width: None,
             popup_height: None,
+            word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
         }
     }
 }
+
+/// The punctuation a word stops at, unless `settings.json` says otherwise.
+/// Whitespace is not listed: it always separates.
+pub const DEFAULT_WORD_SEPARATORS: &str = "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?";
 
 impl Settings {
     /// The template, then the user's file on top of it. A file that will not

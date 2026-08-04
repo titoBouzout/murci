@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::panels::PanelId;
 use crate::state::action::{Action, ClipOp, Side};
 use crate::state::filetree::SelectMode;
-use crate::state::tab::{Case, EditOp, TabId};
+use crate::state::tab::{Case, EditOp, Occurrence, TabId};
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
@@ -166,6 +166,9 @@ pub enum Command {
     /// Select the word each caret sits in — or the one that was pointed at,
     /// as another caret when `add`.
     SelectWord { add: bool },
+    /// Select the same text somewhere else, as another caret: the next
+    /// occurrence, every occurrence, or the one after the one just found.
+    SelectOccurrence(Occurrence),
     /// Put the caret where it was pointed, dropping every other caret.
     PlaceCursor,
     /// Stretch the selection to where it was pointed, leaving other carets be.
@@ -268,6 +271,18 @@ impl Command {
             ("Select All".into(), Command::SelectAll),
             ("Select Line".into(), Command::SelectLine { add: false }),
             ("Select Word".into(), Command::SelectWord { add: false }),
+            (
+                "Select Next Occurrence".into(),
+                Command::SelectOccurrence(Occurrence::Next),
+            ),
+            (
+                "Select All Occurrences".into(),
+                Command::SelectOccurrence(Occurrence::All),
+            ),
+            (
+                "Skip This Occurrence".into(),
+                Command::SelectOccurrence(Occurrence::Skip),
+            ),
             ("Toggle Comment".into(), Command::ToggleComment),
             ("Indent".into(), Command::Indent),
             ("Outdent".into(), Command::Outdent),
@@ -522,6 +537,15 @@ impl Command {
             "move_line_down" | "move_lines_down" => Command::MoveLines { down: true },
             "select_line" | "select_lines" => Command::SelectLine { add: flag("add")? },
             "select_word" => Command::SelectWord { add: flag("add")? },
+            "select_next_occurrence" | "find_under_expand" => {
+                Command::SelectOccurrence(Occurrence::Next)
+            }
+            "select_all_occurrences" | "find_all_under" => {
+                Command::SelectOccurrence(Occurrence::All)
+            }
+            "skip_occurrence" | "find_under_expand_skip" => {
+                Command::SelectOccurrence(Occurrence::Skip)
+            }
             "place_cursor" | "move_cursor_to" => Command::PlaceCursor,
             "extend_cursor" | "extend_selection" => Command::ExtendCursor,
             "add_caret" | "add_cursor" | "toggle_caret" => Command::AddCaret,
@@ -839,6 +863,10 @@ impl Command {
                 tab: view?,
                 pos: at(),
                 add: *add,
+            },
+            Command::SelectOccurrence(mode) => Action::SelectOccurrence {
+                tab: view?,
+                mode: *mode,
             },
             Command::PlaceCursor => Action::PlaceCursor {
                 tab: view?,

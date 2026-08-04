@@ -10,7 +10,7 @@ use crate::panels::PanelId;
 use crate::state::document::{DocId, Diagnostic};
 use crate::state::filetree::{DirListing, SearchHit, SelectMode};
 use crate::state::popup::Job;
-use crate::state::tab::{EditOp, Motion, TabId};
+use crate::state::tab::{EditOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
 use crate::workers::lsp::{Ask, Loc, LspReply, LspStatus};
 
@@ -217,6 +217,10 @@ pub enum Action {
     /// Select the word each caret sits in, or the one holding a character
     /// index — what a double click means. `add` as above.
     SelectWord { tab: TabId, pos: Option<usize>, add: bool },
+    /// Select somewhere else the same text appears: the next one, all of them,
+    /// or the one after the last found. What is searched for is what the
+    /// primary caret has selected — the word it sits in when nothing is.
+    SelectOccurrence { tab: TabId, mode: Occurrence },
     Undo { tab: TabId },
     Redo { tab: TabId },
     /// Ask the language server about a position: hover text, or where a
