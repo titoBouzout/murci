@@ -1,13 +1,25 @@
-//! One file, one buffer — across windows too.
+//! One file, one buffer — across processes too.
 //!
-//! A window is a process here (`open in new window` spawns one), so two
-//! windows cannot literally share a rope. What they share instead is the
-//! *right to hold* a path: before a file is read from disk, the window claims
-//! it in a registry under the runtime directory. A claim that is already
-//! someone else's is not a second buffer — it is a message to the window that
-//! owns the file, which brings that file forward and raises itself. There is
-//! never a second view of a file with its own idea of what the file says, so
-//! there is never a save that throws the other one away.
+//! Windows are viewports of this process and share everything, so this is not
+//! about them: it is about the *second launch*. A person can always start the
+//! editor again — from a terminal, from a file manager, from the desktop
+//! entry — and that second process cannot share a rope with the first.
+//!
+//! So it does not try to be a second editor. [`handoff`] runs before there is
+//! a window at all: if this install is already running, the launch is sent to
+//! it — the folder as a window, the files as tabs — and this process exits
+//! without ever painting a frame. One process is what makes one file one
+//! buffer, one undo history, one set of places remembered on the way out.
+//!
+//! It can still fail to find the first process — no runtime directory, a
+//! platform without unix sockets, two launches racing each other from cold —
+//! and then two processes do exist. That is the case the *claim* covers, and
+//! it is the older half of this module: before a file is read from disk the
+//! process claims it in a registry, and a claim that is already someone
+//! else's is not a second buffer but a message to the process that owns the
+//! file, which brings that file forward and raises itself. There is never a
+//! second view of a file with its own idea of what the file says, so there is
+//! never a save that throws the other one away.
 //!
 //! The registry is one small file per open path, named by a hash of it and
 //! holding the owner's socket and the path itself. Created with `create_new`,
@@ -147,6 +159,83 @@ pub fn spawn(actions: Sender<Action>) -> IpcHandle {
     });
 
     IpcHandle { tx }
+}
+
+// ---------------------------------------------------------------------------
+// The second launch
+// ---------------------------------------------------------------------------
+
+/// Give this launch to the editor that is already running. `true` means it
+/// took it, and this process has nothing left to do but exit.
+///
+/// Called from `main`, before the window exists: a process that hands its
+/// arguments over must never paint a frame, or starting the editor twice
+/// flashes a window that immediately disappears.
+///
+/// The arguments must be absolute by the time they get here — the process on
+/// the other end has a working directory of its own, and `./notes.md` means
+/// something different there.
+///
+/// What it costs when nothing is running: one directory listing of `run/` and
+/// one refused connect per socket left behind by a process that crashed. Those
+/// are swept while we are looking at them, so the cost is not paid twice.
+pub fn handoff(args: &[PathBuf]) -> bool {
+    let Some(dir) = registry_dir() else {
+        return false;
+    };
+    let Some(peer) = live_peer(&dir) else {
+        return false;
+    };
+
+    // A folder is a project and gets a window; the files then land in it,
+    // because the window that was just made is the one the process is in.
+    // Nothing at all is still a launch — the desktop icon, clicked again —
+    // and the answer to it is a window.
+    let mut messages: Vec<String> = args
+        .iter()
+        .filter(|path| path.is_dir())
+        .map(|path| format!("folder\t{}\n", path.display()))
+        .collect();
+    if messages.is_empty() && !args.iter().any(|path| path.is_file()) {
+        messages.push("new\n".into());
+    }
+    messages.extend(
+        args.iter()
+            .filter(|path| path.is_file())
+            .map(|path| format!("show\t{}\n", path.display())),
+    );
+
+    // One connection per message, and the first one is the commitment: once
+    // the other process has been told to do something, doing it here as well
+    // would open the same thing twice. A peer that dies mid-launch costs the
+    // rest of the arguments, which is the same as having been killed a
+    // moment later.
+    let mut handed = false;
+    for message in messages {
+        if say(&peer, &message) {
+            handed = true;
+        } else if !handed {
+            return false;
+        }
+    }
+    handed
+}
+
+/// A process of this install that answers. The first one found — there is
+/// normally one, and any of them can take a launch. Sockets that do not answer
+/// belong to a process that is gone, and go with it.
+fn live_peer(dir: &Path) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let socket = entry.path();
+        if socket.extension().is_none_or(|e| e != "sock") {
+            continue;
+        }
+        if say(&socket, "ping\n") {
+            return Some(socket);
+        }
+        let _ = std::fs::remove_file(&socket);
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -341,8 +430,21 @@ fn listen(socket: &Path, actions: Sender<Action>) -> bool {
                 continue;
             }
             let _ = stream.write_all(b"ok\n");
-            if let Some(path) = line.trim_end_matches('\n').strip_prefix("show\t") {
+            // What another process was launched with, in the terms this one
+            // acts in. `show` is also what a claim sends when the file being
+            // asked for is one of ours.
+            let line = line.trim_end_matches('\n');
+            if let Some(path) = line.strip_prefix("show\t") {
                 let _ = actions.send(Action::OpenPath(PathBuf::from(path)));
+                let _ = actions.send(Action::RaiseWindow);
+            } else if let Some(path) = line.strip_prefix("folder\t") {
+                // A folder is a project, so it gets a window of its own: the
+                // window someone is working in keeps its tree and its tabs.
+                let _ = actions.send(Action::NewWindow);
+                let _ = actions.send(Action::SetWorkspace(PathBuf::from(path)));
+                let _ = actions.send(Action::RaiseWindow);
+            } else if line == "new" {
+                let _ = actions.send(Action::NewWindow);
                 let _ = actions.send(Action::RaiseWindow);
             }
         }
@@ -386,6 +488,42 @@ mod tests {
         let action = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         assert!(matches!(action, Action::OpenPath(p) if p == file));
         assert!(matches!(rx.try_recv(), Ok(Action::RaiseWindow)));
+    }
+
+    /// A second launch is not a second editor: the process already running
+    /// takes the folder as a window and the files as tabs, and the one that
+    /// was started hands over and goes.
+    #[test]
+    fn a_second_launch_is_given_to_the_process_already_running() {
+        let dir = temp_dir("handoff");
+        let (tx, rx) = unbounded();
+        let live = dir.join("w-10.sock");
+        assert!(listen(&live, tx));
+        // And one left behind by a process that crashed, which is found first
+        // or second depending on the order the directory reads back.
+        let ghost = dir.join("w-11.sock");
+        std::fs::write(&ghost, b"").unwrap();
+
+        let peer = live_peer(&dir).expect("the process that answers");
+        assert_eq!(peer, live);
+        assert!(!ghost.exists(), "the socket of a dead process is swept");
+
+        // A folder: a window of its own, rooted there.
+        assert!(say(&peer, "folder\t/tmp/project\n"));
+        let next = || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert!(matches!(next(), Action::NewWindow));
+        assert!(matches!(next(), Action::SetWorkspace(p) if p == PathBuf::from("/tmp/project")));
+        assert!(matches!(next(), Action::RaiseWindow));
+
+        // A file: a tab where the user already is.
+        assert!(say(&peer, "show\t/tmp/project/a.rs\n"));
+        assert!(matches!(next(), Action::OpenPath(p) if p == PathBuf::from("/tmp/project/a.rs")));
+        assert!(matches!(next(), Action::RaiseWindow));
+
+        // Nothing at all — the desktop icon, clicked again — is a window.
+        assert!(say(&peer, "new\n"));
+        assert!(matches!(next(), Action::NewWindow));
+        assert!(matches!(next(), Action::RaiseWindow));
     }
 
     /// A window that crashed leaves a claim behind. The next one takes it over

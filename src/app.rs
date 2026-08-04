@@ -135,7 +135,7 @@ impl App {
 /// over a path: KDE hands the `Open With` menu a `file://` URI, percent-escaped
 /// and all, and an argument we cannot read is an argument we drop — which looks
 /// from the outside like the editor opening the folder and losing the file.
-fn path_arg(arg: &str) -> std::path::PathBuf {
+pub fn path_arg(arg: &str) -> std::path::PathBuf {
     let Some(rest) = arg.strip_prefix("file://") else {
         return std::path::PathBuf::from(arg);
     };

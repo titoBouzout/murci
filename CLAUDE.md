@@ -82,11 +82,15 @@ another view's work away.
   carets, and a second window is opened as a viewport of this process — never
   a second process, which could not share a rope. Anything a window owns goes
   in `Window`; anything a document owns must not.
-- **This holds between processes too.** A second process can still be launched
-  (from a terminal, a file manager), so before reading, `open_path` claims the
-  path through the ipc worker; a path another *process* holds is not opened
-  here, it is handed to that process, which shows it and raises the window that
-  has it. A file stops being ours when its last view closes and on exit.
+- **This holds between processes too.** Starting the editor again is not a
+  second editor: `ipc::handoff` runs before a window exists and gives the
+  launch — folder, files, or nothing — to the process already running, which
+  opens it and raises itself. Only when no process answers (no runtime
+  directory, no unix sockets, two cold launches racing) do two exist, and then
+  `open_path` claims each path through the ipc worker before reading; a path
+  another *process* holds is not opened here, it is handed to that process,
+  which shows it and raises the window that has it. A file stops being ours
+  when its last view closes and on exit.
 - **Never assume one view per document.** An edit, a reload, a rename or a
   close must consider every view of that document — `self.views.values()` — and
   the document only goes away when the last of them does.

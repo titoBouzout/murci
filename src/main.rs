@@ -19,6 +19,27 @@ fn main() -> eframe::Result<()> {
     // one moment where moving them into the install cannot race a reader.
     user::adopt_legacy();
 
+    // Before a window is made, and before any of it is read: if this install
+    // is already running, this launch is that process's. It opens the folder
+    // and the files, raises itself, and we exit without ever painting a frame.
+    //
+    // One process is what makes one file one buffer — a rope cannot be shared
+    // across processes, and neither can an undo history, the places remembered
+    // on the way out, or a language server. Windows are viewports of one
+    // process and cost nothing, so there is nothing a second process was for.
+    //
+    // Absolute paths only: the process on the other end has a working
+    // directory of its own.
+    let args: Vec<std::path::PathBuf> = std::env::args()
+        .skip(1)
+        .map(|arg| app::path_arg(&arg))
+        .filter(|path| path.exists())
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
+        .collect();
+    if workers::ipc::handoff(&args) {
+        return Ok(());
+    }
+
     let settings = user::settings::Settings::load();
 
     let options = eframe::NativeOptions {
