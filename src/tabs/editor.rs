@@ -320,7 +320,9 @@ fn draw(
         view.current_line
     };
 
-    let mut hover_message: Option<(Pos2, String)> = None;
+    // The band of squiggle the pointer is on, and what it says: the tooltip is
+    // centred on the band, so the box it explains has to be carried with it.
+    let mut hover_message: Option<(Rect, String)> = None;
 
     for (index, row) in layout.rows.iter().enumerate() {
         let y = rect.top() + index as f32 * row_h - frac * row_h;
@@ -487,7 +489,7 @@ fn draw(
                             Some(src) => format!("{}: {}", src, item.message),
                             None => item.message.clone(),
                         };
-                        hover_message = Some((pos, text));
+                        hover_message = Some((band, text));
                     }
                 }
             }
@@ -579,8 +581,8 @@ fn draw(
     let answered_by_popup = state
         .popup_for(tab)
         .is_some_and(|p| matches!(p.kind, crate::state::popup::PopupKind::Info));
-    if let (Some((_, text)), false) = (hover_message, answered_by_popup) {
-        crate::ui::tooltip::show(state, &response, text);
+    if let (Some((band, text)), false) = (hover_message, answered_by_popup) {
+        crate::ui::tooltip::show(state, &response, band, text);
     }
 
     if let Some(rail) = &rail {
