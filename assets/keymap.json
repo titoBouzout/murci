@@ -1,5 +1,6 @@
 [
   { "keys": "ctrl+shift+p", "command": "command_palette" },
+  { "keys": "ctrl+p", "command": "command_palette" },
 
   { "keys": "ctrl+n", "command": "new_file" },
   { "keys": "ctrl+o", "command": "open_file" },
@@ -35,6 +36,8 @@
   { "keys": "ctrl+shift+k", "command": "delete_line" },
   { "keys": "alt+up", "command": "move_line_up" },
   { "keys": "alt+down", "command": "move_line_down" },
+  { "keys": "ctrl+shift+up", "command": "move_line_up" },
+  { "keys": "ctrl+shift+down", "command": "move_line_down" },
   { "keys": "ctrl+l", "command": "select_line" },
   { "keys": "ctrl+d", "command": "select_word" },
 
