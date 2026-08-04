@@ -129,6 +129,13 @@ pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui:
     let window = ui.ctx().viewport_rect().height() - frame;
     let cap = state.theme.metrics.menu_max_height;
     let room = if cap > 0.0 { window.min(cap) } else { window }.max(64.0);
+    // The room has to be *given* as well as asked for. A scroll area is no
+    // taller than the space its parent offers, and the space a popup offers is
+    // whatever egui sized its area to on the frame it opened — 400 points, the
+    // default size of an area that has never been measured. That is where the
+    // scroll bar on a menu with a screenful of space beneath it came from: not
+    // from the ceiling here, from the floor under it.
+    ui.set_max_height(room);
     egui::ScrollArea::vertical()
         .max_height(room)
         .show(ui, add);
