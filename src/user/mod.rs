@@ -45,6 +45,13 @@ pub const SYNTAXES_README: &str = "syntaxes/README.md";
 /// Same idea for colours: a folder of `.json` files, one scheme each, and
 /// adding one is copying it in.
 pub const SCHEMES_DIR: &str = "color-schemes";
+/// Fonts the user drops in, the way they drop in schemes and syntaxes. Named
+/// by `settings.json`; a name nothing answers to leaves the built-in font in
+/// force rather than being an error, because the editor still has to be
+/// readable enough to fix the typo.
+pub const FONTS_DIR: &str = "fonts";
+/// The note that makes the folder exist and says what to put in it.
+pub const FONTS_README: &str = "fonts/README.md";
 
 /// The files laid down when the folder is created, and their contents. The
 /// context menus are here too, so every one of them is visible and editable
@@ -74,6 +81,7 @@ const TEMPLATES: &[(&str, &str)] = &[
         schemes::README,
         include_str!("../../assets/color-schemes/README.md"),
     ),
+    (FONTS_README, include_str!("../../assets/fonts/README.md")),
 ];
 
 /// Where a file used to live, and where it lives now.
@@ -285,6 +293,12 @@ pub fn theme_path() -> Option<PathBuf> {
 /// never at start-up.
 pub fn schemes_dir() -> Option<PathBuf> {
     dir().map(|d| d.join(SCHEMES_DIR))
+}
+
+/// The folder of fonts. Read once, at start and on a settings reload: adding a
+/// font to the atlas rebuilds it, so it is not something to redo per frame.
+pub fn fonts_dir() -> Option<PathBuf> {
+    dir().map(|d| d.join(FONTS_DIR))
 }
 
 pub fn session_path() -> Option<PathBuf> {

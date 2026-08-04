@@ -229,6 +229,9 @@ pub struct AppState {
     pub word_separators: String,
     /// Which characters pair with which, read two at a time, and how far the
     /// hunt for a partner may read. See `Settings::bracket_pairs`.
+    /// The font the editor draws with, or empty for the one that ships with
+    /// it. Read by `App`, which rebuilds the atlas when it changes.
+    pub font: String,
     pub bracket_pairs: String,
     pub bracket_scan: usize,
     /// Whether saving first takes the trailing whitespace off the lines that
@@ -353,6 +356,7 @@ impl Default for AppState {
             syntax_names: Vec::new(),
             syntax_by_extension: std::collections::BTreeMap::new(),
             word_separators: crate::user::settings::DEFAULT_WORD_SEPARATORS.to_string(),
+            font: String::new(),
             bracket_pairs: "()[]{}".to_string(),
             bracket_scan: 20_000,
             trim_on_save: false,
@@ -2323,6 +2327,7 @@ impl AppState {
         self.syntax_source = settings.syntax_source;
         self.syntax_by_extension = settings.syntax_by_extension;
         self.word_separators = settings.word_separators;
+        self.font = settings.font;
         self.bracket_pairs = settings.bracket_pairs;
         self.bracket_scan = settings.bracket_scan;
         self.trim_on_save = settings.trim_trailing_whitespace_on_save;
@@ -2377,6 +2382,7 @@ impl AppState {
             syntax_source: self.syntax_source.clone(),
             syntax_by_extension: self.syntax_by_extension.clone(),
             word_separators: self.word_separators.clone(),
+            font: self.font.clone(),
             bracket_pairs: self.bracket_pairs.clone(),
             bracket_scan: self.bracket_scan,
             trim_trailing_whitespace_on_save: self.trim_on_save,

@@ -39,6 +39,19 @@ pub struct Settings {
     /// answers to leaves the built-in default in force rather than being an
     /// error — the editor still has to be readable enough to fix the typo.
     pub color_scheme: String,
+    /// The font to draw with: the name of a file in `fonts/`, or a path to one
+    /// anywhere on disk. Empty — the default — is the font that ships with the
+    /// editor, which is the answer that needs nothing installed.
+    ///
+    /// It goes ahead of the built-in fonts rather than replacing them, so a
+    /// font missing a character still falls through to one that has it, and the
+    /// icons in the chrome keep working whatever is chosen. A name nothing
+    /// answers to leaves the built-in font in force: a typo here must not leave
+    /// a window nobody can read well enough to fix it.
+    ///
+    /// Changing it rebuilds the glyph atlas, which happens on the frame the
+    /// setting is reloaded and not again.
+    pub font: String,
     pub sidebar_side: Side,
     pub sidebar_width: f32,
     pub sidebar_visible: bool,
@@ -161,6 +174,7 @@ impl Default for Settings {
             minimap_width: 120.0,
             current_line: true,
             color_scheme: super::schemes::DEFAULT_SCHEME.to_string(),
+            font: String::new(),
             sidebar_side: Side::Left,
             sidebar_width: 260.0,
             sidebar_visible: true,
@@ -279,6 +293,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("minimap_width", "How wide that miniature is, in points. Dragged by its left edge."),
     ("current_line", "Band the line each caret is on, selection or not."),
     ("color_scheme", "Which colour scheme to draw with: a name from color-schemes/, or a built-in one."),
+    ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
     ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),
     ("sidebar_width", "How wide the sidebar opens, in points."),
     ("sidebar_visible", "Whether the sidebar is shown at all."),

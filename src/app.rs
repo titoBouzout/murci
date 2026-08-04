@@ -22,6 +22,8 @@ pub struct App {
     inbox: Receiver<Action>,
     /// Last zoom pushed into egui, so we only push it when it changes.
     applied_zoom: f32,
+    /// The font name the atlas was built from, for the same reason.
+    applied_font: String,
 }
 
 impl App {
@@ -31,13 +33,14 @@ impl App {
         state.theme.apply(&cc.egui_ctx);
         // Before anything is drawn: it rebuilds the font atlas, and every
         // glyph in the chrome comes out of it.
-        ui::icon::install(&cc.egui_ctx);
+        ui::icon::install(&cc.egui_ctx, "");
 
         let mut app = App {
             state,
             workers,
             inbox,
             applied_zoom: 1.0,
+            applied_font: String::new(),
         };
 
         // The user's maps, layered over the built-in ones.
@@ -226,6 +229,7 @@ impl eframe::App for App {
             workers,
             inbox,
             applied_zoom,
+            applied_font,
         } = self;
 
         // 1. Worker replies. Bounded per frame so a flood of diagnostics can
@@ -340,6 +344,14 @@ impl eframe::App for App {
         if state.zoom != *applied_zoom {
             *applied_zoom = state.zoom;
             ctx.set_zoom_factor(state.zoom);
+        }
+
+        // And the font, for exactly the same reason: naming one rebuilds the
+        // glyph atlas, so it happens on the frame the setting changed and not
+        // on any of the frames after it.
+        if state.font != *applied_font {
+            applied_font.clone_from(&state.font);
+            ui::icon::install(&ctx, &state.font);
         }
 
         // Dragging blank tab bar moves the window: there is no title bar to

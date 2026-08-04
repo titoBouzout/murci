@@ -18,11 +18,36 @@ const FONT: &[u8] = include_bytes!("../../assets/MaterialIcons-Regular.ttf");
 
 const NAME: &str = "material-icons";
 
-/// Add the icon font to both families, as the last place either looks. Called
-/// once, at startup: it rebuilds the atlas, so it is not something to redo per
-/// frame or per settings reload.
-pub fn install(ctx: &egui::Context) {
+/// Build the font set: the user's font first when they named one, then the
+/// built-in ones, then the icon font as the last place either family looks.
+///
+/// Called at startup and again when `settings.json` names a different font.
+/// Not per frame and not per settings reload that changed nothing else — it
+/// rebuilds the glyph atlas, which is the most expensive thing the text layer
+/// does, so `App` only calls it when the name actually changed.
+///
+/// `font` is a file in `<install>/user/fonts/`, or a path to one anywhere. A
+/// name nothing answers to leaves the built-in font in force rather than
+/// failing: the editor still has to be readable enough to fix the typo.
+pub fn install(ctx: &egui::Context, font: &str) {
     let mut fonts = egui::FontDefinitions::default();
+
+    // Ahead of the defaults, in both families: a font asked for by name is
+    // the one to draw with, and anything it happens to be missing still falls
+    // through to the fonts that ship with the editor.
+    if let Some((name, data)) = load(font) {
+        fonts
+            .font_data
+            .insert(name.clone(), std::sync::Arc::new(data));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .insert(0, name.clone());
+        }
+    }
+
     fonts.font_data.insert(
         NAME.to_string(),
         std::sync::Arc::new(egui::FontData::from_static(FONT)),
@@ -35,6 +60,23 @@ pub fn install(ctx: &egui::Context) {
             .push(NAME.to_string());
     }
     ctx.set_fonts(fonts);
+}
+
+/// The named font's bytes: a file in the user's `fonts/` folder, else a path
+/// taken as written. `None` for an empty name — the ordinary case of nobody
+/// having asked for anything — and for a name that is not there, which is the
+/// same thing as far as the screen is concerned.
+fn load(font: &str) -> Option<(String, egui::FontData)> {
+    let font = font.trim();
+    if font.is_empty() {
+        return None;
+    }
+    let in_folder = crate::user::fonts_dir().map(|d| d.join(font));
+    let path = in_folder
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from(font));
+    let bytes = std::fs::read(&path).ok()?;
+    Some((font.to_string(), egui::FontData::from_owned(bytes)))
 }
 
 // The codepoints, from the font's own `.codepoints` table. Private-use area,
