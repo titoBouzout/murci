@@ -136,6 +136,16 @@ pub enum Command {
     /// Cut/copy/paste files, through the desktop's clipboard.
     ClipboardFiles(ClipOp),
     SetLanguage(Language),
+    /// Colour this file with a named `.sublime-syntax`; `None` puts it back to
+    /// being worked out from the file name and the first line. The name is not
+    /// checked here — the set that could check it lives on the highlight
+    /// worker, and a name nothing answers to simply falls through to the
+    /// guessing, which is also what happens to a definition the user has since
+    /// taken out of their folder.
+    SetSyntax(Option<String>),
+    /// The same, for every file with this one's extension, remembered in
+    /// `settings.json`.
+    PinSyntax(Option<String>),
 
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
@@ -554,6 +564,18 @@ impl Command {
             "cut_files" => Command::ClipboardFiles(ClipOp::Cut),
             "copy_files" => Command::ClipboardFiles(ClipOp::Copy),
             "paste_files" => Command::ClipboardFiles(ClipOp::Paste),
+            // No `syntax` argument means "work it out again", which is the
+            // only way back once a file has been told what it is.
+            "set_syntax" => Command::SetSyntax(match args.get("syntax") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(name)) => Some(name.clone()),
+                Some(other) => return Err(format!("`syntax` must be a string, got {other}")),
+            }),
+            "pin_syntax" => Command::PinSyntax(match args.get("syntax") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(name)) => Some(name.clone()),
+                Some(other) => return Err(format!("`syntax` must be a string, got {other}")),
+            }),
             "set_language" => {
                 let id = string("language")?;
                 Command::SetLanguage(
@@ -873,6 +895,12 @@ impl Command {
             },
             Command::ToggleDir => Action::ToggleDir(dir()?),
             Command::SetLanguage(language) => Action::SetLanguage(*language),
+            Command::SetSyntax(name) => {
+                Action::SetSyntax(name.as_deref().map(std::sync::Arc::from))
+            }
+            Command::PinSyntax(name) => {
+                Action::PinSyntax(name.as_deref().map(std::sync::Arc::from))
+            }
             Command::NextTab => {
                 let index = state.win().active_tab?;
                 Action::SelectTab((index + 1) % state.win().tabs.len().max(1))

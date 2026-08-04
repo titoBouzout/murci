@@ -53,28 +53,58 @@ impl Syntaxes {
         &self.set
     }
 
+    /// Every syntax in the set, by name, in alphabetical order.
+    ///
+    /// Sent to the UI thread once when the set is built, because that is the
+    /// only thread the set lives on: the status bar's menu has to be able to
+    /// list what the colourer can actually do, and around two hundred short
+    /// names is a list, not a walk of anything. Definitions the user dropped in
+    /// are in it like any other — they were loaded into the same set.
+    pub fn names(&self) -> Vec<std::sync::Arc<str>> {
+        let mut names: Vec<std::sync::Arc<str>> = self
+            .set
+            .syntaxes()
+            .iter()
+            .map(|s| std::sync::Arc::from(s.name.as_str()))
+            .collect();
+        names.sort_unstable_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+        names.dedup();
+        names
+    }
+
     /// Which syntax colours this document.
     ///
-    /// A language the user *chose* wins — the Language menu picked it, or a
-    /// hover reply tagged its code fence — because either is a statement
-    /// rather than a guess. A language merely read back off the file name is
-    /// not a choice, and there the file name is the more specific of the two:
-    /// `.scss` is CSS to the language server and SCSS to the colourer. Then
-    /// the first line, which is how `#!/usr/bin/env python` with no extension
-    /// gets coloured. Falling through all of it is plain text, never nothing.
+    /// A syntax named outright wins over everything: it is somebody saying
+    /// "colour this as Perl", either about this one file from the status bar's
+    /// menu or about every file with this extension. Nothing else here is a
+    /// statement about *this* set — the `Language` enum knows twenty names and
+    /// the set knows two hundred — so a name that answers to nothing falls
+    /// through to the guessing below rather than leaving the file uncoloured.
+    ///
+    /// Then a language the user chose — the Language menu picked it, or a hover
+    /// reply tagged its code fence — because either is a statement rather than
+    /// a guess. A language merely read back off the file name is not a choice,
+    /// and there the file name is the more specific of the two: `.scss` is CSS
+    /// to the language server and SCSS to the colourer. Then the first line,
+    /// which is how `#!/usr/bin/env python` with no extension gets coloured.
+    /// Falling through all of it is plain text, never nothing.
     pub fn resolve(
         &self,
+        chosen: Option<&str>,
         language: Language,
         path: Option<&Path>,
         first_line: &str,
     ) -> &SyntaxReference {
+        if let Some(syntax) = chosen.and_then(|name| self.set.find_syntax_by_name(name)) {
+            return syntax;
+        }
         let by_name = || {
             language
                 .syntax_name()
                 .and_then(|name| self.set.find_syntax_by_name(name))
         };
-        let chosen = path.map(Language::from_path) != Some(language);
-        if chosen && language != Language::PlainText {
+        let deliberate = path.map(Language::from_path) != Some(language);
+        if deliberate && language != Language::PlainText {
             if let Some(syntax) = by_name() {
                 return syntax;
             }
@@ -279,8 +309,36 @@ mod tests {
     #[test]
     fn typescript_is_a_first_class_syntax() {
         let syntaxes = syntaxes();
-        let syntax = syntaxes.resolve(Language::TypeScript, None, "");
+        let syntax = syntaxes.resolve(None, Language::TypeScript, None, "");
         assert_eq!(syntax.name, "TypeScript");
+    }
+
+    /// A syntax named outright beats everything the file name suggests — that
+    /// is the whole of what the status bar's menu and a pinned extension do.
+    /// A name nothing answers to falls through rather than leaving the file
+    /// uncoloured: a definition can be taken back out of the user folder.
+    #[test]
+    fn a_named_syntax_wins_and_an_unknown_one_gets_out_of_the_way() {
+        let syntaxes = syntaxes();
+        let rs = Some(Path::new("x.rs"));
+        assert_eq!(
+            syntaxes.resolve(Some("Python"), Language::Rust, rs, "").name,
+            "Python"
+        );
+        assert_eq!(
+            syntaxes.resolve(Some("Nothing At All"), Language::Rust, rs, "").name,
+            "Rust"
+        );
+        // The list the menu offers is the set itself, so every name in it
+        // resolves to the syntax it names.
+        let names = syntaxes.names();
+        assert!(names.len() > 100, "{} syntaxes", names.len());
+        for name in &names {
+            assert_eq!(
+                syntaxes.resolve(Some(name), Language::PlainText, None, "").name,
+                **name
+            );
+        }
     }
 
     /// Resolution walks explicit language, then name, then first line.
@@ -288,22 +346,22 @@ mod tests {
     fn resolution_falls_through_to_the_first_line() {
         let syntaxes = syntaxes();
         assert_eq!(
-            syntaxes.resolve(Language::PlainText, Some(Path::new("x.rs")), "").name,
+            syntaxes.resolve(None, Language::PlainText, Some(Path::new("x.rs")), "").name,
             "Rust"
         );
         assert_eq!(
             syntaxes
-                .resolve(Language::PlainText, Some(Path::new("Cargo.lock")), "")
+                .resolve(None, Language::PlainText, Some(Path::new("Cargo.lock")), "")
                 .name,
             "TOML"
         );
         let shebang = "#!/usr/bin/env python3\n";
         assert_eq!(
-            syntaxes.resolve(Language::PlainText, Some(Path::new("run")), shebang).name,
+            syntaxes.resolve(None, Language::PlainText, Some(Path::new("run")), shebang).name,
             "Python"
         );
         assert_eq!(
-            syntaxes.resolve(Language::PlainText, None, "").name,
+            syntaxes.resolve(None, Language::PlainText, None, "").name,
             "Plain Text"
         );
     }
@@ -314,7 +372,7 @@ mod tests {
     fn a_language_the_enum_never_heard_of_still_colours() {
         let syntaxes = syntaxes();
         for (file, expected) in [("main.zig", "Zig"), ("flake.nix", "Nix"), ("a.kt", "Kotlin")] {
-            let syntax = syntaxes.resolve(Language::PlainText, Some(Path::new(file)), "");
+            let syntax = syntaxes.resolve(None, Language::PlainText, Some(Path::new(file)), "");
             assert_eq!(syntax.name, expected, "{file}");
         }
     }

@@ -85,6 +85,15 @@ pub struct Settings {
     /// so a name with a space or a `#` in it can be pasted into a URL or a
     /// Markdown link and still mean that file.
     pub copy_path_absolute: bool,
+    /// Which syntax to colour a file extension with, whatever the definitions
+    /// would otherwise have picked. `{"json": "JSON (with comments)"}` says
+    /// every `.json` is JSONC; the key is a bare extension, or a whole file
+    /// name for the files that have none worth the name (`Makefile`,
+    /// `.bashrc`), and the value is a syntax's name exactly as the status bar
+    /// spells it. A name nothing answers to is ignored rather than an error —
+    /// a definition can be taken back out of the user folder, and the editor
+    /// still has to colour the file.
+    pub syntax_by_extension: std::collections::BTreeMap<String, String>,
     /// Where "Update Sublime Syntaxes" fetches from: a `.tar.gz` holding one
     /// top directory of `<Package>/<Name>.sublime-syntax` files. Point it at
     /// any repository of definitions you would rather have.
@@ -132,6 +141,7 @@ impl Default for Settings {
             popup_width: None,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             copy_path_absolute: false,
+            syntax_by_extension: std::collections::BTreeMap::new(),
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             window_decorations: false,
             display_server: None,
@@ -232,6 +242,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
     ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
+    ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),
     ("window_decorations", "Whether the window wears the desktop's title bar. Off means the tab strip is the title bar; takes effect on the next start."),
     ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Say \"x11\" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Takes effect on the next start."),

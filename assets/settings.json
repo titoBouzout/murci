@@ -62,6 +62,9 @@
   // Make "Copy Relative Path" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way.
   "copy_path_absolute": false,
 
+  // Which syntax to colour an extension with, whatever the definitions would pick: {"json": "JSON (with comments)"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu.
+  "syntax_by_extension": {},
+
   // Where "Update Sublime Syntaxes" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax.
   "syntax_source": "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master",
 

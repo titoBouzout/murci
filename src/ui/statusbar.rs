@@ -1,9 +1,20 @@
+use crate::keymap::command::{Command, Target};
 use crate::state::action::Action;
-use crate::state::document::Severity;
+use crate::state::document::{Document, Severity};
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::workers::lsp::LspStatus;
 
+/// The status line: where the caret is on the left, what the file *is* on the
+/// right.
+///
+/// The right end is read in one direction and belongs to one subject. The
+/// syntax has the last word — it is the file's identity, the thing you glance
+/// at to check why nothing is coloured — and everything the language server has
+/// to say sits immediately to its left, because a server is chosen *by* the
+/// language and the two are read together. What is left of the line, on the
+/// left, is about the caret: where it is, how much is selected, how many of
+/// them there are.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = &state.theme;
@@ -20,106 +31,236 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             (Some(doc), Some(view)) if doc.path.is_some() => Some((doc, view)),
             _ => None,
         };
-        if let Some((doc, view)) = focused.or_else(|| state.active_doc().zip(state.active_view())) {
-            let pos = view.cursor().min(doc.len_chars());
-            let line = doc.text.char_to_line(pos);
-            let col = pos - doc.text.line_to_char(line);
-            ui.label(small(format!("Ln {}, Col {}", line + 1, col + 1)));
-
-            // With several carets the total is what matters — one caret's own
-            // range says nothing about what Cut is about to take.
-            let selected: usize = view
-                .carets()
-                .iter()
-                .map(|c| {
-                    let (a, b) = c.range();
-                    b.min(doc.len_chars()) - a.min(doc.len_chars())
-                })
-                .sum();
-            if selected > 0 {
-                ui.label(small(format!("({selected} selected)")));
-            }
-            if view.carets().len() > 1 {
-                ui.label(small(format!("{} carets", view.carets().len())));
-            }
-
-            ui.separator();
-            ui.label(small(format!("{} lines", doc.len_lines())));
-
-            ui.separator();
-            // The syntax set is far wider than the Language menu, so a Zig or
-            // Nix file is coloured by a definition the menu has no name for.
-            // Say what is actually colouring it rather than "Plain Text",
-            // which the colours on screen would plainly contradict.
-            let named = match (doc.language, doc.syntax.as_deref()) {
-                (Language::PlainText, Some(syntax)) if syntax != "Plain Text" => syntax.to_string(),
-                (language, _) => language.name().to_string(),
-            };
-            if ui.selectable_label(false, small(named)).clicked() {
-                // The Language menu owns the list; this is just a jump hint.
-                actions.push(Action::Status("Language menu ↑".into()));
-            }
-
-            ui.separator();
-            let status = state.lsp_status(doc.language);
-            let label = small(format!("LSP: {}", status.label()));
-            // A missing server is the one status you can do something about,
-            // so it is a button: it resolves the same command the Code menu
-            // does, and shows what would run before running anything.
-            match status {
-                LspStatus::NotInstalled(_) => {
-                    let response = ui.selectable_label(false, label);
-                    super::tooltip::on(state, &response, "no server: click to install one");
-                    if response.clicked() {
-                        if let Some(view) = state.focus() {
-                            actions.push(Action::OfferInstall { view });
-                        }
-                    }
-                }
-                _ => {
-                    ui.label(label);
-                }
-            }
-
-            if let Some(items) = doc.diagnostics.get() {
-                let errors = items
-                    .iter()
-                    .filter(|d| d.severity == Severity::Error)
-                    .count();
-                let warnings = items
-                    .iter()
-                    .filter(|d| d.severity == Severity::Warning)
-                    .count();
-                if errors + warnings > 0 {
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(format!("{} {errors}", super::icon::ERROR))
-                            .size(11.0)
-                            .color(theme.error),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("{} {warnings}", super::icon::WARNING))
-                            .size(11.0)
-                            .color(theme.warning),
-                    );
-                }
-            }
-
-            // Honest signal: colors on screen predate the newest keystroke.
-            if doc.highlights.is_stale(doc.version) {
-                ui.separator();
-                ui.label(small("syntax…".into()));
-            }
-        } else {
+        let Some((doc, view)) = focused.or_else(|| state.active_doc().zip(state.active_view()))
+        else {
             ui.label(small("no document".into()));
+            return;
+        };
+
+        let pos = view.cursor().min(doc.len_chars());
+        let line = doc.text.char_to_line(pos);
+        let col = pos - doc.text.line_to_char(line);
+        ui.label(small(format!("Ln {}, Col {}", line + 1, col + 1)));
+
+        // With several carets the total is what matters — one caret's own
+        // range says nothing about what Cut is about to take.
+        let selected: usize = view
+            .carets()
+            .iter()
+            .map(|c| {
+                let (a, b) = c.range();
+                b.min(doc.len_chars()) - a.min(doc.len_chars())
+            })
+            .sum();
+        if selected > 0 {
+            ui.label(small(format!("({selected} selected)")));
+        }
+        if view.carets().len() > 1 {
+            ui.label(small(format!("{} carets", view.carets().len())));
+        }
+
+        ui.separator();
+        ui.label(small(format!("{} lines", doc.len_lines())));
+
+        // Whatever the editor last had to say, in the room the two ends leave
+        // between them. It used to sit at the right, which is now where the
+        // file's identity lives — and a message that comes and goes must not
+        // push that around every time it does.
+        if !state.win().status.is_empty() {
+            ui.separator();
+            ui.label(small(state.win().status.clone()));
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if !state.win().status.is_empty() {
-                ui.label(small(state.win().status.clone()));
-            }
+            actions.extend(syntax_button(state, ui, doc));
+            ui.separator();
+            actions.extend(lsp(state, ui, doc, small));
         });
     });
 
+    actions
+}
+
+/// What is colouring this file, and the menu that changes it.
+///
+/// The name is the syntax's, not the `Language` enum's: the set is ten times
+/// wider than the menu ever was, so a Zig or a Nix file is coloured by a
+/// definition the enum has no name for. Saying "Plain Text" over a screenful of
+/// colour would be the line contradicting the window it is under.
+fn syntax_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let named = match (doc.language, doc.syntax.as_deref()) {
+        (Language::PlainText, Some(syntax)) if syntax != "Plain Text" => syntax.to_string(),
+        (language, _) => language.name().to_string(),
+    };
+    let response = ui.selectable_label(
+        false,
+        egui::RichText::new(named)
+            .size(11.0)
+            .color(state.theme.text_dim),
+    );
+    super::tooltip::on(state, &response, "what is colouring this file");
+    egui::Popup::menu(&response)
+        .align(egui::RectAlign::TOP_END)
+        .show(|ui| {
+            actions.extend(syntax_menu(state, ui, doc));
+        });
+    actions
+}
+
+/// The menu behind that name: what to colour this one file with, and what to
+/// colour every file like it with from now on.
+///
+/// Two questions with the same list of answers, so the same list is offered
+/// twice — the pin first, in a submenu of its own, because it is the answer
+/// that outlives this tab and the one you want when you notice that *every*
+/// `.json` is being read wrong rather than just this one.
+///
+/// The list is the definitions the highlight worker actually loaded, the user's
+/// own included, which is why it comes from state rather than from the
+/// `Language` enum: the enum knows twenty names and the set knows two hundred.
+fn syntax_menu(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let mut run = |ui: &mut egui::Ui, caption: &str, command: Command| {
+        if ui.add(egui::Button::new(caption)).clicked() {
+            ui.close();
+            actions.extend(command.to_action_for(state, &Target::None));
+        }
+    };
+
+    let key = crate::state::pin_key(doc.path.as_deref());
+    super::context_menu::scrolled(state, ui, |ui| {
+        if let Some(key) = &key {
+            let pinned = state.syntax_by_extension.get(key).map(String::as_str);
+            ui.menu_button(format!("Open every {key} as…"), |ui| {
+                let caption = match pinned {
+                    Some(name) => format!("Automatic (now {name})"),
+                    None => "Automatic".to_string(),
+                };
+                list(state, ui, pinned, &caption, Command::PinSyntax, &mut run);
+            });
+            ui.separator();
+        }
+        // This file only. `Automatic` is the way back: without it a file told
+        // once what it is could never be told to work it out again.
+        list(
+            state,
+            ui,
+            doc.syntax_choice.as_deref(),
+            "Automatic",
+            Command::SetSyntax,
+            &mut run,
+        );
+    });
+    actions
+}
+
+/// The same list of syntaxes, offered for whichever of the two questions.
+///
+/// Drawn a row at a time out of a virtualised scroll area: two hundred
+/// definitions is a bounded list, but it is by some way the longest one in the
+/// program, and laying out two hundred buttons to show fifteen of them is
+/// exactly the shape of work this editor does not do. `show_rows` asks for the
+/// rows the pointer can see and nothing else.
+fn list(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    current: Option<&str>,
+    automatic: &str,
+    command: impl Fn(Option<String>) -> Command,
+    run: &mut impl FnMut(&mut egui::Ui, &str, Command),
+) {
+    if state.syntax_names.is_empty() {
+        ui.add_enabled(false, egui::Button::new("still reading the definitions…"));
+        return;
+    }
+    run(ui, automatic, command(None));
+    ui.separator();
+    let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let window = ui.ctx().viewport_rect().height() - ui.style().spacing.menu_margin.sum().y - 8.0;
+    let cap = state.theme.metrics.menu_max_height;
+    let room = if cap > 0.0 { window.min(cap) } else { window }.max(64.0);
+    egui::ScrollArea::vertical().max_height(room).show_rows(
+        ui,
+        row,
+        state.syntax_names.len(),
+        |ui, rows| {
+            for name in &state.syntax_names[rows] {
+                // A bullet rather than a checkmark widget: every row in this
+                // list is the same shape, and the one in force is the one with
+                // a mark against it.
+                let mark = if current == Some(&**name) { "• " } else { "  " };
+                run(
+                    ui,
+                    &format!("{mark}{name}"),
+                    command(Some(name.to_string())),
+                );
+            }
+        },
+    );
+}
+
+/// Everything the language server has to say, in one run to the left of the
+/// syntax: what the server is doing, and what it has complained about.
+fn lsp(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    doc: &Document,
+    small: impl Fn(String) -> egui::RichText,
+) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let theme = &state.theme;
+
+    // Right to left, so these are written in the order they are read: the
+    // diagnostics are furthest from the syntax, the server's state nearest it.
+    // Honest signal first: colours on screen predate the newest keystroke.
+    if doc.highlights.is_stale(doc.version) {
+        ui.label(small("syntax…".into()));
+        ui.separator();
+    }
+
+    if let Some(items) = doc.diagnostics.get() {
+        let errors = items
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count();
+        let warnings = items
+            .iter()
+            .filter(|d| d.severity == Severity::Warning)
+            .count();
+        if errors + warnings > 0 {
+            ui.label(
+                egui::RichText::new(format!("{} {warnings}", super::icon::WARNING))
+                    .size(11.0)
+                    .color(theme.warning),
+            );
+            ui.label(
+                egui::RichText::new(format!("{} {errors}", super::icon::ERROR))
+                    .size(11.0)
+                    .color(theme.error),
+            );
+            ui.separator();
+        }
+    }
+
+    let status = state.lsp_status(doc.language);
+    let label = small(format!("LSP: {}", status.label()));
+    // A missing server is the one status you can do something about, so it is
+    // a button: it resolves the same command the Code menu does, and shows
+    // what would run before running anything.
+    match status {
+        LspStatus::NotInstalled(_) => {
+            let response = ui.selectable_label(false, label);
+            super::tooltip::on(state, &response, "no server: click to install one");
+            if response.clicked() {
+                if let Some(view) = state.focus() {
+                    actions.push(Action::OfferInstall { view });
+                }
+            }
+        }
+        _ => {
+            ui.label(label);
+        }
+    }
     actions
 }

@@ -135,6 +135,11 @@ pub struct Document {
     /// syntax. Reported rather than assumed, so the status bar cannot claim a
     /// language the colours disagree with.
     pub syntax: Option<std::sync::Arc<str>>,
+    /// A syntax somebody named for *this* document, from the status bar. It
+    /// beats the extension, the pin on the extension and the first line — it is
+    /// the most specific thing anyone has said about this file — and `None` is
+    /// the ordinary case of nobody having said anything.
+    pub syntax_choice: Option<std::sync::Arc<str>>,
     /// Registered with the language server.
     pub lsp_open: bool,
     /// Edited since the last `didChange` was sent.
@@ -182,6 +187,7 @@ impl Document {
             dirty_from: 0,
             highlight_window: (0, 0),
             syntax: None,
+            syntax_choice: None,
             lsp_open: false,
             lsp_dirty: false,
             segments: Vec::new(),

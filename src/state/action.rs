@@ -220,6 +220,17 @@ pub enum Action {
     Save,
     SaveAs,
     SetLanguage(Language),
+    /// Colour the focused document with this `.sublime-syntax`, by name.
+    /// `None` puts it back to whatever the file name and the first line say.
+    SetSyntax(Option<std::sync::Arc<str>>),
+    /// Colour *every* file with the focused one's extension this way, from now
+    /// on. `None` unpins it. The key is a file name when the file has no
+    /// extension worth the name — `Makefile`, `.bashrc` — and the extension
+    /// otherwise.
+    PinSyntax(Option<std::sync::Arc<str>>),
+    /// What the highlight worker can colour with, by name. Sent once when the
+    /// set is built and again whenever it is rebuilt.
+    SyntaxesListed(Vec<std::sync::Arc<str>>),
 
     // ---- editor ----------------------------------------------------------
     Edit { tab: TabId, op: EditOp },

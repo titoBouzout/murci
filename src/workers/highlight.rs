@@ -48,6 +48,10 @@ pub struct HighlightRequest {
     /// is how a language the `Language` menu never heard of still gets a
     /// syntax.
     pub path: Option<PathBuf>,
+    /// A syntax named outright — from the status bar's menu, for this file, or
+    /// from the pin on its extension. Resolved by the state layer, because that
+    /// is where both of those live; the worker only obeys it.
+    pub syntax_choice: Option<std::sync::Arc<str>>,
     pub text: Rope,
     /// First line whose text changed since the last request. Checkpoints at or
     /// before it survive — an edit on line 900 cannot change what line 100 is
@@ -119,6 +123,11 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     let mut syntaxes = Syntaxes::load();
     let mut styler = Styler::new();
     let mut docs: HashMap<DocId, DocCache> = HashMap::new();
+    // What the set can colour with, said once as soon as it is known: this is
+    // the only thread the set lives on, and the status bar's menu has to be
+    // able to offer what is actually there rather than the twenty names the
+    // `Language` enum happens to carry.
+    let _ = actions.send(Action::SyntaxesListed(syntaxes.names()));
 
     while let Ok(msg) = rx.recv() {
         match msg {
@@ -129,6 +138,9 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 syntaxes = Syntaxes::load();
                 styler = Styler::new();
                 docs.clear();
+                // A definition dropped into the user folder is a name the menu
+                // did not have a moment ago.
+                let _ = actions.send(Action::SyntaxesListed(syntaxes.names()));
             }
             Message::Request(req) => {
                 let doc = req.doc;
@@ -160,6 +172,7 @@ fn highlight(
         doc,
         language,
         path,
+        syntax_choice,
         text,
         dirty_from,
         window,
@@ -188,7 +201,7 @@ fn highlight(
     // Enough of it to carry a shebang or a modeline, and never a whole line
     // of minified anything.
     let first_line: String = text.line(0).chars().take(256).collect();
-    let syntax = syntaxes.resolve(language, path.as_deref(), &first_line);
+    let syntax = syntaxes.resolve(syntax_choice.as_deref(), language, path.as_deref(), &first_line);
     let name: std::sync::Arc<str> = std::sync::Arc::from(syntax.name.as_str());
 
     let cache = docs.entry(doc).or_insert_with(|| DocCache {
@@ -337,7 +350,7 @@ fn highlight_segments(
     let line_count = text.len_lines();
     let mut lines: Vec<Box<[Span]>> = vec![Box::from(Vec::new()); line_count];
     for segment in segments {
-        let syntax = syntaxes.resolve(segment.language, None, "");
+        let syntax = syntaxes.resolve(None, segment.language, None, "");
         let mut state = ParseState::new(syntax);
         let mut stack = ScopeStack::new();
         for line in segment.start_line..segment.end_line.min(line_count) {
@@ -397,6 +410,7 @@ mod tests {
                     version: 1,
                     language,
                     path: None,
+                    syntax_choice: None,
                     text: Rope::from_str(source),
                     dirty_from,
                     window,

@@ -212,6 +212,15 @@ pub struct AppState {
     pub popup_width: Option<f32>,
     /// Where "Update Sublime Syntaxes" fetches definitions from.
     pub syntax_source: String,
+    /// Every syntax the colourer can use, by name, alphabetically. Told to us
+    /// by the highlight worker, which is the only thread the definitions live
+    /// on; empty until it has read them, which is the first thing it does.
+    /// Around two hundred short names — a list to pick from, never walked for
+    /// anything else.
+    pub syntax_names: Vec<std::sync::Arc<str>>,
+    /// Extensions pinned to a syntax, from `settings.json`. See
+    /// `Settings::syntax_by_extension`.
+    pub syntax_by_extension: std::collections::BTreeMap<String, String>,
     /// What a word stops at: everything not listed here and not whitespace is
     /// part of one. See `Settings::word_separators`.
     pub word_separators: String,
@@ -330,6 +339,8 @@ impl Default for AppState {
             popup_code_width: 60,
             popup_width: None,
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
+            syntax_names: Vec::new(),
+            syntax_by_extension: std::collections::BTreeMap::new(),
             word_separators: crate::user::settings::DEFAULT_WORD_SEPARATORS.to_string(),
             copy_path_absolute: false,
             should_quit: false,
@@ -500,6 +511,44 @@ impl AppState {
 
     pub fn focused_view(&self) -> Option<&EditorView> {
         self.focus().and_then(|t| self.view(t))
+    }
+
+    /// The document the status bar is talking about, which is the one anything
+    /// the status bar offers acts on.
+    ///
+    /// The focused view's, so a peeked file answers for itself while it has the
+    /// keyboard — but only when it has a file behind it: a hover reply is
+    /// focused too, and "colour this hover as Perl" is a sentence about
+    /// nothing. Then the tab underneath, exactly as the line itself falls back.
+    pub fn reported_doc_id(&self) -> Option<DocId> {
+        let focused = self
+            .focus()
+            .and_then(|t| self.views.get(&t))
+            .map(|v| v.doc)
+            .filter(|d| self.docs.get(*d).is_some_and(|d| d.path.is_some()));
+        focused.or_else(|| {
+            self.active_tab_id()
+                .and_then(|t| self.views.get(&t))
+                .map(|v| v.doc)
+        })
+    }
+
+    /// Re-colour every document that is open, from scratch.
+    ///
+    /// For the two things that change what a *file name* means — a pin set, or
+    /// `settings.json` re-read — where the answer for a document can change
+    /// without a character of it changing. Bounded by the documents open, which
+    /// is bounded by the tabs, and never called by anything that happens while
+    /// typing.
+    fn recolour_all(&mut self, w: &Workers) {
+        let ids: Vec<DocId> = self.docs.iter().map(|(id, _)| id).collect();
+        for id in ids {
+            if let Some(doc) = self.docs.get_mut(id) {
+                doc.highlights.clear();
+                doc.dirty_from = 0;
+            }
+            self.request_highlight(id, w);
+        }
     }
 
     /// Tell the one global watcher what a scope wants now. The set is declared
@@ -728,6 +777,10 @@ impl AppState {
             }
             Action::ReloadSettings => {
                 self.reload_settings();
+                // `syntax_by_extension` is among what was just re-read, and a
+                // pin that changed says a different thing about files already
+                // open. Bounded by the documents, and only on a reload.
+                self.recolour_all(w);
                 // Startup goes through here, so this is where the one watch on
                 // the user folder is armed.
                 self.sync_user_watches(w);
@@ -1310,6 +1363,41 @@ impl AppState {
                     self.request_highlight(id, w);
                 }
             }
+            Action::SetSyntax(name) => {
+                if let Some(id) = self.reported_doc_id() {
+                    if let Some(doc) = self.docs.get_mut(id) {
+                        doc.syntax_choice = name;
+                        doc.highlights.clear();
+                        doc.dirty_from = 0;
+                    }
+                    self.request_highlight(id, w);
+                }
+            }
+            Action::PinSyntax(name) => {
+                let Some(key) = self.reported_doc_id().and_then(|id| {
+                    self.docs.get(id).and_then(|d| pin_key(d.path.as_deref()))
+                }) else {
+                    self.set_status("nothing to pin: this buffer has no file");
+                    return;
+                };
+                match &name {
+                    Some(name) => {
+                        self.syntax_by_extension
+                            .insert(key.clone(), name.to_string());
+                        self.set_status(format!("{key} opens as {name}"));
+                    }
+                    None => {
+                        self.syntax_by_extension.remove(&key);
+                        self.set_status(format!("{key} opens as whatever it looks like"));
+                    }
+                }
+                // A pin is about an extension, so it is about every file that
+                // has it — including, very often, the one that is open in
+                // another tab. Bounded by the documents open, and only when
+                // somebody sets a pin.
+                self.recolour_all(w);
+            }
+            Action::SyntaxesListed(names) => self.syntax_names = names,
 
             // ---- editor --------------------------------------------------
             Action::Edit { tab, op } => self.edit(tab, op, w),
@@ -2144,6 +2232,7 @@ impl AppState {
         self.popup_current_line = settings.popup_current_line;
         self.format_code = settings.format_code;
         self.syntax_source = settings.syntax_source;
+        self.syntax_by_extension = settings.syntax_by_extension;
         self.word_separators = settings.word_separators;
         self.copy_path_absolute = settings.copy_path_absolute;
         self.window_decorations = settings.window_decorations;
@@ -2193,6 +2282,7 @@ impl AppState {
             popup_code_width: self.popup_code_width,
             popup_width: self.popup_width,
             syntax_source: self.syntax_source.clone(),
+            syntax_by_extension: self.syntax_by_extension.clone(),
             word_separators: self.word_separators.clone(),
             copy_path_absolute: self.copy_path_absolute,
             window_decorations: self.window_decorations,
@@ -3124,6 +3214,16 @@ impl AppState {
     /// redispatch if a pass is already running. At most one job per document
     /// is ever in flight, so a slow pass can never build a backlog.
     fn request_highlight(&mut self, doc: DocId, w: &Workers) {
+        // Resolved here rather than on the worker, because both halves of it
+        // live here: what somebody said about this one file beats what they
+        // said about its extension, and the worker only obeys the answer.
+        let chosen: Option<std::sync::Arc<str>> = self.docs.get(doc).and_then(|d| {
+            d.syntax_choice.clone().or_else(|| {
+                pin_key(d.path.as_deref())
+                    .and_then(|key| self.syntax_by_extension.get(&key))
+                    .map(|name| std::sync::Arc::from(name.as_str()))
+            })
+        });
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
@@ -3138,6 +3238,7 @@ impl AppState {
             version: document.version,
             language: document.language,
             path: document.path.clone(),
+            syntax_choice: chosen,
             text: document.text.clone(),
             dirty_from,
             window: document.highlight_window,
@@ -4482,6 +4583,24 @@ fn resolve_motion(doc: &Document, caret: &Caret, motion: Motion) -> (usize, Opti
 }
 
 /// Split a run of text off its line terminator: `"foo\r\n"` -> `("foo", "\r\n")`.
+/// What a syntax pin is keyed by: the extension, or the whole file name when
+/// there is nothing worth calling an extension.
+///
+/// `Makefile` and `.bashrc` have no suffix that means anything — `.bashrc`'s
+/// "extension" is the whole name minus the dot — so those are pinned by name,
+/// which is also how the definitions themselves match them. Lowercased, because
+/// `README.MD` is a markdown file.
+pub fn pin_key(path: Option<&Path>) -> Option<String> {
+    let path = path?;
+    let name = path.file_name()?.to_str()?;
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if !ext.is_empty() && ext != name.trim_start_matches('.') => {
+            Some(ext.to_ascii_lowercase())
+        }
+        _ => Some(name.to_ascii_lowercase()),
+    }
+}
+
 fn split_terminator(text: &str) -> (&str, &str) {
     if let Some(core) = text.strip_suffix("\r\n") {
         (core, "\r\n")
@@ -5135,6 +5254,20 @@ fn build_edits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a pin is filed under. An extension when there is one, and the whole
+    /// name when the "extension" is really the name — `.bashrc` has no suffix,
+    /// it has a leading dot — because those are the files the definitions match
+    /// by name too.
+    #[test]
+    fn a_pin_is_keyed_by_extension_or_by_the_whole_name() {
+        let key = |p: &str| pin_key(Some(Path::new(p)));
+        assert_eq!(key("/a/b/settings.json").as_deref(), Some("json"));
+        assert_eq!(key("/a/b/README.MD").as_deref(), Some("md"));
+        assert_eq!(key("/a/b/Makefile").as_deref(), Some("makefile"));
+        assert_eq!(key("/a/b/.bashrc").as_deref(), Some(".bashrc"));
+        assert_eq!(pin_key(None), None);
+    }
 
     /// A squiggle and a signature are one answer: what the server complained
     /// about goes above what it said the thing *is*, in one popup, rather than
