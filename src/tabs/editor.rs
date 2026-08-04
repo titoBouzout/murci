@@ -1010,6 +1010,65 @@ fn draw(
                     }
                 }
             };
+
+            // Where a run of clicks is counted, and the reason it is counted
+            // here at all: egui counts a click when the button comes back
+            // *up*, and the gesture this is for never lets it up. Double click
+            // and hold, and the word has to be selected while the button is
+            // still down — before the pointer has moved, because a selection
+            // that only appears once you move is a selection you had to guess
+            // was coming.
+            //
+            // So the release of the previous click is remembered — when, where
+            // and what egui made of it — and a press soon enough after it,
+            // close enough to it, is the next click in the run. The same two
+            // numbers egui itself compares, so a press this decides is a
+            // double click is one egui would have called a double click.
+            //
+            // In egui's own transient memory rather than in `AppState`, for
+            // the same reason the rail's grab offset is: it is a property of
+            // one gesture, and a gesture is over by the next frame the state
+            // layer would care about.
+            let last_click = response.id.with("last_click");
+            let word_drag = response.id.with("word_drag");
+            let handled = response.id.with("press_handled");
+            let now = ui.input(|i| i.time);
+            let pressed = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+            let repeat = pressed.then(|| {
+                let (window, slop) = ui.ctx().options(|o| {
+                    (
+                        o.input_options.max_double_click_delay,
+                        o.input_options.max_click_dist,
+                    )
+                });
+                let press = ui.input(|i| {
+                    i.pointer.press_start_time().zip(i.pointer.press_origin())
+                });
+                let previous = ui.data(|d| d.get_temp::<(f64, Pos2, u8)>(last_click));
+                let count = match (previous, press) {
+                    (Some((at, was, count)), Some((down, from)))
+                        if down - at < window && (was - from).length() <= slop =>
+                    {
+                        (count + 1).min(3)
+                    }
+                    _ => 1,
+                };
+                // And what a drag out of this press will mean: out of a double
+                // click the selection grows by whole words, which is what that
+                // press selected.
+                ui.data_mut(|d| d.insert_temp(word_drag, count >= 2 && on_text));
+                count
+            });
+            // A repeat click is resolved on the way down and not again on the
+            // way up; a plain one is left to egui to report, so a press that
+            // turns out to be a drag is a drag rather than a click that
+            // happened first.
+            let taken = repeat.is_some_and(|count| count >= 2);
+            if taken {
+                ui.data_mut(|d| d.insert_temp(handled, true));
+            }
+            let already = ui.data(|d| d.get_temp::<bool>(handled)) == Some(true);
+
             for (button, egui_button) in [
                 (crate::keymap::Button::Left, egui::PointerButton::Primary),
                 (crate::keymap::Button::Middle, egui::PointerButton::Middle),
@@ -1018,6 +1077,16 @@ fn draw(
                 // The link took this press.
                 if opened && button == crate::keymap::Button::Left {
                     continue;
+                }
+                if button == crate::keymap::Button::Left {
+                    if taken {
+                        resolve(button, repeat.unwrap_or(1));
+                        continue;
+                    }
+                    // The press already did it. Its release says nothing more.
+                    if already {
+                        continue;
+                    }
                 }
                 // A double click is *also* a click as far as egui is
                 // concerned, and a triple is all three. So they resolve
@@ -1032,6 +1101,12 @@ fn draw(
                 if response.triple_clicked_by(egui_button) {
                     resolve(button, 3);
                 }
+            }
+            // Cleared by the button coming up, whatever came of the press —
+            // a drag that ends far from where it began reports no click at
+            // all, and a flag left set would swallow the next one.
+            if ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)) {
+                ui.data_mut(|d| d.remove::<bool>(handled));
             }
 
             // A press in this view is a press *outside* whatever it opened:
@@ -1048,48 +1123,20 @@ fn draw(
                 actions.push(Action::PinPopup { view: tab });
             }
 
-            // Whether this drag began on the *second* click of a double click:
-            // the gesture where you take a word and then keep going, and the
-            // selection grows a word at a time rather than a character at a
-            // time. egui cannot answer it — a click is counted when the button
-            // comes back up, and the whole point of this one is that it does
-            // not — so the release of the first click is remembered here and a
-            // press soon enough afterwards, close enough to it, is the second.
-            //
-            // In egui's own transient memory rather than in `AppState`, for the
-            // same reason the rail's grab offset is: it is a property of one
-            // gesture, and a gesture is over by the next frame the state layer
-            // would care about.
-            let last_click = response.id.with("last_click");
-            let word_drag = response.id.with("word_drag");
-            let now = ui.input(|i| i.time);
+            // What this click was, for the press that may follow it. egui's
+            // own count, not the one worked out above: it is the authority on
+            // what a click was once the button is up, and the run has to
+            // continue from what it says or the third click of a triple would
+            // be counted against a second that egui never agreed was one.
             if response.clicked_by(egui::PointerButton::Primary) {
-                ui.data_mut(|d| d.insert_temp(last_click, (now, pos)));
-            }
-            if response.drag_started_by(egui::PointerButton::Primary) {
-                // Measured from the *press*, not from here: egui only calls a
-                // drag started once the pointer has moved far enough to be one,
-                // which is both later than the double click's window and
-                // further than its slop — by the time this runs the gesture
-                // would have timed itself out. The press is still down, so its
-                // time and origin are exactly what egui itself would have
-                // compared against had the button come back up.
-                let (window, slop) = ui.ctx().options(|o| {
-                    (
-                        o.input_options.max_double_click_delay,
-                        o.input_options.max_click_dist,
-                    )
-                });
-                let press = ui.input(|i| {
-                    i.pointer.press_start_time().zip(i.pointer.press_origin())
-                });
-                let near = match (ui.data(|d| d.get_temp::<(f64, Pos2)>(last_click)), press) {
-                    (Some((at, was)), Some((down, from))) => {
-                        down - at < window && (was - from).length() <= slop
-                    }
-                    _ => false,
+                let count = if response.triple_clicked_by(egui::PointerButton::Primary) {
+                    3
+                } else if response.double_clicked_by(egui::PointerButton::Primary) {
+                    2
+                } else {
+                    1
                 };
-                ui.data_mut(|d| d.insert_temp(word_drag, near && on_text));
+                ui.data_mut(|d| d.insert_temp(last_click, (now, pos, count as u8)));
             }
 
             // A drag continues whatever its press started — it is not a chord
