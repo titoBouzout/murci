@@ -118,6 +118,24 @@ impl LineEnding {
         }
     }
 
+    /// Whose convention this is. `LF` and `CRLF` say nothing to anyone who has
+    /// not had to care before, and the status line is exactly where somebody
+    /// finds out that the file they were handed is not written the way theirs
+    /// are — so the name of the system that writes it that way travels with the
+    /// two letters.
+    pub fn system(self) -> &'static str {
+        match self {
+            LineEnding::Lf => "Linux",
+            LineEnding::Crlf => "Windows",
+            LineEnding::Cr => "Classic Mac",
+        }
+    }
+
+    /// The two together, as the status line and its menu write them.
+    pub fn caption(self) -> String {
+        format!("{} ({})", self.label(), self.system())
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             LineEnding::Lf => "\n",

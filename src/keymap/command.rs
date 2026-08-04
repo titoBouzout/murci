@@ -401,15 +401,15 @@ impl Command {
             ("Find Files Named…".into(), Command::Find { names: true }),
             ("Replace All".into(), Command::ReplaceAll),
             (
-                "Line Endings: LF".into(),
+                "Line Endings: LF (Linux)".into(),
                 Command::SetLineEnding(crate::state::document::LineEnding::Lf),
             ),
             (
-                "Line Endings: CRLF".into(),
+                "Line Endings: CRLF (Windows)".into(),
                 Command::SetLineEnding(crate::state::document::LineEnding::Crlf),
             ),
             (
-                "Line Endings: CR".into(),
+                "Line Endings: CR (Classic Mac)".into(),
                 Command::SetLineEnding(crate::state::document::LineEnding::Cr),
             ),
             ("Show Scope Name".into(), Command::ShowScope),

@@ -94,7 +94,7 @@ fn line_ending_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Ve
     let current = doc.line_ending;
     let response = ui.selectable_label(
         false,
-        egui::RichText::new(current.label())
+        egui::RichText::new(current.caption())
             .size(11.0)
             .color(state.theme.text_dim),
     );
@@ -107,7 +107,7 @@ fn line_ending_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Ve
                 // every row the same shape, one of them marked.
                 let mark = if ending == current { "• " } else { "  " };
                 if ui
-                    .add(egui::Button::new(format!("{mark}{}", ending.label())))
+                    .add(egui::Button::new(format!("{mark}{}", ending.caption())))
                     .clicked()
                 {
                     ui.close();
