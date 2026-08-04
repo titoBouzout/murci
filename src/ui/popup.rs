@@ -111,13 +111,17 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // around what is actually in it: a gutter when it numbers lines, and the
     // rail when there turns out to be more text than fits.
     let chrome = popup.content.chrome();
-    let gutter_w = if chrome.gutter {
-        digits(lines) as f32 * char_w + state.theme.metrics.gutter_padding.horizontal() + 2.0
-    } else {
-        state.theme.metrics.editor_padding.left
-    };
+    // The same two numbers the editor lays itself out with: the gutter's own
+    // width, plus the air between it and the first character.
+    let gutter_w = state.theme.metrics.editor_padding.left
+        + if chrome.gutter {
+            digits(lines) as f32 * char_w + state.theme.metrics.gutter_padding.horizontal() + 2.0
+        } else {
+            0.0
+        };
     let floor = if titled { MIN_W } else { MIN_W_BARE };
-    let wanted_h = lines as f32 * row_h + chrome_h + pad * 2.0;
+    let wanted_h = lines as f32 * row_h + chrome_h + pad * 2.0
+        + state.theme.metrics.editor_padding.top;
 
     // How tall it gets is not a choice and never was: below the character it
     // points at, or above when there is more room there, and as much of that

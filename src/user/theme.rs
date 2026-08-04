@@ -226,7 +226,7 @@ impl Default for Metrics {
             statusbar_padding: Edges::symmetric(2.0, 8.0),
             statusbar_gap: 12.0,
 
-            editor_padding: Edges::new(2.0, 0.0, 0.0, 6.0),
+            editor_padding: Edges::new(6.0, 0.0, 0.0, 10.0),
             gutter_padding: Edges::symmetric(0.0, 8.0),
             line_spacing: 0.0,
 
@@ -384,7 +384,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("statusbar_height", "Height of the status line."),
     ("statusbar_padding", "Air between the status line's edge and its text."),
     ("statusbar_gap", "Gap between two things in the status line."),
-    ("editor_padding", "Air between the editor's edge and the text."),
+    ("editor_padding", "Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code."),
     ("gutter_padding", "Air on each side of the line numbers."),
     ("line_spacing", "Extra height given to every line of text, on top of the font's own."),
     ("popup_rounding", "Corner radius of a popup's frame."),

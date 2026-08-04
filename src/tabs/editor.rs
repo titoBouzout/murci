@@ -154,6 +154,11 @@ struct Metrics {
     row_h: f32,
     char_w: f32,
     rect: Rect,
+    /// Where the first row is painted: the view's top plus `editor_padding.top`.
+    /// Every row's y is measured from here and every hit test inverts it from
+    /// here, so the air above the first line is air and not half a row nobody
+    /// can click on.
+    top: f32,
     text_x0: f32,
     first_line: usize,
     /// Sub-line part of the scroll offset. Rows are painted shifted up by this
@@ -187,24 +192,33 @@ fn draw(
     });
 
     let line_count = doc.len_lines();
-    // No gutter means the text starts at the edge, and every x below follows
-    // from this one number — hit testing included.
-    let gutter_w = if chrome.gutter {
+    // Two numbers, because the gutter's own edge and where the text starts are
+    // not the same place: `editor_padding.left` is the air between them, so the
+    // line numbers are not pressed against the first character of the code.
+    // The gutter's fill, its rule and its numbers stop at `gutter_edge`;
+    // everything about the *text* — hit testing included — follows from
+    // `gutter_w`.
+    let gutter_edge = if chrome.gutter {
         digits(line_count) as f32 * char_w + metrics.gutter_padding.horizontal() + 2.0
     } else {
-        metrics.editor_padding.left
+        0.0
     };
+    let gutter_w = gutter_edge + metrics.editor_padding.left;
 
     let size = ui.available_size();
     let (response, full_painter) = ui.allocate_painter(size, Sense::click_and_drag());
     let rect = response.rect;
     let full_painter = full_painter.with_clip_rect(rect);
 
-    let visible_rows = ((rect.height() / row_h).ceil() as usize).saturating_add(1);
+    // The air above the first line comes off the room there is for lines, or
+    // the last one would be pushed under the bottom edge by exactly that much.
+    let top = rect.top() + metrics.editor_padding.top;
+    let room = (rect.bottom() - top).max(row_h);
+    let visible_rows = ((room / row_h).ceil() as usize).saturating_add(1);
     // Whole rows, which is a different number: what fits *completely* is what
     // "the last line at the bottom" means. Reported only when it changes, so a
     // resize costs one action and a still frame costs none.
-    let rows_fit = (rect.height() / row_h).floor().max(1.0) as usize;
+    let rows_fit = (room / row_h).floor().max(1.0) as usize;
     let first_line = view.scroll_y.floor().max(0.0) as usize;
     let frac = view.scroll_y - first_line as f32;
     // Wrapped text has nowhere to go sideways, so it always starts at the
@@ -216,6 +230,7 @@ fn draw(
         row_h,
         char_w,
         rect,
+        top,
         text_x0,
         first_line,
         frac,
@@ -367,7 +382,7 @@ fn draw(
     let mut hover_message: Option<(Rect, String)> = None;
 
     for (index, row) in layout.rows.iter().enumerate() {
-        let y = rect.top() + index as f32 * row_h - frac * row_h;
+        let y = top + index as f32 * row_h - frac * row_h;
         if y > rect.bottom() {
             break;
         }
@@ -415,8 +430,8 @@ fn draw(
             if let Some(band) = found.and_then(|i| doc.bands.get(i)) {
                 painter.rect_filled(
                     Rect::from_min_size(
-                        Pos2::new(rect.left() + gutter_w, y),
-                        Vec2::new(rect.width() - gutter_w, row_h),
+                        Pos2::new(rect.left() + gutter_edge, y),
+                        Vec2::new(rect.width() - gutter_edge, row_h),
                     ),
                     0.0,
                     theme.severity(band.severity).gamma_multiply(BAND_WASH),
@@ -427,8 +442,8 @@ fn draw(
         if banding && on_current_line() {
             painter.rect_filled(
                 Rect::from_min_size(
-                    Pos2::new(rect.left() + gutter_w, y),
-                    Vec2::new(rect.width() - gutter_w, row_h),
+                    Pos2::new(rect.left() + gutter_edge, y),
+                    Vec2::new(rect.width() - gutter_edge, row_h),
                 ),
                 0.0,
                 theme.current_line,
@@ -645,7 +660,7 @@ fn draw(
             if row.range.0 != 0 || doc.rules.binary_search(&line).is_err() {
                 continue;
             }
-            let y = rect.top() + (index as f32 + 0.5) * row_h - frac * row_h;
+            let y = top + (index as f32 + 0.5) * row_h - frac * row_h;
             painter.line_segment(
                 [
                     Pos2::new(rect.left() + gutter_w, y),
@@ -678,13 +693,13 @@ fn draw(
     // Gutter, painted last so text scrolled horizontally slides under it.
     if chrome.gutter {
         painter.rect_filled(
-            Rect::from_min_size(rect.left_top(), Vec2::new(gutter_w, rect.height())),
+            Rect::from_min_size(rect.left_top(), Vec2::new(gutter_edge, rect.height())),
             0.0,
             theme.gutter,
         );
         for (index, row) in layout.rows.iter().enumerate() {
             let entry = &layout.lines[row.line];
-            let y = rect.top() + index as f32 * row_h - frac * row_h;
+            let y = top + index as f32 * row_h - frac * row_h;
             // Every line holding a caret reads as active, not just the
             // primary's: the gutter is where you check which lines you are
             // about to edit.
@@ -698,7 +713,7 @@ fn draw(
                     .any(|c| c.cursor >= entry.start && c.cursor <= entry.end)
             {
                 let band =
-                    Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(gutter_w, row_h));
+                    Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(gutter_edge, row_h));
                 // The editor's own background under it first: `current_line` is
                 // usually translucent, and over the gutter's darker fill the
                 // same colour would come out a different one — two shades of
@@ -718,7 +733,7 @@ fn draw(
                 theme.gutter_text
             };
             painter.text(
-                Pos2::new(rect.left() + gutter_w - metrics.gutter_padding.right, y),
+                Pos2::new(rect.left() + gutter_edge - metrics.gutter_padding.right, y),
                 Align2::RIGHT_TOP,
                 format!("{}", line + 1),
                 font.clone(),
@@ -727,8 +742,8 @@ fn draw(
         }
         painter.line_segment(
             [
-                Pos2::new(rect.left() + gutter_w - 0.5, rect.top()),
-                Pos2::new(rect.left() + gutter_w - 0.5, rect.bottom()),
+                Pos2::new(rect.left() + gutter_edge - 0.5, rect.top()),
+                Pos2::new(rect.left() + gutter_edge - 0.5, rect.bottom()),
             ],
             Stroke::new(1.0, theme.border),
         );
@@ -756,7 +771,7 @@ fn draw(
             let Some((index, x)) = layout.caret(&m, caret.cursor.min(doc.len_chars())) else {
                 continue;
             };
-            let y = rect.top() + index as f32 * row_h - frac * row_h;
+            let y = top + index as f32 * row_h - frac * row_h;
             if x >= rect.left() + gutter_w - 1.0 && alpha > 0.0 {
                 painter.rect_filled(
                     Rect::from_min_size(Pos2::new(x, y), Vec2::new(2.0, row_h)),
@@ -1141,7 +1156,7 @@ fn draw(
     if let Some(popup) = state.popup_for(tab) {
         let caret = layout
             .caret(&m, popup.anchor.min(doc.len_chars()))
-            .map(|(index, x)| (x, rect.top() + index as f32 * row_h - frac * row_h));
+            .map(|(index, x)| (x, top + index as f32 * row_h - frac * row_h));
         let anchor = crate::ui::popup::anchor_at(rect, gutter_w, caret, row_h);
         actions.extend(crate::ui::popup::show(cx, ui, popup, anchor));
     }
@@ -1154,7 +1169,7 @@ fn draw(
         if let Some(correction) = doc.correction_at(report.at) {
             let caret = layout
                 .caret(&m, report.at.min(doc.len_chars()))
-                .map(|(index, x)| (x, rect.top() + index as f32 * row_h - frac * row_h));
+                .map(|(index, x)| (x, top + index as f32 * row_h - frac * row_h));
             let anchor = crate::ui::popup::anchor_at(rect, gutter_w, caret, row_h);
             actions.extend(crate::ui::report::show(state, ui, &report, correction, anchor));
         }
@@ -1517,7 +1532,7 @@ fn underline(
         if from >= to {
             continue;
         }
-        let y = m.rect.top() + (index + 1) as f32 * m.row_h - m.frac * m.row_h - 1.5;
+        let y = m.top + (index + 1) as f32 * m.row_h - m.frac * m.row_h - 1.5;
         painter.line_segment(
             [
                 Pos2::new(layout.x_of(m, row, from), y),
@@ -1758,7 +1773,7 @@ impl Layout {
 
     /// Visual row under a point, as an index into `rows`.
     fn row_at(&self, m: &Metrics, pos: Pos2) -> usize {
-        let rel = (pos.y - m.rect.top()) / m.row_h + m.frac;
+        let rel = (pos.y - m.top) / m.row_h + m.frac;
         (rel.floor().max(0.0) as usize).min(self.rows.len().saturating_sub(1))
     }
 
@@ -2376,6 +2391,7 @@ mod tests {
             row_h: 20.0,
             char_w: 8.0,
             rect: Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(800.0, 400.0)),
+            top: 100.0,
             text_x0: 40.0,
             first_line,
             frac,
