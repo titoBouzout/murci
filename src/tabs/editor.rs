@@ -63,6 +63,10 @@ pub const SCROLLBAR_W: f32 = 9.0;
 /// *diagram* of the text, not a rendering of it: no glyphs, one rect per run.
 const MAP_ROW_H: f32 = 3.0;
 const MAP_COL_W: f32 = 1.5;
+/// How much of a style's colour the minimap keeps. The diagram is read out of
+/// the corner of the eye, so it sits behind the text it maps rather than
+/// competing with it for attention.
+const MAP_DIM: f32 = 0.55;
 /// Characters read per minimap line. Bounds the cost of one absurdly long line,
 /// however wide the strip has been dragged.
 const MAP_MAX_CHARS: usize = 400;
@@ -644,7 +648,16 @@ fn draw(
 
     if let Some(rail) = &rail {
         if rail.minimap {
-            draw_minimap(&full_painter, theme, rail, doc, state.tab_width, line_count);
+            draw_minimap(
+                &full_painter,
+                theme,
+                rail,
+                doc,
+                state.tab_width,
+                line_count,
+                carets,
+                banding,
+            );
         } else {
             draw_scrollbar(&full_painter, theme, rail);
         }
@@ -1588,14 +1601,18 @@ fn draw_minimap(
     doc: &Document,
     tab_width: usize,
     line_count: usize,
+    carets: &[Caret],
+    current_line: bool,
 ) {
     painter.rect_filled(rail.rect, 0.0, theme.bg);
-    painter.line_segment(
-        [
-            Pos2::new(rail.rect.left() + 0.5, rail.rect.top()),
-            Pos2::new(rail.rect.left() + 0.5, rail.rect.bottom()),
-        ],
+    // A frame rather than a single edge: a file with no highlighting draws
+    // almost nothing, and without an outline the strip is indistinguishable
+    // from the margin beside it.
+    painter.rect_stroke(
+        rail.rect,
+        0.0,
         Stroke::new(1.0, theme.border),
+        egui::StrokeKind::Inside,
     );
 
     let x0 = rail.rect.left() + 2.0;
@@ -1606,6 +1623,30 @@ fn draw_minimap(
     let map_rows = (rail.rect.height() / MAP_ROW_H).floor().max(1.0) as usize;
     let last = (rail.map_first + map_rows).min(line_count);
     let highlights = doc.highlights.get();
+
+    // The caret's line, banded here as it is in the text — the minimap is a
+    // map, and a map that does not say where you are is half of one. Only the
+    // carets touching the rows on screen are looked at, so this costs what the
+    // strip shows rather than how many carets exist.
+    if current_line && rail.map_first < last {
+        let from = doc.line_range(rail.map_first).0;
+        let to = doc.line_range(last - 1).1;
+        for caret in carets_touching(carets, from, to) {
+            let line = doc.line_of(caret.cursor.min(doc.len_chars()));
+            if line < rail.map_first || line >= last {
+                continue;
+            }
+            let y = rail.rect.top() + (line - rail.map_first) as f32 * MAP_ROW_H;
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rail.rect.left() + 1.0, y),
+                    Vec2::new(rail.rect.width() - 2.0, MAP_ROW_H),
+                ),
+                0.0,
+                theme.current_line,
+            );
+        }
+    }
 
     for line in rail.map_first..last {
         let y = rail.rect.top() + (line - rail.map_first) as f32 * MAP_ROW_H;
@@ -1655,7 +1696,7 @@ fn draw_minimap(
                 Some(span) if (span.start as usize) <= i => span.style,
                 _ => Style::Default,
             };
-            let color = theme.style(style).gamma_multiply(0.8);
+            let color = theme.style(style).gamma_multiply(MAP_DIM);
             match run {
                 Some((_, current)) if current == color => {}
                 _ => {
