@@ -97,6 +97,11 @@ pub struct Settings {
     /// "select word" selects, and what the occurrence commands match whole
     /// words against. Written as a plain string so a language whose identifiers
     /// use `-` is one character away.
+    /// What to do with a file that has no text in it — a PNG, an archive, a
+    /// compiled binary. Decided by a NUL byte in the first few kilobytes rather
+    /// than by the extension, because the extension is a name and this is the
+    /// file.
+    pub binary_files: BinaryFiles,
     pub word_separators: String,
     /// Which characters are brackets, and which closes which: read two at a
     /// time, so `"()[]{}"` is three pairs. Touch one with a caret and both it
@@ -187,6 +192,7 @@ impl Default for Settings {
             format_code: true,
             popup_code_width: 60,
             popup_width: None,
+            binary_files: BinaryFiles::Desktop,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             bracket_pairs: "()[]{}".to_string(),
             bracket_scan: 20_000,
@@ -198,6 +204,29 @@ impl Default for Settings {
             display_server: None,
         }
     }
+}
+
+/// What to do with a file that is not text.
+///
+/// There is no answer that is right for everyone. Handing it to the desktop is
+/// right when you double-clicked a PNG in the sidebar by accident; opening it
+/// anyway is right when you are looking at a firmware image and want to find a
+/// string in it; refusing is right when neither of those should ever happen
+/// without you asking.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BinaryFiles {
+    /// Hand it to whatever the desktop opens it with. The default: a text
+    /// editor showing a PNG as a screenful of replacement characters is
+    /// answering a question nobody asked.
+    #[default]
+    Desktop,
+    /// Show the bytes here anyway, decoded as lossily as it takes. What you
+    /// want when the "binary" is a log with one stray NUL in it, or when you
+    /// are hunting for a string inside a firmware image.
+    Open,
+    /// Say it is not text, and do nothing else.
+    Refuse,
 }
 
 /// The punctuation a word stops at, unless `settings.json` says otherwise.
@@ -306,6 +335,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("format_code", "Run code in a hover through that language's own formatter, so a signature written as one huge line arrives wrapped."),
     ("popup_code_width", "How many columns that formatter is told to fit into."),
     ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
+    ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
     ("bracket_pairs", "Which characters are brackets, read two at a time: \"()[]{}\" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off."),
     ("bracket_scan", "How many characters either side of the caret the hunt for the matching bracket may read. A partner further away than this is left unmarked rather than paid for."),

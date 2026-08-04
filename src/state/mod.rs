@@ -36,6 +36,7 @@ pub enum ClipboardJob {
 }
 use crate::workers::highlight::HighlightRequest;
 use crate::workers::lsp::{Ask, Loc, LspReply, LspStatus};
+use crate::user::settings::BinaryFiles;
 use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
 
@@ -226,6 +227,9 @@ pub struct AppState {
     pub syntax_by_extension: std::collections::BTreeMap<String, String>,
     /// What a word stops at: everything not listed here and not whitespace is
     /// part of one. See `Settings::word_separators`.
+    /// What opening a file with no text in it does. See
+    /// `Settings::binary_files`.
+    pub binary_files: crate::user::settings::BinaryFiles,
     pub word_separators: String,
     /// Which characters pair with which, read two at a time, and how far the
     /// hunt for a partner may read. See `Settings::bracket_pairs`.
@@ -361,6 +365,7 @@ impl Default for AppState {
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             syntax_names: Vec::new(),
             syntax_by_extension: std::collections::BTreeMap::new(),
+            binary_files: crate::user::settings::BinaryFiles::Desktop,
             word_separators: crate::user::settings::DEFAULT_WORD_SEPARATORS.to_string(),
             font: String::new(),
             bracket_pairs: "()[]{}".to_string(),
@@ -1255,7 +1260,7 @@ impl AppState {
             Action::ReloadPath(path) => {
                 self.conflicts.remove(&path);
                 if self.doc_by_path(&path).is_some() {
-                    w.fs.reload_file(path);
+                    w.fs.reload_file(path, self.reads_binaries());
                 }
             }
             Action::MoveTab { from, to } => {
@@ -2024,7 +2029,7 @@ impl AppState {
                                 doc.saved_version = 0;
                             }
                         }
-                        None => w.fs.read_file(path),
+                        None => w.fs.read_file(path, self.reads_binaries()),
                     }
                     return;
                 }
@@ -2045,10 +2050,20 @@ impl AppState {
                 self.set_status(error);
             }
             Action::FileIsBinary { path } => {
+                // Whatever happens next, it is not becoming a tab here.
                 self.abandon_open(&path);
                 w.ipc.retract(path.clone());
-                self.set_status(format!("{}: opened with the desktop", path.display()));
-                crate::workers::os::open(&w.actions, vec![path]);
+                match self.binary_files {
+                    BinaryFiles::Desktop => {
+                        self.set_status(format!("{}: opened with the desktop", path.display()));
+                        crate::workers::os::open(&w.actions, vec![path]);
+                    }
+                    // `Open` never gets here: the worker was told to hand the
+                    // bytes over, so there was nothing to report.
+                    BinaryFiles::Open | BinaryFiles::Refuse => {
+                        self.set_status(format!("{}: not text", path.display()));
+                    }
+                }
             }
             Action::RaiseWindow => self.should_raise = Some(self.window),
             Action::FileLoaded { path, text } => {
@@ -2243,7 +2258,7 @@ impl AppState {
                     if !dirty {
                         // Open, untouched: it follows what is on disk. Lazy,
                         // but never stale.
-                        w.fs.reload_file(path.clone());
+                        w.fs.reload_file(path.clone(), self.reads_binaries());
                         continue;
                     }
                     // Open *and* edited here. Two versions of one file now
@@ -2408,6 +2423,7 @@ impl AppState {
         self.format_code = settings.format_code;
         self.syntax_source = settings.syntax_source;
         self.syntax_by_extension = settings.syntax_by_extension;
+        self.binary_files = settings.binary_files;
         self.word_separators = settings.word_separators;
         self.font = settings.font;
         self.bracket_pairs = settings.bracket_pairs;
@@ -2463,6 +2479,7 @@ impl AppState {
             popup_width: self.popup_width,
             syntax_source: self.syntax_source.clone(),
             syntax_by_extension: self.syntax_by_extension.clone(),
+            binary_files: self.binary_files,
             word_separators: self.word_separators.clone(),
             font: self.font.clone(),
             bracket_pairs: self.bracket_pairs.clone(),
@@ -2571,7 +2588,7 @@ impl AppState {
             .and_then(|t| self.doc_of(t))
             .and_then(|d| d.path.clone());
         match path {
-            Some(path) => w.fs.reload_file(path),
+            Some(path) => w.fs.reload_file(path, self.reads_binaries()),
             None => self.set_status("nothing to reload: this buffer has no file"),
         }
     }
@@ -3896,6 +3913,13 @@ impl AppState {
         self.conflicts.remove(&path);
         self.sync_doc_watches(w);
         self.set_status(format!("saved {}", path.display()));
+    }
+
+    /// Whether a read should hand back the bytes of a file that has no text in
+    /// it. Asked before every read, so the answer travels with the request and
+    /// a file nobody wants to see is never decoded at all.
+    fn reads_binaries(&self) -> bool {
+        self.binary_files == BinaryFiles::Open
     }
 
     /// A path moved. The buffers that were there are still the same buffers —

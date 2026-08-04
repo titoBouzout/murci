@@ -36,9 +36,13 @@ pub enum WatchScope {
 
 pub enum FsRequest {
     ListDir(PathBuf),
-    ReadFile(PathBuf),
+    /// Read a file into a tab. `binary` says whether a file with a NUL in it
+    /// is wanted anyway — the answer is a preference, and it is passed with the
+    /// request rather than checked here so that a 4GB disk image nobody asked
+    /// to see is never turned into a `String` at all.
+    ReadFile { path: PathBuf, binary: bool },
     /// Re-read a file that is already open, for a revert or an outside change.
-    ReloadFile(PathBuf),
+    ReloadFile { path: PathBuf, binary: bool },
     WriteFile(PathBuf, Rope),
     /// The whole set of directories a scope wants watched, replacing whatever
     /// it asked for last. Declarative rather than incremental: the worker
@@ -86,11 +90,11 @@ impl FsHandle {
     pub fn list_dir(&self, path: PathBuf) {
         let _ = self.tree.send(FsRequest::ListDir(path));
     }
-    pub fn read_file(&self, path: PathBuf) {
-        let _ = self.io.send(FsRequest::ReadFile(path));
+    pub fn read_file(&self, path: PathBuf, binary: bool) {
+        let _ = self.io.send(FsRequest::ReadFile { path, binary });
     }
-    pub fn reload_file(&self, path: PathBuf) {
-        let _ = self.io.send(FsRequest::ReloadFile(path));
+    pub fn reload_file(&self, path: PathBuf, binary: bool) {
+        let _ = self.io.send(FsRequest::ReloadFile { path, binary });
     }
     pub fn write_file(&self, path: PathBuf, text: Rope) {
         let _ = self.io.send(FsRequest::WriteFile(path, text));
@@ -318,7 +322,7 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
 fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
     while let Ok(req) = rx.recv() {
         match req {
-            FsRequest::ReadFile(path) => match read_file(&path) {
+            FsRequest::ReadFile { path, binary } => match read_file(&path, binary) {
                 Ok(Some(text)) => {
                     let _ = actions.send(Action::FileLoaded { path, text });
                 }
@@ -333,7 +337,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     let _ = actions.send(Action::FileFailed { path, error });
                 }
             },
-            FsRequest::ReloadFile(path) => match read_file(&path) {
+            FsRequest::ReloadFile { path, binary } => match read_file(&path, binary) {
                 Ok(Some(text)) => {
                     let _ = actions.send(Action::FileReloaded { path, text });
                 }
@@ -543,11 +547,14 @@ fn list_dir(dir: &Path) -> DirListing {
 /// binary format has one in its first few hundred bytes. Read here rather than
 /// guessed from the extension, because the extension is a name and this is the
 /// file.
-fn read_file(path: &Path) -> std::io::Result<Option<String>> {
+/// `binary` is the caller saying it wants the bytes even so — what
+/// `binary_files: "open"` means. Then there is no such thing as a file this
+/// cannot show, only one that is not worth looking at.
+fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<String>> {
     let mut file = std::fs::File::open(path)?;
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
-    if buf.iter().take(BINARY_SNIFF).any(|b| *b == 0) {
+    if !binary && buf.iter().take(BINARY_SNIFF).any(|b| *b == 0) {
         return Ok(None);
     }
     Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
@@ -830,14 +837,19 @@ mod tests {
         std::fs::write(root.join("notes.txt"), "hello\n").unwrap();
         // Latin-1: bytes no UTF-8 decoder likes, and not one of them a NUL.
         std::fs::write(root.join("latin.txt"), b"caf\xe9 cr\xe8me\n").unwrap();
-        assert_eq!(read_file(&root.join("image.png")).unwrap(), None);
+        assert_eq!(read_file(&root.join("image.png"), false).unwrap(), None);
         assert_eq!(
-            read_file(&root.join("notes.txt")).unwrap().as_deref(),
+            read_file(&root.join("notes.txt"), false).unwrap().as_deref(),
             Some("hello\n")
         );
-        assert!(read_file(&root.join("latin.txt"))
+        assert!(read_file(&root.join("latin.txt"), false)
             .unwrap()
             .is_some_and(|t| t.contains("caf")));
+        // Asked for anyway — `binary_files: "open"` — there is no such thing
+        // as a file this cannot hand back, only one not worth looking at.
+        assert!(read_file(&root.join("image.png"), true)
+            .unwrap()
+            .is_some_and(|t| t.contains("PNG")));
         let _ = std::fs::remove_dir_all(&root);
     }
 
