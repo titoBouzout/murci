@@ -298,6 +298,11 @@ pub struct Correction {
     /// The text the complaint is about, kept because "ignore this word" has to
     /// name the word and the rope may have moved on by the time it is asked.
     pub text: String,
+    /// What the server decided it was reading — `en-US`, `de-DE`. Worth
+    /// showing, because the checker detects the language sentence by sentence
+    /// and a complaint that makes no sense is usually one made in the wrong
+    /// language.
+    pub language: String,
 }
 
 /// Characters looked at either side of the pointer when hunting for a link.

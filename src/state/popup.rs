@@ -46,6 +46,22 @@ pub struct Popup {
     pub width: Option<f32>,
 }
 
+/// What the prose checker had to say about one word, while it is on screen.
+///
+/// Two numbers, because the complaint itself is not copied out of the document:
+/// it is `Derived` data, and a report that kept its own copy would be showing
+/// an answer the checker has since changed its mind about. The view and the
+/// character are looked up every frame, so a report whose word has been edited
+/// away simply stops being drawn.
+///
+/// Not a [`Popup`]: a popup is a *view*, with a rope and carets behind it, and
+/// this is three rows and some buttons. The keyboard stays where it was.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Report {
+    pub view: TabId,
+    pub at: usize,
+}
+
 /// What a long-running job that reports into a popup is *about*.
 ///
 /// One vocabulary so there is one streaming path: `install.rs` and

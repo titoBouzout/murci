@@ -2404,6 +2404,18 @@ impl AppState {
                     document.corrections.accept(version, items);
                 }
             }
+            // Only where there is something to report. A report about nothing
+            // would be an empty box over the word the pointer happened to be
+            // on when the chord was pressed.
+            Action::ShowReport { view, at } => {
+                if self.correction(view, at).is_some() {
+                    if let Some(window) = self.window_of_view(view) {
+                        self.window = window;
+                    }
+                    self.win_mut().report = Some(crate::state::popup::Report { view, at });
+                }
+            }
+            Action::CloseReport => self.win_mut().report = None,
             Action::ToggleLanguageTool => {
                 let mut config = (*self.language_tool).clone();
                 config.enabled = !config.enabled;
@@ -2416,9 +2428,12 @@ impl AppState {
                 });
             }
             Action::ApplyCorrection { view, at, index } => {
+                // The question has been answered, so the box asking it goes.
+                self.win_mut().report = None;
                 self.apply_correction(view, at, index, w)
             }
             Action::IgnoreWord { view, at } => {
+                self.win_mut().report = None;
                 let word = self
                     .correction_for(view, at)
                     .map(|(_, c)| c.text.trim().to_string())
@@ -2434,6 +2449,7 @@ impl AppState {
                 }
             }
             Action::IgnoreRule { view, at } => {
+                self.win_mut().report = None;
                 let rule = self
                     .correction_for(view, at)
                     .map(|(_, c)| c.rule.clone())
@@ -2449,6 +2465,7 @@ impl AppState {
                 }
             }
             Action::SkipScope { view, at } => {
+                self.win_mut().report = None;
                 let scope = self.correction_for(view, at).map(|(_, c)| c.scope.to_string());
                 if let Some(scope) = scope {
                     let mut config = (*self.language_tool).clone();
@@ -4836,6 +4853,13 @@ impl AppState {
         let Some(view) = self.views.remove(&id) else {
             return;
         };
+        // A report points into a view. The view going means the report is
+        // about nothing, in whichever window was showing it.
+        for window in self.windows.iter_mut() {
+            if window.report.is_some_and(|r| r.view == id) {
+                window.report = None;
+            }
+        }
         if self.views.values().any(|v| v.doc == view.doc) {
             return;
         }
@@ -7789,6 +7813,55 @@ mod tests {
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
         (state, workers, tab)
+    }
+
+    /// The report is about a mark that is there: asking for one where the
+    /// checker said nothing opens nothing, and Escape answers the report
+    /// before it answers anything else.
+    #[test]
+    fn a_report_needs_something_to_report() {
+        use crate::keymap::command::{Command, Target};
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+
+        state.apply(Action::ShowReport { view: tab, at: 3 }, &w);
+        assert!(state.win().report.is_none(), "a report about nothing");
+
+        let version = state.docs[doc].version;
+        state.docs[doc].corrections.accept(
+            version,
+            vec![crate::state::document::Correction {
+                line: 0,
+                start_u16: 3,
+                end_line: 0,
+                end_u16: 7,
+                message: "Possible spelling mistake found.".into(),
+                short: "Spelling".into(),
+                replacements: vec!["main".into()],
+                rule: "MORFOLOGIK_RULE_EN_US".into(),
+                category: "TYPOS".into(),
+                misspelling: true,
+                scope: std::sync::Arc::from("comment"),
+                text: "main".into(),
+                language: "en-US".into(),
+            }],
+        );
+        state.apply(Action::ShowReport { view: tab, at: 4 }, &w);
+        assert_eq!(state.win().report.map(|r| r.at), Some(4));
+
+        // Escape is `close_popup`, and the report is the innermost thing up.
+        let close = Command::ClosePopup { all: false }
+            .to_action_for(&state, &Target::None)
+            .expect("escape resolves to closing the report");
+        assert!(matches!(close, Action::CloseReport));
+        state.apply(close, &w);
+        assert!(state.win().report.is_none());
+
+        // And answering it puts it away: the question has been answered.
+        state.apply(Action::ShowReport { view: tab, at: 4 }, &w);
+        state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
+        assert!(state.win().report.is_none());
+        assert!(state.language_tool.ignores_word("main"));
     }
 
     /// A jump within a file can be undone, and a short move cannot: back would

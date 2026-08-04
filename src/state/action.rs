@@ -442,6 +442,11 @@ pub enum Action {
     /// every other derived thing: an answer about text that has since been
     /// typed over is dropped, never drawn.
     Corrections { doc: DocId, version: u64, items: Vec<Correction> },
+    /// Show what the checker said about the mark at this character: the whole
+    /// complaint, and the three or four things that can be done about it.
+    ShowReport { view: TabId, at: usize },
+    /// Put it away.
+    CloseReport,
     /// Turn the prose checker on or off. Writes `language-tool.json`, because a
     /// checker switched off in the middle of something has to still be off
     /// tomorrow.

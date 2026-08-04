@@ -1,0 +1,230 @@
+//! What the prose checker said about one word, and what can be done about it.
+//!
+//! The four answers to a squiggle — take the suggestion, accept the word,
+//! never run that rule, stop checking that kind of text — used to sit at the
+//! top of the editor's context menu, which meant the menu you open to copy a
+//! line had four spelling entries in it and the complaint itself was nowhere:
+//! a menu row is a caption, and "Possible spelling mistake found" is a
+//! sentence. So they are here instead, in a box that opens where the mark is
+//! and says what the mark is about.
+//!
+//! It is not a [`crate::state::popup::Popup`], because a popup is a *view* —
+//! a rope, carets, the editor widget — and this is three rows of text and some
+//! buttons. Nothing here takes the keyboard: the caret stays where it was, and
+//! Escape (`close_popup`, which answers the report first) puts it away.
+//!
+//! Cost is one correction: the rows it draws are the complaint, and the
+//! buttons are at most three suggestions of the eight the worker kept.
+
+use egui::Pos2;
+
+use crate::state::action::Action;
+use crate::state::document::Correction;
+use crate::state::popup::Report;
+use crate::state::AppState;
+
+/// How many of the server's suggestions are offered. It answers a misspelling
+/// with forty, ranked; past the third they are guesses about what you meant
+/// rather than answers, and a box of forty buttons is not a box you read.
+pub const SUGGESTIONS: usize = 3;
+
+/// Draw the report, anchored under the character it is about.
+///
+/// `anchor` is the bottom-left of that character, the same point a popup hangs
+/// from, and the box is nudged back onto the screen from whichever edge it
+/// would have crossed.
+pub fn show(
+    state: &AppState,
+    ui: &egui::Ui,
+    report: &Report,
+    correction: &Correction,
+    anchor: Pos2,
+) -> Vec<Action> {
+    let mut actions: Vec<Action> = Vec::new();
+    let theme = &state.theme;
+    let metrics = &theme.metrics;
+    let (view, at) = (report.view, report.at);
+
+    let width = metrics.report_width;
+    let screen = ui.ctx().content_rect();
+    let mut pos = anchor;
+    pos.x = pos.x.min(screen.right() - width - 4.0).max(screen.left());
+    // Below the word, or above it when there is more room up there — the same
+    // flip a popup does, decided against a guess at the height, because the
+    // real one is not known until the rows have been laid out.
+    let guess = state.font_size * 9.0;
+    if screen.bottom() - pos.y < guess && pos.y - screen.top() > screen.bottom() - pos.y {
+        pos.y = (pos.y - state.font_size - guess).max(screen.top());
+    }
+
+    let response = egui::Area::new(egui::Id::new(("report", view, at)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .constrain_to(screen)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE
+                .fill(theme.chrome)
+                .stroke(egui::Stroke::new(metrics.border, theme.border))
+                .corner_radius(crate::user::theme::rounding(metrics.popup_rounding))
+                .inner_margin(metrics.report_padding)
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 2],
+                    blur: 12,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(96),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    rows(state, ui, view, at, correction, &mut actions);
+                });
+        })
+        .response;
+
+    // A click anywhere else is the user going back to what they were doing.
+    // Not a press *inside* it — the buttons are in there — and not the click
+    // that opened it, which egui reports on the frame the area first exists.
+    let clicked_out = ui.ctx().input(|i| i.pointer.any_pressed())
+        && !response.rect.contains(
+            ui.ctx()
+                .pointer_interact_pos()
+                .unwrap_or(Pos2::new(f32::MIN, f32::MIN)),
+        );
+    if clicked_out {
+        actions.push(Action::CloseReport);
+    }
+    actions
+}
+
+/// The rows, in the order they answer the question: what it is, what can be
+/// done about it, why it is being said, and what to put there instead.
+fn rows(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    view: crate::state::tab::TabId,
+    at: usize,
+    correction: &Correction,
+    actions: &mut Vec<Action>,
+) {
+    let theme = &state.theme;
+    let gap = theme.metrics.report_gap;
+    let size = state.font_size;
+
+    // The title, with the language the server decided it was reading in
+    // brackets after it. Worth the room: the language is detected sentence by
+    // sentence, and a complaint that reads as nonsense is usually one made in
+    // the wrong language about a word that is not in it.
+    let title = match correction.short.trim().is_empty() {
+        false => correction.short.clone(),
+        true => match correction.misspelling {
+            true => "Spelling".to_string(),
+            false => "Grammar".to_string(),
+        },
+    };
+    let title = match correction.language.trim().is_empty() {
+        false => format!("{title} ({})", correction.language),
+        true => title,
+    };
+    ui.label(
+        egui::RichText::new(title)
+            .strong()
+            .size(size)
+            .color(theme.text),
+    );
+
+    // What kind of complaint it is, and what it is called — the mark's own
+    // colour, so the row says the same thing the squiggle does. The rule id is
+    // there because "Disable Rule" below is about *that* id, and a button that
+    // silences something unnamed is a button nobody presses twice.
+    let kind = match correction.misspelling {
+        true => "spelling",
+        false => "grammar",
+    };
+    let mut what = kind.to_string();
+    for part in [&correction.category, &correction.rule] {
+        if !part.trim().is_empty() {
+            what.push_str(" · ");
+            what.push_str(part);
+        }
+    }
+    ui.label(
+        egui::RichText::new(what).size(size - 2.0).color(
+            match correction.misspelling {
+                true => theme.spelling,
+                false => theme.grammar,
+            },
+        ),
+    );
+
+    ui.add_space(gap);
+    ui.separator();
+    ui.add_space(gap);
+
+    // The three ways to never be asked this again, narrowest scope first: this
+    // word, this rule, this kind of text. Each writes `language-tool.json`.
+    ui.horizontal_wrapped(|ui| {
+        if button(ui, "Ignore", state).clicked() {
+            actions.push(Action::IgnoreWord { view, at });
+        }
+        if button(ui, "Disable Rule", state).clicked() {
+            actions.push(Action::IgnoreRule { view, at });
+        }
+        if button(ui, "Disable Scope", state).clicked() {
+            actions.push(Action::SkipScope { view, at });
+        }
+    });
+
+    ui.add_space(gap);
+    ui.separator();
+    ui.add_space(gap);
+
+    // Why it is being said, in the server's own words — wrapped, because it is
+    // a sentence and a sentence is the one thing a menu could never hold.
+    let message = match correction.message.trim().is_empty() {
+        false => correction.message.clone(),
+        true => format!("{kind}: {}", correction.text.trim()),
+    };
+    ui.label(egui::RichText::new(message).size(size).color(theme.text_dim));
+
+    // And what to put there instead. Not always words — "remove the duplicate
+    // space" arrives as a replacement of two spaces by one — so a suggestion
+    // that has nothing to show is named by what it does rather than drawn as
+    // an empty button.
+    let offered = correction.replacements.len().min(SUGGESTIONS);
+    if offered > 0 {
+        ui.add_space(gap);
+        ui.horizontal_wrapped(|ui| {
+            for index in 0..offered {
+                let caption = match correction.replacements[index].trim().is_empty() {
+                    false => correction.replacements[index].clone(),
+                    true => "remove".to_string(),
+                };
+                if suggestion(ui, &caption, state).clicked() {
+                    actions.push(Action::ApplyCorrection { view, at, index });
+                }
+            }
+        });
+    }
+}
+
+/// One of the "never again" buttons: quiet, because they are the answers you
+/// give rarely.
+fn button(ui: &mut egui::Ui, caption: &str, state: &AppState) -> egui::Response {
+    ui.add(egui::Button::new(
+        egui::RichText::new(caption)
+            .size(state.font_size - 2.0)
+            .color(state.theme.text_dim),
+    ))
+}
+
+/// One of the suggestions: what the box is mostly for, so it is the thing that
+/// looks pressable.
+fn suggestion(ui: &mut egui::Ui, caption: &str, state: &AppState) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new(caption)
+                .size(state.font_size)
+                .color(state.theme.text),
+        )
+        .fill(state.theme.accent.gamma_multiply(0.55)),
+    )
+}

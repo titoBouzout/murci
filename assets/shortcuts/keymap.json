@@ -57,7 +57,8 @@
 
   { "keys": "ctrl+i", "command": "hover" },
 
-  { "keys": "ctrl+.", "command": "apply_correction", "args": { "index": 0 } },
+  { "keys": "ctrl+.", "command": "show_report" },
+  { "keys": "ctrl+shift+.", "command": "apply_correction", "args": { "index": 0 } },
   { "keys": "f12", "command": "goto_definition" },
   { "keys": "ctrl+f12", "command": "peek_definition" },
   { "keys": "shift+f12", "command": "find_references" },

@@ -185,6 +185,12 @@ pub struct Metrics {
     pub dialog_gap: f32,
     pub dialog_button_width: f32,
     pub dialog_rounding: f32,
+    /// How wide the prose checker's report opens. Wider than a menu and
+    /// narrower than a dialog: it holds a sentence of explanation, and a
+    /// sentence set across half a screen is one nobody reads to the end of.
+    pub report_width: f32,
+    pub report_padding: Edges,
+    pub report_gap: f32,
 }
 
 impl Default for Metrics {
@@ -242,6 +248,9 @@ impl Default for Metrics {
             dialog_gap: 6.0,
             dialog_button_width: 88.0,
             dialog_rounding: 6.0,
+            report_width: 320.0,
+            report_padding: Edges::all(8.0),
+            report_gap: 5.0,
         }
     }
 }
@@ -341,6 +350,9 @@ impl Metrics {
         self.dialog_gap = self.dialog_gap.clamp(0.0, 40.0);
         self.dialog_button_width = self.dialog_button_width.clamp(0.0, 400.0);
         self.dialog_rounding = self.dialog_rounding.clamp(0.0, 20.0);
+        self.report_width = self.report_width.clamp(160.0, 900.0);
+        self.report_padding = edges(self.report_padding);
+        self.report_gap = self.report_gap.clamp(0.0, 40.0);
         self
     }
 
@@ -390,6 +402,9 @@ pub const DOCS: &[(&str, &str)] = &[
     ("dialog_gap", "Gap between a dialog's title, message and buttons."),
     ("dialog_button_width", "How wide each of a dialog's buttons is, at least."),
     ("dialog_rounding", "Corner radius of a dialog's frame."),
+    ("report_width", "How wide the spelling and grammar report opens, in points."),
+    ("report_padding", "Air inside the report's frame."),
+    ("report_gap", "Gap between the report's rows: what it is, what it says, what you can do about it."),
 ];
 
 #[cfg(test)]

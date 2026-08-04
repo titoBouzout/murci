@@ -20,6 +20,12 @@ use crate::user::menus::{Entry, MenuId};
 
 /// Attach a menu to a response. Right-click opens it; the actions it produces
 /// come back through the same channel every other widget uses.
+///
+/// A menu is what the JSON file says and nothing else. Answers that could only
+/// be known at the pointer — the three things a spell checker suggests for
+/// *this* word — are not squeezed in at the top: they are a box of their own
+/// (`ui::report`), because a menu row is a caption and a complaint about a
+/// sentence is a sentence.
 pub fn attach(
     state: &AppState,
     response: &egui::Response,
@@ -27,41 +33,6 @@ pub fn attach(
     target: Target,
     actions: &mut Vec<Action>,
 ) {
-    attach_with(state, response, id, target, Vec::new(), actions)
-}
-
-/// The same, with entries the widget worked out for itself in front of the
-/// ones the JSON file lists.
-///
-/// For the answers that cannot be written down in a menu file because they are
-/// not known until the pointer lands: the three things a spell checker
-/// suggests for *this* word. They are still commands — every one of them is a
-/// `Command` resolved against the character that was clicked — and the menu
-/// below them is untouched, so what the user configured is what they get plus
-/// what could only be known now.
-pub fn attach_with(
-    state: &AppState,
-    response: &egui::Response,
-    id: MenuId,
-    target: Target,
-    mut extra: Vec<(String, Action)>,
-    actions: &mut Vec<Action>,
-) {
-    // Centred on the pointer rather than hung below it.
-    //
-    // egui's default is to put the menu's top-left corner at the pointer and,
-    // when that does not fit, try the corner above instead. Neither fits for a
-    // long menu opened halfway down the window, and what is left is a menu the
-    // window's own edge cuts short — the entries past it get a scrollbar, so
-    // the file you right-clicked offers you eight of its fourteen commands and
-    // makes you scroll for the rest.
-    //
-    // Anchoring the middle of the menu at the pointer means a menu shorter than
-    // the window always fits somewhere, and `Area` slides it up or down to
-    // wherever that is. The alternatives are turned off so nothing overrides
-    // that: they are what would otherwise re-corner it. Only when the menu is
-    // taller than the whole window is there genuinely nothing to slide it to,
-    // and there `scrolled` still gives it a bar.
     egui::Popup::context_menu(response)
         .align(egui::RectAlign {
             parent: egui::Align2::LEFT_CENTER,
@@ -70,18 +41,7 @@ pub fn attach_with(
         .align_alternatives(&[])
         .show(|ui| {
             scrolled(state, ui, |ui| {
-                let mut list: Vec<Shown<'_>> = std::mem::take(&mut extra)
-                    .into_iter()
-                    .map(|(caption, action)| Shown::Item {
-                        caption: std::borrow::Cow::Owned(caption),
-                        action,
-                        checked: None,
-                    })
-                    .collect();
-                if !list.is_empty() {
-                    list.push(Shown::Separator);
-                }
-                list.extend(resolve(state, state.menus.get(id), &target));
+                let list = resolve(state, state.menus.get(id), &target);
                 entries(state, ui, list, actions);
             });
         });

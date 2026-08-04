@@ -292,6 +292,20 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
         piece_starts.get(index).and_then(|(_, scope)| scope.clone())
     };
 
+    // What the server made of the text: the language it detected when it was
+    // asked to detect one, and the language it was told to use otherwise.
+    let language = body
+        .get("language")
+        .map(|l| {
+            l.get("detectedLanguage")
+                .and_then(|d| d.get("code"))
+                .or_else(|| l.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+        .to_string();
+
     let Some(matches) = body.get("matches").and_then(|m| m.as_array()) else {
         return Vec::new();
     };
@@ -382,6 +396,7 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
             misspelling,
             scope,
             text: matched,
+            language: language.clone(),
         });
     }
     out

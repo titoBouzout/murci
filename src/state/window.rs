@@ -14,7 +14,7 @@
 
 use crate::state::dialog::Dialog;
 use crate::state::palette::Palette;
-use crate::state::popup::Popup;
+use crate::state::popup::{Popup, Report};
 use crate::state::tab::Tab;
 use crate::state::{Sidebar, filetree::FileTree};
 
@@ -63,6 +63,10 @@ pub struct Window {
     /// rooted at. Per window, because the two halves are this window's.
     pub pane: Pane,
     pub last_dir: Option<std::path::PathBuf>,
+    /// The prose checker's report, while one is up over this window. One at a
+    /// time, like the dialog: it is opened by pointing at a mark, and pointing
+    /// at another one is asking about that one instead.
+    pub report: Option<Report>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -84,6 +88,7 @@ impl Window {
             pending_active: None,
             palette: None,
             dialog: None,
+            report: None,
             pane: Pane::default(),
             last_dir: None,
             tab_scroll: 0.0,

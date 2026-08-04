@@ -233,6 +233,10 @@ pub enum Command {
     /// Turn the prose checker on or off. A checkbox in the editor's menu:
     /// `checked` is what puts the tick there.
     ToggleLanguageTool,
+    /// Show what the checker said about the word under the pointer, or under
+    /// the caret from a chord: the whole complaint, what kind it is, what it
+    /// suggests instead, and the three ways to never be asked again.
+    ShowReport,
     /// Put the checker's *n*th suggestion in place of the text it is about —
     /// pointed at a character from a right-click, and at the caret from a
     /// chord, so "fix this" is one keystroke away without a menu.
@@ -410,6 +414,7 @@ impl Command {
             ),
             ("Show Scope Name".into(), Command::ShowScope),
             ("Language Tool".into(), Command::ToggleLanguageTool),
+            ("Spelling and Grammar Report".into(), Command::ShowReport),
             (
                 "Fix Spelling".into(),
                 Command::ApplyCorrection { index: 0 },
@@ -718,6 +723,7 @@ impl Command {
             "toggle_language_tool" | "language_tool" | "toggle_spellcheck" => {
                 Command::ToggleLanguageTool
             }
+            "show_report" | "correction_report" | "spelling_report" => Command::ShowReport,
             "apply_correction" | "apply_suggestion" | "fix_spelling" => Command::ApplyCorrection {
                 index: integer("index", 0)?.max(0) as usize,
             },
@@ -1154,6 +1160,12 @@ impl Command {
             // resolves to nothing, which is also what keeps these entries out
             // of the menu when the word under the pointer is spelled right.
             Command::ToggleLanguageTool => Action::ToggleLanguageTool,
+            Command::ShowReport => {
+                let view = view?;
+                let at = at_or_caret(view)?;
+                state.correction(view, at)?;
+                Action::ShowReport { view, at }
+            }
             Command::ApplyCorrection { index } => {
                 let view = view?;
                 let at = at_or_caret(view)?;
@@ -1209,6 +1221,11 @@ impl Command {
             // Nothing to close means nothing to do, which leaves Escape for
             // whoever else wants it — the extra carets, or a menu.
             Command::ClosePopup { all } => {
+                // The report is the innermost thing on screen when it is up,
+                // so Escape means it before it means a popup.
+                if state.win().report.is_some() {
+                    return Some(Action::CloseReport);
+                }
                 if state.win().popups.is_empty() {
                     return None;
                 }

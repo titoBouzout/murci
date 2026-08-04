@@ -117,5 +117,14 @@
   "dialog_button_width": 88.0,
 
   // Corner radius of a dialog's frame.
-  "dialog_rounding": 6.0
+  "dialog_rounding": 6.0,
+
+  // How wide the spelling and grammar report opens, in points.
+  "report_width": 320.0,
+
+  // Air inside the report's frame.
+  "report_padding": [8.0,8.0,8.0,8.0],
+
+  // Gap between the report's rows: what it is, what it says, what you can do about it.
+  "report_gap": 5.0
 }

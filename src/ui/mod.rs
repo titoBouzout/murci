@@ -4,6 +4,7 @@ pub mod dialog;
 pub mod icon;
 pub mod palette;
 pub mod popup;
+pub mod report;
 pub mod sidebar;
 pub mod statusbar;
 pub mod tabbar;

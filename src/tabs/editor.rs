@@ -15,11 +15,6 @@ use crate::ui::Ctx;
 
 use super::TabContent;
 
-/// How many of the checker's answers a right-click offers. It answers a
-/// misspelling with forty, ranked, and past the third they are guesses about
-/// guesses — a menu is a list of things you might mean, not a dictionary.
-const SUGGESTIONS: usize = 3;
-
 /// What an editor draws around the text.
 ///
 /// A tab gets all of it; a popup showing a few lines of composed text gets
@@ -1091,15 +1086,18 @@ fn draw(
 
     // The editor's menu acts on the document in this tab, and — when the
     // pointer was over a word the prose checker had something to say about —
-    // on that word. The character is remembered from the press rather than
-    // read now: by the time the menu is up the pointer has moved onto it, and
-    // the entries have to be about where the click landed.
+    // that word gets its report instead of the menu.
     //
-    // The suggestions are worked out here for the same reason: what to put in
-    // place of *this* word is not something a menu file could have said. They
-    // are commands like everything else — `apply_correction` with an index —
-    // so the same three answers are a keystroke away without the menu.
+    // Instead, not as well: the four answers to a squiggle are a box of their
+    // own (`ui::report`), because the complaint is a sentence and a menu row
+    // is a caption. Right-clicking a mark asks about the mark; right-clicking
+    // anything else is the ordinary menu, unchanged.
+    //
+    // The character is remembered from the press rather than read now: by the
+    // time the menu is up the pointer has moved onto it, and the entries have
+    // to be about where the click landed.
     let menu_at = response.id.with("menu_at");
+    let mut marked = false;
     if response.secondary_clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
             let pos = Pos2::new(pos.x.min(text_right - 1.0), pos.y);
@@ -1108,6 +1106,10 @@ fn draw(
                 false => doc.line_range(layout.line_at(&m, pos)).0,
             };
             ui.data_mut(|d| d.insert_temp(menu_at, at));
+            if doc.correction_at(at).is_some() {
+                marked = true;
+                actions.push(Action::ShowReport { view: tab, at });
+            }
         }
     }
     let clicked_char = ui.data(|d| d.get_temp::<usize>(menu_at));
@@ -1115,40 +1117,17 @@ fn draw(
         Some(pos) => crate::keymap::command::Target::Char { view: tab, pos },
         None => crate::keymap::command::Target::None,
     };
-    let mut suggestions: Vec<(String, Action)> = Vec::new();
-    if let Some(at) = clicked_char {
-        if let Some(correction) = doc.correction_at(at) {
-            for index in 0..correction.replacements.len().min(SUGGESTIONS) {
-                // Shown as the replacement itself where there is one, and by
-                // what the rule is called where the replacement is nothing you
-                // can read — "remove the space" arrives as an empty string,
-                // and a blank menu entry is not an offer.
-                let caption = match correction.replacements[index].trim().is_empty() {
-                    false => correction.replacements[index].clone(),
-                    true => match correction.short.is_empty() {
-                        false => correction.short.clone(),
-                        true => correction.message.clone(),
-                    },
-                };
-                suggestions.push((
-                    caption,
-                    Action::ApplyCorrection {
-                        view: tab,
-                        at,
-                        index,
-                    },
-                ));
-            }
-        }
+    // Attaching the menu is what opens it, so not attaching it on the frame
+    // the report was asked for is how the two stay out of each other's way.
+    if !marked {
+        crate::ui::context_menu::attach(
+            state,
+            &response,
+            crate::user::menus::MenuId::Editor,
+            target,
+            &mut actions,
+        );
     }
-    crate::ui::context_menu::attach_with(
-        state,
-        &response,
-        crate::user::menus::MenuId::Editor,
-        target,
-        suggestions,
-        &mut actions,
-    );
 
     if cx.is_active_tab {
         actions.extend(handle_keys(cx, ui, tab, view, doc, &m));
@@ -1165,6 +1144,20 @@ fn draw(
             .map(|(index, x)| (x, rect.top() + index as f32 * row_h - frac * row_h));
         let anchor = crate::ui::popup::anchor_at(rect, gutter_w, caret, row_h);
         actions.extend(crate::ui::popup::show(cx, ui, popup, anchor));
+    }
+
+    // And the prose checker's report, which hangs off a character in the same
+    // way and is drawn from here for the same reason: this is where the
+    // character's place on screen is known. It is only drawn while there is
+    // still something to report — a word edited away takes its report with it.
+    if let Some(report) = state.win().report.filter(|r| r.view == tab) {
+        if let Some(correction) = doc.correction_at(report.at) {
+            let caret = layout
+                .caret(&m, report.at.min(doc.len_chars()))
+                .map(|(index, x)| (x, rect.top() + index as f32 * row_h - frac * row_h));
+            let anchor = crate::ui::popup::anchor_at(rect, gutter_w, caret, row_h);
+            actions.extend(crate::ui::report::show(state, ui, &report, correction, anchor));
+        }
     }
 
     // Follow the caret. The editor cannot mutate scroll, so it asks.
