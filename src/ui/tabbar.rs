@@ -296,6 +296,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         if response.drag_started() {
             actions.push(Action::DragWindow(state.win().id));
         }
+        // Double-clicking the empty end of the strip is how every tabbed
+        // program asks for one more tab, so it resolves `new_file` rather than
+        // reaching for the action the `+` button happens to use.
+        if response.double_clicked() {
+            actions.extend(crate::keymap::Command::NewFile.to_action(state));
+        }
     }
 
     actions.extend(button(state, ui, new_rect, "+", 16.0, Action::NewFile));
