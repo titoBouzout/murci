@@ -146,6 +146,9 @@ pub enum Command {
     /// The same, for every file with this one's extension, remembered in
     /// `settings.json`.
     PinSyntax(Option<String>),
+    /// Rewrite this file's line terminators. What the status bar's line-ending
+    /// menu resolves to, and one undoable change to the buffer like any other.
+    SetLineEnding(crate::state::document::LineEnding),
 
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
@@ -377,6 +380,18 @@ impl Command {
             ("Find and Replace…".into(), Command::Find { names: false }),
             ("Find Files Named…".into(), Command::Find { names: true }),
             ("Replace All".into(), Command::ReplaceAll),
+            (
+                "Line Endings: LF".into(),
+                Command::SetLineEnding(crate::state::document::LineEnding::Lf),
+            ),
+            (
+                "Line Endings: CRLF".into(),
+                Command::SetLineEnding(crate::state::document::LineEnding::Crlf),
+            ),
+            (
+                "Line Endings: CR".into(),
+                Command::SetLineEnding(crate::state::document::LineEnding::Cr),
+            ),
             ("Show Scope Name".into(), Command::ShowScope),
             ("Show Type".into(), Command::Hover),
             (
@@ -657,6 +672,13 @@ impl Command {
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
             "open_link" | "open_url" => Command::OpenLink,
             "show_scope" | "show_scope_name" | "scope" => Command::ShowScope,
+            "set_line_ending" | "line_endings" => Command::SetLineEnding(
+                match string("ending")?.to_ascii_lowercase().as_str() {
+                    "crlf" | "windows" | "dos" => crate::state::document::LineEnding::Crlf,
+                    "cr" | "mac" => crate::state::document::LineEnding::Cr,
+                    _ => crate::state::document::LineEnding::Lf,
+                },
+            ),
 
             // Every position query is the same command with a different name,
             // and `"args": { "peek": true }` is what makes it a popup.
@@ -1057,6 +1079,11 @@ impl Command {
 
             // Same rule as the queries below: pointed at a character it is
             // about that character, and from a chord it is about the caret.
+            Command::SetLineEnding(ending) => Action::SetLineEnding {
+                view: view?,
+                ending: *ending,
+            },
+
             Command::ShowScope => Action::ShowScope {
                 view: view?,
                 at: at(),

@@ -1,6 +1,6 @@
 use crate::keymap::command::{Command, Target};
 use crate::state::action::Action;
-use crate::state::document::{Document, Severity};
+use crate::state::document::{Document, LineEnding, Severity};
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::workers::lsp::LspStatus;
@@ -74,10 +74,49 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             actions.extend(syntax_button(state, ui, doc));
             ui.separator();
+            actions.extend(line_ending_button(state, ui, doc));
+            ui.separator();
             actions.extend(lsp(state, ui, doc, small));
         });
     });
 
+    actions
+}
+
+/// What this file ends its lines with, and the menu that changes it.
+///
+/// Beside the syntax because it belongs to the same subject: both are facts
+/// about the file rather than about the caret, and both are things you glance
+/// at when something looks wrong. Clicking resolves the same command the
+/// palette offers, so it is bindable and there is one code path.
+fn line_ending_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let current = doc.line_ending;
+    let response = ui.selectable_label(
+        false,
+        egui::RichText::new(current.label())
+            .size(11.0)
+            .color(state.theme.text_dim),
+    );
+    super::tooltip::on(state, &response, "how this file ends its lines");
+    egui::Popup::menu(&response)
+        .align(egui::RectAlign::TOP_END)
+        .show(|ui| {
+            for ending in LineEnding::ALL {
+                // The same bullet the syntax list uses for the one in force:
+                // every row the same shape, one of them marked.
+                let mark = if ending == current { "• " } else { "  " };
+                if ui
+                    .add(egui::Button::new(format!("{mark}{}", ending.label())))
+                    .clicked()
+                {
+                    ui.close();
+                    actions.extend(
+                        Command::SetLineEnding(ending).to_action_for(state, &Target::None),
+                    );
+                }
+            }
+        });
     actions
 }
 

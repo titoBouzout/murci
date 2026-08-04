@@ -91,6 +91,71 @@ impl Severity {
     }
 }
 
+/// How a file ends its lines.
+///
+/// Kept as a property of the document rather than normalised away on the way in
+/// and put back on the way out: the rope *is* what will be written, so a file
+/// opened, looked at and saved comes back byte for byte. Normalising would mean
+/// every CRLF file in a repository showing up as modified the moment it was
+/// touched, which is a diff nobody asked for.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum LineEnding {
+    /// `\n` — everything but Windows, and the default for a new buffer.
+    #[default]
+    Lf,
+    /// `\r\n`.
+    Crlf,
+    /// `\r` alone: classic Mac, and still in the wild.
+    Cr,
+}
+
+impl LineEnding {
+    pub fn label(self) -> &'static str {
+        match self {
+            LineEnding::Lf => "LF",
+            LineEnding::Crlf => "CRLF",
+            LineEnding::Cr => "CR",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LineEnding::Lf => "\n",
+            LineEnding::Crlf => "\r\n",
+            LineEnding::Cr => "\r",
+        }
+    }
+
+    pub const ALL: [LineEnding; 3] = [LineEnding::Lf, LineEnding::Crlf, LineEnding::Cr];
+
+    /// What a buffer ends its lines with, from the first terminator in it.
+    ///
+    /// The first one, not a tally of all of them: this runs when a file is
+    /// opened, and reading a whole rope to count something a single line
+    /// already answers is exactly the shape of work this editor does not do. A
+    /// file with mixed endings has no honest single answer anyway — what the
+    /// status line then reports is what it starts with, and choosing an ending
+    /// from the menu is how it gets a consistent one.
+    pub fn detect(text: &Rope) -> LineEnding {
+        // One line, capped: a minified file is one line, and its first
+        // terminator may be a megabyte in.
+        let mut chars = text.chars().take(4096);
+        while let Some(c) = chars.next() {
+            match c {
+                '\r' => {
+                    return match chars.next() {
+                        Some('\n') => LineEnding::Crlf,
+                        _ => LineEnding::Cr,
+                    }
+                }
+                '\n' => return LineEnding::Lf,
+                _ => {}
+            }
+        }
+        LineEnding::Lf
+    }
+}
+
 /// What kind of continuous action an edit is part of, for undo.
 ///
 /// Undo that steps one character at a time is undo nobody uses: a sentence
@@ -271,6 +336,9 @@ pub struct Document {
     /// last matched the disk. What `trim_trailing_whitespace_on_save` reads, so
     /// that saving costs what was typed rather than what the file holds.
     pub touched: Touched,
+    /// What this file ends its lines with — detected when it is read, changed
+    /// from the status bar, and what a newline typed into it inserts.
+    pub line_ending: LineEnding,
     /// The run of keystrokes the last edit belonged to, and when it landed. An
     /// edit of the same kind, from where the last one left the carets, soon
     /// enough after it, joins that transaction instead of starting another.
@@ -282,6 +350,7 @@ pub struct Document {
 
 impl Document {
     pub fn new(path: Option<PathBuf>, text: Rope) -> Self {
+        let line_ending = LineEnding::detect(&text);
         let language = path
             .as_deref()
             .map(Language::from_path)
@@ -309,6 +378,7 @@ impl Document {
             rules: Vec::new(),
             bands: Vec::new(),
             touched: Touched::All,
+            line_ending,
             open_group: None,
             read_only: false,
         }

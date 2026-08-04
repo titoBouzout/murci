@@ -401,6 +401,11 @@ pub enum Action {
         syntax: Option<std::sync::Arc<str>>,
         map: HighlightMap,
     },
+    /// Rewrite a document's line terminators, as one undoable change.
+    SetLineEnding {
+        view: TabId,
+        ending: crate::state::document::LineEnding,
+    },
     /// Ask the colourer what the caret is standing inside of. Answered by
     /// `ScopeAt`, and by a popup at that character.
     ShowScope { view: TabId, at: Option<usize> },

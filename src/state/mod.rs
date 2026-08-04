@@ -2107,6 +2107,9 @@ impl AppState {
                 // that no longer exists, and keeping it would let one Ctrl+Z
                 // reinstate text that was never on disk.
                 doc.text = Rope::from_str(&text);
+                // The file on disk may have been rewritten with different
+                // terminators; the status line has to say what is there now.
+                doc.line_ending = document::LineEnding::detect(&doc.text);
                 doc.version += 1;
                 doc.saved_version = doc.version;
                 doc.touched.saved();
@@ -2250,6 +2253,7 @@ impl AppState {
                     self.request_highlight(doc, w);
                 }
             }
+            Action::SetLineEnding { view, ending } => self.set_line_ending(view, ending, w),
             Action::ShowScope { view, at } => self.ask_scope(view, at, w),
             Action::ScopeAt {
                 doc,
@@ -3672,6 +3676,87 @@ impl AppState {
         // A hover nobody asked for stays out of the way: no keyboard, and gone
         // when the pointer moves on.
         self.open_popup(ask.view, ask.anchor, title, PopupKind::Info, view, ask.auto, w);
+    }
+
+    /// Rewrite every line terminator in a document, as one undoable change.
+    ///
+    /// This is the one place that reads a whole rope on purpose, and it is
+    /// allowed to: it is a thing the user asked for once, by name, about a file
+    /// they are looking at — not something a frame or a keystroke pays for. It
+    /// is still a transaction, so it is one Ctrl+Z, and it still goes through
+    /// `apply_edit`, so every other view of the rope follows it.
+    ///
+    /// The edits run back to front so each `start` is still true when its
+    /// splice lands, and a file already ending its lines the right way produces
+    /// no edits at all rather than a no-op transaction that dirties the buffer.
+    fn set_line_ending(&mut self, view: TabId, ending: document::LineEnding, w: &Workers) {
+        let Some(doc_id) = self.views.get(&view).map(|v| v.doc) else {
+            return;
+        };
+        let before: Vec<Caret> = self
+            .views
+            .get(&view)
+            .map(|v| v.carets().to_vec())
+            .unwrap_or_default();
+        let Some(doc) = self.docs.get(doc_id) else { return };
+        if doc.read_only {
+            self.set_status("read-only");
+            return;
+        }
+        let text = &doc.text;
+        let want = ending.as_str();
+        let mut edits: Vec<Edit> = Vec::new();
+        for line in 0..text.len_lines() {
+            let start = text.line_to_char(line);
+            let end = start + text.line(line).len_chars();
+            let mut from = end;
+            while from > start && matches!(text.char(from - 1), '\n' | '\r') {
+                from -= 1;
+            }
+            if from == end {
+                continue;
+            }
+            let had = text.slice(from..end).to_string();
+            if had == want {
+                continue;
+            }
+            edits.push(Edit {
+                start: from,
+                removed: had,
+                inserted: want.to_string(),
+            });
+        }
+        edits.reverse();
+
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            doc.line_ending = ending;
+        }
+        if edits.is_empty() {
+            self.set_status(format!("line endings: {}", ending.label()));
+            return;
+        }
+        let Some(doc) = self.docs.get_mut(doc_id) else { return };
+        for edit in &edits {
+            doc.apply_edit(edit);
+        }
+        let after: Vec<Caret> = before
+            .iter()
+            .map(|caret| Caret {
+                anchor: document::map_position(caret.anchor, &edits),
+                cursor: document::map_position(caret.cursor, &edits),
+                ..*caret
+            })
+            .collect();
+        if let Some(v) = self.views.get_mut(&view) {
+            v.set_carets(after.clone());
+        }
+        self.follow_edits(view, doc_id, &edits);
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            doc.record(Transaction { edits, before, after });
+        }
+        self.request_highlight(doc_id, w);
+        self.notify_lsp_change(doc_id, w);
+        self.set_status(format!("line endings: {}", ending.label()));
     }
 
     /// Ask the colourer what the caret is standing inside of.
@@ -5310,7 +5395,10 @@ fn build_edits(
 
         EditOp::Newline => {
             let line = text.char_to_line(sel_start);
-            let mut inserted = String::from("\n");
+            // The file's own terminator, not `\n`: a CRLF file typed into
+            // otherwise grows lines that end differently from the ones above
+            // them, and comes out of a save as a whole-file diff.
+            let mut inserted = String::from(doc.line_ending.as_str());
             inserted.push_str(&line_indent(doc, line));
             let after = sel_start + inserted.chars().count();
             (
@@ -5917,6 +6005,64 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
+    }
+
+    /// The line ending is read off the file rather than assumed, a newline
+    /// typed into a CRLF file is a CRLF, and choosing one from the status bar
+    /// rewrites the rest as one undoable change.
+    #[test]
+    fn a_file_keeps_the_line_endings_it_arrived_with_until_told_otherwise() {
+        use crate::state::document::LineEnding;
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+
+        // As if read off disk.
+        {
+            let d = state.docs.get_mut(doc).unwrap();
+            d.text = Rope::from_str("one\r\ntwo\r\n");
+            d.line_ending = LineEnding::detect(&d.text);
+        }
+        assert_eq!(state.docs.get(doc).unwrap().line_ending, LineEnding::Crlf);
+
+        // A newline typed into it is the file's own terminator, not "\n".
+        let at = 3;
+        state
+            .views
+            .get_mut(&tab)
+            .unwrap()
+            .set_carets(vec![Caret { anchor: at, cursor: at, goal_col: None, primary: true }]);
+        state.apply(Action::Edit { tab, op: EditOp::Newline }, &w);
+        assert_eq!(
+            state.docs.get(doc).unwrap().text.to_string(),
+            "one\r\n\r\ntwo\r\n"
+        );
+
+        // And converting rewrites every one of them, as one undo.
+        let undos = state.docs.get(doc).unwrap().undo.len();
+        state.apply(
+            Action::SetLineEnding { view: tab, ending: LineEnding::Lf },
+            &w,
+        );
+        assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "one\n\ntwo\n");
+        assert_eq!(state.docs.get(doc).unwrap().undo.len(), undos + 1);
+
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(
+            state.docs.get(doc).unwrap().text.to_string(),
+            "one\r\n\r\ntwo\r\n"
+        );
+
+        // Converting a file that already ends its lines that way changes
+        // nothing, and does not dirty it with a transaction that does nothing.
+        let undos = state.docs.get(doc).unwrap().undo.len();
+        state.apply(
+            Action::SetLineEnding { view: tab, ending: LineEnding::Crlf },
+            &w,
+        );
+        assert_eq!(state.docs.get(doc).unwrap().undo.len(), undos);
     }
 
     /// A word typed is one undo, not one undo per letter. Moving the caret in
