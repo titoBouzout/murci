@@ -54,6 +54,10 @@ pub enum Command {
     /// Add a folder to the sidebar without disturbing the ones already there —
     /// the picker behind the folder-list button.
     AddFolder,
+    /// The folder list as a palette: every root this editor has ever been
+    /// pointed at, picked by name. It used to be a menu hanging off a button
+    /// in the sidebar; a list of names belongs in the thing that finds names.
+    RecentFolders,
     /// Forget the folders in the list that are not there any more.
     ClearMissingFolders,
     /// Open `folders.json` itself: the list is a file, so editing it is
@@ -263,6 +267,7 @@ impl Command {
             ("New File".into(), Command::NewFile),
             ("Open File…".into(), Command::OpenFile),
             ("Open Folder…".into(), Command::OpenFolder),
+            ("Open Recent Folder…".into(), Command::RecentFolders),
             ("Add Folder to Sidebar…".into(), Command::AddFolder),
             ("Edit Folder List…".into(), Command::EditFolders),
             (
@@ -493,6 +498,7 @@ impl Command {
             "open_file" => Command::OpenFile,
             "open_folder" => Command::OpenFolder,
             "add_folder" | "load_folder" => Command::AddFolder,
+            "recent_folders" | "recent_folder" => Command::RecentFolders,
             "clear_missing_folders" => Command::ClearMissingFolders,
             "edit_folders" | "open_folders" => Command::EditFolders,
             "open_in_new_window" => Command::OpenInNewWindow,
@@ -769,6 +775,7 @@ impl Command {
             Command::OpenFile => Action::OpenFileDialog,
             Command::OpenFolder => Action::OpenFolderDialog,
             Command::AddFolder => Action::AddFolderDialog,
+            Command::RecentFolders => Action::OpenPalette(crate::state::palette::Kind::Folder),
             Command::ClearMissingFolders => Action::ClearMissingFolders,
             Command::EditFolders => {
                 Action::OpenUserFile(crate::user::folders::FOLDERS)

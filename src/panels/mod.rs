@@ -18,8 +18,6 @@ pub enum PanelId {
 /// line in `default_panels`.
 pub trait Panel {
     fn id(&self) -> PanelId;
-    fn title(&self) -> &'static str;
-    fn icon(&self) -> &'static str;
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action>;
 
     /// The narrowest the sidebar can be without cropping this panel's content,

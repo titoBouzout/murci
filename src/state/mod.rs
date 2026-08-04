@@ -691,6 +691,7 @@ impl AppState {
                     palette::Kind::ColorScheme => {
                         palette::Palette::color_schemes(&self.color_scheme)
                     }
+                    palette::Kind::Folder => palette::Palette::folders(&self.folders),
                 };
                 self.win_mut().palette = Some(palette);
             }

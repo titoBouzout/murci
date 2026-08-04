@@ -41,11 +41,5 @@ pub fn install(ctx: &egui::Context) {
 // so none of these can collide with a character a document contains.
 pub const CLOSE: &str = "\u{e5cd}";
 pub const ADD: &str = "\u{e145}";
-pub const REFRESH: &str = "\u{e5d5}";
-pub const FOLDER: &str = "\u{e2c7}";
-pub const FOLDER_TREE: &str = "\u{e97a}";
-pub const SEARCH: &str = "\u{e8b6}";
 pub const WARNING: &str = "\u{e002}";
 pub const ERROR: &str = "\u{e000}";
-pub const CHEVRON_LEFT: &str = "\u{e5cb}";
-pub const CHEVRON_RIGHT: &str = "\u{e5cc}";

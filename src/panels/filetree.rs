@@ -36,13 +36,6 @@ impl Panel for FileTreePanel {
     fn id(&self) -> PanelId {
         PanelId::Files
     }
-    fn title(&self) -> &'static str {
-        "Files"
-    }
-    fn icon(&self) -> &'static str {
-        crate::ui::icon::FOLDER
-    }
-
     /// The narrowest the sidebar can be with every open row's name whole.
     /// Proportional to what the user has expanded — which is what it has to
     /// measure, and it only runs when they ask for it by double-clicking the
@@ -90,16 +83,10 @@ impl Panel for FileTreePanel {
             return actions;
         }
 
-        // No title: the workspace is a row in the tree like any other folder.
-        // The strip stays for the buttons that act on the panel as a whole.
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button(crate::ui::icon::REFRESH).on_hover_text("Refresh").clicked() {
-                    actions.push(Action::RefreshTree);
-                }
-            });
-        });
-        ui.add_space(2.0);
+        // No title and no buttons: the workspace is a row in the tree like any
+        // other folder, and refreshing it is a command like anything else. The
+        // tree watches the directories it is showing, so the button was for a
+        // case the watches already cover.
 
         // Only what the user has actually expanded, then virtualized on top of
         // that — so the row count is bounded twice over.

@@ -27,6 +27,7 @@ use crate::state::action::Action;
 pub enum Kind {
     Command,
     ColorScheme,
+    Folder,
 }
 
 impl Kind {
@@ -35,6 +36,7 @@ impl Kind {
         match self {
             Kind::Command => "run a command",
             Kind::ColorScheme => "pick a colour scheme",
+            Kind::Folder => "open a folder you have worked in",
         }
     }
 }
@@ -50,6 +52,10 @@ pub enum Value {
     /// The name a scheme is stored under, which is not always its caption —
     /// the user's are shown `user: name` and stored as `name`.
     Scheme(String),
+    /// A folder out of `folders.json` — every root this editor has ever been
+    /// pointed at. Picking one shows it beside the roots already there rather
+    /// than replacing them, which is what *Promote* means everywhere else.
+    Folder(std::path::PathBuf),
 }
 
 impl Row {
@@ -57,6 +63,7 @@ impl Row {
         match &self.value {
             Value::Command(command) => Action::RunCommand(command.clone()),
             Value::Scheme(name) => Action::SetColorScheme(name.clone()),
+            Value::Folder(path) => Action::AddTreeRoot(path.clone()),
         }
     }
 }
@@ -123,4 +130,26 @@ impl Palette {
             selected,
         }
     }
+
+    /// Every folder this editor has ever been opened on, from `folders.json`.
+    ///
+    /// The list the sidebar used to hang off a button of its own; it is a list
+    /// of names, so it belongs in the thing that finds names. Bounded by the
+    /// file, which is a list of places you work rather than a listing of disk.
+    pub fn folders(folders: &[std::path::PathBuf]) -> Palette {
+        let rows: Vec<Row> = folders
+            .iter()
+            .map(|path| Row {
+                caption: path.display().to_string(),
+                value: Value::Folder(path.clone()),
+            })
+            .collect();
+        Palette {
+            kind: Kind::Folder,
+            rows,
+            query: String::new(),
+            selected: 0,
+        }
+    }
 }
+
