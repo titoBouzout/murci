@@ -1099,14 +1099,22 @@ impl AppState {
             }
             Action::CloseOtherTabs { keep, force } => {
                 // Back to front: closing shifts every later index. Without
-                // `force` a tab with unsaved changes stays — "close others" is
-                // a tidying gesture, not a way to lose work.
+                // `force` a tab whose work would be lost stays — "close others"
+                // is a tidying gesture, not a way to lose work.
+                //
+                // Which is `would_lose_work`, the same question closing one tab
+                // asks, and not merely "is it dirty": a scratch buffer someone
+                // typed in and emptied again is dirty and holds nothing, and a
+                // second view of a rope another tab still shows loses nothing
+                // either. Both used to survive a tidy-up that was asked to take
+                // them, and the second one left the thing being tidied behind.
                 let keep_id = self.win().tabs.get(keep).map(|t| t.id);
                 for index in (0..self.win().tabs.len()).rev() {
-                    if Some(self.win().tabs[index].id) == keep_id {
+                    let id = self.win().tabs[index].id;
+                    if Some(id) == keep_id {
                         continue;
                     }
-                    if !force && self.is_tab_dirty(index) {
+                    if !force && self.would_lose_work(id) {
                         continue;
                     }
                     self.close_tab(index, w);
@@ -2370,15 +2378,6 @@ impl AppState {
             Some(below) => below.to_path_buf(),
             None => path.to_path_buf(),
         }
-    }
-
-    fn is_tab_dirty(&self, index: usize) -> bool {
-        self.win().tabs
-            .get(index)
-            .map(|t| t.id)
-            .and_then(|t| self.doc_of(t))
-            .map(|d| d.is_dirty())
-            .unwrap_or(false)
     }
 
     /// True when a change notification for this path is the echo of our own
@@ -5576,6 +5575,41 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
+    }
+
+    /// "Close others" tidies away the scratch tabs, which is what it is for.
+    /// A buffer someone typed in and emptied again is dirty and holds nothing;
+    /// it used to survive the gesture that was asked to take it, while a buffer
+    /// with actual text in it still does.
+    #[test]
+    fn close_others_takes_an_empty_scratch_tab_and_leaves_a_written_one() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+
+        // The one to keep.
+        state.apply(Action::NewFile, &w);
+        let keep = state.active_tab_id().unwrap();
+
+        // Typed in and emptied again: dirty, and nothing to lose.
+        state.apply(Action::NewFile, &w);
+        let empty = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab: empty, op: EditOp::Paste("x".into()) }, &w);
+        state.apply(Action::Edit { tab: empty, op: EditOp::Backspace }, &w);
+        assert!(state.doc_of(empty).unwrap().is_dirty());
+        assert_eq!(state.doc_of(empty).unwrap().text.len_chars(), 0);
+
+        // Typed in and left that way: work, and it stays.
+        state.apply(Action::NewFile, &w);
+        let written = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab: written, op: EditOp::Paste("hello".into()) }, &w);
+
+        let at = state.win().tabs.iter().position(|t| t.id == keep).unwrap();
+        state.apply(Action::CloseOtherTabs { keep: at, force: false }, &w);
+
+        let left: Vec<_> = state.win().tabs.iter().map(|t| t.id).collect();
+        assert!(left.contains(&keep), "the tab it was told to keep");
+        assert!(left.contains(&written), "a buffer with text in it is work");
+        assert!(!left.contains(&empty), "an emptied scratch buffer is not");
     }
 
     /// The palette opens on the command it last ran, so using one twice is the
