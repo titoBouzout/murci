@@ -218,9 +218,10 @@ pub struct AppState {
     /// manager moves it; all we can do is say when it began.
     pub should_drag: Option<WindowId>,
 
-    /// Files of recently closed tabs, newest last — what `undo_close_tab`
-    /// reopens. Bounded: a long session must not accumulate a list.
-    closed: Vec<PathBuf>,
+    /// Recently closed tabs, newest last — what `undo_close_tab` reopens, each
+    /// with the scroll, carets and per-view preferences it had when it went.
+    /// Bounded: a long session must not accumulate a list.
+    closed: Vec<(PathBuf, session::ViewSession)>,
     /// Reads already dispatched, and every window waiting on each — a read is
     /// slow enough that the focus can move while it is in flight, so a file
     /// opens where it was asked for rather than wherever the user drifted to,
@@ -240,6 +241,12 @@ pub struct AppState {
     /// a file another window turned out to hold is a file we do not put text
     /// into. Bounded by the tabs one session had open.
     restoring: HashMap<PathBuf, String>,
+    /// The scroll and carets a tab is coming back to, by the path it belongs
+    /// to, waiting for that path to become a view. Filled by the session and
+    /// by "reopen closed tab", and emptied by the view being made either way —
+    /// a file another window turned out to hold is not one we place a caret
+    /// in. Bounded by the tabs one session had open.
+    reopening: HashMap<PathBuf, session::ViewSession>,
     /// Views whose tab goes as soon as the file under it is on disk: what
     /// answering "Save" to a modified tab's closing question means. Bounded by
     /// the tabs that are open, and emptied by the save's reply either way — a
@@ -316,6 +323,7 @@ impl Default for AppState {
             pending_goto: None,
             saving: HashMap::new(),
             restoring: HashMap::new(),
+            reopening: HashMap::new(),
             pending_drop: None,
             close_after_save: HashMap::new(),
             asks: HashMap::new(),
@@ -515,6 +523,7 @@ impl AppState {
     fn abandon_open(&mut self, path: &Path) {
         self.opening.remove(path);
         self.restoring.remove(path);
+        self.reopening.remove(path);
         if self.pending_peek.as_ref().is_some_and(|p| p.path == path) {
             self.pending_peek = None;
         }
@@ -1055,7 +1064,13 @@ impl AppState {
             // left for it to pick up, exactly as `should_raise` is.
             Action::DragWindow(id) => self.should_drag = Some(id),
             Action::ReopenClosedTab => match self.closed.pop() {
-                Some(path) => self.open_path(path, w),
+                Some((path, view)) => {
+                    // The view goes in first: the read is asynchronous, and by
+                    // the time the file lands the only place that remembers
+                    // where the tab was looking is here.
+                    self.reopening.insert(path.clone(), view);
+                    self.open_path(path, w);
+                }
                 None => self.set_status("no recently closed file"),
             },
             Action::ReloadTab(index) => self.reload_tab(index, w),
@@ -2154,7 +2169,14 @@ impl AppState {
                     .filter(|text| text.len() <= session::MAX_UNSAVED);
                 (doc.path.is_some() || text.is_some()).then_some((
                     index,
-                    session::TabSession { path: doc.path.clone(), text },
+                    session::TabSession {
+                        path: doc.path.clone(),
+                        text,
+                        // Where it was looking and how it was reading —
+                        // a tab that comes back at the top of the file is a
+                        // tab you have to find your place in again.
+                        view: self.views.get(&t.id).map(|v| v.session()).unwrap_or_default(),
+                    },
                 ))
             })
             .take(session::MAX_FILES)
@@ -2234,12 +2256,24 @@ impl AppState {
                 window
                     .files
                     .into_iter()
-                    .map(|path| session::TabSession { path: Some(path), text: None })
+                    .map(|path| session::TabSession {
+                        path: Some(path),
+                        ..session::TabSession::default()
+                    })
                     .collect()
             } else {
                 window.tabs
             };
             for tab in tabs.into_iter().take(session::MAX_FILES) {
+                // The scroll and the carets go in before the open, because the
+                // read is asynchronous and by the time the file lands nothing
+                // else remembers where this tab was looking. A buffer with no
+                // path is placed straight after, since there is no path to
+                // wait on.
+                if let Some(path) = tab.path.clone() {
+                    self.reopening.insert(path, tab.view.clone());
+                }
+                let pending = tab.path.is_none().then(|| tab.view.clone());
                 match tab.text {
                     // Text of its own: the session file is where it lives, so
                     // it comes back from there and stays marked unsaved.
@@ -2252,6 +2286,19 @@ impl AppState {
                         Some(path) => self.apply(Action::OpenPath(path), w),
                         None => {}
                     },
+                }
+                // An untitled buffer is made synchronously, so its view is
+                // right here, at the end of this window's tabs.
+                if let Some(pending) = pending {
+                    let id = self.win().tabs.last().map(|t| t.id);
+                    if let Some(view) = id.and_then(|id| self.views.get(&id)) {
+                        let len = self.docs.get(view.doc).map(|d| d.text.len_chars());
+                        if let (Some(len), Some(view)) =
+                            (len, id.and_then(|id| self.views.get_mut(&id)))
+                        {
+                            view.restore(&pending, len);
+                        }
+                    }
                 }
             }
         }
@@ -2282,7 +2329,17 @@ impl AppState {
 
     fn open_doc_tab(&mut self, doc: DocId) {
         let id = self.next_tab();
-        self.views.insert(id, self.new_view(doc));
+        let mut view = self.new_view(doc);
+        // A tab coming back — from the session, or from "reopen closed tab" —
+        // is put back where it was looking. Taken, not read: the next tab onto
+        // the same file is a new view and starts where a new view starts.
+        if let Some(path) = self.docs.get(doc).and_then(|d| d.path.clone()) {
+            if let Some(session) = self.reopening.remove(&path) {
+                let len = self.docs.get(doc).map(|d| d.text.len_chars()).unwrap_or(0);
+                view.restore(&session, len);
+            }
+        }
+        self.views.insert(id, view);
         self.win_mut().tabs.push(Tab {
             id,
             content: Box::new(EditorTab::new(doc)),
@@ -2710,13 +2767,15 @@ impl AppState {
             self.close_popups_from(popup, w);
         }
         let tab = self.win_mut().tabs.remove(index);
-        let doc = self.views.remove(&tab.id).map(|v| v.doc);
+        let closing = self.views.remove(&tab.id);
+        let doc = closing.as_ref().map(|v| v.doc);
+        let view = closing.map(|v| v.session()).unwrap_or_default();
 
         // Remembered so `undo_close_tab` has something to reopen. Bounded, and
         // only files: an untitled buffer has nothing to reopen from.
         if let Some(path) = doc.and_then(|d| self.docs.get(d)).and_then(|d| d.path.clone()) {
-            self.closed.retain(|p| *p != path);
-            self.closed.push(path);
+            self.closed.retain(|(p, _)| *p != path);
+            self.closed.push((path, view));
             if self.closed.len() > 32 {
                 self.closed.remove(0);
             }
@@ -5925,6 +5984,57 @@ mod tests {
         state.apply(Action::CloseView(first), &w);
         assert!(state.win().tabs.is_empty());
         assert!(state.should_quit);
+    }
+
+    /// A tab is where it was looking as much as it is its file: the scroll,
+    /// every caret and the per-view preferences come back with it, both from
+    /// "reopen closed tab" and from a session written on the way out.
+    #[test]
+    fn a_reopened_tab_comes_back_where_it_was_looking() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str(&"line\n".repeat(200));
+        let path = state.docs[doc].path.clone().unwrap();
+
+        {
+            let view = state.views.get_mut(&tab).unwrap();
+            view.scroll_y = 120.0;
+            view.set_carets(vec![Caret::at(10), Caret::at(40)]);
+            view.word_wrap = true;
+            view.minimap = false;
+        }
+        // What a session would write, before anything is closed.
+        let written = state.session();
+        assert_eq!(written.tabs.len(), 1);
+        assert_eq!(written.tabs[0].view.carets.len(), 2);
+
+        state.apply(Action::CloseTab(0), &w);
+        assert!(state.win().tabs.is_empty());
+
+        // Reopened by hand. The file is not on disk, so the document is put
+        // back the way the open path would have — what matters here is that
+        // the view state was waiting for it.
+        assert_eq!(state.reopening.len(), 0);
+        state.apply(Action::ReopenClosedTab, &w);
+        assert!(
+            state.reopening.contains_key(&path),
+            "the view is waiting for the file it belongs to"
+        );
+        let doc = state.docs.insert(Document::new(
+            Some(path.clone()),
+            Rope::from_str(&"line\n".repeat(200)),
+        ));
+        state.open_doc_tab(doc);
+        let back = state.active_tab_id().unwrap();
+        let view = &state.views[&back];
+        assert_eq!(view.scroll_y, 120.0);
+        assert_eq!(view.carets().len(), 2);
+        assert_eq!(view.carets()[0].cursor, 10);
+        assert!(view.word_wrap && !view.minimap);
+        assert!(
+            state.reopening.is_empty(),
+            "it is taken, so the next view of the same file starts fresh"
+        );
     }
 
     /// A tab dragged out of its window goes to the window it was dropped on —

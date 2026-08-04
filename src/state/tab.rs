@@ -131,6 +131,57 @@ impl EditorView {
         &self.carets
     }
 
+    /// What a session carries of this view: where it was looking, and how.
+    pub fn session(&self) -> crate::user::session::ViewSession {
+        crate::user::session::ViewSession {
+            scroll_y: self.scroll_y,
+            scroll_x: self.scroll_x,
+            carets: self
+                .carets
+                .iter()
+                .take(crate::user::session::MAX_CARETS)
+                .map(|c| (c.anchor, c.cursor))
+                .collect(),
+            word_wrap: Some(self.word_wrap),
+            minimap: Some(self.minimap),
+            current_line: Some(self.current_line),
+        }
+    }
+
+    /// Put one back. Clamped to the document, because the file on disk may
+    /// have changed since it was written — a caret past the end is a number
+    /// from a file, not a place in this text.
+    pub fn restore(&mut self, session: &crate::user::session::ViewSession, len: usize) {
+        self.scroll_y = session.scroll_y.max(0.0);
+        self.scroll_x = session.scroll_x.max(0.0);
+        if let Some(wrap) = session.word_wrap {
+            self.word_wrap = wrap;
+        }
+        if let Some(minimap) = session.minimap {
+            self.minimap = minimap;
+        }
+        if let Some(current_line) = session.current_line {
+            self.current_line = current_line;
+        }
+        let carets: Vec<Caret> = session
+            .carets
+            .iter()
+            .take(crate::user::session::MAX_CARETS)
+            .map(|(anchor, cursor)| Caret {
+                anchor: (*anchor).min(len),
+                cursor: (*cursor).min(len),
+                goal_col: None,
+                primary: false,
+            })
+            .collect();
+        if !carets.is_empty() {
+            self.set_carets(carets);
+        }
+        // The scroll is what was written, not wherever the caret would put it:
+        // a view is restored to what it was showing.
+        self.scroll_to_cursor = false;
+    }
+
     /// The caret the view follows. The invariants guarantee it exists.
     pub fn primary(&self) -> Caret {
         self.carets

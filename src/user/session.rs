@@ -66,7 +66,37 @@ pub struct WindowSession {
 pub struct TabSession {
     pub path: Option<PathBuf>,
     pub text: Option<String>,
+    /// Where in the file you were, and how you were reading it. A tab that
+    /// comes back at the top of the file is a tab you have to find your place
+    /// in again — the text is only half of what was open.
+    pub view: ViewSession,
 }
+
+/// One view, as far as a session can carry it: what it was looking at and how.
+///
+/// The carets are here as plain `(anchor, cursor)` pairs — all of them, not
+/// the first one, because a view holds carets and coming back to one of the
+/// four you left is coming back to a different view. Everything is optional,
+/// so a tab written before this existed comes back at the top of the file
+/// rather than not at all.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewSession {
+    pub scroll_y: f32,
+    pub scroll_x: f32,
+    pub carets: Vec<(usize, usize)>,
+    /// How this view draws. `None` means "whatever `settings.json` says a new
+    /// view looks like" — a view that never disagreed with the preference
+    /// keeps following it rather than freezing the answer it happened to have.
+    pub word_wrap: Option<bool>,
+    pub minimap: Option<bool>,
+    pub current_line: Option<bool>,
+}
+
+/// A view whose carets number more than this is one something generated, and
+/// carrying every one of them across a restart is a session file that grows
+/// without bound. The first of them is what you came back for anyway.
+pub const MAX_CARETS: usize = 512;
 
 /// Restoring must never cost more than opening the same things by hand would,
 /// so the two unbounded lists are capped.
