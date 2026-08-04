@@ -2349,9 +2349,9 @@ impl AppState {
                     },
                 }
                 // An untitled buffer is made synchronously, so its view is
-                // right here, at the end of this window's tabs.
+                // right here — the tab that was just opened is the active one.
                 if let Some(pending) = pending {
-                    let id = self.win().tabs.last().map(|t| t.id);
+                    let id = self.win().active_tab_id();
                     if let Some(view) = id.and_then(|id| self.views.get(&id)) {
                         let len = self.docs.get(view.doc).map(|d| d.text.len_chars());
                         if let (Some(len), Some(view)) =
@@ -2401,11 +2401,23 @@ impl AppState {
             }
         }
         self.views.insert(id, view);
-        self.win_mut().tabs.push(Tab {
-            id,
-            content: Box::new(EditorTab::new(doc)),
-        });
-        self.win_mut().active_tab = Some(self.win().tabs.len() - 1);
+        // Beside what it came from, not at the far end of the strip: a file
+        // opened while reading another one belongs next to it, and a tab that
+        // appears past the edge of a full bar is a tab nobody saw open.
+        // A restored session still lands in order — each tab arrives active,
+        // so the next one goes after it.
+        let at = match self.win().active_tab {
+            Some(index) => (index + 1).min(self.win().tabs.len()),
+            None => self.win().tabs.len(),
+        };
+        self.win_mut().tabs.insert(
+            at,
+            Tab {
+                id,
+                content: Box::new(EditorTab::new(doc)),
+            },
+        );
+        self.win_mut().active_tab = Some(at);
     }
 
     /// Move a tab into a window of its own.
@@ -5243,6 +5255,31 @@ mod tests {
         // Typing is a different list, so the pick goes back to the top of it.
         state.apply(Action::SetPaletteQuery("save".into()), &w);
         assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
+    }
+
+    /// A tab opens next to the one it was opened from, not at the end of the
+    /// strip — and the tabs that were there keep their order.
+    #[test]
+    fn a_new_tab_opens_to_the_right_of_the_focused_one() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::NewFile, &w);
+        let (first, second, third) = (
+            state.win().tabs[0].id,
+            state.win().tabs[1].id,
+            state.win().tabs[2].id,
+        );
+        // Opened one after another, each at the end: that *is* to the right.
+        assert_eq!(state.active_tab_id(), Some(third));
+
+        state.apply(Action::SelectTab(0), &w);
+        state.apply(Action::NewFile, &w);
+        let made = state.active_tab_id().unwrap();
+        let order: Vec<TabId> = state.win().tabs.iter().map(|t| t.id).collect();
+        assert_eq!(order, [first, made, second, third]);
+        assert_eq!(state.win().active_tab, Some(1));
     }
 
     /// Dragging a tab out of the window carries the *view*, not a copy of it:
