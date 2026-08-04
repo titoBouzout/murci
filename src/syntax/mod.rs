@@ -31,6 +31,13 @@ pub enum Style {
     Escape,
 }
 
+impl Style {
+    /// How many there are. The theme keeps one colour per style in an array,
+    /// so the two have to agree, and this is the one place the number is
+    /// written down.
+    pub const COUNT: usize = Style::Escape as usize + 1;
+}
+
 /// A styled run of characters within a single line, in *character* columns.
 #[derive(Copy, Clone, Debug)]
 pub struct Span {

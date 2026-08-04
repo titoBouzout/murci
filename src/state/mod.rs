@@ -1,5 +1,6 @@
 pub mod action;
 pub mod derived;
+pub mod dialog;
 pub mod document;
 pub mod filetree;
 pub mod jumps;
@@ -153,6 +154,13 @@ pub struct AppState {
     /// by a worker — never grown here, or two windows would disagree with disk.
     pub folders: Vec<PathBuf>,
     pub theme: Theme,
+    /// The colour scheme in force, by name — what `settings.json` says and
+    /// what the switcher shows a tick beside.
+    pub color_scheme: String,
+    /// What was wrong with it, if anything. Reported like a keymap error
+    /// rather than being fatal: a scheme that will not parse leaves the
+    /// built-in colours, which is what you need to go and fix it.
+    pub theme_errors: Vec<String>,
     pub keymap: Keymap,
     pub menus: Menus,
     /// Clipboard work for the frame loop: egui owns the clipboard, not us.
@@ -277,6 +285,8 @@ impl Default for AppState {
             workspace: None,
             folders: Vec::new(),
             theme: Theme::default(),
+            color_scheme: crate::user::schemes::DEFAULT_SCHEME.to_string(),
+            theme_errors: Vec::new(),
             keymap: Keymap::default(),
             menus: Menus::default(),
             clipboard: Vec::new(),
@@ -466,7 +476,21 @@ impl AppState {
     /// it is what makes a keymap or a folder list edited from anywhere — this
     /// editor, another one, a script — take effect without a restart.
     fn sync_user_watches(&mut self, w: &Workers) {
-        let dirs = crate::user::dir().into_iter().collect();
+        // The folder and the folders inside it, named one by one: the maps are
+        // in `shortcuts/`, the context menus in `menus/` and the schemes in
+        // `color-schemes/`, and watches here are never recursive. A handful of
+        // known directories is a handful of watches, not a walk.
+        let dirs: Vec<PathBuf> = crate::user::dir()
+            .into_iter()
+            .flat_map(|dir| {
+                [
+                    dir.clone(),
+                    dir.join("shortcuts"),
+                    dir.join("menus"),
+                    dir.join(crate::user::SCHEMES_DIR),
+                ]
+            })
+            .collect();
         self.sync_watches(WatchScope::User, dirs, w);
     }
 
@@ -654,21 +678,64 @@ impl AppState {
                     }
                 });
             }
-            Action::OpenPalette => {
-                // Opened on what it last ran, so a command used twice running
-                // is the chord and Enter. With an empty query every row
-                // matches, so the row's place in the catalogue is its place in
-                // the matches too.
-                let at = self
-                    .last_command
-                    .as_ref()
-                    .and_then(|last| {
-                        crate::keymap::Command::catalogue()
-                            .iter()
-                            .position(|(_, command)| command == last)
-                    })
-                    .unwrap_or(0);
-                self.win_mut().palette = Some(palette::Palette::at(at));
+            Action::OpenPalette(kind) => {
+                // The rows are built here, once, rather than on every frame
+                // the palette is up: a folder of colour schemes is a listing,
+                // and a listing does not belong in a frame.
+                let palette = match kind {
+                    // Opened on what it last ran, so a command used twice
+                    // running is the chord and Enter.
+                    palette::Kind::Command => {
+                        palette::Palette::commands(self.last_command.as_ref())
+                    }
+                    palette::Kind::ColorScheme => {
+                        palette::Palette::color_schemes(&self.color_scheme)
+                    }
+                };
+                self.win_mut().palette = Some(palette);
+            }
+            Action::NewColorScheme => {
+                // Serialised here, where the theme is; written and named on a
+                // thread, because both touch disk and one of them blocks.
+                let text = crate::user::schemes::to_jsonc(&self.theme);
+                let suggested = format!("{}-copy.json", self.color_scheme);
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    let dir = match crate::user::ensure().map(|d| d.join(crate::user::SCHEMES_DIR)) {
+                        Ok(dir) => dir,
+                        Err(err) => {
+                            let _ = tx.send(Action::Error(err));
+                            return;
+                        }
+                    };
+                    let _ = std::fs::create_dir_all(&dir);
+                    let picked = rfd::FileDialog::new()
+                        .set_title("New Color Scheme")
+                        .set_directory(&dir)
+                        .set_file_name(&suggested)
+                        .save_file();
+                    let Some(path) = picked else { return };
+                    let _ = tx.send(match std::fs::write(&path, text) {
+                        // Opened straight away: a scheme you cannot see is a
+                        // file you have to go and find.
+                        Ok(()) => Action::OpenPath(path),
+                        Err(err) => Action::Error(format!("{}: {err}", path.display())),
+                    });
+                });
+            }
+            Action::SetColorScheme(name) => {
+                // Through the settings, not around them: the scheme in force
+                // *is* `settings.json`'s answer, and writing it anywhere else
+                // would leave the file disagreeing with the window.
+                self.win_mut().palette = None;
+                let mut settings = self.settings();
+                settings.color_scheme = name;
+                self.apply_settings(settings);
+                let message = match self.theme_errors.first() {
+                    Some(first) => format!("colour scheme: {first}"),
+                    None => format!("colour scheme: {}", self.color_scheme),
+                };
+                self.set_status(message);
             }
             Action::ClosePalette => self.win_mut().palette = None,
             Action::SetPaletteQuery(query) => {
@@ -725,32 +792,44 @@ impl AppState {
                     });
                 });
             }
+            Action::AnswerDialog(index) => {
+                // Taken first, so the dialog is already gone by the time the
+                // answer runs — an answer that raises another question must
+                // find the window free to ask it.
+                let answer = self
+                    .win_mut()
+                    .dialog
+                    .take()
+                    .and_then(|mut d| {
+                        (index < d.buttons.len()).then(|| d.buttons.swap_remove(index).action)
+                    })
+                    .flatten();
+                if let Some(action) = answer {
+                    self.apply(action, w);
+                }
+            }
             Action::RestoreDefaultConfig => {
-                // The dialog blocks and the writes touch disk, so both happen
-                // off this thread — and the confirmation names the folder,
-                // because "restore defaults" is only reassuring when you can
-                // see which folder is about to be rewritten.
+                // The confirmation names the folder, because "restore
+                // defaults" is only reassuring when you can see which folder
+                // is about to be rewritten.
+                let what = match crate::user::dir() {
+                    Some(dir) => format!(
+                        "Overwrite the settings, the shortcuts and the menus in {} \
+                         with the built-in defaults?\n\nYour edits to them are lost.",
+                        dir.display()
+                    ),
+                    None => "Restore the built-in defaults?".to_string(),
+                };
+                self.ask(dialog::Dialog::confirm(
+                    "Restore Default Config",
+                    what,
+                    dialog::Button::new("Restore", Action::RestoreDefaultConfigNow),
+                ));
+            }
+            Action::RestoreDefaultConfigNow => {
+                // The writes touch disk, so they happen off this thread.
                 let tx = w.actions.clone();
-                let dir = crate::user::dir();
                 std::thread::spawn(move || {
-                    let what = match &dir {
-                        Some(dir) => format!(
-                            "Overwrite settings.json, keymap.json, mousemap.json and the \
-                             context menus in {} with the built-in defaults?\n\n\
-                             Your edits to them are lost.",
-                            dir.display()
-                        ),
-                        None => "Restore the built-in defaults?".to_string(),
-                    };
-                    let answer = rfd::MessageDialog::new()
-                        .set_level(rfd::MessageLevel::Warning)
-                        .set_title("Restore Default Config")
-                        .set_description(what)
-                        .set_buttons(rfd::MessageButtons::YesNo)
-                        .show();
-                    if answer != rfd::MessageDialogResult::Yes {
-                        return;
-                    }
                     match crate::user::restore_defaults() {
                         // Reloading is what makes it visible without a restart:
                         // the maps in memory came from the files just replaced.
@@ -1492,34 +1571,30 @@ impl AppState {
                 if paths.is_empty() {
                     return;
                 }
-                let tx = w.actions.clone();
-                std::thread::spawn(move || {
-                    // Deleting is the one irreversible thing a menu can do, so
-                    // it always asks first — once for the whole selection, and
-                    // naming what is in it rather than just counting.
-                    let what = match paths.as_slice() {
-                        [one] => format!("Delete {}?", one.display()),
-                        many => format!(
-                            "Delete these {} items?\n\n{}",
-                            many.len(),
-                            many.iter()
-                                .map(|p| p.display().to_string())
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        ),
-                    };
-                    let answer = rfd::MessageDialog::new()
-                        .set_level(rfd::MessageLevel::Warning)
-                        .set_title("Delete")
-                        .set_description(what)
-                        .set_buttons(rfd::MessageButtons::YesNo)
-                        .show();
-                    if answer == rfd::MessageDialogResult::Yes {
-                        for path in paths {
-                            let _ = tx.send(Action::RemovePath(path));
-                        }
-                    }
-                });
+                // Deleting is the one irreversible thing a menu can do, so it
+                // always asks first — once for the whole selection, and naming
+                // what is in it rather than just counting.
+                let what = match paths.as_slice() {
+                    [one] => format!("Delete {}?", one.display()),
+                    many => format!(
+                        "Delete these {} items?\n\n{}",
+                        many.len(),
+                        many.iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                };
+                self.ask(dialog::Dialog::confirm(
+                    "Delete",
+                    what,
+                    dialog::Button::new("Delete", Action::DeletePathsNow(paths)),
+                ));
+            }
+            Action::DeletePathsNow(paths) => {
+                for path in paths {
+                    self.apply(Action::RemovePath(path), w);
+                }
             }
             Action::CreatePath { path, dir } => w.fs.create(path, dir),
             Action::MovePath { from, to } => w.fs.rename(from, to),
@@ -1889,7 +1964,8 @@ impl AppState {
             .keymap
             .errors
             .first()
-            .or_else(|| self.menus.errors.first());
+            .or_else(|| self.menus.errors.first())
+            .or_else(|| self.theme_errors.first());
         let message = match first_error {
             Some(first) => format!("settings: {first}"),
             None => format!("settings: {} bindings", self.keymap.bindings().len()),
@@ -1916,6 +1992,16 @@ impl AppState {
         self.minimap = settings.minimap;
         self.minimap_width = settings.minimap_width;
         self.current_line = settings.current_line;
+        // Colours and geometry come from two files of their own: a scheme in
+        // `color-schemes/` and `theme.json`. Both are read here, because both
+        // are watched, and both have to reach the screen without a restart.
+        let (mut theme, mut errors) = crate::user::schemes::theme(&settings.color_scheme);
+        let (metrics, metric_errors) = crate::user::theme::Metrics::load();
+        theme.metrics = metrics;
+        errors.extend(metric_errors);
+        self.theme = theme;
+        self.color_scheme = settings.color_scheme;
+        self.theme_errors = errors;
         // Views normally answer for themselves, but the file having just been
         // read *is* the user saying what they want to see: a reload that left
         // every open view wearing the old answer would look like it had failed.
@@ -1951,6 +2037,7 @@ impl AppState {
             minimap: self.minimap,
             minimap_width: self.minimap_width,
             current_line: self.current_line,
+            color_scheme: self.color_scheme.clone(),
             sidebar_side: self.win().sidebar.side,
             sidebar_width: self.win().sidebar.width,
             sidebar_visible: self.win().sidebar.visible,
@@ -2538,6 +2625,15 @@ impl AppState {
         if !doc.is_dirty() || doc.read_only {
             return false;
         }
+        // Nothing in it is nothing to lose. A buffer with no text is the state
+        // a new tab is born in, and being asked whether to write an empty file
+        // to disk on the way out is a question with no good answer — saving it
+        // produces a file nobody wants and cancelling leaves a tab that cannot
+        // be closed. It can still be saved, by asking for it: Save writes
+        // whatever the buffer says, empty included.
+        if doc.text.len_chars() == 0 {
+            return false;
+        }
         !self
             .views
             .iter()
@@ -2546,10 +2642,10 @@ impl AppState {
 
     /// Close a tab, asking first when that would throw work away.
     ///
-    /// The question is a dialog, so it happens on a thread of its own and the
-    /// answer comes back as an action like every other reply. Nothing is closed
-    /// while it is up: the tab the user is being asked about stays exactly as
-    /// it was, and a cancelled question leaves no trace.
+    /// The question is a modal over this window — raised synchronously, and
+    /// answered as an action like every other reply. Nothing is closed while
+    /// it is up: the tab the user is being asked about stays exactly as it
+    /// was, and a cancelled question leaves no trace.
     fn close_tab_asking(&mut self, index: usize, w: &Workers) {
         let Some(view) = self.win().tabs.get(index).map(|t| t.id) else {
             return;
@@ -2562,22 +2658,24 @@ impl AppState {
             .doc_of(view)
             .map(|d| d.title())
             .unwrap_or_else(|| "this file".into());
-        let tx = w.actions.clone();
-        std::thread::spawn(move || {
-            let answer = rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Warning)
-                .set_title("Unsaved changes")
-                .set_description(format!("Save changes to {name} before closing?"))
-                .set_buttons(rfd::MessageButtons::YesNoCancel)
-                .show();
-            let action = match answer {
-                rfd::MessageDialogResult::Yes => Action::SaveAndCloseView(view),
-                rfd::MessageDialogResult::No => Action::CloseView(view),
-                // Cancel, or the dialog dismissed: the tab stays.
-                _ => return,
-            };
-            let _ = tx.send(action);
+        self.ask(dialog::Dialog {
+            title: "Unsaved changes".into(),
+            message: format!("Save changes to {name} before closing?"),
+            buttons: vec![
+                dialog::Button::new("Save", Action::SaveAndCloseView(view)),
+                dialog::Button::new("Don't Save", Action::CloseView(view)),
+                dialog::Button::cancel("Cancel"),
+            ],
+            default: 0,
+            cancel: 2,
         });
+    }
+
+    /// Put a question up over the window the user is in. The one way a dialog
+    /// is raised, so "modal, and in the window that asked" is one fact rather
+    /// than a habit every call site has to keep.
+    fn ask(&mut self, dialog: dialog::Dialog) {
+        self.win_mut().dialog = Some(dialog);
     }
 
     /// Close one tab — and the window with it, when it was the last one.
@@ -4995,7 +5093,7 @@ mod tests {
         let mut state = AppState::default();
         state.apply(Action::NewFile, &w);
 
-        state.apply(Action::OpenPalette, &w);
+        state.apply(Action::OpenPalette(palette::Kind::Command), &w);
         assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
 
         let wrap = crate::keymap::Command::ToggleWordWrap;
@@ -5003,7 +5101,7 @@ mod tests {
         assert!(state.win().palette.is_none());
         assert!(state.word_wrap, "the command it picked actually ran");
 
-        state.apply(Action::OpenPalette, &w);
+        state.apply(Action::OpenPalette(palette::Kind::Command), &w);
         let at = crate::keymap::Command::catalogue()
             .iter()
             .position(|(_, command)| *command == wrap)

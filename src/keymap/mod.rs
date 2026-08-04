@@ -132,7 +132,7 @@ impl Keymap {
     }
 
     fn extend_from_json(&mut self, text: &str, origin: &str) {
-        let raw: Vec<RawBinding> = match serde_json::from_str(text) {
+        let raw: Vec<RawBinding> = match crate::user::jsonc::from_str(text) {
             Ok(raw) => raw,
             Err(err) => {
                 self.errors.push(format!("{origin}: {err}"));

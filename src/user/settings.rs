@@ -34,6 +34,11 @@ pub struct Settings {
     pub minimap_width: f32,
     /// Band the line the caret is on, selection or not.
     pub current_line: bool,
+    /// Which colour scheme the editor draws with: the name of a file in
+    /// `color-schemes/`, or of one of the schemes compiled in. A name nothing
+    /// answers to leaves the built-in default in force rather than being an
+    /// error — the editor still has to be readable enough to fix the typo.
+    pub color_scheme: String,
     pub sidebar_side: Side,
     pub sidebar_width: f32,
     pub sidebar_visible: bool,
@@ -87,6 +92,7 @@ impl Default for Settings {
             minimap: true,
             minimap_width: 120.0,
             current_line: true,
+            color_scheme: super::schemes::DEFAULT_SCHEME.to_string(),
             sidebar_side: Side::Left,
             sidebar_width: 260.0,
             sidebar_visible: true,
@@ -114,10 +120,10 @@ impl Settings {
     /// parse loses only itself: the built-in defaults still stand.
     pub fn load() -> Settings {
         let mut settings: Settings =
-            serde_json::from_str(DEFAULT_SETTINGS).unwrap_or_default();
+            super::jsonc::from_str(DEFAULT_SETTINGS).unwrap_or_default();
         if let Some(path) = super::settings_path() {
             if let Ok(text) = std::fs::read_to_string(path) {
-                if let Ok(user) = serde_json::from_str(&text) {
+                if let Ok(user) = super::jsonc::from_str(&text) {
                     settings = user;
                 }
             }
@@ -130,8 +136,20 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+        std::fs::write(&path, self.to_jsonc()?).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The file as the user reads it: every setting under the line that says
+    /// what it does.
+    ///
+    /// Written by us rather than by `to_string_pretty` because this file is
+    /// rewritten on every exit — zoom and font size are changed with chords —
+    /// and a plain serialisation would delete the documentation the template
+    /// shipped with the first time the editor closed. Emitting the comments
+    /// from `DOCS` means they cannot be lost and cannot drift: the same
+    /// function produces the template and produces what is saved.
+    pub fn to_jsonc(&self) -> Result<String, String> {
+        super::documented(self, DOCS)
     }
 
     /// Hand-edited numbers are not to be trusted with the layout.
@@ -160,6 +178,60 @@ impl Settings {
     }
 }
 
+/// Every setting, in the order the file lists them, and the one line each gets
+/// above it. The list is checked against the struct by a test, so a new
+/// preference that nobody described does not compile past `cargo test` — a
+/// setting the user cannot find out the meaning of is a setting they will not
+/// touch.
+pub const DOCS: &[(&str, &str)] = &[
+    ("font_size", "Size of the text in the editor, in points."),
+    ("tab_width", "How many columns wide a tab character is drawn."),
+    ("zoom", "Scale of the whole interface — chrome, spacing and text together."),
+    ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways."),
+    ("minimap", "Draw the miniature of the document instead of a plain scrollbar."),
+    ("minimap_width", "How wide that miniature is, in points. Dragged by its left edge."),
+    ("current_line", "Band the line each caret is on, selection or not."),
+    ("color_scheme", "Which colour scheme to draw with: a name from color-schemes/, or a built-in one."),
+    ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),
+    ("sidebar_width", "How wide the sidebar opens, in points."),
+    ("sidebar_visible", "Whether the sidebar is shown at all."),
+    ("panel", "Which sidebar panel a new window opens on: \"files\", \"search\" or \"diagnostics\"."),
+    ("hover_delay_ms", "How long the pointer rests on a word before asking the language server what it is. 0 turns it off; the chord still works."),
+    ("scroll_past_end", "Let a view scroll past the last line, leaving the end of the file above the bottom."),
+    ("popup_padding", "Air between a popup's frame and the text inside it, in points."),
+    ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
+    ("format_code", "Run code in a hover through that language's own formatter, so a signature written as one huge line arrives wrapped."),
+    ("popup_code_width", "How many columns that formatter is told to fit into."),
+    ("popup_width", "The widest a popup may open, in points. null until one is dragged by its corner."),
+    ("popup_height", "The tallest a popup may open, in points. null until one is dragged by its corner."),
+    ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
+    ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),
+];
+
+#[cfg(test)]
+mod doc_tests {
+    use super::*;
+
+    /// Every setting is described, nothing is described twice, and nothing is
+    /// described that no longer exists.
+    #[test]
+    fn every_setting_is_documented() {
+        super::super::assert_documented(&Settings::default(), DOCS);
+    }
+
+    /// The template *is* the defaults, written by the same function that
+    /// writes the user's file — so the shipped file can never drift from what
+    /// the editor would save.
+    #[test]
+    fn the_template_is_what_we_would_write() {
+        super::super::expect_asset(
+            "assets/settings.json",
+            DEFAULT_SETTINGS,
+            &Settings::default().to_jsonc().unwrap(),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,7 +240,7 @@ mod tests {
     /// defaults the code would use anyway.
     #[test]
     fn the_template_matches_the_defaults() {
-        let from_template: Settings = serde_json::from_str(DEFAULT_SETTINGS).unwrap();
+        let from_template: Settings = crate::user::jsonc::from_str(DEFAULT_SETTINGS).unwrap();
         let defaults = Settings::default();
         assert_eq!(from_template.font_size, defaults.font_size);
         assert_eq!(from_template.tab_width, defaults.tab_width);

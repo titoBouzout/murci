@@ -1,0 +1,389 @@
+//! `theme.json`: every gap in the interface, as a number you can change.
+//!
+//! Colours are not here — they are a *scheme*, one file per set, in
+//! `color-schemes/`, because you swap those and you tune these. What is here
+//! is the geometry: how much air is inside a tab, how far a folder's children
+//! are indented, how tall a row in the sidebar is, what a popup's corner
+//! radius is. Every one of them is a padding or a margin the code used to
+//! spell as a literal in the middle of a widget.
+//!
+//! Padding is given in all four directions. A single number means all four, a
+//! pair means vertical then horizontal, and four mean top, right, bottom, left
+//! — the order CSS uses, because that is the order the people editing this
+//! file already know.
+//!
+//! It is watched like the rest of the user folder: saving it reloads it and
+//! the next frame is drawn with it. Nothing here is read per frame from disk —
+//! the file becomes a `Metrics` once, and the frame reads the struct.
+
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_THEME: &str = include_str!("../../assets/theme.json");
+
+/// Padding or margin, in points, on each side.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Edges {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+impl Edges {
+    pub const fn all(v: f32) -> Edges {
+        Edges { top: v, right: v, bottom: v, left: v }
+    }
+
+    pub const fn symmetric(vertical: f32, horizontal: f32) -> Edges {
+        Edges { top: vertical, right: horizontal, bottom: vertical, left: horizontal }
+    }
+
+    pub const fn new(top: f32, right: f32, bottom: f32, left: f32) -> Edges {
+        Edges { top, right, bottom, left }
+    }
+
+    pub fn margin(self) -> egui::Margin {
+        egui::Margin {
+            top: self.top as i8,
+            right: self.right as i8,
+            bottom: self.bottom as i8,
+            left: self.left as i8,
+        }
+    }
+
+    pub fn horizontal(self) -> f32 {
+        self.left + self.right
+    }
+
+    pub fn vertical(self) -> f32 {
+        self.top + self.bottom
+    }
+}
+
+impl From<Edges> for egui::Margin {
+    fn from(edges: Edges) -> egui::Margin {
+        edges.margin()
+    }
+}
+
+/// A corner radius as the file gives it. egui counts these in whole points, so
+/// a fraction in the file is rounded rather than refused.
+pub fn rounding(points: f32) -> egui::CornerRadius {
+    egui::CornerRadius::same(points.round().clamp(0.0, 255.0) as u8)
+}
+
+impl Serialize for Edges {
+    /// Always the four-number form, so what is written back is the form the
+    /// file documents rather than whichever shorthand it was read from.
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        [self.top, self.right, self.bottom, self.left].serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Edges {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Edges, D::Error> {
+        use serde::de::Error;
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            All(f32),
+            List(Vec<f32>),
+        }
+        match Raw::deserialize(d)? {
+            Raw::All(v) => Ok(Edges::all(v)),
+            Raw::List(v) => match v.as_slice() {
+                [all] => Ok(Edges::all(*all)),
+                [vertical, horizontal] => Ok(Edges::symmetric(*vertical, *horizontal)),
+                [t, r, b, l] => Ok(Edges::new(*t, *r, *b, *l)),
+                other => Err(D::Error::custom(format!(
+                    "padding takes 1, 2 or 4 numbers, not {}",
+                    other.len()
+                ))),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Metrics {
+    // ---- the shell -------------------------------------------------------
+    /// Thickness of the hairline between one section of the shell and the next.
+    pub border: f32,
+    /// Space between two things laid out side by side anywhere in the chrome.
+    pub item_spacing: f32,
+    /// Air inside an ordinary button.
+    pub button_padding: Edges,
+
+    // ---- the tab bar -----------------------------------------------------
+    pub tabbar_height: f32,
+    pub tabbar_padding: Edges,
+    pub tab_padding: Edges,
+    pub tab_spacing: f32,
+    pub tab_min_width: f32,
+    pub tab_max_width: f32,
+    pub tab_rounding: f32,
+
+    // ---- the sidebar -----------------------------------------------------
+    pub sidebar_padding: Edges,
+    /// One row of any sidebar list — a file, a search hit, a diagnostic.
+    pub row_height: f32,
+    pub row_padding: Edges,
+    /// How far one level of nesting moves a row to the right.
+    pub row_indent: f32,
+    /// Between a row's icon and its caption.
+    pub row_icon_gap: f32,
+    pub row_rounding: f32,
+
+    // ---- the status bar --------------------------------------------------
+    pub statusbar_height: f32,
+    pub statusbar_padding: Edges,
+    pub statusbar_gap: f32,
+
+    // ---- the editor ------------------------------------------------------
+    pub editor_padding: Edges,
+    pub gutter_padding: Edges,
+    /// Extra height given to every line of text, on top of the font's own.
+    pub line_spacing: f32,
+
+    // ---- popups, the palette, menus, dialogs -----------------------------
+    pub popup_rounding: f32,
+    pub palette_width: f32,
+    pub palette_rows: usize,
+    pub palette_row_height: f32,
+    pub palette_padding: Edges,
+    pub palette_row_rounding: f32,
+    pub menu_item_padding: Edges,
+    pub menu_max_height: f32,
+    pub dialog_width: f32,
+    pub dialog_padding: Edges,
+    pub dialog_gap: f32,
+    pub dialog_button_width: f32,
+    pub dialog_rounding: f32,
+}
+
+impl Default for Metrics {
+    fn default() -> Metrics {
+        Metrics {
+            border: 1.0,
+            item_spacing: 6.0,
+            button_padding: Edges::symmetric(3.0, 6.0),
+
+            tabbar_height: 31.0,
+            tabbar_padding: Edges::new(0.0, 0.0, 0.0, 0.0),
+            tab_padding: Edges::symmetric(4.0, 8.0),
+            tab_spacing: 1.0,
+            tab_min_width: 60.0,
+            tab_max_width: 220.0,
+            tab_rounding: 0.0,
+
+            sidebar_padding: Edges::symmetric(4.0, 6.0),
+            row_height: 20.0,
+            row_padding: Edges::symmetric(0.0, 4.0),
+            row_indent: 14.0,
+            row_icon_gap: 4.0,
+            row_rounding: 3.0,
+
+            statusbar_height: 22.0,
+            statusbar_padding: Edges::symmetric(2.0, 8.0),
+            statusbar_gap: 12.0,
+
+            editor_padding: Edges::new(2.0, 0.0, 0.0, 6.0),
+            gutter_padding: Edges::symmetric(0.0, 8.0),
+            line_spacing: 0.0,
+
+            popup_rounding: 4.0,
+            palette_width: 560.0,
+            palette_rows: 12,
+            palette_row_height: 22.0,
+            palette_padding: Edges::all(6.0),
+            palette_row_rounding: 3.0,
+            menu_item_padding: Edges::symmetric(3.0, 6.0),
+            menu_max_height: 420.0,
+            dialog_width: 420.0,
+            dialog_padding: Edges::all(14.0),
+            dialog_gap: 6.0,
+            dialog_button_width: 88.0,
+            dialog_rounding: 6.0,
+        }
+    }
+}
+
+impl Metrics {
+    /// The template, then the user's file on top of it. A file that will not
+    /// parse loses only itself — the built-in geometry still stands, because
+    /// an editor that will not lay itself out is an editor you cannot use to
+    /// fix the file.
+    /// What went wrong is reported rather than swallowed: a file that will not
+    /// parse, and a name nothing answers to. Serde would drop an unknown key
+    /// in silence, which is the worst possible answer to a typo — you change
+    /// `raw_height` and nothing moves and nothing is said.
+    pub fn load() -> (Metrics, Vec<String>) {
+        let mut metrics: Metrics = super::jsonc::from_str(DEFAULT_THEME).unwrap_or_default();
+        let mut errors = Vec::new();
+        let Some(path) = super::theme_path() else {
+            return (metrics.clamped(), errors);
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return (metrics.clamped(), errors);
+        };
+        match super::jsonc::from_str::<Metrics>(&text) {
+            Ok(user) => metrics = user,
+            Err(err) => errors.push(format!("theme.json: {err}")),
+        }
+        // Bounded by the file, and only when it is read.
+        if let Ok(raw) = super::jsonc::from_str::<std::collections::BTreeMap<String, serde_json::Value>>(&text) {
+            for key in raw.keys() {
+                if !DOCS.iter().any(|(name, _)| name == key) {
+                    errors.push(format!("theme.json: nothing is called `{key}`"));
+                }
+            }
+        }
+        (metrics.clamped(), errors)
+    }
+
+    /// Numbers that came out of a hand-edited file, kept inside what can be
+    /// laid out. A negative padding or a zero-height row is a typo, not a
+    /// design, and obeying it costs the user the window they would fix it in.
+    pub fn clamped(mut self) -> Metrics {
+        let edges = |e: Edges| {
+            Edges::new(
+                e.top.clamp(0.0, 80.0),
+                e.right.clamp(0.0, 80.0),
+                e.bottom.clamp(0.0, 80.0),
+                e.left.clamp(0.0, 80.0),
+            )
+        };
+        self.border = self.border.clamp(0.0, 8.0);
+        self.item_spacing = self.item_spacing.clamp(0.0, 40.0);
+        self.button_padding = edges(self.button_padding);
+
+        self.tabbar_height = self.tabbar_height.clamp(16.0, 120.0);
+        self.tabbar_padding = edges(self.tabbar_padding);
+        self.tab_padding = edges(self.tab_padding);
+        self.tab_spacing = self.tab_spacing.clamp(0.0, 20.0);
+        self.tab_min_width = self.tab_min_width.clamp(20.0, 400.0);
+        self.tab_max_width = self.tab_max_width.max(self.tab_min_width).clamp(20.0, 900.0);
+        self.tab_rounding = self.tab_rounding.clamp(0.0, 20.0);
+
+        self.sidebar_padding = edges(self.sidebar_padding);
+        self.row_height = self.row_height.clamp(10.0, 80.0);
+        self.row_padding = edges(self.row_padding);
+        self.row_indent = self.row_indent.clamp(0.0, 60.0);
+        self.row_icon_gap = self.row_icon_gap.clamp(0.0, 40.0);
+        self.row_rounding = self.row_rounding.clamp(0.0, 20.0);
+
+        self.statusbar_height = self.statusbar_height.clamp(12.0, 80.0);
+        self.statusbar_padding = edges(self.statusbar_padding);
+        self.statusbar_gap = self.statusbar_gap.clamp(0.0, 60.0);
+
+        self.editor_padding = edges(self.editor_padding);
+        self.gutter_padding = edges(self.gutter_padding);
+        self.line_spacing = self.line_spacing.clamp(0.0, 20.0);
+
+        self.popup_rounding = self.popup_rounding.clamp(0.0, 20.0);
+        self.palette_width = self.palette_width.clamp(200.0, 1600.0);
+        self.palette_rows = self.palette_rows.clamp(3, 40);
+        self.palette_row_height = self.palette_row_height.clamp(12.0, 60.0);
+        self.palette_padding = edges(self.palette_padding);
+        self.palette_row_rounding = self.palette_row_rounding.clamp(0.0, 20.0);
+        self.menu_item_padding = edges(self.menu_item_padding);
+        self.menu_max_height = self.menu_max_height.clamp(80.0, 2000.0);
+        self.dialog_width = self.dialog_width.clamp(200.0, 1200.0);
+        self.dialog_padding = edges(self.dialog_padding);
+        self.dialog_gap = self.dialog_gap.clamp(0.0, 40.0);
+        self.dialog_button_width = self.dialog_button_width.clamp(0.0, 400.0);
+        self.dialog_rounding = self.dialog_rounding.clamp(0.0, 20.0);
+        self
+    }
+
+}
+
+/// Every metric, in the order the file lists them, and what each one moves.
+/// Checked against the struct by a test: a gap nobody described is a gap
+/// nobody will dare change.
+pub const DOCS: &[(&str, &str)] = &[
+    ("border", "Thickness of the hairline between one section of the shell and the next."),
+    ("item_spacing", "Space between two things laid out side by side anywhere in the chrome."),
+    ("button_padding", "Air inside an ordinary button."),
+    ("tabbar_height", "Height of the tab strip."),
+    ("tabbar_padding", "Air around the tabs inside that strip."),
+    ("tab_padding", "Air inside one tab, around its name."),
+    ("tab_spacing", "Gap between two tabs."),
+    ("tab_min_width", "How narrow a tab may be squeezed before the strip starts to scroll."),
+    ("tab_max_width", "How wide a tab may grow when there is room."),
+    ("tab_rounding", "Corner radius of a tab."),
+    ("sidebar_padding", "Air between the sidebar's edge and what is in it."),
+    ("row_height", "Height of one row of any sidebar list — a file, a search hit, a diagnostic."),
+    ("row_padding", "Air inside one of those rows, around its label."),
+    ("row_indent", "How far one level of nesting moves a row to the right."),
+    ("row_icon_gap", "Gap between a row's icon and its caption."),
+    ("row_rounding", "Corner radius of a row's highlight."),
+    ("statusbar_height", "Height of the status line."),
+    ("statusbar_padding", "Air between the status line's edge and its text."),
+    ("statusbar_gap", "Gap between two things in the status line."),
+    ("editor_padding", "Air between the editor's edge and the text."),
+    ("gutter_padding", "Air on each side of the line numbers."),
+    ("line_spacing", "Extra height given to every line of text, on top of the font's own."),
+    ("popup_rounding", "Corner radius of a popup's frame."),
+    ("palette_width", "How wide the command palette opens."),
+    ("palette_rows", "How many rows of it are on screen at once."),
+    ("palette_row_height", "Height of one of those rows."),
+    ("palette_padding", "Air inside the palette's frame."),
+    ("palette_row_rounding", "Corner radius of the picked row's highlight."),
+    ("menu_item_padding", "Air inside one context-menu entry."),
+    ("menu_max_height", "How tall a context menu may grow before it scrolls."),
+    ("dialog_width", "How wide a modal dialog opens."),
+    ("dialog_padding", "Air inside a dialog's frame."),
+    ("dialog_gap", "Gap between a dialog's title, message and buttons."),
+    ("dialog_button_width", "How wide each of a dialog's buttons is, at least."),
+    ("dialog_rounding", "Corner radius of a dialog's frame."),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_metric_is_documented() {
+        super::super::assert_documented(&Metrics::default(), DOCS);
+    }
+
+    #[test]
+    fn the_template_is_what_we_would_write() {
+        super::super::expect_asset(
+            "assets/theme.json",
+            DEFAULT_THEME,
+            &super::super::documented(&Metrics::default(), DOCS).unwrap(),
+        );
+    }
+
+    /// The shorthands are the point: one number for all four sides is what
+    /// anybody editing this file will reach for first.
+    #[test]
+    fn padding_takes_one_two_or_four_numbers() {
+        let one: Edges = serde_json::from_str("4").unwrap();
+        assert_eq!(one, Edges::all(4.0));
+        let pair: Edges = serde_json::from_str("[2, 8]").unwrap();
+        assert_eq!(pair, Edges::symmetric(2.0, 8.0));
+        let four: Edges = serde_json::from_str("[1, 2, 3, 4]").unwrap();
+        assert_eq!(four, Edges::new(1.0, 2.0, 3.0, 4.0));
+        assert!(serde_json::from_str::<Edges>("[1, 2, 3]").is_err());
+    }
+
+    /// A file full of nonsense still leaves an editor that can be used to fix
+    /// the file.
+    #[test]
+    fn nonsense_is_clamped_not_obeyed() {
+        let metrics = Metrics {
+            row_height: -40.0,
+            palette_rows: 9_000,
+            tab_max_width: 10.0,
+            ..Metrics::default()
+        }
+        .clamped();
+        assert_eq!(metrics.row_height, 10.0);
+        assert_eq!(metrics.palette_rows, 40);
+        assert!(metrics.tab_max_width >= metrics.tab_min_width);
+    }
+}

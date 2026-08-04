@@ -42,7 +42,7 @@ pub fn load() -> Vec<PathBuf> {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
-    let raw: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+    let raw: Vec<String> = super::jsonc::from_str(&text).unwrap_or_default();
     let mut out: Vec<PathBuf> = raw
         .into_iter()
         .map(PathBuf::from)

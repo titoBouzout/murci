@@ -1,27 +1,21 @@
-//! The command palette: every command by name, fuzzily searched.
+//! The palette, drawn: a query, the rows that match it, and the picked one.
 //!
-//! This is the menu bar's replacement, and a better one for the same reason
-//! menus are data here — a command is a name, and names are what you can
-//! search. Nothing in it is a special case: each row resolves the very
-//! `Command` a chord or a context menu entry would, through the one
+//! It knows nothing about what a row is. Commands, colour schemes and whatever
+//! is added next all arrive as `Row { caption, value }` and leave as the
+//! `Action` the row resolves to — which is what keeps this one widget rather
+//! than one per list. For the command palette that action is the very
+//! `Command` a chord or a context menu entry would run, through the one
 //! `to_action` that everything else goes through.
 //!
-//! Cost is the catalogue, which is a constant: a hundred-odd rows scored
-//! against the query, of which at most a screenful are drawn. Nothing here
-//! grows with the project, the document, or how long the editor has been open.
+//! Cost is the rows the palette was opened with — a fixed catalogue, or one
+//! folder listing — scored against the query, of which at most a screenful are
+//! drawn. Nothing here grows with the project, the document, or how long the
+//! editor has been open.
 
 use egui::{Align, Id, Key, Layout, Order, Pos2, Stroke, Vec2};
 
-use crate::keymap::Command;
-use crate::state::action::Action;
 use crate::state::AppState;
-
-/// How many matches are on screen at once. A palette is a way to *find* a
-/// command, not a document to read: past a dozen rows you are searching with
-/// your eyes instead of with the query.
-const ROWS: usize = 12;
-const WIDTH: f32 = 560.0;
-const ROW_H: f32 = 22.0;
+use crate::state::action::Action;
 
 /// Draw the palette over this window, if it has one up.
 pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
@@ -30,19 +24,19 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     };
     let mut actions: Vec<Action> = Vec::new();
     let theme = &state.theme;
+    let metrics = &theme.metrics;
+    let rows_shown = metrics.palette_rows;
 
-    // Score every row, keep the ones that match, best first. Constant work:
-    // the catalogue is a fixed list, whatever is open.
-    let catalogue = Command::catalogue();
-    let mut matches: Vec<(i32, usize)> = catalogue
+    // Score every row, keep the ones that match, best first. Bounded by the
+    // rows this palette was opened with, whatever is open.
+    let mut matches: Vec<(i32, usize)> = palette
+        .rows
         .iter()
         .enumerate()
-        .filter_map(|(index, (caption, _))| {
-            score(&palette.query, caption).map(|score| (score, index))
-        })
+        .filter_map(|(index, row)| score(&palette.query, &row.caption).map(|score| (score, index)))
         .collect();
     // By score, then by the order a menu would have shown them, so an empty
-    // query lists the catalogue as written rather than in a shuffle.
+    // query lists the rows as written rather than in a shuffle.
     matches.sort_by_key(|(score, index)| (-score, *index));
     let selected = palette.selected.min(matches.len().saturating_sub(1));
 
@@ -57,8 +51,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
             i.consume_key(egui::Modifiers::NONE, Key::PageDown),
         )
     });
-    let by = (down as isize - up as isize)
-        + (page_down as isize - page_up as isize) * ROWS as isize;
+    let by = (down as isize - up as isize) + (page_down as isize - page_up as isize) * rows_shown as isize;
     if by != 0 {
         actions.push(Action::MovePaletteSelection {
             by,
@@ -70,21 +63,21 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     }
     if enter {
         if let Some((_, index)) = matches.get(selected) {
-            actions.push(Action::RunCommand(catalogue[*index].1.clone()));
+            actions.push(palette.rows[*index].action());
         }
     }
 
     // The window of rows around the pick — the same rule the editor draws by:
     // what is on screen, never the whole list.
-    let first = selected.saturating_sub(ROWS - 1).min(
-        matches.len().saturating_sub(ROWS).max(0),
-    );
-    let shown = matches.len().min(ROWS);
+    let first = selected
+        .saturating_sub(rows_shown - 1)
+        .min(matches.len().saturating_sub(rows_shown).max(0));
+    let shown = matches.len().min(rows_shown);
 
     let screen = ui.ctx().content_rect();
     let size = Vec2::new(
-        WIDTH.min(screen.width() - 16.0),
-        28.0 + shown as f32 * ROW_H + 12.0,
+        metrics.palette_width.min(screen.width() - 16.0),
+        28.0 + shown as f32 * metrics.palette_row_height + metrics.palette_padding.vertical(),
     );
     let pos = Pos2::new(
         screen.center().x - size.x * 0.5,
@@ -98,8 +91,8 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         .show(ui.ctx(), |ui| {
             egui::Frame::NONE
                 .fill(theme.chrome)
-                .stroke(Stroke::new(1.0, theme.accent))
-                .inner_margin(egui::Margin::same(6))
+                .stroke(Stroke::new(metrics.border, theme.accent))
+                .inner_margin(metrics.palette_padding)
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 4],
                     blur: 12,
@@ -113,7 +106,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut query)
                             .desired_width(f32::INFINITY)
-                            .hint_text("run a command"),
+                            .hint_text(palette.kind.hint()),
                     );
                     // While it is up it has the keyboard — there is nothing
                     // else in it to type into, and a palette you have to click
@@ -128,43 +121,33 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     ui.add_space(4.0);
                     if matches.is_empty() {
                         ui.label(
-                            egui::RichText::new("no command by that name")
+                            egui::RichText::new("nothing by that name")
                                 .size(11.0)
                                 .color(theme.text_dim),
                         );
                     }
-                    for (row, (_, index)) in
-                        matches.iter().enumerate().skip(first).take(ROWS)
+                    for (row, (_, index)) in matches.iter().enumerate().skip(first).take(rows_shown)
                     {
                         let (rect, response) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), ROW_H),
+                            Vec2::new(ui.available_width(), metrics.palette_row_height),
                             egui::Sense::click(),
                         );
                         let picked = row == selected;
+                        let rounding = crate::user::theme::rounding(metrics.palette_row_rounding);
                         if picked {
-                            ui.painter().rect_filled(
-                                rect,
-                                3.0,
-                                theme.selection,
-                            );
+                            ui.painter().rect_filled(rect, rounding, theme.selection);
                         } else if response.hovered() {
-                            ui.painter().rect_filled(
-                                rect,
-                                3.0,
-                                theme.chrome_active,
-                            );
+                            ui.painter().rect_filled(rect, rounding, theme.chrome_active);
                         }
                         ui.painter().text(
-                            rect.left_center() + Vec2::new(6.0, 0.0),
+                            rect.left_center() + Vec2::new(metrics.row_padding.left + 2.0, 0.0),
                             egui::Align2::LEFT_CENTER,
-                            &catalogue[*index].0,
+                            &palette.rows[*index].caption,
                             egui::FontId::proportional(13.0),
                             if picked { theme.text } else { theme.text_dim },
                         );
                         if response.clicked() {
-                            actions.push(Action::RunCommand(
-                                catalogue[*index].1.clone(),
-                            ));
+                            actions.push(palette.rows[*index].action());
                         }
                     }
                     // How much of the list is not on screen, so a query that
@@ -173,12 +156,9 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     if matches.len() > shown {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "{} more",
-                                    matches.len() - shown
-                                ))
-                                .size(10.0)
-                                .color(theme.text_dim),
+                                egui::RichText::new(format!("{} more", matches.len() - shown))
+                                    .size(10.0)
+                                    .color(theme.text_dim),
                             );
                         });
                     }
@@ -250,6 +230,7 @@ fn score(query: &str, text: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keymap::Command;
 
     /// An empty query lists everything, in the order the catalogue is written.
     #[test]

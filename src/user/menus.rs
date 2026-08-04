@@ -27,17 +27,17 @@ impl MenuId {
 
     pub const fn file_name(self) -> &'static str {
         match self {
-            MenuId::Tab => "menu-tab.json",
-            MenuId::Editor => "menu-editor.json",
-            MenuId::Tree => "menu-tree.json",
+            MenuId::Tab => "menus/tab.json",
+            MenuId::Editor => "menus/editor.json",
+            MenuId::Tree => "menus/tree.json",
         }
     }
 
     pub const fn default_json(self) -> &'static str {
         match self {
-            MenuId::Tab => include_str!("../../assets/menu-tab.json"),
-            MenuId::Editor => include_str!("../../assets/menu-editor.json"),
-            MenuId::Tree => include_str!("../../assets/menu-tree.json"),
+            MenuId::Tab => include_str!("../../assets/menus/tab.json"),
+            MenuId::Editor => include_str!("../../assets/menus/editor.json"),
+            MenuId::Tree => include_str!("../../assets/menus/tree.json"),
         }
     }
 }
@@ -118,7 +118,7 @@ impl Menus {
 }
 
 fn parse(text: &str, origin: &str, errors: &mut Vec<String>) -> Vec<Entry> {
-    let raw: Vec<RawEntry> = match serde_json::from_str(text) {
+    let raw: Vec<RawEntry> = match super::jsonc::from_str(text) {
         Ok(raw) => raw,
         Err(err) => {
             errors.push(format!("{origin}: {err}"));

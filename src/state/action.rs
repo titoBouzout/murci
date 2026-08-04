@@ -56,8 +56,9 @@ pub enum Action {
     ReloadSettings,
 
     // ---- the command palette ---------------------------------------------
-    /// Show the palette over this window, picked at the command it last ran.
-    OpenPalette,
+    /// Show the palette over this window, asking whichever question the kind
+    /// names — commands, colour schemes, whatever is added next.
+    OpenPalette(crate::state::palette::Kind),
     ClosePalette,
     SetPaletteQuery(String),
     /// Move the pick by `by` rows. `count` is how many rows currently match,
@@ -67,6 +68,17 @@ pub enum Action {
     /// resolves against what is focused, and while the palette is up the thing
     /// focused is the palette.
     RunCommand(crate::keymap::Command),
+    /// Write the colours on screen out as a scheme of the user's own, ask
+    /// where, and open it.
+    NewColorScheme,
+    /// Draw with this colour scheme from now on: it becomes the theme, and
+    /// `settings.json` remembers it.
+    SetColorScheme(String),
+    // ---- the modal dialog -------------------------------------------------
+    /// Press one of its buttons, by index — the dialog goes away and whatever
+    /// that button carries is applied. An index past the end simply dismisses.
+    AnswerDialog(usize),
+
     /// Open a file from the user folder as a tab, creating the folder from the
     /// templates first if it is not there yet. Carries the file name.
     OpenUserFile(&'static str),
@@ -77,6 +89,8 @@ pub enum Action {
     /// user wrote — and reloads afterwards, so the defaults are in force
     /// without a restart.
     RestoreDefaultConfig,
+    /// The answer to that question: do it, without asking again.
+    RestoreDefaultConfigNow,
     /// Show a folder as a root of the tree, beside the ones already there.
     AddTreeRoot(PathBuf),
     /// Take a folder back out of the tree's roots.
@@ -307,6 +321,8 @@ pub enum Action {
     DuplicatePath(PathBuf),
     /// Ask for confirmation once, then delete every one of them.
     DeletePaths(Vec<PathBuf>),
+    /// The answer to that question: delete them, without asking again.
+    DeletePathsNow(Vec<PathBuf>),
     /// The answers to the four above, once the user has replied.
     CreatePath { path: PathBuf, dir: bool },
     MovePath { from: PathBuf, to: PathBuf },

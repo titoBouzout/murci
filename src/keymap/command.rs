@@ -223,7 +223,17 @@ pub enum Command {
     ClosePalette,
 
     // ---- the user folder ---------------------------------------------------
+    /// The colour-scheme switcher: the palette, listing schemes instead of
+    /// commands. Not a setting to type by hand — the point of a switcher is
+    /// seeing the names you have.
+    ColorScheme,
+    /// Write what is on screen out as a scheme file of the user's own, and
+    /// open it. The way to start one: a complete file to edit down, rather
+    /// than an empty one to guess at.
+    NewColorScheme,
     OpenSettings,
+    /// Open `theme.json`: every padding and margin in the interface.
+    OpenTheme,
     OpenKeymap,
     OpenMousemap,
     /// Open one of the context menu files.
@@ -421,7 +431,10 @@ impl Command {
             ("Smaller Editor Font".into(), Command::AdjustFontSize(-1.0)),
             ("Reset Editor Font".into(), Command::SetFontSize(14.0)),
             ("Open User Folder".into(), Command::OpenUserFolder),
+            ("Color Scheme…".into(), Command::ColorScheme),
+            ("New Color Scheme…".into(), Command::NewColorScheme),
             ("Edit Settings…".into(), Command::OpenSettings),
+            ("Edit Theme…".into(), Command::OpenTheme),
             ("Edit Keymap…".into(), Command::OpenKeymap),
             ("Edit Mousemap…".into(), Command::OpenMousemap),
             ("Edit Tab Menu…".into(), Command::OpenMenu(MenuId::Tab)),
@@ -647,7 +660,10 @@ impl Command {
             "command_palette" | "show_command_palette" | "commands" => Command::CommandPalette,
             "close_palette" | "close_command_palette" => Command::ClosePalette,
 
+            "color_scheme" | "colour_scheme" => Command::ColorScheme,
+            "new_color_scheme" | "new_colour_scheme" => Command::NewColorScheme,
             "open_settings" => Command::OpenSettings,
+            "open_theme" => Command::OpenTheme,
             "open_keymap" => Command::OpenKeymap,
             "open_mousemap" => Command::OpenMousemap,
             "open_menu" => Command::OpenMenu(match string("menu")?.as_str() {
@@ -1010,8 +1026,12 @@ impl Command {
             // directions, like every other thing that appears over the text.
             Command::CommandPalette => match state.win().palette.is_some() {
                 true => Action::ClosePalette,
-                false => Action::OpenPalette,
+                false => Action::OpenPalette(crate::state::palette::Kind::Command),
             },
+            Command::ColorScheme => {
+                Action::OpenPalette(crate::state::palette::Kind::ColorScheme)
+            }
+            Command::NewColorScheme => Action::NewColorScheme,
             Command::ClosePalette => {
                 if state.win().palette.is_none() {
                     return None;
@@ -1020,6 +1040,7 @@ impl Command {
             }
 
             Command::OpenSettings => Action::OpenUserFile(crate::user::SETTINGS),
+            Command::OpenTheme => Action::OpenUserFile(crate::user::THEME),
             Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),
             Command::OpenMousemap => Action::OpenUserFile(crate::user::MOUSEMAP),
             Command::OpenMenu(id) => Action::OpenUserFile(id.file_name()),

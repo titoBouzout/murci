@@ -12,6 +12,7 @@
 //! this window, which one is showing, how its sidebar is shaped, what its
 //! status line says.
 
+use crate::state::dialog::Dialog;
 use crate::state::palette::Palette;
 use crate::state::popup::Popup;
 use crate::state::tab::Tab;
@@ -34,6 +35,10 @@ pub struct Window {
     /// The command palette, while one is up over this window. There is no menu
     /// bar, so this is where commands are looked up by name.
     pub palette: Option<Palette>,
+    /// The question this window is waiting on an answer to, if any. One at a
+    /// time: it is modal, so nothing that could raise a second one can be
+    /// reached while it is up.
+    pub dialog: Option<Dialog>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -53,6 +58,7 @@ impl Window {
             status: String::new(),
             pending_active: None,
             palette: None,
+            dialog: None,
             tab_scroll: 0.0,
         }
     }

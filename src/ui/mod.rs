@@ -1,4 +1,5 @@
 pub mod context_menu;
+pub mod dialog;
 pub mod icon;
 pub mod palette;
 pub mod popup;
@@ -75,19 +76,30 @@ fn drop_hint(state: &AppState, ui: &egui::Ui) {
 /// window's number, because egui keys panel sizes by id and two windows both
 /// calling their sidebar "sidebar" would share one width.
 pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+    // A modal is modal: while one is up nothing else in the window can be
+    // reached, so the chords are not dispatched and the drop is not taken.
+    // `egui::Modal` stops the pointer; this is what stops the keyboard.
+    let blocked = state.win().dialog.is_some();
+
     // Keymap first: a bound chord is consumed here, so it can never also reach
     // the widget under the pointer.
-    let mut actions = state.keymap.dispatch(state, ui.ctx());
-    actions.extend(dropped(ui.ctx()));
+    let mut actions = if blocked {
+        Vec::new()
+    } else {
+        let mut actions = state.keymap.dispatch(state, ui.ctx());
+        actions.extend(dropped(ui.ctx()));
+        actions
+    };
     let theme = &state.theme;
+    let metrics = &theme.metrics;
     let win = state.win().id.0;
 
     egui::Panel::bottom(egui::Id::new(("statusbar", win)))
-        .exact_size(22.0)
+        .exact_size(metrics.statusbar_height)
         .frame(
             egui::Frame::NONE
                 .fill(theme.chrome)
-                .inner_margin(egui::Margin::symmetric(8, 2)),
+                .inner_margin(metrics.statusbar_padding.margin()),
         )
         .show(ui, |ui| {
             actions.extend(statusbar::ui(state, ui));
@@ -96,8 +108,12 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     actions.extend(sidebar::ui(state, ui));
 
     egui::Panel::top(egui::Id::new(("tabbar", win)))
-        .exact_size(31.0)
-        .frame(egui::Frame::NONE.fill(theme.chrome))
+        .exact_size(metrics.tabbar_height)
+        .frame(
+            egui::Frame::NONE
+                .fill(theme.chrome)
+                .inner_margin(metrics.tabbar_padding.margin()),
+        )
         .show(ui, |ui| {
             actions.extend(tabbar::ui(state, ui));
         });
@@ -114,7 +130,8 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     // — and neither does it while the palette is up, which is
                     // a view of a different kind over the same window.
                     is_active_tab: state.win().popups.is_empty()
-                        && state.win().palette.is_none(),
+                        && state.win().palette.is_none()
+                        && !blocked,
                 };
                 actions.extend(tab.content.ui(&cx, ui));
             }
@@ -133,6 +150,10 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // command with no chord is reached, so it has to be reachable from
     // whatever is on screen.
     actions.extend(palette::ui(state, ui));
+
+    // Last, and over the palette too: a question the editor cannot go on
+    // without is over everything by definition.
+    actions.extend(dialog::ui(state, ui));
 
     drop_hint(state, ui);
 

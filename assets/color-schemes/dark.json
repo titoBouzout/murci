@@ -1,0 +1,103 @@
+{
+  // Behind the text of a document.
+  "bg": "#1e2024",
+
+  // Behind the shell: tab bar, sidebar, status line.
+  "chrome": "#25282d",
+
+  // The same, for the piece of chrome under the pointer or in force.
+  "chrome_active": "#2e3238",
+
+  // The hairline between one section and the next.
+  "border": "#141619",
+
+  // Ordinary text, in the document and in the chrome.
+  "text": "#c8ccd4",
+
+  // Text that is there for reference rather than to be read.
+  "text_dim": "#7d8490",
+
+  // What marks the thing in force: the active tab, the picked row.
+  "accent": "#569cd6",
+
+  // Behind the line numbers.
+  "gutter": "#1e2024",
+
+  // A line number.
+  "gutter_text": "#4b515b",
+
+  // The line number of a line a caret is on.
+  "gutter_text_active": "#a9b1bd",
+
+  // The band across the line a caret is on.
+  "current_line": "#26292f",
+
+  // Behind selected text.
+  "selection": "#2f4c6d",
+
+  // The caret itself.
+  "cursor": "#d8dde4",
+
+  // An error, wherever one is shown.
+  "error": "#e06c75",
+
+  // A warning.
+  "warning": "#e5c07b",
+
+  // An informational diagnostic.
+  "info": "#61afef",
+
+  // A hint — the quietest of the four.
+  "hint": "#7d8490",
+
+  // A syntax colour.
+  "syntax.default": "#c8ccd4",
+
+  // A syntax colour.
+  "syntax.keyword": "#c678dd",
+
+  // A syntax colour.
+  "syntax.function": "#61afef",
+
+  // A syntax colour.
+  "syntax.type": "#e5c07b",
+
+  // A syntax colour.
+  "syntax.string": "#98c379",
+
+  // A syntax colour.
+  "syntax.number": "#d19a66",
+
+  // A syntax colour.
+  "syntax.comment": "#5c6370",
+
+  // A syntax colour.
+  "syntax.constant": "#d19a66",
+
+  // A syntax colour.
+  "syntax.variable": "#c8ccd4",
+
+  // A syntax colour.
+  "syntax.property": "#e06c75",
+
+  // A syntax colour.
+  "syntax.operator": "#56b6c2",
+
+  // A syntax colour.
+  "syntax.punctuation": "#8b929e",
+
+  // A syntax colour.
+  "syntax.attribute": "#d19a66",
+
+  // A syntax colour.
+  "syntax.constructor": "#e5c07b",
+
+  // A syntax colour.
+  "syntax.namespace": "#56b6c2",
+
+  // A syntax colour.
+  "syntax.label": "#e06c75",
+
+  // A syntax colour.
+  "syntax.escape": "#56b6c2"
+}

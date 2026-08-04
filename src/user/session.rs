@@ -89,7 +89,7 @@ impl Session {
     pub fn load() -> Option<Session> {
         let path = super::session_path()?;
         let text = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&text).ok()
+        super::jsonc::from_str(&text).ok()
     }
 
     pub fn save(&self) -> Result<(), String> {

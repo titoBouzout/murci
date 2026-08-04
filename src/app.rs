@@ -43,6 +43,19 @@ impl App {
         // The user's maps, layered over the built-in ones.
         app.state.apply(Action::ReloadSettings, &app.workers);
 
+        // Then the folder itself, on a thread of its own: it creates any
+        // template that is missing and carries a folder laid out by an older
+        // build across to the layout this one reads. A user whose keymap sat
+        // at the top level would otherwise silently be reading the built-in
+        // one, and would only find out by noticing their chords were gone.
+        // Reloaded afterwards, because that move is what the files say now.
+        let tx = app.workers.actions.clone();
+        std::thread::spawn(move || {
+            if crate::user::ensure().is_ok() {
+                let _ = tx.send(Action::ReloadSettings);
+            }
+        });
+
         let args: Vec<std::path::PathBuf> = std::env::args()
             .skip(1)
             .map(|arg| path_arg(&arg))

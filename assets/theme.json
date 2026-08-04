@@ -1,0 +1,106 @@
+{
+  // Thickness of the hairline between one section of the shell and the next.
+  "border": 1.0,
+
+  // Space between two things laid out side by side anywhere in the chrome.
+  "item_spacing": 6.0,
+
+  // Air inside an ordinary button.
+  "button_padding": [3.0,6.0,3.0,6.0],
+
+  // Height of the tab strip.
+  "tabbar_height": 31.0,
+
+  // Air around the tabs inside that strip.
+  "tabbar_padding": [0.0,0.0,0.0,0.0],
+
+  // Air inside one tab, around its name.
+  "tab_padding": [4.0,8.0,4.0,8.0],
+
+  // Gap between two tabs.
+  "tab_spacing": 1.0,
+
+  // How narrow a tab may be squeezed before the strip starts to scroll.
+  "tab_min_width": 60.0,
+
+  // How wide a tab may grow when there is room.
+  "tab_max_width": 220.0,
+
+  // Corner radius of a tab.
+  "tab_rounding": 0.0,
+
+  // Air between the sidebar's edge and what is in it.
+  "sidebar_padding": [4.0,6.0,4.0,6.0],
+
+  // Height of one row of any sidebar list — a file, a search hit, a diagnostic.
+  "row_height": 20.0,
+
+  // Air inside one of those rows, around its label.
+  "row_padding": [0.0,4.0,0.0,4.0],
+
+  // How far one level of nesting moves a row to the right.
+  "row_indent": 14.0,
+
+  // Gap between a row's icon and its caption.
+  "row_icon_gap": 4.0,
+
+  // Corner radius of a row's highlight.
+  "row_rounding": 3.0,
+
+  // Height of the status line.
+  "statusbar_height": 22.0,
+
+  // Air between the status line's edge and its text.
+  "statusbar_padding": [2.0,8.0,2.0,8.0],
+
+  // Gap between two things in the status line.
+  "statusbar_gap": 12.0,
+
+  // Air between the editor's edge and the text.
+  "editor_padding": [2.0,0.0,0.0,6.0],
+
+  // Air on each side of the line numbers.
+  "gutter_padding": [0.0,8.0,0.0,8.0],
+
+  // Extra height given to every line of text, on top of the font's own.
+  "line_spacing": 0.0,
+
+  // Corner radius of a popup's frame.
+  "popup_rounding": 4.0,
+
+  // How wide the command palette opens.
+  "palette_width": 560.0,
+
+  // How many rows of it are on screen at once.
+  "palette_rows": 12,
+
+  // Height of one of those rows.
+  "palette_row_height": 22.0,
+
+  // Air inside the palette's frame.
+  "palette_padding": [6.0,6.0,6.0,6.0],
+
+  // Corner radius of the picked row's highlight.
+  "palette_row_rounding": 3.0,
+
+  // Air inside one context-menu entry.
+  "menu_item_padding": [3.0,6.0,3.0,6.0],
+
+  // How tall a context menu may grow before it scrolls.
+  "menu_max_height": 420.0,
+
+  // How wide a modal dialog opens.
+  "dialog_width": 420.0,
+
+  // Air inside a dialog's frame.
+  "dialog_padding": [14.0,14.0,14.0,14.0],
+
+  // Gap between a dialog's title, message and buttons.
+  "dialog_gap": 6.0,
+
+  // How wide each of a dialog's buttons is, at least.
+  "dialog_button_width": 88.0,
+
+  // Corner radius of a dialog's frame.
+  "dialog_rounding": 6.0
+}
