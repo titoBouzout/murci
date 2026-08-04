@@ -1164,7 +1164,13 @@ impl Command {
                 let view = view?;
                 let at = at_or_caret(view)?;
                 state.correction(view, at)?;
-                Action::ShowReport { view, at }
+                // No pointer: a chord opened it, so it hangs under the mark.
+                Action::ShowReport {
+                    view,
+                    at,
+                    pointer: None,
+                    transient: false,
+                }
             }
             Command::ApplyCorrection { index } => {
                 let view = view?;

@@ -56,10 +56,24 @@ pub struct Popup {
 ///
 /// Not a [`Popup`]: a popup is a *view*, with a rope and carets behind it, and
 /// this is three rows and some buttons. The keyboard stays where it was.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Report {
     pub view: TabId,
     pub at: usize,
+    /// Opened by the pointer coming to rest on the mark rather than by being
+    /// asked for. A transient report goes away when the pointer leaves both
+    /// the mark and the box — the same bargain a transient [`Popup`] makes —
+    /// while one that was asked for stays until it is answered or dismissed.
+    pub transient: bool,
+    /// Where the pointer was when it opened, in screen points.
+    ///
+    /// The box is placed *around* this: the first suggestion ends up centred
+    /// just above the pointer, so the answer is under the hand that asked for
+    /// the question rather than a diagonal away. Frozen at open — a box that
+    /// followed the pointer would walk away from the button being reached
+    /// for. `None` when a chord opened it, and then it hangs under the mark
+    /// like any other popup.
+    pub pointer: Option<(f32, f32)>,
 }
 
 /// What a long-running job that reports into a popup is *about*.

@@ -38,7 +38,7 @@
   // Which sidebar panel a new window opens on: "files", "search" or "diagnostics".
   "panel": "files",
 
-  // How long the pointer rests on a word before asking the language server what it is. 0 turns it off; the chord still works.
+  // How long the pointer rests on a word before it is asked about: the language server, for what the word is, and the prose checker's report, where the word carries a mark. 0 turns both off; the chords still work.
   "hover_delay_ms": 450,
 
   // Let a view scroll past the last line, leaving the end of the file above the bottom.

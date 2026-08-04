@@ -56,9 +56,10 @@ pub struct Settings {
     pub sidebar_width: f32,
     pub sidebar_visible: bool,
     pub panel: PanelId,
-    /// How long the pointer has to rest on a word before the editor asks the
-    /// language server what it is, in milliseconds. `0` turns it off, and
-    /// nothing else about hover changes: the chord still works.
+    /// How long the pointer has to rest on a word before that word is asked
+    /// about, in milliseconds: the language server, for what it is, and the
+    /// prose checker's report, where it carries a mark. `0` turns both off,
+    /// and nothing else changes: the chords still work.
     pub hover_delay_ms: u64,
     /// Whether a view may scroll past the last line, leaving the end of the
     /// file above the bottom of the window. Off means the last line stops at
@@ -341,7 +342,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("sidebar_width", "How wide the sidebar opens, in points."),
     ("sidebar_visible", "Whether the sidebar is shown at all."),
     ("panel", "Which sidebar panel a new window opens on: \"files\", \"search\" or \"diagnostics\"."),
-    ("hover_delay_ms", "How long the pointer rests on a word before asking the language server what it is. 0 turns it off; the chord still works."),
+    ("hover_delay_ms", "How long the pointer rests on a word before it is asked about: the language server, for what the word is, and the prose checker's report, where the word carries a mark. 0 turns both off; the chords still work."),
     ("scroll_past_end", "Let a view scroll past the last line, leaving the end of the file above the bottom."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),
     ("popup_padding", "Air between a popup's frame and the text inside it, in points."),

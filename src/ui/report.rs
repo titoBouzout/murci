@@ -16,7 +16,7 @@
 //! Cost is one correction: the rows it draws are the complaint, and the
 //! buttons are at most three suggestions of the eight the worker kept.
 
-use egui::Pos2;
+use egui::{Pos2, Rect, Vec2};
 
 use crate::state::action::Action;
 use crate::state::document::Correction;
@@ -28,11 +28,25 @@ use crate::state::AppState;
 /// rather than answers, and a box of forty buttons is not a box you read.
 pub const SUGGESTIONS: usize = 3;
 
-/// Draw the report, anchored under the character it is about.
+/// How far above the pointer the first suggestion is centred, in points. Just
+/// enough that the pointer sits at the button's lower edge: the answer is one
+/// twitch upwards, not a diagonal across the box.
+const AIM_GAP: f32 = 10.0;
+
+/// Draw the report.
 ///
-/// `anchor` is the bottom-left of that character, the same point a popup hangs
-/// from, and the box is nudged back onto the screen from whichever edge it
-/// would have crossed.
+/// Two ways of placing it, because there are two ways of asking. A chord asks
+/// about the caret, and the box hangs under the mark like any other popup. The
+/// *pointer* asks by stopping on the mark, and then the box is placed around
+/// the pointer instead: the first suggestion ends up centred just above it, so
+/// the thing you are most likely to want is where your hand already is.
+///
+/// That needs a measurement — where inside the box that button lands, which
+/// depends on how long the server's sentence is and how it wrapped. So the
+/// first frame of a pointer-opened report is laid out and *not shown*
+/// (`set_opacity(0.0)`), the button's offset is remembered under the mark it
+/// belongs to, and every frame after that is placed with it. One invisible
+/// frame beats a box that appears in the wrong place and jumps.
 pub fn show(
     state: &AppState,
     ui: &egui::Ui,
@@ -47,16 +61,41 @@ pub fn show(
 
     let width = metrics.report_width;
     let screen = ui.ctx().content_rect();
-    let mut pos = anchor;
+    let pointer = report.pointer.map(|(x, y)| Pos2::new(x, y));
+    // Where the first suggestion sat inside the box last time this very mark
+    // was drawn. One slot rather than one per mark: only one report is up at a
+    // time, and a table keyed by every word ever hovered would grow for the
+    // life of the session. A measurement of some *other* mark is no
+    // measurement at all — the box is as tall as the sentence in it — so it is
+    // remembered with what it was measured from.
+    let aim_id = egui::Id::new("report_aim");
+    let aim: Option<Vec2> = ui
+        .ctx()
+        .data(|d| d.get_temp::<(crate::state::tab::TabId, usize, Vec2)>(aim_id))
+        .filter(|(measured, mark, _)| *measured == view && *mark == at)
+        .map(|(_, _, aim)| aim);
+    let mut pos = match (pointer, aim) {
+        (Some(p), Some(aim)) => Pos2::new(p.x - aim.x, p.y - AIM_GAP - aim.y),
+        // Laid out to be measured, not to be looked at.
+        (Some(p), None) => Pos2::new(p.x - width * 0.5, p.y),
+        (None, _) => anchor,
+    };
+    let measuring = pointer.is_some() && aim.is_none();
     pos.x = pos.x.min(screen.right() - width - 4.0).max(screen.left());
     // Below the word, or above it when there is more room up there — the same
     // flip a popup does, decided against a guess at the height, because the
-    // real one is not known until the rows have been laid out.
+    // real one is not known until the rows have been laid out. Only for the
+    // box that hangs under a mark: a pointer-placed one is already where the
+    // measurement says it goes.
     let guess = state.font_size * 9.0;
-    if screen.bottom() - pos.y < guess && pos.y - screen.top() > screen.bottom() - pos.y {
+    if pointer.is_none()
+        && screen.bottom() - pos.y < guess
+        && pos.y - screen.top() > screen.bottom() - pos.y
+    {
         pos.y = (pos.y - state.font_size - guess).max(screen.top());
     }
 
+    let mut first_button: Option<Rect> = None;
     let response = egui::Area::new(egui::Id::new(("report", view, at)))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
@@ -75,10 +114,31 @@ pub fn show(
                 })
                 .show(ui, |ui| {
                     ui.set_width(width);
-                    rows(state, ui, view, at, correction, &mut actions);
+                    if measuring {
+                        ui.set_opacity(0.0);
+                    }
+                    first_button = rows(state, ui, view, at, correction, &mut actions);
                 });
         })
         .response;
+
+    // What the invisible frame was for: where that button ended up, measured
+    // from where the box actually was — `constrain_to` may have moved it off
+    // the corner it was asked for. A report with nothing to suggest aims by
+    // its own bottom-left instead, so it still sits above the pointer.
+    if measuring {
+        let corner = response.rect.min;
+        let aim = match first_button {
+            Some(button) => button.center() - corner,
+            None => Vec2::new(AIM_GAP * 2.0, response.rect.height()),
+        };
+        ui.ctx().data_mut(|d| d.insert_temp(aim_id, (view, at, aim)));
+        ui.ctx().request_repaint();
+        // Nothing was on screen, so nothing was clicked out of and nothing in
+        // it was pressed: this frame is a measurement, not an interaction.
+        actions.clear();
+        return actions;
+    }
 
     // A click anywhere else is the user going back to what they were doing.
     // Not a press *inside* it — the buttons are in there — and not the click
@@ -97,6 +157,8 @@ pub fn show(
 
 /// The rows, in the order they answer the question: what it is, what can be
 /// done about it, why it is being said, and what to put there instead.
+/// Answers with where the first suggestion's button landed, which is what the
+/// box is aimed by when the pointer opened it.
 fn rows(
     state: &AppState,
     ui: &mut egui::Ui,
@@ -104,7 +166,7 @@ fn rows(
     at: usize,
     correction: &Correction,
     actions: &mut Vec<Action>,
-) {
+) -> Option<Rect> {
     let theme = &state.theme;
     let gap = theme.metrics.report_gap;
     let size = state.font_size;
@@ -190,6 +252,7 @@ fn rows(
     // that has nothing to show is named by what it does rather than drawn as
     // an empty button.
     let offered = correction.replacements.len().min(SUGGESTIONS);
+    let mut first: Option<Rect> = None;
     if offered > 0 {
         ui.add_space(gap);
         ui.horizontal_wrapped(|ui| {
@@ -198,12 +261,17 @@ fn rows(
                     false => correction.replacements[index].clone(),
                     true => "remove".to_string(),
                 };
-                if suggestion(ui, &caption, state).clicked() {
+                let button = suggestion(ui, &caption, state);
+                if index == 0 {
+                    first = Some(button.rect);
+                }
+                if button.clicked() {
                     actions.push(Action::ApplyCorrection { view, at, index });
                 }
             }
         });
     }
+    first
 }
 
 /// One of the "never again" buttons: quiet, because they are the answers you

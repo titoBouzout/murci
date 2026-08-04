@@ -2407,12 +2407,22 @@ impl AppState {
             // Only where there is something to report. A report about nothing
             // would be an empty box over the word the pointer happened to be
             // on when the chord was pressed.
-            Action::ShowReport { view, at } => {
+            Action::ShowReport {
+                view,
+                at,
+                pointer,
+                transient,
+            } => {
                 if self.correction(view, at).is_some() {
                     if let Some(window) = self.window_of_view(view) {
                         self.window = window;
                     }
-                    self.win_mut().report = Some(crate::state::popup::Report { view, at });
+                    self.win_mut().report = Some(crate::state::popup::Report {
+                        view,
+                        at,
+                        transient,
+                        pointer,
+                    });
                 }
             }
             Action::CloseReport => self.win_mut().report = None,
@@ -7824,7 +7834,13 @@ mod tests {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
 
-        state.apply(Action::ShowReport { view: tab, at: 3 }, &w);
+        let ask = |at: usize| Action::ShowReport {
+            view: tab,
+            at,
+            pointer: None,
+            transient: false,
+        };
+        state.apply(ask(3), &w);
         assert!(state.win().report.is_none(), "a report about nothing");
 
         let version = state.docs[doc].version;
@@ -7846,7 +7862,7 @@ mod tests {
                 language: "en-US".into(),
             }],
         );
-        state.apply(Action::ShowReport { view: tab, at: 4 }, &w);
+        state.apply(ask(4), &w);
         assert_eq!(state.win().report.map(|r| r.at), Some(4));
 
         // Escape is `close_popup`, and the report is the innermost thing up.
@@ -7858,7 +7874,7 @@ mod tests {
         assert!(state.win().report.is_none());
 
         // And answering it puts it away: the question has been answered.
-        state.apply(Action::ShowReport { view: tab, at: 4 }, &w);
+        state.apply(ask(4), &w);
         state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
         assert!(state.win().report.is_none());
         assert!(state.language_tool.ignores_word("main"));

@@ -1108,7 +1108,12 @@ fn draw(
             ui.data_mut(|d| d.insert_temp(menu_at, at));
             if doc.correction_at(at).is_some() {
                 marked = true;
-                actions.push(Action::ShowReport { view: tab, at });
+                actions.push(Action::ShowReport {
+                    view: tab,
+                    at,
+                    pointer: Some((pos.x, pos.y)),
+                    transient: false,
+                });
             }
         }
     }
@@ -1266,6 +1271,23 @@ fn hover_watch(
     let mut actions = Vec::new();
     let popup = state.popup_for(tab);
     let transient = popup.filter(|p| p.transient);
+    // The prose checker's report, when it is this view's. It opens on the same
+    // rest a hover does and goes on the same grace: the pointer coming to a
+    // stop on a mark is a question about the mark, and the answer is already
+    // in hand — the checker said it when the window was coloured — so it is
+    // shown rather than asked for.
+    let report = state.win().report.filter(|r| r.view == tab);
+    let over_report = report
+        .and_then(|r| {
+            ui.ctx()
+                .memory(|mem| mem.area_rect(egui::Id::new(("report", r.view, r.at))))
+        })
+        .zip(ui.ctx().pointer_latest_pos())
+        .map(|(rect, pos)| rect.contains(pos))
+        .unwrap_or(false);
+    // Where the mark it is about actually is now, so the pointer wandering off
+    // it is a thing that can be noticed. `None` once the text has moved on.
+    let mark = report.and_then(|r| doc.correction_at(r.at).map(|c| doc.correction_range(c)));
 
     // Is the pointer inside what this view already opened? Its rect is last
     // frame's — a popup is drawn after the view it hangs off — and one frame
@@ -1279,18 +1301,19 @@ fn hover_watch(
 
     let id = response.id.with("hover_rest");
     let leave_id = response.id.with("hover_leave");
+    let report_leave = response.id.with("report_leave");
     let now = ui.input(|i| i.time);
     let delay = state.hover_delay_ms;
 
     // Take down what the pointer opened, once it has been away long enough to
     // mean it. Called every frame the pointer is off the word, and the clock
     // starts on the first of them.
-    let close_after_grace = |actions: &mut Vec<Action>| {
-        let since = ui.data_mut(|d| d.get_temp_mut_or(leave_id, Leaving { since: now }).since);
+    let close_after_grace = |actions: &mut Vec<Action>, clock: egui::Id, what: Action| {
+        let since = ui.data_mut(|d| d.get_temp_mut_or(clock, Leaving { since: now }).since);
         let left = GRACE_MS - (now - since) * 1000.0;
         if left <= 0.0 {
-            ui.data_mut(|d| d.remove::<Leaving>(leave_id));
-            actions.push(Action::ClosePopupsOf { view: tab });
+            ui.data_mut(|d| d.remove::<Leaving>(clock));
+            actions.push(what);
         } else {
             // The pointer may well have stopped moving; nothing else would
             // wake the frame loop in time to close it.
@@ -1298,7 +1321,9 @@ fn hover_watch(
                 .request_repaint_after(std::time::Duration::from_millis(left.max(16.0) as u64));
         }
     };
-    let stay = || ui.data_mut(|d| d.remove::<Leaving>(leave_id));
+    let stay = |clock: egui::Id| ui.data_mut(|d| d.remove::<Leaving>(clock));
+    // A report the pointer opened is dismissed the same way it appeared.
+    let hovered_report = report.filter(|r| r.transient);
 
     // Over the gutter, off the widget, or dragging: not a question.
     let target = response
@@ -1308,6 +1333,12 @@ fn hover_watch(
         .map(|pos| (pos, layout.char_at(m, pos)));
 
     let Some((pos, at)) = target else {
+        // The report goes with the pointer, unless the pointer went *into* it.
+        if over_report {
+            stay(report_leave);
+        } else if hovered_report.is_some() {
+            close_after_grace(&mut actions, report_leave, Action::CloseReport);
+        }
         // The pointer is *inside* what this view opened, which is why the text
         // no longer sees it: a popup is a layer above, and a layer above takes
         // the hover. Nothing changes — least of all the rest, whose `asked`
@@ -1315,13 +1346,13 @@ fn hover_watch(
         // moment the popup stops covering the pointer. Forgetting it here is
         // what made a hover open, close and reopen forever.
         if over_popup {
-            stay();
+            stay(leave_id);
             return actions;
         }
         // The pointer left the text. Anything it opened by resting goes with
         // it — after the grace, which is what makes a popup reachable at all.
         if transient.is_some() {
-            close_after_grace(&mut actions);
+            close_after_grace(&mut actions, leave_id, Action::ClosePopupsOf { view: tab });
         }
         ui.data_mut(|d| d.remove::<Rest>(id));
         return actions;
@@ -1358,9 +1389,20 @@ fn hover_watch(
         })
         .unwrap_or(false);
     if off_word && !over_popup {
-        close_after_grace(&mut actions);
+        close_after_grace(&mut actions, leave_id, Action::ClosePopupsOf { view: tab });
     } else {
-        stay();
+        stay(leave_id);
+    }
+
+    // The same, for the report: it answers about one mark, and the pointer off
+    // both the mark and the box makes it an answer to nothing. The grace is
+    // what makes the box reachable at all — the pointer has to leave the word
+    // to get to the buttons.
+    let on_mark = mark.map(|(start, end)| at >= start && at <= end).unwrap_or(false);
+    if hovered_report.is_some() && !on_mark && !over_report {
+        close_after_grace(&mut actions, report_leave, Action::CloseReport);
+    } else {
+        stay(report_leave);
     }
 
     // Only over something a server could name. Whitespace and punctuation are
@@ -1376,18 +1418,41 @@ fn hover_watch(
         })
         .unwrap_or(false);
 
+    // A mark under the pointer, which is a different question from the one a
+    // server answers: what the checker already said about this text.
+    let marked = doc.correction_at(at).is_some();
     let mut rest = rest;
-    if delay > 0 && word.1 > word.0 && rest.asked != Some(word) && !answered && !over_popup {
+    if delay > 0
+        && (word.1 > word.0 || marked)
+        && rest.asked != Some(word)
+        && !answered
+        && !over_popup
+        && !over_report
+    {
         let waited = (now - rest.since) * 1000.0;
         if waited >= delay as f64 {
             rest.asked = Some(word);
-            actions.push(Action::LspQuery {
-                view: tab,
-                kind: crate::workers::lsp::Ask::Hover,
-                at: Some(at),
-                peek: false,
-                auto: true,
-            });
+            if marked {
+                // Already on screen for this very mark: nothing to reopen.
+                if !on_mark {
+                    actions.push(Action::ShowReport {
+                        view: tab,
+                        at,
+                        // Where the pointer is, so the box can put its first
+                        // suggestion right above it.
+                        pointer: Some((pos.x, pos.y)),
+                        transient: true,
+                    });
+                }
+            } else {
+                actions.push(Action::LspQuery {
+                    view: tab,
+                    kind: crate::workers::lsp::Ask::Hover,
+                    at: Some(at),
+                    peek: false,
+                    auto: true,
+                });
+            }
         } else {
             // Nothing else would wake the frame loop: the pointer is still.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(

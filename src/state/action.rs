@@ -444,7 +444,15 @@ pub enum Action {
     Corrections { doc: DocId, version: u64, items: Vec<Correction> },
     /// Show what the checker said about the mark at this character: the whole
     /// complaint, and the three or four things that can be done about it.
-    ShowReport { view: TabId, at: usize },
+    /// `pointer` is where the mouse was, so the box can put its first
+    /// suggestion under it; `transient` marks one the pointer opened, which
+    /// goes away when the pointer leaves.
+    ShowReport {
+        view: TabId,
+        at: usize,
+        pointer: Option<(f32, f32)>,
+        transient: bool,
+    },
     /// Put it away.
     CloseReport,
     /// Turn the prose checker on or off. Writes `language-tool.json`, because a
