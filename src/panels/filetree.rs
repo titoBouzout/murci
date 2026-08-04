@@ -33,6 +33,13 @@ impl Panel for FileTreePanel {
     fn id(&self) -> PanelId {
         PanelId::Files
     }
+    fn title(&self) -> &'static str {
+        "Files"
+    }
+    fn icon(&self) -> &'static str {
+        crate::ui::icon::FOLDER
+    }
+
     /// The narrowest the sidebar can be with every open row's name whole.
     /// Proportional to what the user has expanded — which is what it has to
     /// measure, and it only runs when they ask for it by double-clicking the

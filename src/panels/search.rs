@@ -9,6 +9,13 @@ impl Panel for SearchPanel {
     fn id(&self) -> PanelId {
         PanelId::Search
     }
+    fn title(&self) -> &'static str {
+        "Search"
+    }
+    fn icon(&self) -> &'static str {
+        crate::ui::icon::SEARCH
+    }
+
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {
         let mut actions = Vec::new();
         let state = cx.state;

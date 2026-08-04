@@ -10,6 +10,13 @@ impl Panel for DiagnosticsPanel {
     fn id(&self) -> PanelId {
         PanelId::Diagnostics
     }
+    fn title(&self) -> &'static str {
+        "Problems"
+    }
+    fn icon(&self) -> &'static str {
+        crate::ui::icon::WARNING
+    }
+
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {
         let mut actions = Vec::new();
         let state = cx.state;

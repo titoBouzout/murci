@@ -31,18 +31,44 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 .inner_margin(state.theme.metrics.sidebar_padding),
         )
         .show(ui, |ui| {
-            // No strip of buttons across the top. Switching panel, flipping
-            // the sidebar, loading a folder and refreshing the tree are all
-            // commands, and a command is reached by name — a row of icons is
-            // a second, worse way to say the same four things, and one that
-            // costs the panel the height it is drawn in on every window that
-            // never touches it.
-            //
-            // Which means claiming the width here: a panel reports the width
-            // of what is *in* it, and the row of buttons used to be the widest
-            // thing in an empty sidebar. Without this the sidebar would shrink
-            // to fit a short file name and the width the user dragged would be
-            // overwritten by it on the next frame.
+            // The strip across the top: which panel is showing, the folders
+            // this editor knows, and which edge it sits on. Every one of them
+            // is a command underneath — the buttons *resolve* commands, they
+            // do not carry behaviour of their own — but the sidebar is a place
+            // you point at, and the three things you do to the sidebar itself
+            // belong where your hand already is rather than only behind a name
+            // in the palette.
+            ui.horizontal(|ui| {
+                for panel in &state.panels {
+                    let selected = state.win().sidebar.active == panel.id();
+                    if ui
+                        .selectable_label(selected, panel.icon())
+                        .on_hover_text(panel.title())
+                        .clicked()
+                    {
+                        actions.push(Action::ActivatePanel(panel.id()));
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button(super::icon::FOLDER_TREE, |ui| {
+                        actions.extend(folders_menu(state, ui));
+                    })
+                    .response
+                    .on_hover_text("Folders");
+                    let flip = match state.win().sidebar.side {
+                        Side::Left => (super::icon::CHEVRON_RIGHT, Side::Right, "Move sidebar right"),
+                        Side::Right => (super::icon::CHEVRON_LEFT, Side::Left, "Move sidebar left"),
+                    };
+                    if ui.small_button(flip.0).on_hover_text(flip.2).clicked() {
+                        actions.push(Action::SetSidebarSide(flip.1));
+                    }
+                });
+            });
+            ui.separator();
+
+            // Claiming the width, still: a panel reports the width of what is
+            // *in* it, and a sidebar showing a short file name would otherwise
+            // shrink to it and overwrite the width the user dragged.
             ui.set_min_width(ui.available_width());
 
             let cx = Ctx {
@@ -95,5 +121,69 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
     }
 
+    actions
+}
+
+/// The folder list, as a menu: every root this editor has ever been opened on.
+///
+/// Built from `state.folders`, which is `folders.json` — so the menu is the
+/// file, and editing the file is how you curate the menu. Every row resolves a
+/// `Command` like any other menu entry: a folder that is already in the sidebar
+/// resolves to nothing, and clicking it does nothing — but it is drawn as the
+/// plain menu item it is. This list is the places you work, not a set of
+/// offers some of which are off: greying half of it says "unavailable" about
+/// folders that are perfectly available, they are simply already here.
+///
+/// Bounded by the list, and drawn only while the menu is open — nothing here
+/// runs on a frame where it is not.
+fn folders_menu(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+    use crate::keymap::command::{Command, Target};
+
+    let mut actions = Vec::new();
+    // Resolved on click, never per frame: `promote` asks the filesystem whether
+    // the target is a directory, and a menu that stats every folder it lists on
+    // every frame it is open is filesystem work on the UI thread. What a row
+    // shows is decided from state alone.
+    let mut entry = |ui: &mut egui::Ui, caption: &str, command: Command, target: Target, enabled: bool| {
+        if ui
+            .add_enabled(enabled, egui::Button::new(caption))
+            .clicked()
+        {
+            ui.close();
+            actions.extend(command.to_action_for(state, &target));
+        }
+    };
+
+    super::context_menu::scrolled(state, ui, |ui| {
+        entry(ui, "Load Folder…", Command::AddFolder, Target::None, true);
+        entry(ui, "Edit Folders…", Command::EditFolders, Target::None, true);
+        ui.separator();
+        if state.folders.is_empty() {
+            ui.add_enabled(false, egui::Button::new("No folders yet"));
+        }
+        for folder in &state.folders {
+            entry(
+                ui,
+                &folder.display().to_string(),
+                // The same command the tree's "Add Folder to Sidebar" uses:
+                // one name, one behaviour, wherever it is invoked from — and
+                // it adds a root rather than replacing what is there.
+                Command::Promote,
+                Target::Paths(vec![folder.clone()]),
+                // Always a live row. Already in the sidebar means `Promote`
+                // resolves to no action, so the click is a no-op — which is
+                // the whole of "existing folders are not replaced".
+                true,
+            );
+        }
+        ui.separator();
+        entry(
+            ui,
+            "Clear Missing Folders",
+            Command::ClearMissingFolders,
+            Target::None,
+            true,
+        );
+    });
     actions
 }
