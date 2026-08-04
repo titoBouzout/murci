@@ -1,5 +1,4 @@
 pub mod editor;
-pub mod welcome;
 
 use crate::state::action::Action;
 use crate::ui::Ctx;

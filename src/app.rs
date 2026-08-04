@@ -79,7 +79,7 @@ impl App {
             app.state
                 .apply(Action::RestoreSession(Box::new(session)), &app.workers);
             if empty {
-                app.state.open_welcome();
+                app.state.open_blank();
             }
             return app;
         }
@@ -104,7 +104,7 @@ impl App {
         }
 
         if files.is_empty() {
-            app.state.open_welcome();
+            app.state.open_blank();
         } else {
             for path in files {
                 app.state.apply(Action::OpenPath(path), &app.workers);
@@ -168,9 +168,9 @@ fn window_title(state: &AppState, id: WindowId) -> String {
     let Some(win) = state.win_by(id) else {
         return "text-editor".to_string();
     };
-    // What the tab calls itself, not what its document is called: a welcome
-    // tab or an untitled buffer has a name too, and a window showing one that
-    // said only the folder's name would be the folder's window.
+    // What the tab calls itself, not what its document is called: an untitled
+    // buffer has a name too, and a window showing one that said only the
+    // folder's name would be the folder's window.
     win.title(|index| {
         win.tabs.get(index).map(|tab| {
             tab.content.title(&crate::ui::Ctx {

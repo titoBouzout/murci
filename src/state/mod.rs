@@ -18,7 +18,7 @@ use slotmap::SlotMap;
 use crate::keymap::Keymap;
 use crate::panels::{default_panels, Panel, PanelId};
 use crate::syntax::{Language, Segment};
-use crate::tabs::{editor::{Chrome, EditorTab}, welcome::WelcomeTab};
+use crate::tabs::editor::{Chrome, EditorTab};
 use crate::ui::theme::Theme;
 use crate::user::menus::Menus;
 use crate::user::session::{self, Session};
@@ -1124,10 +1124,7 @@ impl AppState {
                 let at = self.win().tab_scroll;
                 self.win_mut().tab_scroll = (at + dx).clamp(0.0, max.max(0.0));
             }
-            Action::NewFile => {
-                let doc = self.docs.insert(Document::new(None, Rope::new()));
-                self.open_doc_tab(doc);
-            }
+            Action::NewFile => self.open_blank(),
             Action::RestoreBuffer { path, text } => match path {
                 // Its file is the wrong text — the session file has the newer
                 // one — so the claim still happens and the read does not: the
@@ -2369,13 +2366,13 @@ impl AppState {
         self.window = first;
     }
 
-    pub fn open_welcome(&mut self) {
-        let id = self.next_tab();
-        self.win_mut().tabs.push(Tab {
-            id,
-            content: Box::new(WelcomeTab),
-        });
-        self.win_mut().active_tab = Some(self.win().tabs.len() - 1);
+    /// What an editor with nothing to show shows: an empty buffer, ready to be
+    /// typed into. Not a page of instructions — the thing the program is for is
+    /// a better introduction to it than a description of the thing would be,
+    /// and a caret that is already blinking needs no button pressed first.
+    pub fn open_blank(&mut self) {
+        let doc = self.docs.insert(Document::new(None, Rope::new()));
+        self.open_doc_tab(doc);
     }
 
     /// A view onto a document, wearing the preferences a new view starts with.
