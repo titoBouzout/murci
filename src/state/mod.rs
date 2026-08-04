@@ -562,7 +562,10 @@ impl AppState {
         let ids: Vec<DocId> = self.docs.iter().map(|(id, _)| id).collect();
         for id in ids {
             if let Some(doc) = self.docs.get_mut(id) {
-                doc.highlights.clear();
+                // Kept rather than dropped, like a reload: what is on screen
+                // is a better thing to show for one frame than a white page,
+                // and it is marked stale and replaced either way.
+                doc.highlights.stale();
                 doc.dirty_from = 0;
             }
             self.request_highlight(id, w);
@@ -1383,7 +1386,7 @@ impl AppState {
                 {
                     if let Some(doc) = self.docs.get_mut(id) {
                         doc.language = language;
-                        doc.highlights.clear();
+                        doc.highlights.stale();
                         doc.dirty_from = 0;
                     }
                     self.request_highlight(id, w);
@@ -1393,7 +1396,7 @@ impl AppState {
                 if let Some(id) = self.reported_doc_id() {
                     if let Some(doc) = self.docs.get_mut(id) {
                         doc.syntax_choice = name;
-                        doc.highlights.clear();
+                        doc.highlights.stale();
                         doc.dirty_from = 0;
                     }
                     self.request_highlight(id, w);
@@ -2120,7 +2123,24 @@ impl AppState {
                 doc.undo.clear();
                 doc.redo.clear();
                 doc.dirty_from = 0;
-                doc.highlights.clear();
+                // The colours are *not* thrown away. They describe the file as
+                // it was a moment ago, and a reload is usually a few lines
+                // different from that — so keeping them means the lines that
+                // did not change are already the right colour when the frame
+                // lands, instead of the whole screen going white and coming
+                // back coloured a frame or two later. That flash is the most
+                // visible thing about reloading a file, and it is entirely an
+                // artefact of throwing away an answer that was mostly still
+                // true.
+                //
+                // Nothing here can go out of bounds: every span is clamped to
+                // the row it is drawn on, so a stale map colours wrongly at
+                // worst and never reads past the text. It is marked stale by
+                // its version — the status line says so — and the reply for the
+                // new version replaces it. Exactly the staleness the derived
+                // layer exists to absorb, and the same staleness an ordinary
+                // edit already shows for a frame.
+                doc.highlights.stale();
                 let len = doc.len_chars();
                 // The caret and the scroll stay where they were, clamped to
                 // whatever the file is now.

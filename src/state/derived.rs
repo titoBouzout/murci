@@ -50,4 +50,49 @@ impl<T> Derived<T> {
         self.value = None;
         self.version = 0;
     }
+
+    /// Keep the value, but say plainly that it describes text that is gone.
+    ///
+    /// For the case where the old answer is still a better thing to show than
+    /// nothing: a file reloaded from disk is usually a few lines different from
+    /// the one that was on screen, so its colours are mostly still right, and
+    /// dropping them makes the whole view flash white and come back a frame
+    /// later. This is the one thing `clear` cannot express — "no value" and "a
+    /// value that is out of date" are different, and only the second one can be
+    /// drawn.
+    ///
+    /// It is still *stale*, and everything that guards against staleness still
+    /// applies: `is_stale` is true against any real version, the status line
+    /// says so, and the reply for the current version replaces it.
+    pub fn stale(&mut self) {
+        self.version = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `stale` keeps something to draw and says it is out of date; `clear`
+    /// leaves nothing to draw at all. The difference is a screen that flashes
+    /// white on reload and one that does not.
+    #[test]
+    fn stale_keeps_the_value_and_clear_does_not() {
+        let mut derived: Derived<&str> = Derived::default();
+        assert!(derived.accept(7, "colours"));
+        assert!(!derived.is_stale(7));
+
+        derived.stale();
+        assert_eq!(derived.get(), Some(&"colours"), "still something to draw");
+        assert!(derived.is_stale(7), "and honestly described as out of date");
+        assert!(derived.is_stale(8));
+
+        // The answer for the text that is actually there replaces it.
+        assert!(derived.accept(8, "new colours"));
+        assert_eq!(derived.get(), Some(&"new colours"));
+        assert!(!derived.is_stale(8));
+
+        derived.clear();
+        assert_eq!(derived.get(), None);
+    }
 }
