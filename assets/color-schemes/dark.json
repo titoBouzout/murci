@@ -2,11 +2,17 @@
   // Behind the text of a document.
   "bg": "#1e2024",
 
-  // Behind the shell: tab bar, sidebar, status line.
+  // Behind the shell: sidebar, status line.
   "chrome": "#25282d",
 
   // The same, for the piece of chrome under the pointer or in force.
   "chrome_active": "#2e3238",
+
+  // Behind the tab strip: the chrome, a shade darker, so the tabs sit on something.
+  "tabbar": "#1f2226",
+
+  // Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.
+  "tooltip": "#363b42",
 
   // The hairline between one section and the next.
   "border": "#141619",

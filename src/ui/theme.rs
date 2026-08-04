@@ -57,8 +57,10 @@ macro_rules! colors {
 
 colors! {
     bg = "bg", "Behind the text of a document.", 0x1e 0x20 0x24;
-    chrome = "chrome", "Behind the shell: tab bar, sidebar, status line.", 0x25 0x28 0x2d;
+    chrome = "chrome", "Behind the shell: sidebar, status line.", 0x25 0x28 0x2d;
     chrome_active = "chrome_active", "The same, for the piece of chrome under the pointer or in force.", 0x2e 0x32 0x38;
+    tabbar = "tabbar", "Behind the tab strip: the chrome, a shade darker, so the tabs sit on something.", 0x1f 0x22 0x26;
+    tooltip = "tooltip", "Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.", 0x36 0x3b 0x42;
     border = "border", "The hairline between one section and the next.", 0x14 0x16 0x19;
     text = "text", "Ordinary text, in the document and in the chrome.", 0xc8 0xcc 0xd4;
     text_dim = "text_dim", "Text that is there for reference rather than to be read.", 0x7d 0x84 0x90;

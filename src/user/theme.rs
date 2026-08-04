@@ -175,6 +175,11 @@ pub struct Metrics {
     pub palette_row_rounding: f32,
     pub menu_item_padding: Edges,
     pub menu_max_height: f32,
+    /// Air inside a tooltip, around what it says.
+    pub tooltip_padding: Edges,
+    /// Between the box a tooltip belongs to and the tooltip itself. A tooltip
+    /// is centred on that box, so this is the only distance it keeps from it.
+    pub tooltip_gap: f32,
     pub dialog_width: f32,
     pub dialog_padding: Edges,
     pub dialog_gap: f32,
@@ -204,7 +209,10 @@ impl Default for Metrics {
             sidebar_padding: Edges::symmetric(4.0, 6.0),
             row_height: 20.0,
             row_padding: Edges::symmetric(0.0, 4.0),
-            row_indent: 14.0,
+            // Half a row's icon: enough that a level of nesting is a step the
+            // eye can follow, little enough that eight levels deep still has
+            // room for a name.
+            row_indent: 8.0,
             row_icon_gap: 4.0,
             row_rounding: 3.0,
 
@@ -227,6 +235,8 @@ impl Default for Metrics {
             // and the only thing that may cut it short is the window it has to
             // fit inside.
             menu_max_height: 0.0,
+            tooltip_padding: Edges::symmetric(4.0, 7.0),
+            tooltip_gap: 4.0,
             dialog_width: 420.0,
             dialog_padding: Edges::all(14.0),
             dialog_gap: 6.0,
@@ -324,6 +334,8 @@ impl Metrics {
         if self.menu_max_height > 0.0 {
             self.menu_max_height = self.menu_max_height.clamp(80.0, 2000.0);
         }
+        self.tooltip_padding = edges(self.tooltip_padding);
+        self.tooltip_gap = self.tooltip_gap.clamp(0.0, 40.0);
         self.dialog_width = self.dialog_width.clamp(200.0, 1200.0);
         self.dialog_padding = edges(self.dialog_padding);
         self.dialog_gap = self.dialog_gap.clamp(0.0, 40.0);
@@ -354,7 +366,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("sidebar_padding", "Air between the sidebar's edge and what is in it."),
     ("row_height", "Height of one row of any sidebar list — a file, a search hit, a diagnostic."),
     ("row_padding", "Air inside one of those rows, around its label."),
-    ("row_indent", "How far one level of nesting moves a row to the right."),
+    ("row_indent", "How far one level of nesting moves a row to the right — half a row's icon by default."),
     ("row_icon_gap", "Gap between a row's icon and its caption."),
     ("row_rounding", "Corner radius of a row's highlight."),
     ("statusbar_height", "Height of the status line."),
@@ -371,6 +383,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("palette_row_rounding", "Corner radius of the picked row's highlight."),
     ("menu_item_padding", "Air inside one context-menu entry."),
     ("menu_max_height", "How tall a context menu may grow before it scrolls. 0 means no ceiling but the window's."),
+    ("tooltip_padding", "Air inside a tooltip, around what it says."),
+    ("tooltip_gap", "Distance between the box a tooltip belongs to and the tooltip centred under it."),
     ("dialog_width", "How wide a modal dialog opens."),
     ("dialog_padding", "Air inside a dialog's frame."),
     ("dialog_gap", "Gap between a dialog's title, message and buttons."),

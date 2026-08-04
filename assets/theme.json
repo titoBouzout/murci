@@ -47,8 +47,8 @@
   // Air inside one of those rows, around its label.
   "row_padding": [0.0,4.0,0.0,4.0],
 
-  // How far one level of nesting moves a row to the right.
-  "row_indent": 14.0,
+  // How far one level of nesting moves a row to the right — half a row's icon by default.
+  "row_indent": 8.0,
 
   // Gap between a row's icon and its caption.
   "row_icon_gap": 4.0,
@@ -97,6 +97,12 @@
 
   // How tall a context menu may grow before it scrolls. 0 means no ceiling but the window's.
   "menu_max_height": 0.0,
+
+  // Air inside a tooltip, around what it says.
+  "tooltip_padding": [4.0,7.0,4.0,7.0],
+
+  // Distance between the box a tooltip belongs to and the tooltip centred under it.
+  "tooltip_gap": 4.0,
 
   // How wide a modal dialog opens.
   "dialog_width": 420.0,

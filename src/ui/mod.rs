@@ -113,7 +113,10 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .exact_size(metrics.tabbar_height)
         .frame(
             egui::Frame::NONE
-                .fill(theme.chrome)
+                // Its own colour, a shade under the rest of the chrome: the
+                // active tab is the document's own background, and it only
+                // reads as sitting *on* the bar if the bar is darker than it.
+                .fill(theme.tabbar)
                 .inner_margin(metrics.tabbar_padding.margin()),
         )
         .show(ui, |ui| {
