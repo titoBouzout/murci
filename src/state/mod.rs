@@ -230,6 +230,9 @@ pub struct AppState {
     /// What opening a file with no text in it does. See
     /// `Settings::binary_files`.
     pub binary_files: crate::user::settings::BinaryFiles,
+    /// Whether typing `>` closes the tag it finishes. See
+    /// `Settings::auto_close_tags`.
+    pub auto_close_tags: bool,
     pub word_separators: String,
     /// Which characters pair with which, read two at a time, and how far the
     /// hunt for a partner may read. See `Settings::bracket_pairs`.
@@ -366,6 +369,7 @@ impl Default for AppState {
             syntax_names: Vec::new(),
             syntax_by_extension: std::collections::BTreeMap::new(),
             binary_files: crate::user::settings::BinaryFiles::Desktop,
+            auto_close_tags: false,
             word_separators: crate::user::settings::DEFAULT_WORD_SEPARATORS.to_string(),
             font: String::new(),
             bracket_pairs: "()[]{}".to_string(),
@@ -2424,6 +2428,7 @@ impl AppState {
         self.syntax_source = settings.syntax_source;
         self.syntax_by_extension = settings.syntax_by_extension;
         self.binary_files = settings.binary_files;
+        self.auto_close_tags = settings.auto_close_tags;
         self.word_separators = settings.word_separators;
         self.font = settings.font;
         self.bracket_pairs = settings.bracket_pairs;
@@ -2480,6 +2485,7 @@ impl AppState {
             syntax_source: self.syntax_source.clone(),
             syntax_by_extension: self.syntax_by_extension.clone(),
             binary_files: self.binary_files,
+            auto_close_tags: self.auto_close_tags,
             word_separators: self.word_separators.clone(),
             font: self.font.clone(),
             bracket_pairs: self.bracket_pairs.clone(),
@@ -4716,6 +4722,7 @@ impl AppState {
         let doc_id = view.doc;
         let before: Vec<Caret> = view.carets().to_vec();
         let tab_width = self.tab_width;
+        let close_tags = self.auto_close_tags;
         let separators = self.word_separators.clone();
         let separators = separators.as_str();
         let Some(doc) = self.docs.get_mut(doc_id) else {
@@ -4727,7 +4734,9 @@ impl AppState {
             self.set_status("read-only");
             return;
         }
-        let Some((edits, after)) = apply_at_carets(doc, &before, &op, tab_width, separators) else {
+        let Some((edits, after)) =
+            apply_at_carets(doc, &before, &op, tab_width, separators, close_tags)
+        else {
             return;
         };
         if let Some(view) = self.views.get_mut(&tab) {
@@ -5026,6 +5035,87 @@ fn grouping(op: &EditOp) -> document::Grouping {
         _ => document::Grouping::Alone,
     }
 }
+
+/// The name of the tag being opened immediately before `at`, if that is what
+/// this is: `<div class="a"|` gives `"div"`.
+///
+/// It works on the text rather than on the syntax, which is what lets it work
+/// everywhere — a tag in an HTML file, in a JSX expression, in a Vue template,
+/// in a docstring, in a language nobody has written a definition for. The cost
+/// of not knowing the grammar is that it can be wrong: `a < b && c >` is not a
+/// tag, and it will be closed as one. That is the trade the setting is for, and
+/// one Ctrl+Z takes the closing tag back, since it arrived as part of the same
+/// keystroke.
+///
+/// Bounded by [`MAX_TAG`] characters of the line, never by the document: a
+/// minified file is one line, and a `>` typed at the end of it must not be a
+/// backwards scan of a megabyte.
+fn open_tag_before(text: &Rope, at: usize) -> Option<String> {
+    let line = text.char_to_line(at);
+    let floor = text.line_to_char(line).max(at.saturating_sub(MAX_TAG));
+    // Back to the `<` that opens this tag. Anything that cannot be inside one
+    // ends the search — a `>` means the previous tag already closed.
+    let mut open = None;
+    let mut chars = text.chars_at(at);
+    for index in (floor..at).rev() {
+        match chars.prev()? {
+            '<' => {
+                open = Some(index);
+                break;
+            }
+            '>' => return None,
+            _ => {}
+        }
+    }
+    let open = open?;
+
+    // `</div`, `<!--`, `<?php`: closing tags, comments and processing
+    // instructions close nothing.
+    let mut name = String::new();
+    for c in text.chars_at(open + 1) {
+        if name.is_empty() && !(c.is_alphabetic() || c == '_') {
+            return None;
+        }
+        if c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.') {
+            name.push(c);
+            continue;
+        }
+        break;
+    }
+    if name.is_empty() {
+        return None;
+    }
+
+    // `<br/`, and `<input attr=">"` — a caret one character past a slash is
+    // closing the tag itself, and a tag with an odd number of quotes before the
+    // caret is a `>` inside an attribute value rather than the end of the tag.
+    let inside: String = text.slice(open + 1..at).to_string();
+    if inside.ends_with('/') {
+        return None;
+    }
+    if inside.matches('"').count() % 2 != 0 || inside.matches('\'').count() % 2 != 0 {
+        return None;
+    }
+    // A void element closes itself; writing `</br>` after one is writing
+    // something no parser wants.
+    if VOID_TAGS.contains(&name.to_ascii_lowercase().as_str()) {
+        return None;
+    }
+    Some(name)
+}
+
+/// How far back a `>` looks for the `<` it belongs to. A tag longer than this
+/// is a line nobody is reading anyway, and the bound is what keeps a keystroke
+/// costing a keystroke.
+const MAX_TAG: usize = 512;
+
+/// HTML elements that have no closing tag. Nothing else needs listing: a name
+/// this does not know gets closed, which is right for every XML dialect and
+/// every component in every framework.
+const VOID_TAGS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
 
 fn word_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize) {
     let len = text.len_chars();
@@ -5425,6 +5515,7 @@ fn apply_at_carets(
     op: &EditOp,
     tab_width: usize,
     separators: &str,
+    close_tags: bool,
 ) -> Option<(Vec<Edit>, Vec<Caret>)> {
     // A whole-line operation acts on the block of lines a caret touches, so two
     // carets in one block would run it twice — comment a line out and comment
@@ -5458,7 +5549,9 @@ fn apply_at_carets(
             }
             None => op,
         };
-        let Some((built, cursor)) = build_edits(doc, &caret, op, tab_width, separators) else {
+        let Some((built, cursor)) =
+            build_edits(doc, &caret, op, tab_width, separators, close_tags)
+        else {
             // Nothing to do at this caret — the others still act.
             after.push(caret);
             continue;
@@ -5581,6 +5674,7 @@ fn build_edits(
     op: &EditOp,
     tab_width: usize,
     separators: &str,
+    close_tags: bool,
 ) -> Option<(Vec<Edit>, usize)> {
     let text = &doc.text;
     let len = text.len_chars();
@@ -5594,6 +5688,28 @@ fn build_edits(
 
     let (edits, cursor_after): (Vec<Edit>, usize) = match op {
         EditOp::Insert(s) | EditOp::Paste(s) => {
+            // Closing a tag the moment it is opened: typing the `>` of
+            // `<div class="a"` writes `</div>` after it and leaves the caret
+            // between the two, which is where the next thing goes.
+            //
+            // Typed, not pasted — a paste already carries whatever it carries —
+            // and only when the caret is a caret rather than a selection being
+            // replaced.
+            let closing = (close_tags && matches!(op, EditOp::Insert(_)) && s == ">" && !has_sel)
+                .then(|| open_tag_before(text, sel_start))
+                .flatten();
+            if let Some(name) = closing {
+                let inserted = format!(">{}{}{}", "</", name, ">");
+                let after = sel_start + 1;
+                return Some((
+                    vec![Edit {
+                        start: sel_start,
+                        removed: String::new(),
+                        inserted,
+                    }],
+                    after,
+                ));
+            }
             let edit = Edit {
                 start: sel_start,
                 removed: slice(sel_start, sel_end),
@@ -6080,7 +6196,14 @@ mod tests {
             goal_col: None,
             primary: true,
         };
-        let (edits, _) = build_edits(&doc, &caret, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS)?;
+        let (edits, _) = build_edits(
+            &doc,
+            &caret,
+            &op,
+            4,
+            crate::user::settings::DEFAULT_WORD_SEPARATORS,
+            false,
+        )?;
         for edit in &edits {
             doc.apply_edit(edit);
         }
@@ -6102,7 +6225,7 @@ mod tests {
                 primary: false,
             })
             .collect();
-        let (edits, after) = apply_at_carets(&mut doc, &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS).unwrap();
+        let (edits, after) = apply_at_carets(&mut doc, &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS, false).unwrap();
         let out = doc.text.to_string();
         // And it undoes as the one action it was.
         doc.record(Transaction { edits, before: carets, after: after.clone() });
@@ -6390,6 +6513,82 @@ mod tests {
             &w,
         );
         assert_eq!(state.docs.get(doc).unwrap().undo.len(), undos);
+    }
+
+    /// Typing the `>` that finishes an opening tag writes the closing one and
+    /// leaves the caret between them — at every caret, and only where what is
+    /// there really is an opening tag.
+    #[test]
+    fn typing_the_end_of_a_tag_closes_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.auto_close_tags = true;
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+
+        let typed = |state: &mut AppState, text: &str| {
+            for c in text.chars() {
+                state.apply(
+                    Action::Edit { tab, op: EditOp::Insert(c.to_string()) },
+                    &w,
+                );
+            }
+        };
+        typed(&mut state, "<div class=\"a\">");
+        assert_eq!(
+            state.docs.get(doc).unwrap().text.to_string(),
+            "<div class=\"a\"></div>"
+        );
+        // Between the two, which is where the next thing goes.
+        assert_eq!(state.view(tab).unwrap().cursor(), 15);
+        // So typing on carries on inside it.
+        typed(&mut state, "hi");
+        assert_eq!(
+            state.docs.get(doc).unwrap().text.to_string(),
+            "<div class=\"a\">hi</div>"
+        );
+    }
+
+    /// The things that are not an opening tag, and are left alone: a closing
+    /// tag, a comment, a self-closing tag, a void element, a `>` inside a
+    /// quoted attribute — and everything when the setting is off.
+    #[test]
+    fn what_is_not_an_opening_tag_is_not_closed() {
+        let text = Rope::from_str("");
+        let _ = text;
+        let at_end = |line: &str| {
+            let rope = Rope::from_str(line);
+            open_tag_before(&rope, rope.len_chars())
+        };
+
+        assert_eq!(at_end("<div"), Some("div".into()));
+        assert_eq!(at_end("<my-component v-if=\"x\""), Some("my-component".into()));
+        assert_eq!(at_end("  <Foo bar={baz}"), Some("Foo".into()));
+
+        assert_eq!(at_end("</div"), None, "a closing tag");
+        assert_eq!(at_end("<!-- note"), None, "a comment");
+        assert_eq!(at_end("<?php"), None, "a processing instruction");
+        assert_eq!(at_end("<br/"), None, "already self-closing");
+        assert_eq!(at_end("<br"), None, "a void element");
+        assert_eq!(at_end("<input type=\"text\""), None, "also a void element");
+        assert_eq!(at_end("<a href=\"x>y"), None, "inside a quoted value");
+        assert_eq!(at_end("<div>text"), None, "the tag already closed");
+        assert_eq!(at_end("plain text"), None, "no tag at all");
+
+        // Off is off.
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        for c in "<div>".chars() {
+            state.apply(
+                Action::Edit { tab, op: EditOp::Insert(c.to_string()) },
+                &w,
+            );
+        }
+        assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "<div>");
     }
 
     /// A moved file is the same buffer somewhere else: the rope, the undo

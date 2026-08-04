@@ -65,6 +65,9 @@
   // What opening a file with no text in it does: "desktop" hands it to whatever the desktop opens it with, "open" shows the bytes here anyway, "refuse" says so and does nothing.
   "binary_files": "desktop",
 
+  // Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag.
+  "auto_close_tags": false,
+
   // Characters that end a word. Everything else that is not whitespace is inside one.
   "word_separators": "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?",
 

@@ -102,6 +102,19 @@ pub struct Settings {
     /// than by the extension, because the extension is a name and this is the
     /// file.
     pub binary_files: BinaryFiles,
+    /// Whether typing the `>` that finishes an opening tag writes the closing
+    /// one after it and leaves the caret between the two.
+    ///
+    /// It reads the text rather than the syntax, which is what lets it work in
+    /// every language rather than only in the ones with an HTML grammar — a tag
+    /// in JSX, in a Vue template, in a docstring, in a file nobody has written
+    /// a definition for. The cost is that it cannot tell `a < b && c >` from a
+    /// tag and will close it as one; one Ctrl+Z takes it back, because the
+    /// closing tag arrived as part of the same keystroke.
+    ///
+    /// Void elements (`<br>`, `<img>`, `<input>`…) are left alone, and so is a
+    /// `>` inside a quoted attribute value.
+    pub auto_close_tags: bool,
     pub word_separators: String,
     /// Which characters are brackets, and which closes which: read two at a
     /// time, so `"()[]{}"` is three pairs. Touch one with a caret and both it
@@ -193,6 +206,7 @@ impl Default for Settings {
             popup_code_width: 60,
             popup_width: None,
             binary_files: BinaryFiles::Desktop,
+            auto_close_tags: false,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             bracket_pairs: "()[]{}".to_string(),
             bracket_scan: 20_000,
@@ -336,6 +350,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_code_width", "How many columns that formatter is told to fit into."),
     ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
+    ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
     ("bracket_pairs", "Which characters are brackets, read two at a time: \"()[]{}\" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off."),
     ("bracket_scan", "How many characters either side of the caret the hunt for the matching bracket may read. A partner further away than this is left unmarked rather than paid for."),
