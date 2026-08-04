@@ -23,11 +23,32 @@ pub fn attach(
     target: Target,
     actions: &mut Vec<Action>,
 ) {
-    response.context_menu(|ui| {
-        scrolled(state, ui, |ui| {
-            entries(state, ui, state.menus.get(id), &target, actions);
+    // Centred on the pointer rather than hung below it.
+    //
+    // egui's default is to put the menu's top-left corner at the pointer and,
+    // when that does not fit, try the corner above instead. Neither fits for a
+    // long menu opened halfway down the window, and what is left is a menu the
+    // window's own edge cuts short — the entries past it get a scrollbar, so
+    // the file you right-clicked offers you eight of its fourteen commands and
+    // makes you scroll for the rest.
+    //
+    // Anchoring the middle of the menu at the pointer means a menu shorter than
+    // the window always fits somewhere, and `Area` slides it up or down to
+    // wherever that is. The alternatives are turned off so nothing overrides
+    // that: they are what would otherwise re-corner it. Only when the menu is
+    // taller than the whole window is there genuinely nothing to slide it to,
+    // and there `scrolled` still gives it a bar.
+    egui::Popup::context_menu(response)
+        .align(egui::RectAlign {
+            parent: egui::Align2::LEFT_CENTER,
+            child: egui::Align2::LEFT_CENTER,
+        })
+        .align_alternatives(&[])
+        .show(|ui| {
+            scrolled(state, ui, |ui| {
+                entries(state, ui, state.menus.get(id), &target, actions);
+            });
         });
-    });
 }
 
 /// A menu no taller than the window it is in.
@@ -40,7 +61,13 @@ pub fn attach(
 /// fit. Without any cap the entries past the edge are drawn where no pointer
 /// can reach them, which is a menu that lies about what it offers.
 pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    let window = ui.ctx().viewport_rect().height() - 16.0;
+    // The window, less what the menu's own frame is about to add around the
+    // rows: margin at both ends and the hairline round it. Measure the rows
+    // against the window itself and the frame pushes the last of them past the
+    // bottom edge, where the scroll area has already decided nothing needs
+    // scrolling — the entries would simply not be there.
+    let frame = ui.style().spacing.menu_margin.sum().y + 8.0;
+    let window = ui.ctx().viewport_rect().height() - frame;
     let cap = state.theme.metrics.menu_max_height;
     let room = if cap > 0.0 { window.min(cap) } else { window }.max(64.0);
     egui::ScrollArea::vertical()
