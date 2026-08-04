@@ -48,6 +48,13 @@ pub enum Button {
     Left,
     Middle,
     Right,
+    /// The side buttons, which a mouse that has them sends as extra buttons.
+    /// Unlike the other three these need no target — nothing about "go back"
+    /// depends on what is under the pointer — so dispatch resolves them itself
+    /// wherever the pointer happens to be, rather than leaving it to the widget
+    /// that was hit.
+    Back,
+    Forward,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -171,7 +178,9 @@ impl Keymap {
     /// why this runs before anything is rendered.
     pub fn dispatch(&self, state: &AppState, ctx: &egui::Context) -> Vec<Action> {
         let mut fired: Vec<&Command> = Vec::new();
-        let mut scaled: Vec<Command> = Vec::new();
+        // Commands built during the scan rather than borrowed from a binding:
+        // a wheel notch is scaled, a side button is cloned.
+        let mut resolved: Vec<Command> = Vec::new();
         // Set when a fired chord is one the platform also spells as a character.
         let mut also_text = false;
         // A focused text field owns bare keys; chorded ones still belong to us.
@@ -209,6 +218,25 @@ impl Keymap {
                 input.events.retain(|e| !matches!(e, egui::Event::Text(_)));
             }
 
+            // The side buttons. They are clicks, so they are bound in
+            // `mousemap.json` like every other click — but they are the two
+            // clicks whose meaning does not depend on what was under the
+            // pointer, so they resolve here instead of in whichever widget the
+            // pointer happened to be over. Two lookups, only on the frames a
+            // side button was actually pressed.
+            for (button, side) in [
+                (Button::Back, egui::PointerButton::Extra1),
+                (Button::Forward, egui::PointerButton::Extra2),
+            ] {
+                if !input.pointer.button_pressed(side) {
+                    continue;
+                }
+                let modifiers = input.modifiers;
+                if let Some(command) = self.click(modifiers, button, 1) {
+                    resolved.push(command.clone());
+                }
+            }
+
             if !self.has_wheel {
                 return;
             }
@@ -231,7 +259,7 @@ impl Keymap {
                         // A mouse sends one fat notch per turn; a trackpad
                         // sends a stream of small ones. Scale so both feel the
                         // same instead of the trackpad zooming off the scale.
-                        scaled.push(binding.command.scaled(wheel_steps(*unit, *delta)));
+                        resolved.push(binding.command.scaled(wheel_steps(*unit, *delta)));
                         continue;
                     }
                 }
@@ -240,7 +268,7 @@ impl Keymap {
             input.events = kept;
         });
 
-        let commands = fired.into_iter().cloned().chain(scaled);
+        let commands = fired.into_iter().cloned().chain(resolved);
         commands.filter_map(|c| c.to_action(state)).collect()
     }
 }
@@ -349,6 +377,8 @@ fn click_trigger(name: &str) -> Option<Trigger> {
         "click" | "leftclick" | "primaryclick" => Button::Left,
         "middleclick" | "wheelclick" => Button::Middle,
         "rightclick" | "secondaryclick" => Button::Right,
+        "back" | "backclick" | "mouseback" | "button4" => Button::Back,
+        "forward" | "forwardclick" | "mouseforward" | "button5" => Button::Forward,
         _ => return None,
     };
     Some(Trigger::Click { button, count })

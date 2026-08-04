@@ -265,6 +265,12 @@ impl Document {
         )
     }
 
+    /// Which line a character index is on, clamped. `O(log n)` in the rope,
+    /// never a scan.
+    pub fn line_of(&self, char_idx: usize) -> usize {
+        self.text.char_to_line(char_idx.min(self.len_chars()))
+    }
+
     /// Character range of a line, excluding its trailing newline.
     pub fn line_range(&self, line: usize) -> (usize, usize) {
         if line >= self.text.len_lines() {

@@ -180,6 +180,11 @@ pub enum Command {
     AddCaretVertical { down: bool },
     /// Back to a single caret.
     CollapseCarets,
+    /// Go back to where the caret was before it jumped, or forward again.
+    /// `global` walks the trail across every view rather than this view's own,
+    /// so the same pair of buttons means "back in this file" and "back to the
+    /// file I came from" depending on the modifier.
+    Navigate { back: bool, global: bool },
     /// Put the caret at a line number, 1-based; negative counts from the end.
     GotoLine(isize),
     /// Open the link the pointer is on with whatever the desktop opens links
@@ -302,6 +307,22 @@ impl Command {
                 Command::AddCaretVertical { down: true },
             ),
             ("Collapse Carets".into(), Command::CollapseCarets),
+            (
+                "Go Back".into(),
+                Command::Navigate { back: true, global: false },
+            ),
+            (
+                "Go Forward".into(),
+                Command::Navigate { back: false, global: false },
+            ),
+            (
+                "Go Back Across Tabs".into(),
+                Command::Navigate { back: true, global: true },
+            ),
+            (
+                "Go Forward Across Tabs".into(),
+                Command::Navigate { back: false, global: true },
+            ),
             ("Find and Replace…".into(), Command::Find { names: false }),
             ("Find Files Named…".into(), Command::Find { names: true }),
             ("Replace All".into(), Command::ReplaceAll),
@@ -552,6 +573,14 @@ impl Command {
             "add_caret_above" | "add_cursor_above" => Command::AddCaretVertical { down: false },
             "add_caret_below" | "add_cursor_below" => Command::AddCaretVertical { down: true },
             "collapse_carets" | "single_caret" | "single_cursor" => Command::CollapseCarets,
+            "navigate_back" | "go_back" | "jump_back" => Command::Navigate {
+                back: true,
+                global: flag("global")?,
+            },
+            "navigate_forward" | "go_forward" | "jump_forward" => Command::Navigate {
+                back: false,
+                global: flag("global")?,
+            },
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
             "open_link" | "open_url" => Command::OpenLink,
 
@@ -894,6 +923,12 @@ impl Command {
                 }
                 Action::CollapseCarets { tab }
             }
+            // No view needed: the global trail names the view to go to, and
+            // the local one is the focused view's own, which `navigate` reads.
+            Command::Navigate { back, global } => Action::Navigate {
+                back: *back,
+                global: *global,
+            },
             Command::GotoLine(line) => Action::GotoLine {
                 tab: view?,
                 // Lines are 1-based to the user and 0-based inside; a negative

@@ -47,6 +47,11 @@
   { "keys": "ctrl+alt+down", "command": "add_caret_below" },
   { "keys": "escape", "command": "collapse_carets" },
 
+  { "keys": "alt+left", "command": "navigate_back" },
+  { "keys": "alt+right", "command": "navigate_forward" },
+  { "keys": "ctrl+alt+left", "command": "navigate_back", "args": { "global": true } },
+  { "keys": "ctrl+alt+right", "command": "navigate_forward", "args": { "global": true } },
+
   { "keys": "ctrl+i", "command": "hover" },
   { "keys": "f12", "command": "goto_definition" },
   { "keys": "ctrl+f12", "command": "peek_definition" },

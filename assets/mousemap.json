@@ -8,6 +8,11 @@
   { "keys": "ctrl+doubleclick", "command": "select_word", "args": { "add": true } },
   { "keys": "ctrl+tripleclick", "command": "select_line", "args": { "add": true } },
 
+  { "keys": "back", "command": "navigate_back" },
+  { "keys": "forward", "command": "navigate_forward" },
+  { "keys": "ctrl+back", "command": "navigate_back", "args": { "global": true } },
+  { "keys": "ctrl+forward", "command": "navigate_forward", "args": { "global": true } },
+
   { "keys": "ctrl+shift+click", "command": "goto_definition" },
   { "keys": "ctrl+shift+doubleclick", "command": "peek_definition" },
 

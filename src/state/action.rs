@@ -209,6 +209,10 @@ pub enum Action {
     AddCaretVertical { tab: TabId, down: bool },
     /// Back to a single caret.
     CollapseCarets { tab: TabId },
+    /// Walk the caret's history: `back` towards where it came from, forward
+    /// again otherwise. `global` walks the trail across every view — what the
+    /// mouse's side buttons do with a modifier — instead of this view's own.
+    Navigate { back: bool, global: bool },
     SelectAll { tab: TabId },
     /// Select the lines the selection touches, terminator included. With a
     /// character index, the line holding it — added to the carets already
