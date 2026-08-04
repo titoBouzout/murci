@@ -154,6 +154,12 @@ struct Metrics {
     row_h: f32,
     char_w: f32,
     rect: Rect,
+    /// Half of `line_spacing`: the air a row carries above its glyphs, the
+    /// other half being below them. Anything drawn *on* the text — the glyphs
+    /// themselves, the line number beside them, the squiggle under them — is
+    /// offset by this, so growing the line height moves all of it together and
+    /// the number can never sit off the line it belongs to.
+    lead: f32,
     /// Where the first row is painted: the view's top plus `editor_padding.top`.
     /// Every row's y is measured from here and every hit test inverts it from
     /// here, so the air above the first line is air and not half a row nobody
@@ -185,7 +191,9 @@ fn draw(
         (
             // `line_spacing` is air the theme adds to every row, so a file can
             // be read at the density the reader wants rather than the one the
-            // font shipped with.
+            // font shipped with. It is *leading*: half above the glyphs and
+            // half below (`lead`), so a line sits in the middle of its own
+            // band rather than being pushed against the top of it.
             (f.row_height(&font) + metrics.line_spacing).max(1.0),
             f.glyph_width(&font, 'M').max(1.0),
         )
@@ -226,10 +234,13 @@ fn draw(
     let scroll_x = if view.word_wrap { 0.0 } else { view.scroll_x };
     let text_x0 = rect.left() + gutter_w - scroll_x * char_w;
 
+    // Half the added height, above the glyphs; the other half is below them.
+    let lead = metrics.line_spacing * 0.5;
     let m = Metrics {
         row_h,
         char_w,
         rect,
+        lead,
         top,
         text_x0,
         first_line,
@@ -510,7 +521,7 @@ fn draw(
             if text.trim().is_empty() {
                 return;
             }
-            let at = Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y);
+            let at = Pos2::new(m.text_x0 + (a as f32 - base) * char_w, y + lead);
             painter.text(
                 at,
                 Align2::LEFT_TOP,
@@ -535,7 +546,7 @@ fn draw(
                 painter.text(
                     Pos2::new(
                         m.text_x0 + (a2 as f32 - base) * char_w + 0.4,
-                        y,
+                        y + lead,
                     ),
                     Align2::LEFT_TOP,
                     over,
@@ -582,8 +593,8 @@ fn draw(
                 let color = theme.severity(item.severity);
                 painter.line_segment(
                     [
-                        Pos2::new(x1, y + row_h - 1.5),
-                        Pos2::new(x2.max(x1 + char_w), y + row_h - 1.5),
+                        Pos2::new(x1, y + row_h - lead - 1.5),
+                        Pos2::new(x2.max(x1 + char_w), y + row_h - lead - 1.5),
                     ],
                     Stroke::new(1.5, color),
                 );
@@ -630,7 +641,7 @@ fn draw(
                 // an opinion about a sentence. They have to be tellable apart
                 // at a glance, and on a row of text a line's *texture* is the
                 // one difference that survives being four pixels tall.
-                let y = y + row_h - 1.0;
+                let y = y + row_h - lead - 1.0;
                 let step = (char_w / 2.0).max(2.0);
                 let mut x = x1;
                 while x < x2 {
@@ -733,7 +744,7 @@ fn draw(
                 theme.gutter_text
             };
             painter.text(
-                Pos2::new(rect.left() + gutter_edge - metrics.gutter_padding.right, y),
+                Pos2::new(rect.left() + gutter_edge - metrics.gutter_padding.right, y + lead),
                 Align2::RIGHT_TOP,
                 format!("{}", line + 1),
                 font.clone(),
@@ -1532,7 +1543,7 @@ fn underline(
         if from >= to {
             continue;
         }
-        let y = m.top + (index + 1) as f32 * m.row_h - m.frac * m.row_h - 1.5;
+        let y = m.top + (index + 1) as f32 * m.row_h - m.frac * m.row_h - m.lead - 1.5;
         painter.line_segment(
             [
                 Pos2::new(layout.x_of(m, row, from), y),
@@ -2391,6 +2402,7 @@ mod tests {
             row_h: 20.0,
             char_w: 8.0,
             rect: Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(800.0, 400.0)),
+            lead: 0.0,
             top: 100.0,
             text_x0: 40.0,
             first_line,
