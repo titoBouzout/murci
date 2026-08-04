@@ -1247,6 +1247,8 @@ impl AppState {
                 None => self.set_status("no recently closed file"),
             },
             Action::ReloadTab(index) => self.reload_tab(index, w),
+            Action::PathMoved { from, to } => self.retarget(&from, &to, w),
+            Action::SavedAs { doc, path } => self.saved_as(doc, path, w),
             Action::KeepBuffer(path) => {
                 self.conflicts.remove(&path);
             }
@@ -3486,7 +3488,13 @@ impl AppState {
                 let _ = tx.send(Action::SaveFailed { path, error });
                 return;
             }
-            let _ = tx.send(Action::OpenPath(path));
+            // The buffer *becomes* the file at the new path — it is not opened
+            // a second time there. Sending `OpenPath` used to read what had
+            // just been written into a second document with a second undo
+            // history, leaving the original tab still pointing at the old name
+            // and two ropes for one file: exactly the state the editor exists
+            // to make impossible.
+            let _ = tx.send(Action::SavedAs { doc, path });
             for action in then {
                 let _ = tx.send(action);
             }
@@ -3845,6 +3853,213 @@ impl AppState {
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
         self.set_status(format!("line endings: {}", ending.label()));
+    }
+
+    /// A Save As wrote the buffer somewhere new. The buffer moves there: same
+    /// rope, same undo history, same carets, new name — and it is clean, since
+    /// what is on disk is exactly what is in it.
+    ///
+    /// An untitled buffer has no old path to move *from*, so it is given one;
+    /// anything else goes through `retarget`, which is the one place that knows
+    /// everything a path is filed under.
+    fn saved_as(&mut self, doc: DocId, path: PathBuf, w: &Workers) {
+        let path = path.canonicalize().unwrap_or(path);
+        let had = self.docs.get(doc).and_then(|d| d.path.clone());
+        match had {
+            Some(from) => self.retarget(&from, &path, w),
+            None => {
+                // One file, one buffer, here too: writing an untitled buffer
+                // over a file that is already open makes them the same file.
+                if let Some(other) = self.doc_by_path(&path).filter(|o| *o != doc) {
+                    self.absorb(other, doc, w);
+                }
+                let language = crate::syntax::Language::from_path(&path);
+                if let Some(document) = self.docs.get_mut(doc) {
+                    document.path = Some(path.clone());
+                    document.language = language;
+                    document.highlights.stale();
+                    document.dirty_from = 0;
+                }
+                w.ipc.claim(path.clone());
+                self.request_highlight(doc, w);
+                self.notify_lsp_open(doc, w);
+            }
+        }
+        if let Some(document) = self.docs.get_mut(doc) {
+            document.saved_version = document.version;
+            document.touched.saved();
+        }
+        // The write was ours, so the watcher reporting it is not news, and the
+        // folder it landed in is one to watch now.
+        self.self_writes
+            .insert(path.clone(), std::time::Instant::now());
+        self.conflicts.remove(&path);
+        self.sync_doc_watches(w);
+        self.set_status(format!("saved {}", path.display()));
+    }
+
+    /// A path moved. The buffers that were there are still the same buffers —
+    /// they are now somewhere else.
+    ///
+    /// This is the whole of the retarget rule, in one place, so that every way
+    /// a file can move — renamed from the tree, dragged somewhere else, Saved
+    /// As, or moved by another program while the watcher was looking — ends up
+    /// doing the same thing. A move is not a close and an open: the rope, the
+    /// undo history, the carets and the scroll all stay exactly as they are,
+    /// and only the name on the front changes.
+    ///
+    /// `from` may be a folder, in which case everything under it comes too: a
+    /// renamed directory must not leave a tab pointing at a file that is not
+    /// there, because the next save would write it back into existence at the
+    /// old place.
+    ///
+    /// Bounded by the documents open, which is bounded by the tabs. It never
+    /// walks the moved directory — what is *open* is what has to be corrected,
+    /// and that list is already in hand.
+    fn retarget(&mut self, from: &Path, to: &Path, w: &Workers) {
+        if from == to {
+            return;
+        }
+        // The sidebar first, because it is true whether or not anything under
+        // the moved path is open: a folder renamed while it was expanded must
+        // not fold itself up, and a root that was renamed is still a root.
+        // Bounded by the folders shown, not by the tree.
+        let moved_path = |path: &Path| -> Option<PathBuf> {
+            if path == from {
+                Some(to.to_path_buf())
+            } else {
+                path.strip_prefix(from).ok().map(|rest| to.join(rest))
+            }
+        };
+        for window in self.windows.iter_mut() {
+            let tree = &mut window.tree;
+            for root in tree.roots.iter_mut() {
+                if let Some(new) = moved_path(root.as_path()) {
+                    *root = new;
+                }
+            }
+            tree.expanded = tree
+                .expanded
+                .iter()
+                .map(|p| moved_path(p).unwrap_or_else(|| p.to_path_buf()))
+                .collect();
+            for path in tree.selected.iter_mut() {
+                if let Some(new) = moved_path(path.as_path()) {
+                    *path = new;
+                }
+            }
+            tree.selected.sort();
+            tree.selected.dedup();
+        }
+        if let Some(workspace) = self.workspace.clone().and_then(|p| moved_path(&p)) {
+            self.workspace = Some(workspace);
+        }
+        // Which open buffers the move covers, and where each one lands. The
+        // path itself, and — when it is a folder — everything below it.
+        let moved: Vec<(DocId, PathBuf, PathBuf)> = self
+            .docs
+            .iter()
+            .filter_map(|(id, doc)| {
+                let old = doc.path.clone()?;
+                let new = if old == from {
+                    to.to_path_buf()
+                } else {
+                    to.join(old.strip_prefix(from).ok()?)
+                };
+                Some((id, old, new))
+            })
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+
+        for (id, old, new) in &moved {
+            // One file, one buffer: if something is already open at the
+            // destination it is the *same file* now, so its views move onto
+            // this rope rather than a second rope existing for one path. This
+            // is what a Save As over an open file does, and leaving both would
+            // be exactly the two-buffers-one-path state this editor refuses.
+            if let Some(other) = self.doc_by_path(new).filter(|other| other != id) {
+                self.absorb(other, *id, w);
+            }
+
+            let language = crate::syntax::Language::from_path(new);
+            let Some(doc) = self.docs.get_mut(*id) else { continue };
+            let was_open = doc.lsp_open;
+            doc.path = Some(new.clone());
+            // The name decides the language, so a `.txt` renamed to `.rs` is
+            // Rust from here on. An explicit choice from the status bar is left
+            // alone — it was made about this buffer, not about its name.
+            doc.language = language;
+            // The colours in hand were right for the text and stay right for
+            // it; only what they were *computed by* may have changed.
+            doc.highlights.stale();
+            doc.dirty_from = 0;
+            doc.lsp_open = false;
+
+            // The server was told about a file at the old path; that file is
+            // gone as far as it is concerned.
+            if was_open {
+                w.lsp.did_close(old.clone(), doc.language);
+            }
+            // And the claim on the path follows it, or a second process asked
+            // to open the new name would be sent to whoever held it before.
+            w.ipc.retract(old.clone());
+            w.ipc.claim(new.clone());
+
+            self.request_highlight(*id, w);
+            self.notify_lsp_open(*id, w);
+        }
+
+        // Everything else the editor files under a path. A stale key here is
+        // not cosmetic: `saving` decides which version a write reports, and
+        // `self_writes` is what keeps our own save from being read as somebody
+        // else's change.
+        fn rename<V>(map: &mut HashMap<PathBuf, V>, old: &Path, new: &Path) {
+            if let Some(value) = map.remove(old) {
+                map.insert(new.to_path_buf(), value);
+            }
+        }
+        for (_, old, new) in &moved {
+            rename(&mut self.self_writes, old, new);
+            rename(&mut self.saving, old, new);
+            rename(&mut self.close_after_save, old, new);
+            if self.conflicts.remove(old) {
+                self.conflicts.insert(new.clone());
+            }
+            for (path, _) in self.closed.iter_mut() {
+                if path == old {
+                    *path = new.clone();
+                }
+            }
+        }
+
+        // The folders being watched for the open files' sake are different
+        // folders now.
+        self.sync_doc_watches(w);
+    }
+
+    /// Two documents turned out to be one file. Every view of `stale` is moved
+    /// onto `keep`, and `stale` goes.
+    ///
+    /// The views are *moved*, not closed and reopened: each keeps its own
+    /// carets and scroll, clamped to the rope it now shows. Closing them would
+    /// take the tabs away from under whoever was reading them.
+    fn absorb(&mut self, stale: DocId, keep: DocId, w: &Workers) {
+        let len = self.docs.get(keep).map(|d| d.len_chars()).unwrap_or(0);
+        for view in self.views.values_mut().filter(|v| v.doc == stale) {
+            view.doc = keep;
+            view.clamp(len);
+        }
+        if let Some(doc) = self.docs.remove(stale) {
+            if let Some(path) = doc.path {
+                w.ipc.retract(path.clone());
+                if doc.lsp_open {
+                    w.lsp.did_close(path, doc.language);
+                }
+            }
+        }
+        w.highlight.drop_doc(stale);
     }
 
     /// Ask the colourer what the caret is standing inside of.
@@ -6151,6 +6366,130 @@ mod tests {
             &w,
         );
         assert_eq!(state.docs.get(doc).unwrap().undo.len(), undos);
+    }
+
+    /// A moved file is the same buffer somewhere else: the rope, the undo
+    /// history and the carets all stay, the path changes, and the next save
+    /// goes to the new place rather than writing the old file back into
+    /// existence.
+    #[test]
+    fn a_renamed_file_takes_its_buffer_with_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let old = PathBuf::from("/p/src/old.txt");
+        let doc = state
+            .docs
+            .insert(Document::new(Some(old.clone()), Rope::from_str("body\n")));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("edited ".into()) }, &w);
+        let undos = state.docs.get(doc).unwrap().undo.len();
+
+        let new = PathBuf::from("/p/src/new.rs");
+        state.apply(
+            Action::PathMoved { from: old.clone(), to: new.clone() },
+            &w,
+        );
+
+        // Same document, not a second one.
+        assert_eq!(state.docs.len(), 1);
+        assert_eq!(state.doc_by_path(&new), Some(doc));
+        assert_eq!(state.doc_by_path(&old), None);
+        // Everything in it survived the move.
+        assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "edited body\n");
+        assert_eq!(state.docs.get(doc).unwrap().undo.len(), undos);
+        assert!(state.docs.get(doc).unwrap().is_dirty(), "still unsaved work");
+        // And the name decides the language again.
+        assert_eq!(state.docs.get(doc).unwrap().language, Language::Rust);
+        // The tab is still the tab, showing the new name.
+        assert_eq!(state.win().tabs.len(), 1);
+        assert_eq!(state.docs.get(doc).unwrap().title(), "new.rs");
+    }
+
+    /// Renaming a folder retargets everything under it — buffers, the roots the
+    /// sidebar shows, and the folders it has expanded. A tab left pointing
+    /// inside a directory that no longer exists is a save that recreates it.
+    #[test]
+    fn renaming_a_folder_carries_everything_under_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.workspace = Some(PathBuf::from("/p"));
+        state.win_mut().tree.roots = vec![PathBuf::from("/p")];
+        state.win_mut().tree.expanded.insert(PathBuf::from("/p/src"));
+        state
+            .win_mut()
+            .tree
+            .expanded
+            .insert(PathBuf::from("/p/src/deep"));
+        state.win_mut().tree.selected = vec![PathBuf::from("/p/src/deep/a.rs")];
+
+        let a = state.docs.insert(Document::new(
+            Some(PathBuf::from("/p/src/deep/a.rs")),
+            Rope::from_str("a\n"),
+        ));
+        let outside = state.docs.insert(Document::new(
+            Some(PathBuf::from("/p/other/b.rs")),
+            Rope::from_str("b\n"),
+        ));
+        state.open_doc_tab(a);
+        state.open_doc_tab(outside);
+
+        state.apply(
+            Action::PathMoved {
+                from: PathBuf::from("/p/src"),
+                to: PathBuf::from("/p/lib"),
+            },
+            &w,
+        );
+
+        assert_eq!(
+            state.docs.get(a).unwrap().path.as_deref(),
+            Some(Path::new("/p/lib/deep/a.rs"))
+        );
+        // A file that was not under it is not touched.
+        assert_eq!(
+            state.docs.get(outside).unwrap().path.as_deref(),
+            Some(Path::new("/p/other/b.rs"))
+        );
+        // The sidebar followed too, so the folder does not fold itself up.
+        assert!(state.win().tree.expanded.contains(Path::new("/p/lib")));
+        assert!(state.win().tree.expanded.contains(Path::new("/p/lib/deep")));
+        assert!(!state.win().tree.expanded.contains(Path::new("/p/src")));
+        assert_eq!(state.win().tree.selected, vec![PathBuf::from("/p/lib/deep/a.rs")]);
+    }
+
+    /// Save As moves the buffer rather than opening a second one, and writing
+    /// over a file that is already open makes the two into one.
+    #[test]
+    fn save_as_moves_the_buffer_and_never_leaves_two_of_them() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+
+        let one = PathBuf::from("/p/one.txt");
+        let two = PathBuf::from("/p/two.txt");
+        let a = state
+            .docs
+            .insert(Document::new(Some(one.clone()), Rope::from_str("first\n")));
+        let b = state
+            .docs
+            .insert(Document::new(Some(two.clone()), Rope::from_str("second\n")));
+        state.open_doc_tab(a);
+        state.open_doc_tab(b);
+        assert_eq!(state.win().tabs.len(), 2);
+
+        // Save the first one over the second: one path, so one buffer.
+        state.apply(Action::SavedAs { doc: a, path: two.clone() }, &w);
+
+        assert_eq!(state.docs.len(), 1, "not two documents for one path");
+        assert_eq!(state.doc_by_path(&two), Some(a));
+        assert_eq!(state.doc_by_path(&one), None);
+        assert_eq!(state.docs.get(a).unwrap().text.to_string(), "first\n");
+        assert!(!state.docs.get(a).unwrap().is_dirty(), "just written out");
+        // Both tabs are still there, and both now show the one rope.
+        assert_eq!(state.win().tabs.len(), 2);
+        for tab in state.win().tabs.iter() {
+            assert_eq!(state.views.get(&tab.id).unwrap().doc, a);
+        }
     }
 
     /// A file changed by something else follows the disk when nothing here

@@ -185,6 +185,13 @@ pub enum Action {
     /// file simply stops being one we have already asked about, so the *next*
     /// change to it asks again.
     KeepBuffer(PathBuf),
+    /// A path moved on disk: renamed here, or renamed by something else while
+    /// the watcher was looking. Everything open at it — or under it, when it
+    /// is a folder — follows, keeping its rope, its history and its carets.
+    PathMoved { from: PathBuf, to: PathBuf },
+    /// A Save As landed. The buffer is now the file at that path — a retarget,
+    /// not a second open — and it is saved as of this moment.
+    SavedAs { doc: DocId, path: PathBuf },
     MoveTab { from: usize, to: usize },
     /// Slide the tab strip. Only reachable once the tabs have shrunk as far as
     /// they may and still overflow; `max` is how far the bar can go, which only

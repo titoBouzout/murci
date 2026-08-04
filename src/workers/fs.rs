@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 use ignore::WalkBuilder;
-use notify::event::{AccessKind, AccessMode};
+use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use ropey::Rope;
 use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
@@ -252,6 +252,24 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
         None,
         move |res: DebounceEventResult| {
             if let Ok(events) = res {
+                // A rename another program performed, when the platform is
+                // kind enough to report both halves of it as one event. That
+                // is a *move*, not a delete and a create, and the difference
+                // matters: the buffer that was at the old name is still that
+                // buffer and has to follow, or its next save writes the file
+                // back into existence where it used to be.
+                for event in &events {
+                    let EventKind::Modify(ModifyKind::Name(RenameMode::Both)) = event.event.kind
+                    else {
+                        continue;
+                    };
+                    if let [from, to] = &event.event.paths[..] {
+                        let _ = watch_actions.send(Action::PathMoved {
+                            from: from.clone(),
+                            to: to.clone(),
+                        });
+                    }
+                }
                 let mut paths: Vec<PathBuf> = events
                     .into_iter()
                     .filter(|e| changes_content(&e.event.kind))
@@ -380,6 +398,13 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
             }
             FsRequest::Rename { from, to } => match std::fs::rename(&from, &to) {
                 Ok(()) => {
+                    // Before the listings: a tab still pointing at the old name
+                    // is a tab whose next save writes the file back into
+                    // existence where it used to be.
+                    let _ = actions.send(Action::PathMoved {
+                        from: from.clone(),
+                        to: to.clone(),
+                    });
                     notify_parent(&actions, &from);
                     notify_parent(&actions, &to);
                     let _ = actions.send(Action::Status(format!(

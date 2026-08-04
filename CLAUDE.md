@@ -91,6 +91,31 @@ another view's work away.
   close must consider every view of that document — `self.views.values()` — and
   the document only goes away when the last of them does.
 
+## The fifth hard rule: a file that moves is still that file
+
+The editor never leaves a buffer pointing at a name that has moved. A rename, a
+move, a Save As, a folder renamed above a dozen open tabs, or a move the watcher
+spots — all of them are a *retarget*: the buffer stays, the path changes.
+
+- **`AppState::retarget` is the one place it happens.** The rope, the undo
+  history, the carets, the scroll and the tabs are untouched; `Document::path`
+  and the language derived from it are new. A new way to move a file resolves to
+  `Action::PathMoved`; it does not do the bookkeeping itself.
+- **Everything filed under a path moves with it:** the documents at it and under
+  it, the language server's idea of what is open, the ipc claim, `saving`,
+  `self_writes`, `conflicts`, `close_after_save`, the reopen list, the sidebar's
+  roots, expanded folders and selection, and the doc watches.
+- **A retarget onto a path that is already open merges them** (`absorb`): two
+  documents that turn out to be one file become one rope, and every view keeps
+  its own carets and scroll. Never two ids for one file — that is the fourth
+  rule, and moving is the thing most likely to break it.
+- **Never walk what moved.** It is bounded by what is open, which is already in
+  `docs`. A renamed directory is never listed to find out what was under it.
+- **Saving must never resurrect the old file.** A tab left on a stale path
+  writes the file back into existence beside the one that was renamed, splits
+  the user's work across two files, and is the exact failure this rule exists to
+  make impossible. When in doubt, retarget.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a
