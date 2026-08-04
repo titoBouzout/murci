@@ -72,6 +72,15 @@ pub fn rounding(points: f32) -> egui::CornerRadius {
     egui::CornerRadius::same(points.round().clamp(0.0, 255.0) as u8)
 }
 
+/// The same radius on the top two corners only, and square along the bottom.
+///
+/// What a tab is: it sits *on* the thing below it, so a rounded bottom edge
+/// would draw a gap between the active tab and the document it belongs to.
+pub fn top_rounding(points: f32) -> egui::CornerRadius {
+    let r = points.round().clamp(0.0, 255.0) as u8;
+    egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
+}
+
 impl Serialize for Edges {
     /// Always the four-number form, so what is written back is the form the
     /// file documents rather than whichever shorthand it was read from.
@@ -123,6 +132,17 @@ pub struct Metrics {
     pub tab_min_width: f32,
     pub tab_max_width: f32,
     pub tab_rounding: f32,
+    /// The strip of bar between the last tab and the buttons at the end. It is
+    /// blank on purpose: with no title bar it is the only piece of the window
+    /// you can always grab to move it, so it exists even when the tabs would
+    /// otherwise fill the bar.
+    pub tabbar_grip: f32,
+
+    // ---- the icons in the chrome ----------------------------------------
+    /// The square one icon button occupies, wherever one is drawn.
+    pub icon_button: f32,
+    /// The glyph inside it.
+    pub icon_size: f32,
 
     // ---- the sidebar -----------------------------------------------------
     pub sidebar_padding: Edges,
@@ -169,13 +189,17 @@ impl Default for Metrics {
             item_spacing: 6.0,
             button_padding: Edges::symmetric(3.0, 6.0),
 
-            tabbar_height: 31.0,
-            tabbar_padding: Edges::new(0.0, 0.0, 0.0, 0.0),
-            tab_padding: Edges::symmetric(4.0, 8.0),
-            tab_spacing: 1.0,
-            tab_min_width: 60.0,
-            tab_max_width: 220.0,
-            tab_rounding: 0.0,
+            tabbar_height: 30.0,
+            tabbar_padding: Edges::new(3.0, 0.0, 0.0, 3.0),
+            tab_padding: Edges::symmetric(3.0, 9.0),
+            tab_spacing: 2.0,
+            tab_min_width: 54.0,
+            tab_max_width: 180.0,
+            tab_rounding: 7.0,
+            tabbar_grip: 30.0,
+
+            icon_button: 24.0,
+            icon_size: 15.0,
 
             sidebar_padding: Edges::symmetric(4.0, 6.0),
             row_height: 20.0,
@@ -199,7 +223,10 @@ impl Default for Metrics {
             palette_padding: Edges::all(6.0),
             palette_row_rounding: 3.0,
             menu_item_padding: Edges::symmetric(3.0, 6.0),
-            menu_max_height: 420.0,
+            // No ceiling of its own: a menu is as tall as the entries in it,
+            // and the only thing that may cut it short is the window it has to
+            // fit inside.
+            menu_max_height: 0.0,
             dialog_width: 420.0,
             dialog_padding: Edges::all(14.0),
             dialog_gap: 6.0,
@@ -265,6 +292,10 @@ impl Metrics {
         self.tab_min_width = self.tab_min_width.clamp(20.0, 400.0);
         self.tab_max_width = self.tab_max_width.max(self.tab_min_width).clamp(20.0, 900.0);
         self.tab_rounding = self.tab_rounding.clamp(0.0, 20.0);
+        self.tabbar_grip = self.tabbar_grip.clamp(0.0, 400.0);
+
+        self.icon_button = self.icon_button.clamp(10.0, 80.0);
+        self.icon_size = self.icon_size.clamp(6.0, 60.0);
 
         self.sidebar_padding = edges(self.sidebar_padding);
         self.row_height = self.row_height.clamp(10.0, 80.0);
@@ -288,7 +319,11 @@ impl Metrics {
         self.palette_padding = edges(self.palette_padding);
         self.palette_row_rounding = self.palette_row_rounding.clamp(0.0, 20.0);
         self.menu_item_padding = edges(self.menu_item_padding);
-        self.menu_max_height = self.menu_max_height.clamp(80.0, 2000.0);
+        // Zero is a real answer here — "no ceiling but the window" — so it is
+        // the one value the floor does not lift.
+        if self.menu_max_height > 0.0 {
+            self.menu_max_height = self.menu_max_height.clamp(80.0, 2000.0);
+        }
         self.dialog_width = self.dialog_width.clamp(200.0, 1200.0);
         self.dialog_padding = edges(self.dialog_padding);
         self.dialog_gap = self.dialog_gap.clamp(0.0, 40.0);
@@ -312,7 +347,10 @@ pub const DOCS: &[(&str, &str)] = &[
     ("tab_spacing", "Gap between two tabs."),
     ("tab_min_width", "How narrow a tab may be squeezed before the strip starts to scroll."),
     ("tab_max_width", "How wide a tab may grow when there is room."),
-    ("tab_rounding", "Corner radius of a tab."),
+    ("tab_rounding", "Corner radius of a tab's two top corners."),
+    ("tabbar_grip", "Blank strip between the last tab and the buttons, kept there to drag the window by."),
+    ("icon_button", "The square one icon button occupies, wherever one is drawn in the chrome."),
+    ("icon_size", "The glyph inside an icon button."),
     ("sidebar_padding", "Air between the sidebar's edge and what is in it."),
     ("row_height", "Height of one row of any sidebar list — a file, a search hit, a diagnostic."),
     ("row_padding", "Air inside one of those rows, around its label."),
@@ -332,7 +370,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("palette_padding", "Air inside the palette's frame."),
     ("palette_row_rounding", "Corner radius of the picked row's highlight."),
     ("menu_item_padding", "Air inside one context-menu entry."),
-    ("menu_max_height", "How tall a context menu may grow before it scrolls."),
+    ("menu_max_height", "How tall a context menu may grow before it scrolls. 0 means no ceiling but the window's."),
     ("dialog_width", "How wide a modal dialog opens."),
     ("dialog_padding", "Air inside a dialog's frame."),
     ("dialog_gap", "Gap between a dialog's title, message and buttons."),

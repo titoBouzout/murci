@@ -38,28 +38,30 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // you point at, and the three things you do to the sidebar itself
             // belong where your hand already is rather than only behind a name
             // in the palette.
+            // Every one of them is the same button — `ui::button::icon` — so
+            // the row reads as a row. It used to be a `selectable_label`, a
+            // `menu_button` and a `small_button` side by side, which is three
+            // widgets' idea of how big an icon is in a strip eight points long.
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
                 for panel in &state.panels {
                     let selected = state.win().sidebar.active == panel.id();
-                    if ui
-                        .selectable_label(selected, panel.icon())
-                        .on_hover_text(panel.title())
+                    if super::button::icon(state, ui, panel.icon(), panel.title(), selected)
                         .clicked()
                     {
                         actions.push(Action::ActivatePanel(panel.id()));
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button(super::icon::FOLDER_TREE, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    super::button::icon_menu(state, ui, super::icon::FOLDER_TREE, "Folders", |ui| {
                         actions.extend(folders_menu(state, ui));
-                    })
-                    .response
-                    .on_hover_text("Folders");
+                    });
                     let flip = match state.win().sidebar.side {
                         Side::Left => (super::icon::CHEVRON_RIGHT, Side::Right, "Move sidebar right"),
                         Side::Right => (super::icon::CHEVRON_LEFT, Side::Left, "Move sidebar left"),
                     };
-                    if ui.small_button(flip.0).on_hover_text(flip.2).clicked() {
+                    if super::button::icon(state, ui, flip.0, flip.2, false).clicked() {
                         actions.push(Action::SetSidebarSide(flip.1));
                     }
                 });

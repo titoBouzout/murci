@@ -1,22 +1,29 @@
-use egui::{Align2, FontId, Pos2, Rect, Sense, Vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::keymap::command::Target;
 use crate::state::action::Action;
 use crate::state::AppState;
 use crate::user::menus::MenuId;
 
-use super::Ctx;
-
 /// The narrowest a tab may be squeezed: the close affordance and nothing else.
 /// Past this the name is gone anyway, so shrinking further would only be
 /// throwing away the target you click to close it.
-const SQUEEZED: f32 = 28.0;
+const SQUEEZED: f32 = 26.0;
 /// Below this a tab has no room for a name, so it does not try to draw one.
-const NAMED: f32 = 46.0;
+const NAMED: f32 = 44.0;
+/// The square you click to close a tab, and the air between it and the name.
+/// The tab reserves exactly this much for it — it used to reserve half again
+/// as much, which read as a hole between the title and the cross.
+const CLOSE_BOX: f32 = 15.0;
+const CLOSE_GAP: f32 = 3.0;
 /// The buttons at the right-hand end: a new tab, and the window's close cross.
-const BUTTON_W: f32 = 30.0;
+const BUTTON_W: f32 = 28.0;
 /// Points of tab strip moved per wheel notch.
 const SCROLL_PER_NOTCH: f32 = 60.0;
+/// How long a tab takes to slide into a place it was reordered into, in
+/// seconds. Long enough to be a movement rather than a jump, short enough that
+/// dragging along a full bar never feels like waiting for the animation.
+const SLIDE: f32 = 0.12;
 
 /// Horizontal tab strip: dirty markers, close buttons, drag reordering — and
 /// no scrollbar.
@@ -27,6 +34,12 @@ const SCROLL_PER_NOTCH: f32 = 60.0;
 /// with a scrollbar under it spends a third of its height saying how much of
 /// itself is off screen, which is a thing you can see by looking at it.
 ///
+/// The shape is the one every browser settled on: the active tab is a panel
+/// with two rounded top corners in the document's own colour, continuous with
+/// the text under it; the inactive ones are names on the chrome with a hairline
+/// between neighbours, and they light up under the pointer. There is no box
+/// drawn around a tab that is not the one you are in.
+///
 /// Everything here is proportional to the tabs in this window — what is on
 /// screen — and never to the documents behind them.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
@@ -35,14 +48,18 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let metrics = &theme.metrics;
     let full = ui.max_rect();
     let count = state.win().tabs.len();
-    // Everything in the strip is the strip's height, less whatever
-    // `theme.json` asked to be left around it.
-    let h = (full.height() - metrics.tabbar_padding.vertical()).max(1.0);
+    // The strip is what the panel left us: `tabbar_padding` is already the
+    // panel's inner margin, so `max_rect` is the padded rect and taking the
+    // padding off a second time would leave a band of bar nothing draws in —
+    // which, below the tabs, is exactly the gap that stops the active tab from
+    // meeting the document under it.
+    let h = full.height().max(1.0);
     // What a tab is worth when there is room, between the two the theme names.
     let (natural_min, natural_max) = (metrics.tab_min_width, metrics.tab_max_width);
     let gap = metrics.tab_spacing;
 
-    // The right-hand end belongs to the buttons; the tabs get what is left.
+    // The right-hand end belongs to the buttons; then the grip, which is blank
+    // on purpose; the tabs get what is left.
     let close_rect = Rect::from_min_size(
         Pos2::new(full.right() - BUTTON_W, full.top()),
         Vec2::new(BUTTON_W, h),
@@ -51,22 +68,27 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         Pos2::new(close_rect.left() - BUTTON_W, full.top()),
         Vec2::new(BUTTON_W, h),
     );
+    let grip_rect = Rect::from_min_max(
+        Pos2::new((new_rect.left() - metrics.tabbar_grip).max(full.left()), full.top()),
+        Pos2::new(new_rect.left(), full.top() + h),
+    );
     let strip = Rect::from_min_max(
         full.left_top(),
-        Pos2::new(new_rect.left().max(full.left()), full.top() + h),
+        Pos2::new(grip_rect.left().max(full.left()), full.top() + h),
     );
 
     // What each tab would like to be, then what it gets. Shrinking is
     // proportional, so a bar of long names and short ones keeps looking like
     // one — and it stops at `SQUEEZED`, where the name is gone and only the
     // close target is left to preserve.
-    let font = FontId::proportional(12.5);
+    let font = FontId::proportional(12.0);
+    let reserved = metrics.tab_padding.horizontal() + CLOSE_BOX + CLOSE_GAP;
     let natural: Vec<f32> = state
         .win()
         .tabs
         .iter()
         .map(|tab| {
-            let cx = Ctx {
+            let cx = super::Ctx {
                 state,
                 tab: Some(tab.id),
                 is_active_tab: false,
@@ -75,7 +97,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             let text_w = ui
                 .ctx()
                 .fonts_mut(|f| title.chars().map(|c| f.glyph_width(&font, c)).sum::<f32>());
-            (text_w + metrics.tab_padding.horizontal() + 30.0).clamp(natural_min, natural_max)
+            (text_w + reserved).clamp(natural_min, natural_max)
         })
         .collect();
     let wanted: f32 = natural.iter().sum::<f32>() + count.saturating_sub(1) as f32 * gap;
@@ -138,103 +160,120 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
     }
 
+    // Where each tab belongs, in the strip's own coordinates — before the
+    // scroll, so that sliding the bar is not mistaken for a tab moving. A
+    // reorder changes one of these, and the tabs walk to their new numbers
+    // instead of appearing at them.
+    let mut slot = 0.0;
+    let slots: Vec<f32> = widths
+        .iter()
+        .map(|w| {
+            let at = slot;
+            slot += w + gap;
+            at
+        })
+        .collect();
+
     // Tabs are painted through a painter clipped to the strip, so one scrolled
     // past the end slides under the buttons instead of over them.
     let painter = ui.painter().with_clip_rect(strip);
-    let mut x = strip.left() - scroll;
-    for index in 0..count {
-        let width = widths[index];
-        let rect = Rect::from_min_size(Pos2::new(x, full.top()), Vec2::new(width, h));
-        x += width + gap;
-        // Entirely off either end: nothing to draw, and nothing to interact
-        // with either — the cost of the bar is the tabs you can see.
-        if !rect.intersects(strip) {
-            continue;
-        }
+    let active = state.win().active_tab;
+    // The one the pointer is carrying, if any: it is drawn last, over its
+    // neighbours, and it follows the pointer rather than its slot.
+    let mut carried: Option<(usize, Rect, egui::Response)> = None;
 
+    for index in 0..count {
         let tab = &state.win().tabs[index];
-        let cx = Ctx {
-            state,
-            tab: Some(tab.id),
-            is_active_tab: false,
-        };
-        let title = tab.content.title(&cx);
-        let dirty = tab.content.is_dirty(&cx);
-        let active = state.win().active_tab == Some(index);
+        let width = widths[index];
+        // Only the slide is animated. Everything else about where a tab is —
+        // the squeeze, the scroll — is exact, this frame, like the rest of the
+        // state: `animate_value_with_time` keyed by the tab's own id, so a tab
+        // closing takes its animation with it.
+        let x = ui.ctx().animate_value_with_time(
+            ui.id().with(("tab_slot", tab.id)),
+            slots[index],
+            SLIDE,
+        ) - scroll
+            + strip.left();
+        let rect = Rect::from_min_size(Pos2::new(x, full.top()), Vec2::new(width, h));
+
         let response = ui.interact(
             rect.intersect(strip),
             ui.id().with(("tab", tab.id)),
             Sense::click_and_drag(),
         );
 
-        let bg = if active {
-            theme.bg
-        } else if response.hovered() {
-            theme.chrome_active
-        } else {
-            theme.chrome
-        };
-        painter.rect_filled(rect, crate::user::theme::rounding(metrics.tab_rounding), bg);
-        if active {
-            painter.rect_filled(
-                Rect::from_min_size(rect.left_top(), Vec2::new(rect.width(), 2.0)),
-                0.0,
-                theme.accent,
-            );
+        // A dragged tab is held where it was picked up, so the pointer stays on
+        // the same part of it however far it travels.
+        let grab_id = ui.id().with(("tab_grab", tab.id));
+        if response.drag_started() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                ui.data_mut(|d| d.insert_temp(grab_id, pos.x - rect.left()));
+            }
         }
-
-        if width >= NAMED {
-            let label_rect = Rect::from_min_max(
-                rect.left_top() + Vec2::new(metrics.tab_padding.left, metrics.tab_padding.top),
-                rect.right_bottom()
-                    - Vec2::new(metrics.tab_padding.right + 16.0, metrics.tab_padding.bottom),
-            );
-            painter
-                .with_clip_rect(label_rect.intersect(strip))
-                .text(
-                    label_rect.left_center(),
-                    Align2::LEFT_CENTER,
-                    &title,
-                    font.clone(),
-                    if active { theme.text } else { theme.text_dim },
+        let dragging = response.dragged();
+        let rect = match (dragging, response.interact_pointer_pos()) {
+            (true, Some(pos)) => {
+                let grab = ui
+                    .data(|d| d.get_temp::<f32>(grab_id))
+                    .unwrap_or(width * 0.5);
+                let rect =
+                    Rect::from_min_size(Pos2::new(pos.x - grab, full.top()), Vec2::new(width, h));
+                // While the pointer has it, *it* is where the tab is: the
+                // animation is told so, with no time to take about it, so that
+                // letting go eases from where the tab was let go of rather
+                // than from wherever it would have slid to on its own.
+                ui.ctx().animate_value_with_time(
+                    ui.id().with(("tab_slot", tab.id)),
+                    rect.left() + scroll - strip.left(),
+                    0.0,
                 );
-        }
+                rect
+            }
+            _ => rect,
+        };
 
-        // Close affordance: a dot while dirty, an × on hover.
-        let close_center = rect.right_center() - Vec2::new(metrics.tab_padding.right + 5.0, 0.0);
-        let close_hit = Rect::from_center_size(close_center, Vec2::splat(16.0));
-        let close_hovered = ui
-            .input(|i| i.pointer.hover_pos())
-            .map(|p| close_hit.contains(p) && strip.contains(p))
-            .unwrap_or(false);
+        // Entirely off either end: nothing to *draw* — the cost of the bar is
+        // the tabs you can see. The gestures below still run, because a tab
+        // dragged out of the window is exactly a tab whose rect has left the
+        // strip, and that is the gesture that opens a window for it.
+        let visible = rect.intersects(strip);
 
-        if close_hovered {
-            painter.rect_filled(
-                close_hit,
-                crate::user::theme::rounding(metrics.row_rounding),
-                theme.chrome_active,
-            );
-            painter.text(
-                close_center,
-                Align2::CENTER_CENTER,
-                super::icon::CLOSE,
-                FontId::proportional(12.0),
-                theme.text,
-            );
-        } else if dirty {
-            painter.circle_filled(close_center, 4.0, theme.accent);
-        } else if response.hovered() {
-            painter.text(
-                close_center,
-                Align2::CENTER_CENTER,
-                super::icon::CLOSE,
-                FontId::proportional(12.0),
-                theme.text_dim,
-            );
-        }
+        if dragging {
+            carried = Some((index, rect, response.clone()));
+        } else if visible {
+            actions.extend(paint_tab(
+                state,
+                ui,
+                &painter,
+                &font,
+                index,
+                rect,
+                strip,
+                active == Some(index),
+                false,
+                &response,
+            ));
 
-        if let Some(hover) = tab.content.tooltip(&cx) {
-            response.clone().on_hover_text(hover);
+            // The hairline browsers draw between two tabs neither of which is
+            // the one you are in: it is what makes a row of names read as a
+            // row of tabs without a box around every one of them.
+            let quiet = |i: usize| {
+                active != Some(i)
+                    && !ui
+                        .ctx()
+                        .is_being_dragged(ui.id().with(("tab", state.win().tabs[i].id)))
+            };
+            if index + 1 < count && quiet(index) && quiet(index + 1) && !response.hovered() {
+                let at = rect.right() + gap * 0.5;
+                painter.line_segment(
+                    [
+                        Pos2::new(at, rect.top() + h * 0.28),
+                        Pos2::new(at, rect.bottom() - h * 0.28),
+                    ],
+                    Stroke::new(1.0, theme.border),
+                );
+            }
         }
 
         super::context_menu::attach(
@@ -245,13 +284,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             &mut actions,
         );
 
-        if response.clicked() {
-            if close_hovered {
-                actions.push(Action::CloseTab(index));
-            } else {
-                actions.push(Action::SelectTab(index));
-            }
-        }
         if response.middle_clicked() {
             actions.push(Action::CloseTab(index));
         }
@@ -263,6 +295,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // gesture only says that it happened; `drop_tab` resolves it like every
         // other gesture here.
         if response.drag_stopped() {
+            ui.data_mut(|d| d.remove::<f32>(grab_id));
             let outside = response
                 .interact_pointer_pos()
                 .is_some_and(|p| !ui.ctx().viewport_rect().contains(p));
@@ -272,35 +305,64 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 actions.extend(dropped);
             }
         }
+    }
 
-        // Drag to reorder: swap when the pointer crosses a neighbour.
-        if response.dragged() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                if pos.x < rect.left() && index > 0 {
-                    actions.push(Action::MoveTab {
-                        from: index,
-                        to: index - 1,
-                    });
-                } else if pos.x > rect.right() && index + 1 < count {
-                    actions.push(Action::MoveTab {
-                        from: index,
-                        to: index + 1,
-                    });
-                }
-            }
+    // The carried one, over the top of the row it came out of, and only then
+    // asked where it belongs now: reordering off the *floating* rect rather
+    // than off the slot is what makes the neighbours move out of the way while
+    // the pointer is still travelling.
+    if let Some((index, rect, response)) = carried {
+        actions.extend(paint_tab(
+            state, ui, &painter, &font, index, rect, strip, true, true, &response,
+        ));
+        let centre = rect.center().x + scroll - strip.left();
+        // Its neighbour's slot, measured the same way. One step per frame,
+        // which is all a pointer can cross in one anyway, and it keeps the
+        // reorder a single swap rather than a search.
+        if index > 0 && centre < slots[index - 1] + widths[index - 1] * 0.5 {
+            actions.push(Action::MoveTab { from: index, to: index - 1 });
+        } else if index + 1 < count && centre > slots[index + 1] + widths[index + 1] * 0.5 {
+            actions.push(Action::MoveTab { from: index, to: index + 1 });
         }
     }
 
-    // The empty end of the strip is the window's title bar: there is no other
-    // one, so dragging blank tab bar drags the window, the way dragging blank
-    // title bar does in every program that has a title bar.
-    if x < strip.right() {
-        let blank = Rect::from_min_max(Pos2::new(x, strip.top()), strip.right_bottom());
-        let response = ui.interact(
-            blank,
-            ui.id().with("tabbar_blank"),
-            Sense::click_and_drag(),
-        );
+    // A hairline under the whole bar, broken by the active tab: the browsers'
+    // trick for saying the tab you are in and the text below it are one thing.
+    let base = full.top() + h - 0.5;
+    let mut cut = (0.0, 0.0);
+    if let Some(index) = active {
+        let x = ui.ctx().animate_value_with_time(
+            ui.id().with(("tab_slot", state.win().tabs[index].id)),
+            slots[index],
+            SLIDE,
+        ) - scroll
+            + strip.left();
+        cut = (x, x + widths[index]);
+    }
+    for (from, to) in [(full.left(), cut.0), (cut.1, full.right())] {
+        if to > from {
+            painter.line_segment(
+                [Pos2::new(from, base), Pos2::new(to, base)],
+                Stroke::new(1.0, theme.border),
+            );
+        }
+    }
+
+    // Whatever is left of the strip, and the grip beside the buttons, are this
+    // window's title bar: there is no other one, so dragging blank tab bar
+    // drags the window, the way dragging blank title bar does in every program
+    // that has a title bar. The grip is *always* there, however many tabs are
+    // open, because a window with nowhere left to grab is a window that cannot
+    // be moved.
+    let blank = Rect::from_min_max(
+        Pos2::new((strip.left() + total - scroll).max(strip.left()), strip.top()),
+        strip.right_bottom(),
+    );
+    for (rect, id) in [(blank, "tabbar_blank"), (grip_rect, "tabbar_grip")] {
+        if rect.width() <= 0.0 {
+            continue;
+        }
+        let response = ui.interact(rect, ui.id().with(id), Sense::click_and_drag());
         if response.drag_started() {
             actions.push(Action::DragWindow(state.win().id));
         }
@@ -311,43 +373,174 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.extend(crate::keymap::Command::NewFile.to_action(state));
         }
     }
+    // What makes the grip read as a grip rather than as a gap: two short
+    // hairlines, the way a drag handle is drawn everywhere else.
+    if grip_rect.width() >= 12.0 {
+        let mid = grip_rect.center();
+        for dx in [-2.0, 2.0] {
+            ui.painter().line_segment(
+                [
+                    Pos2::new(mid.x + dx, mid.y - 4.0),
+                    Pos2::new(mid.x + dx, mid.y + 4.0),
+                ],
+                Stroke::new(1.0, theme.border),
+            );
+        }
+    }
 
-    actions.extend(button(state, ui, new_rect, super::icon::ADD, 15.0, Action::NewFile));
+    if super::button::icon_at(
+        state,
+        ui,
+        new_rect,
+        ui.id().with("tabbar_new"),
+        super::icon::ADD,
+        "New tab",
+    )
+    .clicked()
+    {
+        actions.push(Action::NewFile);
+    }
     // The window's close cross. A window with no title bar of its own has to
     // put one somewhere, and the end of the tab strip is where the thing it
     // closes is.
-    actions.extend(button(
+    if super::button::icon_at(
         state,
         ui,
         close_rect,
+        ui.id().with("tabbar_close"),
         super::icon::CLOSE,
-        14.0,
-        Action::CloseWindow(state.win().id),
-    ));
+        "Close window",
+    )
+    .clicked()
+    {
+        actions.push(Action::CloseWindow(state.win().id));
+    }
 
     actions
 }
 
-/// One of the buttons at the end of the strip.
-fn button(
+/// One tab: its shape, its name, and the affordance that closes it.
+///
+/// Split out so the tab under the pointer can be painted after its neighbours
+/// instead of underneath them, without a second copy of what a tab looks like.
+#[allow(clippy::too_many_arguments)]
+fn paint_tab(
     state: &AppState,
-    ui: &mut egui::Ui,
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    font: &FontId,
+    index: usize,
     rect: Rect,
-    glyph: &str,
-    size: f32,
-    action: Action,
-) -> Option<Action> {
-    let response = ui.interact(rect, ui.id().with(("tabbar_button", glyph)), Sense::click());
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, 0.0, state.theme.chrome_active);
+    strip: Rect,
+    active: bool,
+    carried: bool,
+    response: &egui::Response,
+) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let theme = &state.theme;
+    let metrics = &theme.metrics;
+    let tab = &state.win().tabs[index];
+    let cx = super::Ctx {
+        state,
+        tab: Some(tab.id),
+        is_active_tab: false,
+    };
+    let title = tab.content.title(&cx);
+    let dirty = tab.content.is_dirty(&cx);
+    let rounding = crate::user::theme::top_rounding(metrics.tab_rounding);
+
+    // The panel shape, and only for the tab that has one. An inactive tab is a
+    // name on the bar until the pointer arrives, which is what stops a row of
+    // eight tabs from being a row of eight boxes.
+    if active || carried {
+        if carried {
+            // Lifted: a shadow under it, so it reads as being above the row it
+            // came out of rather than as having changed colour.
+            painter.rect_filled(
+                rect.translate(Vec2::new(0.0, 1.0)),
+                rounding,
+                Color32::from_black_alpha(60),
+            );
+        }
+        painter.rect_filled(rect, rounding, theme.bg);
+        painter.rect_filled(
+            Rect::from_min_size(rect.left_top(), Vec2::new(rect.width(), 2.0)),
+            crate::user::theme::top_rounding(metrics.tab_rounding),
+            theme.accent,
+        );
+    } else if response.hovered() {
+        painter.rect_filled(rect, rounding, theme.chrome_active);
     }
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        glyph,
-        FontId::proportional(size),
-        state.theme.text_dim,
+
+    // The close affordance sits against the tab's right padding, and the name
+    // stops one gap short of it — no reserve wider than the thing reserved.
+    let close_center = Pos2::new(
+        rect.right() - metrics.tab_padding.right - CLOSE_BOX * 0.5,
+        rect.center().y,
     );
-    response.clicked().then_some(action)
+    let close_hit = Rect::from_center_size(close_center, Vec2::splat(CLOSE_BOX + 3.0));
+    let close_hovered = ui
+        .input(|i| i.pointer.hover_pos())
+        .map(|p| close_hit.contains(p) && strip.contains(p))
+        .unwrap_or(false);
+
+    if rect.width() >= NAMED {
+        let label_rect = Rect::from_min_max(
+            rect.left_top() + Vec2::new(metrics.tab_padding.left, metrics.tab_padding.top),
+            Pos2::new(
+                close_hit.left() - CLOSE_GAP,
+                rect.bottom() - metrics.tab_padding.bottom,
+            ),
+        );
+        painter
+            .with_clip_rect(label_rect.intersect(strip))
+            .text(
+                label_rect.left_center(),
+                Align2::LEFT_CENTER,
+                &title,
+                font.clone(),
+                if active { theme.text } else { theme.text_dim },
+            );
+    }
+
+    // A dot while dirty, an × on hover — and the × wins, because a dirty tab
+    // is the one you most need to be able to close.
+    if close_hovered {
+        painter.rect_filled(
+            close_hit,
+            crate::user::theme::rounding(metrics.row_rounding),
+            theme.chrome_active,
+        );
+        painter.text(
+            close_center,
+            Align2::CENTER_CENTER,
+            super::icon::CLOSE,
+            FontId::proportional(11.0),
+            theme.text,
+        );
+    } else if dirty {
+        painter.circle_filled(close_center, 3.5, theme.accent);
+    } else if response.hovered() {
+        painter.text(
+            close_center,
+            Align2::CENTER_CENTER,
+            super::icon::CLOSE,
+            FontId::proportional(11.0),
+            theme.text_dim,
+        );
+    }
+
+    if let Some(hover) = tab.content.tooltip(&cx) {
+        super::tooltip::on(state, response, hover);
+    }
+
+    if response.clicked() {
+        if close_hovered {
+            actions.push(Action::CloseTab(index));
+        } else {
+            actions.push(Action::SelectTab(index));
+        }
+    }
+
+    actions
 }
