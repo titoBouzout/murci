@@ -2,8 +2,12 @@
 //!
 //! Recursive over [`Entry`], like every other part of the render pass: reads
 //! state, returns intents, mutates nothing. Entries whose command has nothing
-//! to act on right now (no path, no tab) are shown greyed rather than hidden,
-//! so a menu keeps the same shape wherever you open it.
+//! to act on right now are left out, not greyed: "Unpromote" on a folder that
+//! is not a root is not a thing you might be able to do here in a moment, it is
+//! a thing this row will never offer, and a row of dead words is a menu that is
+//! longer than what it can do. The separators that then divided nothing come
+//! out with them, and a submenu with nothing left in it goes too — otherwise
+//! hiding an entry leaves the gap it used to sit in.
 //!
 //! A menu is exactly as wide as its widest caption. Nothing here sets a
 //! minimum: a floor wider than the words is blank space to the right of every
@@ -46,9 +50,64 @@ pub fn attach(
         .align_alternatives(&[])
         .show(|ui| {
             scrolled(state, ui, |ui| {
-                entries(state, ui, state.menus.get(id), &target, actions);
+                entries(state, ui, resolve(state, state.menus.get(id), &target), actions);
             });
         });
+}
+
+/// One entry of a menu as it will actually be drawn: the ones that resolve to
+/// nothing are already gone, and the command has already been resolved, so the
+/// render pass asks each question exactly once.
+enum Shown<'a> {
+    Separator,
+    Item {
+        caption: &'a str,
+        action: Action,
+    },
+    Submenu {
+        caption: &'a str,
+        children: Vec<Shown<'a>>,
+    },
+}
+
+/// What a menu comes to for this target. Costs one pass over the entries the
+/// menu was defined with — a menu is a handful of lines in a JSON file, and
+/// this runs only while one is open.
+fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Shown<'a>> {
+    let mut out: Vec<Shown<'a>> = Vec::with_capacity(list.len());
+    for entry in list {
+        let shown = match entry {
+            Entry::Separator => Shown::Separator,
+            Entry::Item { caption, command } => match command.to_action_for(state, target) {
+                Some(action) => Shown::Item {
+                    caption,
+                    action,
+                },
+                // Nothing to act on: not a greyed line, no line.
+                None => continue,
+            },
+            Entry::Submenu { caption, children } => {
+                let children = resolve(state, children, target);
+                if children.is_empty() {
+                    continue;
+                }
+                Shown::Submenu { caption, children }
+            }
+        };
+        // A separator divides two things. One that now has nothing above it,
+        // or nothing but another separator, divides nothing.
+        if matches!(shown, Shown::Separator)
+            && matches!(out.last(), None | Some(Shown::Separator))
+        {
+            continue;
+        }
+        out.push(shown);
+    }
+    // And one left at the end divides the menu from the air below it.
+    while matches!(out.last(), Some(Shown::Separator)) {
+        out.pop();
+    }
+    out
 }
 
 /// A menu no taller than the window it is in.
@@ -75,34 +134,93 @@ pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui:
         .show(ui, add);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::user::menus::parse;
+
+    fn shape(list: &[Shown<'_>]) -> Vec<&'static str> {
+        list.iter()
+            .map(|entry| match entry {
+                Shown::Separator => "-",
+                Shown::Item { .. } => "item",
+                Shown::Submenu { .. } => "submenu",
+            })
+            .collect()
+    }
+
+    /// The entries that cannot act here are gone, and so is every separator
+    /// that was only dividing them: no leading rule, no double rule, no rule
+    /// left hanging at the bottom.
+    #[test]
+    fn hiding_an_entry_takes_the_separator_it_left_behind() {
+        let state = AppState::default();
+        let mut errors = Vec::new();
+        // `unpromote` needs a path and there is no target, so it resolves to
+        // nothing; `new_file` and `quit` always resolve.
+        let entries = parse(
+            r#"[
+                { "caption": "-" },
+                { "caption": "Unpromote", "command": "unpromote" },
+                { "caption": "-" },
+                { "caption": "New", "command": "new_file" },
+                { "caption": "-" },
+                { "caption": "-" },
+                { "caption": "Quit", "command": "quit" },
+                { "caption": "-" },
+                { "caption": "Unpromote", "command": "unpromote" },
+                { "caption": "-" }
+            ]"#,
+            "test",
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let shown = resolve(&state, &entries, &Target::None);
+        assert_eq!(shape(&shown), vec!["item", "-", "item"]);
+    }
+
+    /// A submenu whose every entry went is a name that opens onto nothing.
+    #[test]
+    fn a_submenu_left_empty_goes_with_its_entries() {
+        let state = AppState::default();
+        let mut errors = Vec::new();
+        let entries = parse(
+            r#"[
+                { "caption": "New", "command": "new_file" },
+                { "caption": "-" },
+                { "caption": "Folder", "children": [
+                    { "caption": "Unpromote", "command": "unpromote" }
+                ]}
+            ]"#,
+            "test",
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let shown = resolve(&state, &entries, &Target::None);
+        assert_eq!(shape(&shown), vec!["item"]);
+    }
+}
+
 fn entries(
     state: &AppState,
     ui: &mut egui::Ui,
-    list: &[Entry],
-    target: &Target,
+    list: Vec<Shown<'_>>,
     actions: &mut Vec<Action>,
 ) {
     for entry in list {
         match entry {
-            Entry::Separator => {
+            Shown::Separator => {
                 ui.separator();
             }
-            Entry::Submenu { caption, children } => {
+            Shown::Submenu { caption, children } => {
                 ui.menu_button(caption, |ui| {
-                    scrolled(state, ui, |ui| {
-                        entries(state, ui, children, target, actions);
-                    });
+                    scrolled(state, ui, |ui| entries(state, ui, children, actions));
                 });
             }
-            Entry::Item { caption, command } => {
-                let action = command.to_action_for(state, target);
-                let enabled = action.is_some();
-                if ui
-                    .add_enabled(enabled, egui::Button::new(caption))
-                    .clicked()
-                {
+            Shown::Item { caption, action } => {
+                if ui.button(caption).clicked() {
                     ui.close();
-                    actions.extend(action);
+                    actions.push(action);
                 }
             }
         }

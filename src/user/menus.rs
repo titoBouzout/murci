@@ -117,7 +117,7 @@ impl Menus {
     }
 }
 
-fn parse(text: &str, origin: &str, errors: &mut Vec<String>) -> Vec<Entry> {
+pub(crate) fn parse(text: &str, origin: &str, errors: &mut Vec<String>) -> Vec<Entry> {
     let raw: Vec<RawEntry> = match super::jsonc::from_str(text) {
         Ok(raw) => raw,
         Err(err) => {
