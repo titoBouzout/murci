@@ -76,6 +76,8 @@ colors! {
     warning = "warning", "A warning.", 0xe5 0xc0 0x7b;
     info = "info", "An informational diagnostic.", 0x61 0xaf 0xef;
     hint = "hint", "A hint — the quietest of the four.", 0x7d 0x84 0x90;
+    spelling = "spelling", "The dotted mark under a word the prose checker cannot spell.", 0xb0 0x7c 0xd8;
+    grammar = "grammar", "The same, for a matter of grammar, style or punctuation rather than spelling.", 0x5c 0xa8 0x9e;
 }
 
 /// The syntax colours, in the order `Style` declares them. A scheme names

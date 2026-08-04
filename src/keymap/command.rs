@@ -229,6 +229,22 @@ pub enum Command {
     /// and the name to write a rule about in a colour scheme.
     ShowScope,
 
+    // ---- spelling and grammar ----------------------------------------------
+    /// Turn the prose checker on or off. A checkbox in the editor's menu:
+    /// `checked` is what puts the tick there.
+    ToggleLanguageTool,
+    /// Put the checker's *n*th suggestion in place of the text it is about —
+    /// pointed at a character from a right-click, and at the caret from a
+    /// chord, so "fix this" is one keystroke away without a menu.
+    ApplyCorrection { index: usize },
+    /// Never complain about this word again.
+    IgnoreWord,
+    /// Never run the rule that produced this complaint again.
+    IgnoreRule,
+    /// Stop checking the kind of text this was found in — the scope, added to
+    /// `skip_scopes` in `language.json`.
+    SkipScope,
+
     // ---- language server ---------------------------------------------------
     /// Ask what is under the caret and show the answer in a popup.
     Hover,
@@ -393,6 +409,14 @@ impl Command {
                 Command::SetLineEnding(crate::state::document::LineEnding::Cr),
             ),
             ("Show Scope Name".into(), Command::ShowScope),
+            ("Language Tool".into(), Command::ToggleLanguageTool),
+            (
+                "Fix Spelling".into(),
+                Command::ApplyCorrection { index: 0 },
+            ),
+            ("Ignore Word".into(), Command::IgnoreWord),
+            ("Ignore Rule".into(), Command::IgnoreRule),
+            ("Stop Checking This Scope".into(), Command::SkipScope),
             ("Show Type".into(), Command::Hover),
             (
                 "Go to Definition".into(),
@@ -497,6 +521,24 @@ impl Command {
                 .map(|language| (format!("Language: {}", language.name()), Command::SetLanguage(*language))),
         );
         out
+    }
+
+    /// Whether this command is a *switch*, and which way it is set.
+    ///
+    /// `None` is the ordinary case of a command that does something rather
+    /// than being on or off; `Some` puts a tick in front of the entry in a
+    /// menu, so "Language Tool" reads as a checkbox instead of as a verb
+    /// whose current state you have to remember.
+    pub fn checked(&self, state: &AppState) -> Option<bool> {
+        let view = state.focus();
+        Some(match self {
+            Command::ToggleLanguageTool => state.language_tool.enabled,
+            Command::ToggleSidebar => state.win().sidebar.visible,
+            Command::ToggleMinimap => view.and_then(|v| state.views.get(&v))?.minimap,
+            Command::ToggleCurrentLine => view.and_then(|v| state.views.get(&v))?.current_line,
+            Command::ToggleWordWrap => view.and_then(|v| state.views.get(&v))?.word_wrap,
+            _ => return None,
+        })
     }
 
     pub fn parse(name: &str, args: &Value) -> Result<Command, String> {
@@ -672,6 +714,16 @@ impl Command {
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
             "open_link" | "open_url" => Command::OpenLink,
             "show_scope" | "show_scope_name" | "scope" => Command::ShowScope,
+
+            "toggle_language_tool" | "language_tool" | "toggle_spellcheck" => {
+                Command::ToggleLanguageTool
+            }
+            "apply_correction" | "apply_suggestion" | "fix_spelling" => Command::ApplyCorrection {
+                index: integer("index", 0)?.max(0) as usize,
+            },
+            "ignore_word" => Command::IgnoreWord,
+            "ignore_rule" => Command::IgnoreRule,
+            "skip_scope" | "stop_checking_scope" => Command::SkipScope,
             "set_line_ending" | "line_endings" => Command::SetLineEnding(
                 match string("ending")?.to_ascii_lowercase().as_str() {
                     "crlf" | "windows" | "dos" => crate::state::document::LineEnding::Crlf,
@@ -816,6 +868,13 @@ impl Command {
                 Target::Char { pos, .. } => Some(*pos),
                 _ => None,
             }
+        };
+        // The character a command about a *place in the text* acts on: the one
+        // pointed at, and the caret when nothing was pointed at. The plain
+        // `at` above stays for the commands that mean "nothing was pointed
+        // at" literally.
+        let at_or_caret = |view: TabId| -> Option<usize> {
+            at().or_else(|| state.views.get(&view).map(|v| v.cursor()))
         };
         // Where a "new file here" lands: the folder itself, or the folder the
         // clicked file is in.
@@ -1088,6 +1147,46 @@ impl Command {
                 view: view?,
                 at: at(),
             },
+
+            // The prose commands all act on one complaint: the one under the
+            // pointer when a right-click resolved them, and the one under the
+            // caret when a chord did. A command that finds no complaint there
+            // resolves to nothing, which is also what keeps these entries out
+            // of the menu when the word under the pointer is spelled right.
+            Command::ToggleLanguageTool => Action::ToggleLanguageTool,
+            Command::ApplyCorrection { index } => {
+                let view = view?;
+                let at = at_or_caret(view)?;
+                // A suggestion that is not there is not a command: "fix with
+                // the third suggestion" on a word that has two does nothing
+                // rather than something arbitrary.
+                state
+                    .correction(view, at)
+                    .filter(|c| c.replacements.len() > *index)?;
+                Action::ApplyCorrection {
+                    view,
+                    at,
+                    index: *index,
+                }
+            }
+            Command::IgnoreWord => {
+                let view = view?;
+                let at = at_or_caret(view)?;
+                state.correction(view, at)?;
+                Action::IgnoreWord { view, at }
+            }
+            Command::IgnoreRule => {
+                let view = view?;
+                let at = at_or_caret(view)?;
+                state.correction(view, at).filter(|c| !c.rule.is_empty())?;
+                Action::IgnoreRule { view, at }
+            }
+            Command::SkipScope => {
+                let view = view?;
+                let at = at_or_caret(view)?;
+                state.correction(view, at)?;
+                Action::SkipScope { view, at }
+            }
 
             // Pointed at a character — a click — the question is about that
             // character; from a chord it is about the caret.

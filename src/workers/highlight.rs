@@ -27,8 +27,8 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
 use crate::state::action::Action;
 use crate::state::document::DocId;
-use crate::syntax::sublime::{Styler, Syntaxes};
-use crate::syntax::{HighlightMap, Language, Segment, Span, Style};
+use crate::syntax::sublime::{Proser, Styler, Syntaxes};
+use crate::syntax::{HighlightMap, Language, Prose, Segment, Span, Style};
 
 /// Lines between saved parse states. Small enough that an edit re-runs a
 /// trivial amount of text, large enough that a long file's checkpoints stay a
@@ -59,6 +59,11 @@ pub struct HighlightRequest {
     pub dirty_from: usize,
     /// Lines the editor wants coloured, end exclusive.
     pub window: (usize, usize),
+    /// Which scopes hold prose, and which of them are not prose after all —
+    /// `scopes` and `skip_scopes` from `language.json`. Empty when the prose
+    /// checker is off, and then nothing here does any extra work at all.
+    pub prose_scopes: Vec<String>,
+    pub skip_scopes: Vec<String>,
     /// Line runs with a syntax of their own. Empty for a file, which is one
     /// language throughout; non-empty only for a composed document, where each
     /// run is parsed separately and the maps are stacked back up.
@@ -223,8 +228,14 @@ fn highlight(
         dirty_from,
         window,
         segments,
+        prose_scopes,
+        skip_scopes,
         ..
     } = req;
+
+    // Built per request rather than kept: the list is a handful of selectors
+    // from a file the user edits, and a request is a viewport.
+    let mut proser = Proser::new(&prose_scopes, &skip_scopes);
 
     let line_count = text.len_lines();
     let (first, last) = (
@@ -275,6 +286,7 @@ fn highlight(
     let mut state = resume.state.clone();
     let mut stack = resume.stack.clone();
     let mut lines: Vec<Box<[Span]>> = Vec::with_capacity(last.saturating_sub(first));
+    let mut prose: Vec<Prose> = Vec::new();
 
     for line in index * STRIDE..last {
         // Laid down on the way past, so the next request resumes here.
@@ -293,13 +305,25 @@ fn highlight(
                 &owned
             }
         };
-        let spans = parse_line(syntaxes.set(), styler, &mut state, &mut stack, slice);
+        // Prose is collected only for the lines that end up in the map: the
+        // stride below the window is walked to rebuild the parse state, not
+        // to be looked at.
+        let mut sink = (line >= first && !proser.is_empty())
+            .then(|| ProseSink { proser: &mut proser, line, out: &mut prose });
+        let spans = parse_line(
+            syntaxes.set(),
+            styler,
+            &mut state,
+            &mut stack,
+            slice,
+            sink.as_mut(),
+        );
         if line >= first {
             lines.push(spans);
         }
     }
 
-    (HighlightMap { first, lines }, Some(name))
+    (HighlightMap { first, lines, prose }, Some(name))
 }
 
 /// The scope stack at one character: the same resume-from-a-checkpoint walk the
@@ -410,14 +434,30 @@ fn scope_at(
     )
 }
 
+/// Where the prose runs of one line are written, and what decides them.
+///
+/// Handed in only when the checker is on and only for a line that is in the
+/// map, so a file nobody is checking pays nothing for this at all.
+struct ProseSink<'a> {
+    proser: &'a mut Proser,
+    line: usize,
+    out: &'a mut Vec<Prose>,
+}
+
 /// One line: advance the state machine, and turn the scope stack at each token
 /// into a run of colour. Returns the runs in character columns.
+///
+/// The prose runs come out of the same walk: what a character is inside of is
+/// one question, and asking it twice — once for the colour, once for the
+/// spell checker — would be the same state machine run twice over the same
+/// line.
 fn parse_line(
     set: &SyntaxSet,
     styler: &mut Styler,
     state: &mut ParseState,
     stack: &mut ScopeStack,
     line: &str,
+    mut prose: Option<&mut ProseSink<'_>>,
 ) -> Box<[Span]> {
     let Ok(ops) = state.parse_line(line, set) else {
         // A syntax that cannot make progress on this line: the state is no
@@ -451,6 +491,29 @@ fn parse_line(
     let mut spans: Vec<Span> = Vec::new();
     let mut run_start = 0usize;
     let mut style = styler.style(stack.as_slice());
+    let mut scope = prose.as_mut().and_then(|p| p.proser.prose(stack.as_slice()));
+    // Same merging as the spans: two adjacent runs the same selector claimed
+    // are one run, so a comment broken into tokens by its own punctuation is
+    // one sentence to the checker rather than five fragments.
+    let push_prose = |from: usize, to: usize, scope: &Option<std::sync::Arc<str>>, sink: &mut ProseSink<'_>| {
+        let Some(scope) = scope else { return };
+        if to <= from {
+            return;
+        }
+        match sink.out.last_mut() {
+            Some(last)
+                if last.line == sink.line && last.end == from as u32 && last.scope == *scope =>
+            {
+                last.end = to as u32;
+            }
+            _ => sink.out.push(Prose {
+                line: sink.line,
+                start: from as u32,
+                end: to as u32,
+                scope: scope.clone(),
+            }),
+        }
+    };
     let push = |from: usize, to: usize, style: Style, spans: &mut Vec<Span>| {
         if to <= from || style == Style::Default {
             return;
@@ -475,17 +538,26 @@ fn parse_line(
             let from = column_at(run_start);
             let to = column_at(offset);
             push(from, to, style, &mut spans);
+            if let Some(sink) = prose.as_mut() {
+                push_prose(from, to, &scope, sink);
+            }
             run_start = offset;
         }
         if stack.apply(&op).is_err() {
             break;
         }
         style = styler.style(stack.as_slice());
+        if let Some(sink) = prose.as_mut() {
+            scope = sink.proser.prose(stack.as_slice());
+        }
     }
     if visible > run_start {
         let from = column_at(run_start);
         let to = column_at(visible);
         push(from, to, style, &mut spans);
+        if let Some(sink) = prose.as_mut() {
+            push_prose(from, to, &scope, sink);
+        }
     }
 
     spans.into_boxed_slice()
@@ -517,10 +589,10 @@ fn highlight_segments(
                     &owned
                 }
             };
-            lines[line] = parse_line(syntaxes.set(), styler, &mut state, &mut stack, slice);
+            lines[line] = parse_line(syntaxes.set(), styler, &mut state, &mut stack, slice, None);
         }
     }
-    HighlightMap { first: 0, lines }
+    HighlightMap { first: 0, lines, prose: Vec::new() }
 }
 
 #[cfg(test)]
@@ -555,6 +627,19 @@ mod tests {
             window: (usize, usize),
             dirty_from: usize,
         ) -> HighlightMap {
+            self.ask_prose(source, language, window, dirty_from, &[], &[])
+        }
+
+        fn ask_prose(
+            &mut self,
+            source: &str,
+            language: Language,
+            window: (usize, usize),
+            dirty_from: usize,
+            prose_scopes: &[&str],
+            skip_scopes: &[&str],
+        ) -> HighlightMap {
+            let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
             highlight(
                 &self.syntaxes,
                 &mut self.styler,
@@ -569,6 +654,8 @@ mod tests {
                     dirty_from,
                     window,
                     segments: Vec::new(),
+                    prose_scopes: owned(prose_scopes),
+                    skip_scopes: owned(skip_scopes),
                 },
             )
             .0
@@ -741,6 +828,46 @@ mod tests {
             fenced.contains(&Style::Keyword),
             "fenced rust uncoloured: {fenced:?}"
         );
+    }
+
+    /// The checker is given the prose and nothing else: the comment is prose,
+    /// the code beside it is not, and the run stops where the comment does.
+    #[test]
+    fn prose_runs_cover_the_comment_and_not_the_code() {
+        let source = "let x = 1; // a sentence here\n";
+        let map = Worker::new().ask_prose(source, Language::Rust, (0, 1), 0, &["comment"], &[]);
+        assert_eq!(map.prose.len(), 1, "{:?}", map.prose);
+        let run = &map.prose[0];
+        assert_eq!(run.line, 0);
+        let text: String = source.chars().skip(run.start as usize).take((run.end - run.start) as usize).collect();
+        assert_eq!(text, "// a sentence here");
+        assert_eq!(&*run.scope, "comment");
+    }
+
+    /// `skip_scopes` wins over `scopes`, which is the whole of how a markdown
+    /// file is checked without its fenced code being checked.
+    #[test]
+    fn a_skipped_scope_is_not_prose_however_it_is_covered() {
+        let source = "A paragraph of prose.\n\n```\nlet code = 1;\n```\n";
+        let scopes = ["text.html.markdown"];
+        let mut worker = Worker::new();
+        let all = worker.ask_prose(source, Language::Markdown, (0, 5), 0, &scopes, &[]);
+        let fenced = |map: &HighlightMap| map.prose.iter().any(|p| p.line == 3);
+        assert!(fenced(&all), "the fence is inside the markdown: {:?}", all.prose);
+
+        let mut worker = Worker::new();
+        let some = worker.ask_prose(source, Language::Markdown, (0, 5), 0, &scopes, &["markup.raw"]);
+        assert!(!fenced(&some), "the code was checked anyway: {:?}", some.prose);
+        assert!(some.prose.iter().any(|p| p.line == 0), "the prose went too");
+    }
+
+    /// Nothing to look for is nothing done: a file nobody is checking pays
+    /// for none of this.
+    #[test]
+    fn no_scopes_means_no_prose() {
+        let source = "// a sentence here\n";
+        let map = Worker::new().ask_prose(source, Language::Rust, (0, 1), 0, &[], &[]);
+        assert!(map.prose.is_empty());
     }
 
     /// The scope stack is what every colour is decided from, so asking for it

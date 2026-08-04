@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use crate::panels::PanelId;
-use crate::state::document::{DocId, Diagnostic};
+use crate::state::document::{Correction, DocId, Diagnostic};
 use crate::state::filetree::{DirListing, SearchHit, SelectMode};
 use crate::state::popup::Job;
 use crate::state::tab::{EditOp, Motion, Occurrence, TabId};
@@ -436,6 +436,27 @@ pub enum Action {
         scopes: Vec<String>,
     },
     Diagnostics { path: PathBuf, items: Vec<Diagnostic> },
+
+    // ---- spelling and grammar --------------------------------------------
+    /// What the prose checker made of the window it was given. Versioned like
+    /// every other derived thing: an answer about text that has since been
+    /// typed over is dropped, never drawn.
+    Corrections { doc: DocId, version: u64, items: Vec<Correction> },
+    /// Turn the prose checker on or off. Writes `language.json`, because a
+    /// checker switched off in the middle of something has to still be off
+    /// tomorrow.
+    ToggleLanguageTool,
+    /// Replace what a correction points at with one of the things the server
+    /// suggested, by rank. Not always a word: "remove the duplicate space"
+    /// arrives as a replacement of two spaces by one.
+    ApplyCorrection { view: TabId, at: usize, index: usize },
+    /// Never complain about this word again — the one the correction is about.
+    IgnoreWord { view: TabId, at: usize },
+    /// Never run this rule again, whatever it is about.
+    IgnoreRule { view: TabId, at: usize },
+    /// Stop checking this kind of text — the scope the correction was found
+    /// in, added to `skip_scopes`.
+    SkipScope { view: TabId, at: usize },
     LspStatusChanged { language: Language, status: LspStatus },
     /// A language server answered a query. The request id is what says which
     /// document and which version it was about — an answer whose document has

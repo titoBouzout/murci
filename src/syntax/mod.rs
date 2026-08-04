@@ -102,6 +102,27 @@ pub struct HighlightMap {
     /// First line the window describes.
     pub first: usize,
     pub lines: Vec<Box<[Span]>>,
+    /// The runs in this window that are prose — a comment, a docstring, the
+    /// paragraphs of a markdown file — as the scopes in `language.json` name
+    /// them. Empty when the prose checker is off, and computed here because
+    /// this is the one place the scope stack exists: asking a second parser
+    /// what a character is inside of would be the same work twice.
+    ///
+    /// Sorted by line, then by column, and disjoint.
+    pub prose: Vec<Prose>,
+}
+
+/// A run of characters inside a single line that was written for a person to
+/// read, and the scope that said so — the scope travels with it because
+/// "stop checking this" is a thing the user says about a *kind* of text, and
+/// by then all that is left of the parse is this.
+#[derive(Clone, Debug)]
+pub struct Prose {
+    pub line: usize,
+    /// Character columns, end exclusive.
+    pub start: u32,
+    pub end: u32,
+    pub scope: std::sync::Arc<str>,
 }
 
 impl HighlightMap {

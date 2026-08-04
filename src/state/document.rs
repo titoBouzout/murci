@@ -267,6 +267,39 @@ pub struct Diagnostic {
     pub source: Option<String>,
 }
 
+/// Something a prose checker has to say about a run of text: a misspelling, a
+/// repeated word, two spaces where one was meant.
+///
+/// Positions are LSP-native for the same reason a [`Diagnostic`]'s are — the
+/// server counts UTF-16 code units, the rope counts characters, and converting
+/// lazily means only the handful on screen are ever converted.
+#[derive(Clone, Debug)]
+pub struct Correction {
+    pub line: usize,
+    pub start_u16: usize,
+    pub end_line: usize,
+    pub end_u16: usize,
+    /// The whole complaint, as the server phrases it.
+    pub message: String,
+    /// What it is called in two words, when the server offers that.
+    pub short: String,
+    /// What to put there instead, best first. Not always words: "remove the
+    /// duplicate space" arrives as a replacement of two spaces by one.
+    pub replacements: Vec<String>,
+    /// The rule that fired, so "never this again" has something to name.
+    pub rule: String,
+    pub category: String,
+    /// Whether this is a spelling mistake as opposed to a matter of grammar or
+    /// style, which is the difference between the two colours it is drawn in.
+    pub misspelling: bool,
+    /// The scope the text was checked *as* — `comment`, `text.html.markdown`.
+    /// Carried so "stop checking this kind of text" has something to name.
+    pub scope: std::sync::Arc<str>,
+    /// The text the complaint is about, kept because "ignore this word" has to
+    /// name the word and the rope may have moved on by the time it is asked.
+    pub text: String,
+}
+
 /// Characters looked at either side of the pointer when hunting for a link.
 /// A URL longer than this is not one anybody meant to click.
 const MAX_LINK: usize = 512;
@@ -283,6 +316,15 @@ pub struct Document {
 
     pub highlights: Derived<HighlightMap>,
     pub diagnostics: Derived<Vec<Diagnostic>>,
+    /// What the prose checker says about the prose on screen. Windowed the way
+    /// the highlights are — it is computed *from* them — so it describes the
+    /// same span of lines the colours do, and is dropped the moment the text
+    /// under it changes.
+    pub corrections: Derived<Vec<Correction>>,
+    /// The window and the version the last check went out for, so scrolling
+    /// inside what has already been asked about costs nothing and a frame does
+    /// not re-ask sixty times a second.
+    pub prose_sent: Option<(usize, usize, u64)>,
 
     pub undo: Vec<Transaction>,
     pub redo: Vec<Transaction>,
@@ -364,6 +406,8 @@ impl Document {
             language,
             highlights: Derived::default(),
             diagnostics: Derived::default(),
+            corrections: Derived::default(),
+            prose_sent: None,
             undo: Vec::new(),
             redo: Vec::new(),
             dirty_from: 0,
@@ -455,6 +499,27 @@ impl Document {
             .collect();
         hit.sort_by_key(|d| d.severity);
         hit
+    }
+
+    /// What the prose checker says about the character at `at`, or nothing.
+    ///
+    /// Bounded by the corrections in the window on screen — never by the
+    /// document — and asked once per right-click, never per row.
+    pub fn correction_at(&self, at: usize) -> Option<&Correction> {
+        self.corrections.get()?.iter().find(|c| {
+            let (start, end) = self.correction_range(c);
+            at >= start && at < end
+        })
+    }
+
+    /// A correction's range in characters, with a zero-width one still
+    /// covering the character it points at.
+    pub fn correction_range(&self, correction: &Correction) -> (usize, usize) {
+        let start = self.char_of_lsp(correction.line, correction.start_u16);
+        let end = self
+            .char_of_lsp(correction.end_line, correction.end_u16)
+            .max(start + 1);
+        (start, end.min(self.len_chars().max(start)))
     }
 
     /// Inverse of [`Document::char_of_lsp`]: what a server calls a position.

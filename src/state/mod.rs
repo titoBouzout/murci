@@ -165,6 +165,11 @@ pub struct AppState {
     pub theme_errors: Vec<String>,
     pub keymap: Keymap,
     pub menus: Menus,
+    /// What the prose checker asks and where — `language.json`, whole. Shared
+    /// with the worker as it stands rather than copied field by field: it is
+    /// one question ("what does the checker do here?") and it travels with
+    /// every check.
+    pub language_tool: std::sync::Arc<crate::user::language::LanguageTool>,
     /// Clipboard work for the frame loop: egui owns the clipboard, not us.
     pub clipboard: Vec<ClipboardJob>,
     pub font_size: f32,
@@ -347,6 +352,7 @@ impl Default for AppState {
             theme_errors: Vec::new(),
             keymap: Keymap::default(),
             menus: Menus::default(),
+            language_tool: std::sync::Arc::new(crate::user::language::LanguageTool::default()),
             clipboard: Vec::new(),
             font_size: 14.0,
             minimap: true,
@@ -407,6 +413,18 @@ impl Default for AppState {
 // ---------------------------------------------------------------------------
 
 impl AppState {
+    /// What the prose checker says about a character of a view, if anything.
+    /// What every one of the spelling commands resolves against, and what the
+    /// editor's menu asks before it offers a suggestion.
+    pub fn correction(
+        &self,
+        view: TabId,
+        at: usize,
+    ) -> Option<&crate::state::document::Correction> {
+        let doc = self.views.get(&view)?.doc;
+        self.docs.get(doc)?.correction_at(at)
+    }
+
     /// The window being rendered, or — between frames — the focused one.
     /// Everything that says "the tab bar", "the sidebar", "the status line"
     /// means this window's, and nothing reaches into another window's shell.
@@ -2356,6 +2374,11 @@ impl AppState {
                 }
                 if redispatch {
                     self.request_highlight(doc, w);
+                } else {
+                    // The prose to check is a run of the map that just
+                    // arrived, so the check rides on the colours rather than
+                    // parsing the window a second time.
+                    self.request_corrections(doc, w);
                 }
             }
             Action::SetLineEnding { view, ending } => self.set_line_ending(view, ending, w),
@@ -2374,6 +2397,67 @@ impl AppState {
                         let version = doc.version;
                         doc.diagnostics.accept(version, items);
                     }
+                }
+            }
+            Action::Corrections { doc, version, items } => {
+                if let Some(document) = self.docs.get_mut(doc) {
+                    document.corrections.accept(version, items);
+                }
+            }
+            Action::ToggleLanguageTool => {
+                let mut config = (*self.language_tool).clone();
+                config.enabled = !config.enabled;
+                let on = config.enabled;
+                self.set_language_tool(config);
+                self.save_language_tool(w);
+                self.set_status(match on {
+                    true => "language tool: on".to_string(),
+                    false => "language tool: off".to_string(),
+                });
+            }
+            Action::ApplyCorrection { view, at, index } => {
+                self.apply_correction(view, at, index, w)
+            }
+            Action::IgnoreWord { view, at } => {
+                let word = self
+                    .correction_for(view, at)
+                    .map(|(_, c)| c.text.trim().to_string())
+                    .filter(|word| !word.is_empty());
+                if let Some(word) = word {
+                    let mut config = (*self.language_tool).clone();
+                    if !config.ignores_word(&word) {
+                        config.ignored_words.push(word.clone());
+                    }
+                    self.set_language_tool(config);
+                    self.save_language_tool(w);
+                    self.set_status(format!("ignoring {word:?}"));
+                }
+            }
+            Action::IgnoreRule { view, at } => {
+                let rule = self
+                    .correction_for(view, at)
+                    .map(|(_, c)| c.rule.clone())
+                    .filter(|rule| !rule.is_empty());
+                if let Some(rule) = rule {
+                    let mut config = (*self.language_tool).clone();
+                    if !config.disabled_rules.contains(&rule) {
+                        config.disabled_rules.push(rule.clone());
+                    }
+                    self.set_language_tool(config);
+                    self.save_language_tool(w);
+                    self.set_status(format!("rule {rule} off"));
+                }
+            }
+            Action::SkipScope { view, at } => {
+                let scope = self.correction_for(view, at).map(|(_, c)| c.scope.to_string());
+                if let Some(scope) = scope {
+                    let mut config = (*self.language_tool).clone();
+                    if !config.skip_scopes.contains(&scope) {
+                        config.skip_scopes.push(scope.clone());
+                    }
+                    self.set_language_tool(config);
+                    self.save_language_tool(w);
+                    self.set_status(format!("not checking {scope}"));
                 }
             }
             Action::LspStatusChanged { language, status } => {
@@ -2400,6 +2484,7 @@ impl AppState {
     fn reload_settings(&mut self) {
         self.keymap = Keymap::load();
         self.menus = Menus::load();
+        self.set_language_tool(crate::user::language::LanguageTool::load());
         self.folders = crate::user::folders::load();
         self.apply_settings(Settings::load());
         let first_error = self
@@ -3344,6 +3429,7 @@ impl AppState {
                     }
                 }
                 w.highlight.drop_doc(doc);
+                w.prose.drop_doc(doc);
             }
         }
 
@@ -3532,6 +3618,9 @@ impl AppState {
         // live here: what somebody said about this one file beats what they
         // said about its extension, and the worker only obeys the answer.
         let chosen = self.syntax_choice_for(doc);
+        let enabled = self.language_tool.enabled;
+        let prose_scopes = self.language_tool.scopes.clone();
+        let skip_scopes = self.language_tool.skip_scopes.clone();
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
@@ -3551,7 +3640,104 @@ impl AppState {
             dirty_from,
             window: document.highlight_window,
             segments: document.segments.clone(),
+            // Empty when the checker is off, and then the colourer does not
+            // even look: a file nobody is checking pays nothing for this.
+            prose_scopes: match enabled {
+                true => prose_scopes,
+                false => Vec::new(),
+            },
+            skip_scopes: match enabled {
+                true => skip_scopes,
+                false => Vec::new(),
+            },
         });
+    }
+
+    /// `language.json` changed: the checker, its scopes, its ignore lists.
+    ///
+    /// Everything derived from it is dropped rather than kept and hoped for —
+    /// a squiggle produced under the old rules is exactly the stale answer the
+    /// derived layer exists to prevent — and the next window that is coloured
+    /// asks again.
+    fn set_language_tool(&mut self, config: crate::user::language::LanguageTool) {
+        self.language_tool = std::sync::Arc::new(config.clamped());
+        // Bounded by what is open, which is bounded by the tabs there are.
+        for doc in self.docs.values_mut() {
+            doc.corrections.clear();
+            doc.prose_sent = None;
+            // The scopes the colourer looks for come from this file, so the
+            // map in hand was built without them (or with the old ones).
+            doc.dirty_from = doc.dirty_from.min(doc.highlight_window.0);
+            doc.highlights.clear();
+        }
+    }
+
+    /// Write `language.json` back. Off the UI thread — it is a file — and the
+    /// state layer has already been updated, so the write is the slow half of
+    /// something that has visibly happened already.
+    fn save_language_tool(&self, w: &Workers) {
+        let config = (*self.language_tool).clone();
+        let tx = w.actions.clone();
+        std::thread::spawn(move || {
+            if let Err(err) = config.save() {
+                let _ = tx.send(Action::Error(format!("language.json: {err}")));
+            }
+        });
+    }
+
+    /// Ask the prose checker about the window the colourer just coloured.
+    ///
+    /// The prose runs come with the highlight map, so this costs one pass over
+    /// what is on screen and no parsing at all. A window with no prose in it —
+    /// which is most code — sends nothing.
+    fn request_corrections(&mut self, doc: DocId, w: &Workers) {
+        let config = self.language_tool.clone();
+        if !config.enabled || config.scopes.is_empty() {
+            return;
+        }
+        let Some(document) = self.docs.get_mut(doc) else {
+            return;
+        };
+        let Some(map) = document.highlights.get() else {
+            return;
+        };
+        if map.prose.is_empty() {
+            // Nothing to check here. Say so, so the squiggles from the window
+            // before this one do not linger over code they were never about.
+            document.corrections.accept(document.version, Vec::new());
+            document.prose_sent = None;
+            return;
+        }
+        let first = map.first;
+        let last = (map.first + map.lines.len()).min(document.len_lines());
+        if document.prose_sent == Some((first, last, document.version)) {
+            return;
+        }
+        document.prose_sent = Some((first, last, document.version));
+
+        let pieces = prose_pieces(&document.text, map, config.max_chars);
+        if pieces.is_empty() {
+            return;
+        }
+        w.prose.check(crate::workers::languagetool::Check {
+            doc,
+            version: document.version,
+            first_line: first,
+            pieces,
+            config,
+        });
+    }
+
+    /// The same, with the document it belongs to: what the commands that
+    /// *write* need, since they go on to edit or to file it away.
+    fn correction_for(
+        &self,
+        view: TabId,
+        at: usize,
+    ) -> Option<(DocId, &crate::state::document::Correction)> {
+        let doc_id = self.views.get(&view)?.doc;
+        let doc = self.docs.get(doc_id)?;
+        doc.correction_at(at).map(|c| (doc_id, c))
     }
 
     /// The editor reporting the lines it is drawing. Costs a request only when
@@ -4090,6 +4276,7 @@ impl AppState {
             }
         }
         w.highlight.drop_doc(stale);
+        w.prose.drop_doc(stale);
     }
 
     /// Ask the colourer what the caret is standing inside of.
@@ -4663,6 +4850,7 @@ impl AppState {
             }
         }
         w.highlight.drop_doc(view.doc);
+        w.prose.drop_doc(view.doc);
     }
 
     /// The furthest first-line a view may scroll to.
@@ -4715,6 +4903,46 @@ impl AppState {
     }
 
     /// Run one operation at every caret, as one undoable transaction.
+    /// Put one of the checker's suggestions in place of the text it is about.
+    ///
+    /// One place, deliberately — the one exception in an editor where
+    /// everything else is per caret. A suggestion is the replacement for
+    /// *this* run of text ("the" for "teh", one space for two); another caret
+    /// somewhere else has its own text and its own suggestions, and applying
+    /// this one there would be putting one word's answer into another word's
+    /// mouth. The carets that were there come back with undo, like any edit.
+    fn apply_correction(&mut self, view: TabId, at: usize, index: usize, w: &Workers) {
+        let Some((doc_id, correction)) = self.correction_for(view, at) else {
+            return;
+        };
+        let Some(replacement) = correction.replacements.get(index).cloned() else {
+            return;
+        };
+        let Some(document) = self.docs.get(doc_id) else {
+            return;
+        };
+        let (start, end) = document.correction_range(correction);
+        // What identifies it once the borrow is over: where it starts, which
+        // no two corrections share.
+        let answered = (correction.line, correction.start_u16);
+        if let Some(view) = self.views.get_mut(&view) {
+            view.set_carets(vec![Caret {
+                anchor: start,
+                cursor: end,
+                goal_col: None,
+                primary: true,
+            }]);
+        }
+        self.edit(view, EditOp::Insert(replacement), w);
+        // The complaint is answered: the squiggle goes now rather than when
+        // the next check comes back, which is a second away over a network.
+        if let Some(document) = self.docs.get_mut(doc_id) {
+            if let Some(items) = document.corrections.get_mut() {
+                items.retain(|c| (c.line, c.start_u16) != answered);
+            }
+        }
+    }
+
     fn edit(&mut self, tab: TabId, op: EditOp, w: &Workers) {
         let Some(view) = self.views.get(&tab) else {
             return;
@@ -6128,8 +6356,105 @@ fn build_edits(
     Some((edits, cursor_after))
 }
 
+/// The window as the prose checker is given it: every character of it, in
+/// order, split into what the server reads and what merely holds the offsets
+/// apart.
+///
+/// The walk is over the prose runs of the window — never over the document —
+/// and stops at `max_chars` on a run boundary, so a single line holding a
+/// novel costs a request rather than a hang.
+fn prose_pieces(
+    text: &ropey::Rope,
+    map: &crate::syntax::HighlightMap,
+    max_chars: usize,
+) -> Vec<crate::workers::languagetool::Piece> {
+    use crate::workers::languagetool::Piece;
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut at = text.line_to_char(map.first.min(text.len_lines().saturating_sub(1)));
+    let mut sent = 0usize;
+    for run in &map.prose {
+        if run.line >= text.len_lines() {
+            break;
+        }
+        let line_start = text.line_to_char(run.line);
+        let from = (line_start + run.start as usize).min(text.len_chars());
+        let to = (line_start + run.end as usize).min(text.len_chars());
+        if from < at || to <= from {
+            continue;
+        }
+        if sent + (to - from) > max_chars {
+            break;
+        }
+        if from > at {
+            pieces.push(Piece {
+                text: text.slice(at..from).to_string(),
+                scope: None,
+            });
+        }
+        pieces.push(Piece {
+            text: text.slice(from..to).to_string(),
+            scope: Some(run.scope.clone()),
+        });
+        sent += to - from;
+        at = to;
+    }
+    pieces
+}
+
 #[cfg(test)]
 mod tests {
+    /// What goes to the prose checker is every character of the window, in
+    /// order: the prose the server reads, and the code between it as markup,
+    /// which is what keeps the offsets that come back meaning what they say.
+    #[test]
+    fn the_pieces_cover_the_window_without_a_gap() {
+        use crate::syntax::{HighlightMap, Prose};
+        let source = "let a = 1; // one\nlet b = 2; // two\n";
+        let text = ropey::Rope::from_str(source);
+        let scope: std::sync::Arc<str> = std::sync::Arc::from("comment");
+        let map = HighlightMap {
+            first: 0,
+            lines: vec![Box::from(Vec::new()); 2],
+            prose: vec![
+                Prose { line: 0, start: 11, end: 17, scope: scope.clone() },
+                Prose { line: 1, start: 11, end: 17, scope: scope.clone() },
+            ],
+        };
+        let pieces = prose_pieces(&text, &map, 10_000);
+        let joined: String = pieces.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(joined, "let a = 1; // one\nlet b = 2; // two");
+        let prose: Vec<&str> = pieces
+            .iter()
+            .filter(|p| p.scope.is_some())
+            .map(|p| p.text.as_str())
+            .collect();
+        assert_eq!(prose, vec!["// one", "// two"]);
+    }
+
+    /// The ceiling cuts between runs, never inside one: half a sentence
+    /// checked is a complaint about a sentence nobody wrote.
+    #[test]
+    fn the_ceiling_cuts_on_a_boundary() {
+        use crate::syntax::{HighlightMap, Prose};
+        let text = ropey::Rope::from_str("// aaaaa\n// bbbbb\n");
+        let scope: std::sync::Arc<str> = std::sync::Arc::from("comment");
+        let map = HighlightMap {
+            first: 0,
+            lines: vec![Box::from(Vec::new()); 2],
+            prose: vec![
+                Prose { line: 0, start: 0, end: 8, scope: scope.clone() },
+                Prose { line: 1, start: 0, end: 8, scope: scope.clone() },
+            ],
+        };
+        let pieces = prose_pieces(&text, &map, 10);
+        let prose: Vec<&str> = pieces
+            .iter()
+            .filter(|p| p.scope.is_some())
+            .map(|p| p.text.as_str())
+            .collect();
+        assert_eq!(prose, vec!["// aaaaa"]);
+    }
+
     use super::*;
 
     /// What a pin is filed under. An extension when there is one, and the whole

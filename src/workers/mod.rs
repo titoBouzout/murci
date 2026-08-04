@@ -3,6 +3,7 @@ pub mod fs;
 pub mod highlight;
 pub mod install;
 pub mod ipc;
+pub mod languagetool;
 pub mod lsp;
 pub mod os;
 pub mod syntaxes;
@@ -17,6 +18,8 @@ pub struct Workers {
     pub fs: fs::FsHandle,
     pub highlight: highlight::HighlightHandle,
     pub lsp: lsp::LspHandle,
+    /// Spelling and grammar, from a LanguageTool server the user runs.
+    pub prose: languagetool::ProseHandle,
     /// The other windows: who holds which file open, so no file is ever held
     /// by two of them.
     pub ipc: ipc::IpcHandle,
@@ -31,6 +34,7 @@ impl Workers {
             fs: fs::spawn(tx.clone()),
             highlight: highlight::spawn(tx.clone()),
             lsp: lsp::spawn(tx.clone()),
+            prose: languagetool::spawn(tx.clone()),
             ipc: ipc::spawn(tx.clone()),
             actions: tx,
         };

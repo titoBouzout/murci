@@ -20,6 +20,7 @@
 
 pub mod folders;
 pub mod jsonc;
+pub mod language;
 pub mod menus;
 pub mod schemes;
 pub mod session;
@@ -59,6 +60,7 @@ pub const FONTS_README: &str = "fonts/README.md";
 const TEMPLATES: &[(&str, &str)] = &[
     (SETTINGS, settings::DEFAULT_SETTINGS),
     (THEME, theme::DEFAULT_THEME),
+    (language::LANGUAGE, language::DEFAULT_LANGUAGE),
     (KEYMAP, DEFAULT_KEYMAP),
     (MOUSEMAP, DEFAULT_MOUSEMAP),
     (
@@ -288,6 +290,12 @@ pub fn theme_path() -> Option<PathBuf> {
     dir().map(|d| d.join(THEME))
 }
 
+/// What the prose checker asks and where. Watched like the rest, because the
+/// editor writes it too: "ignore this word" is a line appended to it.
+pub fn language_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(language::LANGUAGE))
+}
+
 /// The folder of colour schemes. One `.json` per scheme, listed when the
 /// switcher is opened and read when one is picked — never both at once, and
 /// never at start-up.
@@ -311,7 +319,7 @@ pub fn is_settings_file(path: &Path) -> bool {
     let menu_files = menus::MenuId::ALL
         .iter()
         .map(|id| dir().map(|d| d.join(id.file_name())));
-    [settings_path(), theme_path(), keymap_path(), mousemap_path()]
+    [settings_path(), theme_path(), keymap_path(), mousemap_path(), language_path()]
         .into_iter()
         .chain(menu_files)
         .flatten()

@@ -1,0 +1,519 @@
+//! The prose checker: spelling, grammar and style, from a LanguageTool server.
+//!
+//! One thread, one request at a time, and never a request the user is still
+//! typing into: a check is a round trip to a service, so it waits for the
+//! typing to stop (`delay_ms`) and the newest text for a document replaces
+//! whatever was waiting. Nothing here is ever proportional to the document —
+//! what arrives is the window the colourer just coloured, and what goes out is
+//! the *prose* inside it, with everything else held apart as markup so the
+//! offsets that come back still mean something.
+//!
+//! The server is not ours to start. It is a thing the user runs — a container,
+//! a jar, a public instance — and `language.json` says where. When it is not
+//! there the editor says so once and carries on: a checker that cannot be
+//! reached costs the squiggles and nothing else.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use serde_json::{json, Value};
+
+use crate::state::action::Action;
+use crate::state::document::{Correction, DocId};
+use crate::user::language::LanguageTool;
+
+/// A run of the text being checked, and whether the server is to read it.
+///
+/// Every character of the window is in exactly one piece, in order, so an
+/// offset the server reports is an offset into the window — which is the whole
+/// reason the markup goes along rather than being cut out.
+#[derive(Clone, Debug)]
+pub struct Piece {
+    pub text: String,
+    /// The scope that called this prose, or `None` for the code around it.
+    pub scope: Option<std::sync::Arc<str>>,
+}
+
+pub struct Check {
+    pub doc: DocId,
+    pub version: u64,
+    /// The line the window's text starts at, so a match at "line 3 of what I
+    /// sent" comes back as a line of the document.
+    pub first_line: usize,
+    pub pieces: Vec<Piece>,
+    pub config: std::sync::Arc<LanguageTool>,
+}
+
+enum Message {
+    Check(Box<Check>),
+    Drop(DocId),
+}
+
+#[derive(Clone)]
+pub struct ProseHandle {
+    tx: Sender<Message>,
+}
+
+impl ProseHandle {
+    pub fn check(&self, check: Check) {
+        let _ = self.tx.send(Message::Check(Box::new(check)));
+    }
+
+    /// A document closed: forget anything waiting for it.
+    pub fn drop_doc(&self, doc: DocId) {
+        let _ = self.tx.send(Message::Drop(doc));
+    }
+}
+
+pub fn spawn(actions: Sender<Action>) -> ProseHandle {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    std::thread::Builder::new()
+        .name("languagetool".into())
+        .spawn(move || run(rx, actions))
+        .expect("spawn languagetool worker");
+    ProseHandle { tx }
+}
+
+/// How often the thread wakes to see whether a pending check has gone quiet
+/// long enough. Coarse on purpose: the wait is `delay_ms`, and this only
+/// decides how precisely it is honoured.
+const TICK: Duration = Duration::from_millis(100);
+
+fn run(rx: Receiver<Message>, actions: Sender<Action>) {
+    // One entry per document, newest text wins: work that arrives while a
+    // check is waiting replaces it rather than queueing behind it.
+    let mut waiting: HashMap<DocId, (Instant, Box<Check>)> = HashMap::new();
+    // What the server last failed with, so a server that is not running is
+    // reported once rather than every time the user scrolls.
+    let mut reported: Option<String> = None;
+
+    loop {
+        match rx.recv_timeout(TICK) {
+            Ok(Message::Check(check)) => {
+                let due = Instant::now() + Duration::from_millis(check.config.delay_ms);
+                waiting.insert(check.doc, (due, check));
+            }
+            Ok(Message::Drop(doc)) => {
+                waiting.remove(&doc);
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
+        }
+
+        // Bounded by the documents on screen, which is bounded by the windows
+        // there are: nothing here walks anything.
+        let now = Instant::now();
+        let ready: Vec<DocId> = waiting
+            .iter()
+            .filter(|(_, (due, _))| *due <= now)
+            .map(|(doc, _)| *doc)
+            .collect();
+        for doc in ready {
+            let Some((_, check)) = waiting.remove(&doc) else {
+                continue;
+            };
+            let version = check.version;
+            match ask(&check) {
+                Ok(items) => {
+                    if reported.take().is_some() {
+                        let _ = actions.send(Action::Status("language tool: back".into()));
+                    }
+                    if actions
+                        .send(Action::Corrections {
+                            doc,
+                            version,
+                            items,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(err) => {
+                    // Said once. A server that is not running would otherwise
+                    // put a line in the status bar on every scroll.
+                    if reported.as_deref() != Some(err.as_str()) {
+                        reported = Some(err.clone());
+                        if actions
+                            .send(Action::Status(format!("language tool: {err}")))
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One round trip. Everything about it — the URL, the language, the rules —
+/// came out of `language.json`; nothing is decided here.
+fn ask(check: &Check) -> Result<Vec<Correction>, String> {
+    let config = &check.config;
+    let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let annotation: Vec<Value> = check
+        .pieces
+        .iter()
+        .map(|piece| match piece.scope {
+            Some(_) => json!({ "text": piece.text }),
+            // Markup rather than dropped: it is what holds the offsets in the
+            // answer lined up with the text on screen.
+            None => json!({ "markup": piece.text }),
+        })
+        .collect();
+    let data = serde_json::to_string(&json!({ "annotation": annotation }))
+        .map_err(|e| e.to_string())?;
+
+    let list = |items: &[String]| items.join(",");
+    let mut form: Vec<(String, String)> = vec![
+        ("data".to_string(), data),
+        ("language".to_string(), config.language.clone()),
+        (
+            "level".to_string(),
+            if config.picky { "picky" } else { "default" }.to_string(),
+        ),
+    ];
+    // Only what was actually asked for: the server rejects an empty
+    // `preferredVariants`, and rejects one at all unless the language is
+    // `auto`.
+    if config.language.eq_ignore_ascii_case("auto") && !config.preferred_variants.is_empty() {
+        form.push(("preferredVariants".into(), list(&config.preferred_variants)));
+    }
+    for (name, value) in [
+        ("motherTongue", config.mother_tongue.clone()),
+        ("disabledRules", list(&config.disabled_rules)),
+        ("enabledRules", list(&config.enabled_rules)),
+        ("disabledCategories", list(&config.disabled_categories)),
+        ("enabledCategories", list(&config.enabled_categories)),
+        ("username", config.username.clone()),
+        ("apiKey", config.api_key.clone()),
+    ] {
+        if !value.is_empty() {
+            form.push((name.to_string(), value));
+        }
+    }
+    if config.enabled_only {
+        form.push(("enabledOnly".into(), "true".into()));
+    }
+
+    let body: Value = ureq::post(config.check_url())
+        .config()
+        .timeout_global(Some(Duration::from_millis(config.timeout_ms)))
+        .build()
+        .send_form(form.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .map_err(|e| short_error(&e.to_string()))?
+        .body_mut()
+        .read_json()
+        .map_err(|e| e.to_string())?;
+
+    Ok(convert(check, &text, &body))
+}
+
+/// A connection error as one line a status bar can hold.
+fn short_error(err: &str) -> String {
+    match err.split_once(':') {
+        Some((head, _)) if err.len() > 60 => head.to_string(),
+        _ => err.to_string(),
+    }
+}
+
+/// Where every line of the checked text starts, so an offset in the answer
+/// becomes a line and a column without walking the text again per match.
+struct Index {
+    /// UTF-16 offset of the start of each line, from the start of the text.
+    u16: Vec<usize>,
+    /// Byte offset of the same, for lifting the matched text back out.
+    byte: Vec<usize>,
+}
+
+impl Index {
+    fn of(text: &str) -> Index {
+        let mut index = Index {
+            u16: vec![0],
+            byte: vec![0],
+        };
+        let mut at = 0usize;
+        for (offset, c) in text.char_indices() {
+            at += c.len_utf16();
+            if c == '\n' {
+                index.u16.push(at);
+                index.byte.push(offset + c.len_utf8());
+            }
+        }
+        index
+    }
+
+    /// The line holding a UTF-16 offset, and the offset within it.
+    fn locate(&self, at: usize) -> (usize, usize) {
+        let line = match self.u16.binary_search(&at) {
+            Ok(line) => line,
+            Err(next) => next - 1,
+        };
+        (line, at - self.u16[line])
+    }
+
+    /// The byte index of a UTF-16 offset. Walks within one line only.
+    fn byte_of(&self, text: &str, at: usize) -> usize {
+        let (line, mut remaining) = self.locate(at);
+        let mut byte = self.byte[line];
+        for c in text[byte..].chars() {
+            if remaining == 0 {
+                break;
+            }
+            remaining = remaining.saturating_sub(c.len_utf16());
+            byte += c.len_utf8();
+        }
+        byte
+    }
+}
+
+/// The server's answer as corrections in the document's own coordinates.
+fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
+    let index = Index::of(text);
+    // Where each piece starts, in UTF-16, so a match can be told which scope
+    // it was found in. Bounded by the pieces of one window.
+    let mut piece_starts: Vec<(usize, Option<std::sync::Arc<str>>)> = Vec::new();
+    let mut at = 0usize;
+    for piece in &check.pieces {
+        piece_starts.push((at, piece.scope.clone()));
+        at += piece.text.chars().map(char::len_utf16).sum::<usize>();
+    }
+    let scope_at = |offset: usize| -> Option<std::sync::Arc<str>> {
+        let index = match piece_starts.binary_search_by_key(&offset, |(start, _)| *start) {
+            Ok(index) => index,
+            Err(next) => next.checked_sub(1)?,
+        };
+        piece_starts.get(index).and_then(|(_, scope)| scope.clone())
+    };
+
+    let Some(matches) = body.get("matches").and_then(|m| m.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(matches.len());
+    for item in matches {
+        let offset = item.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let length = item.get("length").and_then(Value::as_u64).unwrap_or(0) as usize;
+        // A match the server found inside the markup is a match about text
+        // nobody wrote as prose: the code between two comments is not a
+        // sentence, however it reads.
+        let Some(scope) = scope_at(offset) else {
+            continue;
+        };
+        let (line, start_u16) = index.locate(offset);
+        let (end_line, end_u16) = index.locate(offset + length);
+        let from = index.byte_of(text, offset);
+        let to = index.byte_of(text, offset + length);
+        let matched = text.get(from..to).unwrap_or_default().to_string();
+
+        let rule = item.get("rule");
+        let rule_id = rule
+            .and_then(|r| r.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let category = rule
+            .and_then(|r| r.get("category"))
+            .and_then(|c| c.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let issue = rule
+            .and_then(|r| r.get("issueType"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let misspelling = issue == "misspelling" || category == "TYPOS";
+
+        // A word the user said to leave alone is left alone here rather than
+        // by the server: the free API has no per-request dictionary, and this
+        // is one string comparison per match on a list the user typed.
+        if misspelling && check.config.ignores_word(matched.trim()) {
+            continue;
+        }
+        if check.config.disabled_rules.iter().any(|r| *r == rule_id) {
+            continue;
+        }
+
+        let replacements: Vec<String> = item
+            .get("replacements")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|r| r.get("value").and_then(Value::as_str))
+                    .take(MAX_REPLACEMENTS)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        out.push(Correction {
+            line: check.first_line + line,
+            start_u16,
+            end_line: check.first_line + end_line,
+            end_u16,
+            message: item
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            short: item
+                .get("shortMessage")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            replacements,
+            rule: rule_id,
+            category,
+            misspelling,
+            scope,
+            text: matched,
+        });
+    }
+    out
+}
+
+/// How many alternatives are kept. LanguageTool answers a misspelling with
+/// forty of them, of which the tail is noise nobody will pick, and the whole
+/// list would travel with every squiggle on screen.
+const MAX_REPLACEMENTS: usize = 8;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(pieces: Vec<Piece>) -> Check {
+        Check {
+            doc: DocId::default(),
+            version: 1,
+            first_line: 10,
+            pieces,
+            config: std::sync::Arc::new(LanguageTool::default()),
+        }
+    }
+
+    fn prose(text: &str) -> Piece {
+        Piece {
+            text: text.to_string(),
+            scope: Some(std::sync::Arc::from("comment")),
+        }
+    }
+
+    fn markup(text: &str) -> Piece {
+        Piece {
+            text: text.to_string(),
+            scope: None,
+        }
+    }
+
+    /// An offset the server reports is an offset into everything we sent,
+    /// markup included — which is the only reason the markup is sent at all.
+    /// It has to come back as a line of the document and a column in it.
+    #[test]
+    fn offsets_land_where_the_text_actually_is() {
+        let check = check(vec![markup("// "), prose("teh word\nand more")]);
+        let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
+        let body = json!({
+            "matches": [{
+                "offset": 3, "length": 3,
+                "message": "Possible spelling mistake found.",
+                "replacements": [{ "value": "the" }],
+                "rule": { "id": "MORFOLOGIK_RULE_EN_US", "issueType": "misspelling",
+                          "category": { "id": "TYPOS" } }
+            }]
+        });
+        let out = convert(&check, &text, &body);
+        assert_eq!(out.len(), 1);
+        // First line of the window is line 10 of the document.
+        assert_eq!(out[0].line, 10);
+        assert_eq!((out[0].start_u16, out[0].end_u16), (3, 6));
+        assert_eq!(out[0].text, "teh");
+        assert_eq!(out[0].replacements, vec!["the"]);
+        assert!(out[0].misspelling);
+        assert_eq!(&*out[0].scope, "comment");
+    }
+
+    /// A second line of the window is a second line of the document, and the
+    /// column starts again from the left.
+    #[test]
+    fn a_match_on_the_second_line_keeps_its_own_column() {
+        let check = check(vec![prose("first line\nsecond lyne here")]);
+        let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
+        let body = json!({
+            "matches": [{ "offset": 18, "length": 4, "rule": { "id": "R" } }]
+        });
+        let out = convert(&check, &text, &body);
+        assert_eq!((out[0].line, out[0].start_u16), (11, 7));
+        assert_eq!(out[0].text, "lyne");
+    }
+
+    /// Text outside every prose piece is not prose, whatever the server made
+    /// of it: the code between two comments is not a sentence.
+    #[test]
+    fn a_match_inside_markup_is_dropped() {
+        let check = check(vec![markup("let x = 1;\n"), prose("// a comment")]);
+        let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
+        let body = json!({ "matches": [{ "offset": 0, "length": 3, "rule": { "id": "R" } }] });
+        assert!(convert(&check, &text, &body).is_empty());
+    }
+
+    /// A word on the ignore list is a word the user has already answered
+    /// about, and the free server has nowhere to be told that.
+    #[test]
+    fn an_ignored_word_never_reaches_the_screen() {
+        let mut config = LanguageTool::default();
+        config.ignored_words.push("Teh".to_string());
+        let mut check = check(vec![prose("teh word")]);
+        check.config = std::sync::Arc::new(config);
+        let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
+        let body = json!({
+            "matches": [{ "offset": 0, "length": 3,
+                          "rule": { "id": "M", "issueType": "misspelling",
+                                    "category": { "id": "TYPOS" } } }]
+        });
+        assert!(convert(&check, &text, &body).is_empty());
+    }
+
+    /// The one test that needs the thing this module talks to. Ignored by
+    /// default — a suite that fails because a container is not running is a
+    /// suite nobody trusts — and run by hand with
+    /// `cargo test -- --ignored languagetool` against a server on the port
+    /// `language.json` names.
+    #[test]
+    #[ignore = "needs a LanguageTool server"]
+    fn a_live_server_finds_the_mistake_in_a_comment() {
+        let check = check(vec![markup("// "), prose("This is a a test of teh anotated  text.")]);
+        let out = ask(&check).expect("the server answered");
+        let messages: Vec<&str> = out.iter().map(|c| c.message.as_str()).collect();
+        assert!(!out.is_empty(), "nothing came back");
+        // The misspelling, in the document's coordinates: the comment marker
+        // was markup, so "teh" is where the text says it is.
+        let teh = out.iter().find(|c| c.text == "teh").expect(&format!("{messages:?}"));
+        assert_eq!(teh.line, 10);
+        assert_eq!(teh.start_u16, 23);
+        assert!(teh.replacements.iter().any(|r| r == "the"));
+        assert!(teh.misspelling);
+        // And the one that is not a word at all: two spaces for one.
+        assert!(
+            out.iter().any(|c| c.text == "  " && c.replacements.first().is_some_and(|r| r == " ")),
+            "no double space: {messages:?}"
+        );
+    }
+
+    /// Characters outside the BMP count as two in a Java string and one here,
+    /// and a column that ignores the difference puts the squiggle under the
+    /// wrong word.
+    #[test]
+    fn utf16_offsets_survive_an_emoji() {
+        let check = check(vec![prose("🙂 teh")]);
+        let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
+        let body = json!({ "matches": [{ "offset": 3, "length": 3, "rule": { "id": "R" } }] });
+        let out = convert(&check, &text, &body);
+        assert_eq!(out[0].text, "teh");
+        assert_eq!(out[0].start_u16, 3);
+    }
+}

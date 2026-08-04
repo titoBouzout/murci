@@ -59,6 +59,12 @@
   // A hint — the quietest of the four.
   "hint": "#7d8490",
 
+  // The dotted mark under a word the prose checker cannot spell.
+  "spelling": "#b07cd8",
+
+  // The same, for a matter of grammar, style or punctuation rather than spelling.
+  "grammar": "#5ca89e",
+
   // A syntax colour.
   "syntax.default": "#c8ccd4",
 

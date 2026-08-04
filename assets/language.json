@@ -1,0 +1,58 @@
+{
+  // Whether the spelling and grammar checker runs at all. The editor's context menu toggles this, and the toggle writes it back here.
+  "enabled": true,
+
+  // The LanguageTool server to ask: nothing is installed and nothing is started, this is a service you run. "http://localhost:8010" is the port the usual container publishes; the standalone jar defaults to 8081. A public instance works too ("https://api.languagetool.org"), at the cost of sending your text there.
+  "server": "http://localhost:8010",
+
+  // What the prose is in: "auto", or a code like "en-US", "en-GB", "de-DE", "es", "fr", "pt-BR", "it", "nl", "pl", "ru", "uk", "ca-ES", "sv", "da", "ja-JP", "zh-CN".
+  "language": "auto",
+
+  // Which variant "auto" settles on for a language that has several. Only read when language is "auto", and it is an error to name two variants of one language. Add or remove freely: "en-US", "en-GB", "en-AU", "en-CA", "en-NZ", "en-ZA", "de-DE", "de-AT", "de-CH", "pt-BR", "pt-PT", "pt-AO", "pt-MZ", "ca-ES", "ca-ES-valencia", "nl-NL", "nl-BE".
+  "preferred_variants": ["en-US","de-DE","pt-BR","ca-ES","es-ES","fr-FR","nl-NL","it-IT","pl-PL","ru-RU","sv-SE","zh-CN"],
+
+  // Your first language, so the server can look for the mistakes its speakers make in the language you are writing: "es", "de", "fr", "pt", "it", "nl", "pl", "ru", "uk", "ca", "zh", "ja"… Empty for nobody in particular.
+  "mother_tongue": "",
+
+  // Ask for the rules that are off by default because they are opinionated: style, typography, a comma on this side of a clause. More suggestions, more of them arguable.
+  "picky": false,
+
+  // Where prose lives, as scopes a .sublime-syntax gives text written for a person: "comment" is every language's comments, "string.quoted" their string literals, "text.html.markdown" a markdown file. Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. "Stop Checking" in the editor's menu adds the scope you right-clicked to skip_scopes.
+  "scopes": ["comment","string.quoted","text.html.markdown","text.plain","text.restructuredtext","text.asciidoc","text.tex","text.git","markup.heading","markup.quote","markup.list"],
+
+  // Scopes that are not prose even when something in scopes covers them, which is how a markdown file gets checked without its fenced code blocks being checked. This list wins over the one above.
+  "skip_scopes": ["markup.raw","markup.underline.link","meta.embedded","constant.other.reference","entity.name.tag","punctuation.definition.tag","string.quoted.other","comment.block.documentation.directive"],
+
+  // Words the checker accepts. "Ignore Word" in the editor's menu adds to it. Matched without regard to case, so a word ignored mid-sentence is ignored at the start of one.
+  "ignored_words": [],
+
+  // Rules never to hear from again, by id: "MORFOLOGIK_RULE_EN_US" (spelling), "WHITESPACE_RULE", "UPPERCASE_SENTENCE_START", "COMMA_PARENTHESIS_WHITESPACE", "EN_QUOTES". "Ignore Rule" adds the id of whatever you right-clicked.
+  "disabled_rules": [],
+
+  // Rules to switch on that the server leaves off, by the same ids.
+  "enabled_rules": [],
+
+  // Whole categories to silence: "TYPOS", "CASING", "PUNCTUATION", "TYPOGRAPHY", "REDUNDANCY", "STYLE", "COLLOQUIALISMS", "CONFUSED_WORDS", "SEMANTICS", "MISC".
+  "disabled_categories": [],
+
+  // Whole categories to switch on, by the same names.
+  "enabled_categories": [],
+
+  // Run only what enabled_rules and enabled_categories name, and nothing else. A way to use the checker for one thing — say, repeated words — and hear about nothing else.
+  "enabled_only": false,
+
+  // Account name, when the server is a premium one. Empty otherwise.
+  "username": "",
+
+  // The key that goes with it. Empty otherwise.
+  "api_key": "",
+
+  // How long typing has to stop before a check goes out. A check is a round trip to a server, so one per keystroke would be a request per keystroke and an answer about text that has already changed.
+  "delay_ms": 600,
+
+  // The most text sent in one check. What is on screen is far below this in any ordinary file; the ceiling is for the pathological one, and it cuts at a prose boundary rather than mid sentence.
+  "max_chars": 20000,
+
+  // How long to wait for the server before giving up on a check.
+  "timeout_ms": 8000
+}

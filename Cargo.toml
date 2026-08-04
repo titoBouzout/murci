@@ -31,6 +31,7 @@ syntect = { version = "5.3.0", default-features = false, features = [
     "regex-onig",
 ] }
 two-face = { version = "0.5.1", default-features = false, features = ["syntect-onig"] }
+ureq = { version = "3.3.0", default-features = false, features = ["rustls", "json", "gzip"] }
 
 # The window layer eframe already runs on, named here for one thing only: the
 # `with_x11` / `with_wayland` extension traits, which eframe does not re-export.

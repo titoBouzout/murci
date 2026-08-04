@@ -15,6 +15,11 @@ use crate::ui::Ctx;
 
 use super::TabContent;
 
+/// How many of the checker's answers a right-click offers. It answers a
+/// misspelling with forty, ranked, and past the third they are guesses about
+/// guesses — a menu is a list of things you might mean, not a dictionary.
+const SUGGESTIONS: usize = 3;
+
 /// What an editor draws around the text.
 ///
 /// A tab gets all of it; a popup showing a few lines of composed text gets
@@ -318,6 +323,11 @@ fn draw(
     let cursor_line = doc.text.char_to_line(cursor);
     let highlights = doc.highlights.get();
     let diagnostics = doc.diagnostics.get();
+    // What the prose checker made of the text on screen. The same shape as a
+    // diagnostic and drawn the same way — a squiggle under the run it is
+    // about — in its own colour, because a misspelling is not a compile error
+    // and should not read as one.
+    let corrections = doc.corrections.get();
     // A popup answers what its own preference says, because what it shows is
     // read rather than edited: a band across a hover is a caret nobody put
     // there.
@@ -576,6 +586,64 @@ fn draw(
                         let text = match &item.source {
                             Some(src) => format!("{}: {}", src, item.message),
                             None => item.message.clone(),
+                        };
+                        hover_message = Some((band, text));
+                    }
+                }
+            }
+        }
+
+        // The prose checker's own marks, under the same rows. Bounded by the
+        // corrections of the window on screen, which is what the checker was
+        // given in the first place.
+        if let Some(items) = corrections {
+            for item in items.iter().filter(|c| c.line == line.line) {
+                let s = doc.char_of_lsp(item.line, item.start_u16) - line.start;
+                let e = if item.end_line == line.line {
+                    doc.char_of_lsp(item.end_line, item.end_u16) - line.start
+                } else {
+                    n
+                };
+                let s = s.min(n).clamp(row_start, row_end);
+                let e = e.min(n).max(s + 1).clamp(row_start, row_end);
+                if e <= s {
+                    continue;
+                }
+                let x1 = x_of(s);
+                let x2 = x_of(e).max(x1 + char_w);
+                let color = match item.misspelling {
+                    true => theme.spelling,
+                    false => theme.grammar,
+                };
+                // Dotted rather than solid: a squiggle from a language server
+                // is a fact about the code, and one from a spell checker is
+                // an opinion about a sentence. They have to be tellable apart
+                // at a glance, and on a row of text a line's *texture* is the
+                // one difference that survives being four pixels tall.
+                let y = y + row_h - 1.0;
+                let step = (char_w / 2.0).max(2.0);
+                let mut x = x1;
+                while x < x2 {
+                    let to = (x + step * 0.6).min(x2);
+                    painter.line_segment(
+                        [Pos2::new(x, y), Pos2::new(to, y)],
+                        Stroke::new(1.5, color),
+                    );
+                    x += step;
+                }
+                if let Some(pos) = response.hover_pos() {
+                    let band = Rect::from_min_max(Pos2::new(x1, y - row_h), Pos2::new(x2, y));
+                    if band.contains(pos) && hover_message.is_none() {
+                        // The complaint, and under it what fired — the rule is
+                        // what "never this again" names, so seeing it before
+                        // asking for that is the difference between silencing
+                        // one thing and silencing a category of them.
+                        let text = match item.rule.is_empty() {
+                            true => item.message.clone(),
+                            false => format!(
+                                "{}\n{} · {}",
+                                item.message, item.category, item.rule
+                            ),
                         };
                         hover_message = Some((band, text));
                     }
@@ -1021,13 +1089,64 @@ fn draw(
         }
     }
 
-    // The editor's menu acts on the document in this tab, not on a row, so it
-    // carries no target and every entry resolves against the active tab.
-    crate::ui::context_menu::attach(
+    // The editor's menu acts on the document in this tab, and — when the
+    // pointer was over a word the prose checker had something to say about —
+    // on that word. The character is remembered from the press rather than
+    // read now: by the time the menu is up the pointer has moved onto it, and
+    // the entries have to be about where the click landed.
+    //
+    // The suggestions are worked out here for the same reason: what to put in
+    // place of *this* word is not something a menu file could have said. They
+    // are commands like everything else — `apply_correction` with an index —
+    // so the same three answers are a keystroke away without the menu.
+    let menu_at = response.id.with("menu_at");
+    if response.secondary_clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let pos = Pos2::new(pos.x.min(text_right - 1.0), pos.y);
+            let at = match pos.x >= rect.left() + gutter_w {
+                true => layout.char_at(&m, pos),
+                false => doc.line_range(layout.line_at(&m, pos)).0,
+            };
+            ui.data_mut(|d| d.insert_temp(menu_at, at));
+        }
+    }
+    let clicked_char = ui.data(|d| d.get_temp::<usize>(menu_at));
+    let target = match clicked_char {
+        Some(pos) => crate::keymap::command::Target::Char { view: tab, pos },
+        None => crate::keymap::command::Target::None,
+    };
+    let mut suggestions: Vec<(String, Action)> = Vec::new();
+    if let Some(at) = clicked_char {
+        if let Some(correction) = doc.correction_at(at) {
+            for index in 0..correction.replacements.len().min(SUGGESTIONS) {
+                // Shown as the replacement itself where there is one, and by
+                // what the rule is called where the replacement is nothing you
+                // can read — "remove the space" arrives as an empty string,
+                // and a blank menu entry is not an offer.
+                let caption = match correction.replacements[index].trim().is_empty() {
+                    false => correction.replacements[index].clone(),
+                    true => match correction.short.is_empty() {
+                        false => correction.short.clone(),
+                        true => correction.message.clone(),
+                    },
+                };
+                suggestions.push((
+                    caption,
+                    Action::ApplyCorrection {
+                        view: tab,
+                        at,
+                        index,
+                    },
+                ));
+            }
+        }
+    }
+    crate::ui::context_menu::attach_with(
         state,
         &response,
         crate::user::menus::MenuId::Editor,
-        crate::keymap::command::Target::None,
+        target,
+        suggestions,
         &mut actions,
     );
 

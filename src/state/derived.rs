@@ -46,6 +46,16 @@ impl<T> Derived<T> {
         }
     }
 
+    /// The value, to be corrected in place by whoever owns it.
+    ///
+    /// Not a way around versioning: it is for the case where the *state* layer
+    /// knows something the worker's answer no longer reflects — a suggestion
+    /// the user has just applied, whose squiggle would otherwise sit there
+    /// until the next reply arrives from across a network.
+    pub fn get_mut(&mut self) -> Option<&mut T> {
+        self.value.as_mut()
+    }
+
     pub fn clear(&mut self) {
         self.value = None;
         self.version = 0;

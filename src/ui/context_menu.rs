@@ -27,6 +27,26 @@ pub fn attach(
     target: Target,
     actions: &mut Vec<Action>,
 ) {
+    attach_with(state, response, id, target, Vec::new(), actions)
+}
+
+/// The same, with entries the widget worked out for itself in front of the
+/// ones the JSON file lists.
+///
+/// For the answers that cannot be written down in a menu file because they are
+/// not known until the pointer lands: the three things a spell checker
+/// suggests for *this* word. They are still commands — every one of them is a
+/// `Command` resolved against the character that was clicked — and the menu
+/// below them is untouched, so what the user configured is what they get plus
+/// what could only be known now.
+pub fn attach_with(
+    state: &AppState,
+    response: &egui::Response,
+    id: MenuId,
+    target: Target,
+    mut extra: Vec<(String, Action)>,
+    actions: &mut Vec<Action>,
+) {
     // Centred on the pointer rather than hung below it.
     //
     // egui's default is to put the menu's top-left corner at the pointer and,
@@ -50,7 +70,19 @@ pub fn attach(
         .align_alternatives(&[])
         .show(|ui| {
             scrolled(state, ui, |ui| {
-                entries(state, ui, resolve(state, state.menus.get(id), &target), actions);
+                let mut list: Vec<Shown<'_>> = std::mem::take(&mut extra)
+                    .into_iter()
+                    .map(|(caption, action)| Shown::Item {
+                        caption: std::borrow::Cow::Owned(caption),
+                        action,
+                        checked: None,
+                    })
+                    .collect();
+                if !list.is_empty() {
+                    list.push(Shown::Separator);
+                }
+                list.extend(resolve(state, state.menus.get(id), &target));
+                entries(state, ui, list, actions);
             });
         });
 }
@@ -61,8 +93,10 @@ pub fn attach(
 enum Shown<'a> {
     Separator,
     Item {
-        caption: &'a str,
+        caption: std::borrow::Cow<'a, str>,
         action: Action,
+        /// A switch, and which way it is set — a tick in front of the caption.
+        checked: Option<bool>,
     },
     Submenu {
         caption: &'a str,
@@ -80,8 +114,9 @@ fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Show
             Entry::Separator => Shown::Separator,
             Entry::Item { caption, command } => match command.to_action_for(state, target) {
                 Some(action) => Shown::Item {
-                    caption,
+                    caption: std::borrow::Cow::Borrowed(caption.as_str()),
                     action,
+                    checked: command.checked(state),
                 },
                 // Nothing to act on: not a greyed line, no line.
                 None => continue,
@@ -109,6 +144,11 @@ fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Show
     }
     out
 }
+
+/// What a switch that is on wears, and the space a switch that is off keeps,
+/// so the captions of both line up with each other.
+const TICK: &str = "\u{2713}";
+const BLANK: &str = "\u{2007}";
 
 /// A menu no taller than the window it is in.
 ///
@@ -217,8 +257,21 @@ fn entries(
                     scrolled(state, ui, |ui| entries(state, ui, children, actions));
                 });
             }
-            Shown::Item { caption, action } => {
-                if ui.button(caption).clicked() {
+            Shown::Item {
+                caption,
+                action,
+                checked,
+            } => {
+                // A switch says which way it is set where its name is, not by
+                // making you remember. The tick is in the caption rather than
+                // in a widget of its own so an entry that is a switch is the
+                // same shape and the same width as one that is not.
+                let label = match checked {
+                    Some(true) => format!("{TICK} {caption}"),
+                    Some(false) => format!("{BLANK} {caption}"),
+                    None => caption.to_string(),
+                };
+                if ui.button(label).clicked() {
                     ui.close();
                     actions.push(action);
                 }

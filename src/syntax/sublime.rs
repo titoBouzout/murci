@@ -264,6 +264,79 @@ impl Styler {
     }
 }
 
+/// Which scope stacks hold prose, as `language.json` names them.
+///
+/// The same shape as [`Styler`] and for the same reason: it is asked once per
+/// token, the stacks repeat on every line, and the answer is memoised. It
+/// answers with the *selector that matched* rather than with a yes — the user
+/// says "stop checking this" about a kind of text, and by the time a squiggle
+/// is on screen this string is all that is left of the parse.
+pub struct Proser {
+    check: Vec<(ScopeStack, std::sync::Arc<str>)>,
+    /// Beats `check` however specific the match: a fenced code block is inside
+    /// the markdown that says the file is prose, and it is not prose.
+    skip: Vec<ScopeStack>,
+    cache: HashMap<Box<[Scope]>, Option<std::sync::Arc<str>>>,
+}
+
+impl Proser {
+    /// A selector that will not parse is dropped rather than fatal: it came
+    /// out of a file the user hand-edited, and the rest of the list still
+    /// says something useful.
+    pub fn new(check: &[String], skip: &[String]) -> Proser {
+        let parse = |list: &[String]| -> Vec<(ScopeStack, std::sync::Arc<str>)> {
+            list.iter()
+                .filter_map(|selector| {
+                    selector
+                        .parse::<ScopeStack>()
+                        .ok()
+                        .map(|stack| (stack, std::sync::Arc::from(selector.as_str())))
+                })
+                .collect()
+        };
+        Proser {
+            check: parse(check),
+            skip: parse(skip).into_iter().map(|(stack, _)| stack).collect(),
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Nothing to look for: the checker is off, or the scopes list is empty.
+    pub fn is_empty(&self) -> bool {
+        self.check.is_empty()
+    }
+
+    pub fn prose(&mut self, stack: &[Scope]) -> Option<std::sync::Arc<str>> {
+        if stack.is_empty() {
+            return None;
+        }
+        if let Some(hit) = self.cache.get(stack) {
+            return hit.clone();
+        }
+        let hit = self.lookup(stack);
+        if self.cache.len() >= CACHE_MAX {
+            self.cache.clear();
+        }
+        self.cache.insert(Box::from(stack), hit.clone());
+        hit
+    }
+
+    fn lookup(&self, stack: &[Scope]) -> Option<std::sync::Arc<str>> {
+        if self.skip.iter().any(|s| s.does_match(stack).is_some()) {
+            return None;
+        }
+        let mut best: Option<(syntect::parsing::MatchPower, &std::sync::Arc<str>)> = None;
+        for (selector, name) in &self.check {
+            if let Some(power) = selector.does_match(stack) {
+                if best.is_none_or(|(previous, _)| power > previous) {
+                    best = Some((power, name));
+                }
+            }
+        }
+        best.map(|(_, name)| name.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
