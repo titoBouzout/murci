@@ -40,7 +40,7 @@ use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
 
 use action::{Action, Side};
-use document::{DocId, Document, Edit, Transaction};
+use document::{Band, DocId, Document, Edit, Severity, Transaction};
 use filetree::{FileTree, SearchState, SelectMode};
 use jumps::{History, Jump, JUMP_LINES};
 use popup::{Job, Popup, PopupKind};
@@ -3444,7 +3444,7 @@ impl AppState {
         // answer, in the same popup. A squiggle and a signature are two things
         // said about one word, and answering them in two boxes in two places
         // makes the reader do the joining.
-        let complaint = self
+        let (complaint, severities) = self
             .docs
             .get(ask.doc)
             .map(|d| diagnostics_markdown(d, ask.anchor))
@@ -3476,6 +3476,7 @@ impl AppState {
         );
         composed.emphasis = rendered.emphasis;
         composed.links = rendered.links;
+        composed.bands = bands_for(&rendered.text, &rendered.rules, &severities);
         composed.rules = rendered.rules;
         let doc = self.docs.insert(composed);
         let mut view = self.new_view(doc);
@@ -4733,13 +4734,24 @@ fn line_indent(doc: &Document, line: usize) -> String {
 /// and code, and the only weight it has to give a word is the emphasis the
 /// painter draws heavier. Ends with a rule, so the complaint and the answer
 /// read as two things.
-fn diagnostics_markdown(doc: &Document, at: usize) -> String {
+/// The complaints at a character, as the markdown that goes above a hover — and
+/// the severity of each, in the order they were written, so the popup can wash
+/// each one in its own colour once the markdown has been rendered.
+///
+/// Every complaint is one blank-line-separated block and nothing else is, which
+/// is what makes pairing the blocks back up with the severities exact: a blank
+/// line *inside* a message is collapsed on the way out, because a server that
+/// writes a paragraph break in the middle of one sentence would otherwise turn
+/// one complaint into two.
+fn diagnostics_markdown(doc: &Document, at: usize) -> (String, Vec<Severity>) {
     let items = doc.diagnostics_at(at);
     if items.is_empty() {
-        return String::new();
+        return (String::new(), Vec::new());
     }
     let mut out = String::new();
+    let mut severities = Vec::with_capacity(items.len());
     for item in items {
+        severities.push(item.severity);
         out.push_str("**");
         out.push_str(item.severity.label());
         if let Some(source) = &item.source {
@@ -4749,12 +4761,53 @@ fn diagnostics_markdown(doc: &Document, at: usize) -> String {
         }
         out.push_str(":** ");
         // A message is prose, and a server is free to write several lines of
-        // it; the blank line keeps the next one from running into it.
-        out.push_str(item.message.trim());
+        // it. They are kept; the blank ones between them are not.
+        for (n, line) in item
+            .message
+            .trim()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .enumerate()
+        {
+            if n > 0 {
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+        // The blank line keeps the next complaint from running into this one.
         out.push_str("\n\n");
     }
     out.push_str("---\n\n");
-    out
+    (out, severities)
+}
+
+/// Pair the rendered blocks above the first horizontal rule back up with the
+/// severities that produced them: block *i* is complaint *i*, because that is
+/// the one thing put above the rule and nothing else there is separated by a
+/// blank line. Costs a walk of the complaint, which is a handful of lines.
+fn bands_for(text: &str, rules: &[usize], severities: &[Severity]) -> Vec<Band> {
+    let end = rules.first().copied().unwrap_or(usize::MAX);
+    let mut bands = Vec::with_capacity(severities.len());
+    let mut block: Option<usize> = None;
+    for (line, content) in text.lines().enumerate().take_while(|(n, _)| *n < end) {
+        match (content.trim().is_empty(), block) {
+            (false, None) => block = Some(line),
+            (true, Some(from)) => {
+                let Some(severity) = severities.get(bands.len()).copied() else {
+                    return bands;
+                };
+                bands.push(Band { from, to: line, severity });
+                block = None;
+            }
+            _ => {}
+        }
+    }
+    // A complaint that runs right up to the rule closes there.
+    if let (Some(from), Some(severity)) = (block, severities.get(bands.len()).copied()) {
+        let to = end.min(text.lines().count());
+        bands.push(Band { from, to, severity });
+    }
+    bands
 }
 
 fn apply_at_carets(
@@ -5385,7 +5438,8 @@ mod tests {
             }],
         );
         // Under the word it marks.
-        let markdown = diagnostics_markdown(&doc, 5);
+        let (markdown, severities) = diagnostics_markdown(&doc, 5);
+        assert_eq!(severities, vec![Severity::Warning]);
         assert!(markdown.contains("warning"), "{markdown:?}");
         assert!(markdown.contains("rustc"), "{markdown:?}");
         assert!(markdown.ends_with("---\n\n"), "{markdown:?}");
@@ -5400,7 +5454,7 @@ mod tests {
         assert!(rendered.text.contains("let unused: i32"));
         assert!(!rendered.emphasis.is_empty());
         // Anywhere else on the line it says nothing at all.
-        assert_eq!(diagnostics_markdown(&doc, 0), "");
+        assert_eq!(diagnostics_markdown(&doc, 0).0, "");
     }
     use ropey::Rope;
 
@@ -5666,6 +5720,65 @@ mod tests {
         state.apply(Action::CloseTab(1), &w);
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
+    }
+
+    /// The complaints above a hover's rule are washed in the colour of their
+    /// own severity, which means each block of rendered text has to be paired
+    /// back up with the diagnostic that wrote it — including one whose message
+    /// runs to several lines, and the last one, which butts against the rule.
+    #[test]
+    fn every_complaint_is_banded_with_its_own_severity() {
+        use crate::state::document::Diagnostic;
+        let doc = {
+            let mut doc = Document::new(None, Rope::from_str("let x = 1;\n"));
+            doc.diagnostics.accept(
+                doc.version,
+                vec![
+                    Diagnostic {
+                        line: 0,
+                        start_u16: 0,
+                        end_u16: 3,
+                        end_line: 0,
+                        severity: Severity::Error,
+                        message: "cannot find value\n\nin this scope".into(),
+                        source: Some("rustc".into()),
+                    },
+                    Diagnostic {
+                        line: 0,
+                        start_u16: 0,
+                        end_u16: 3,
+                        end_line: 0,
+                        severity: Severity::Hint,
+                        message: "consider importing it".into(),
+                        source: None,
+                    },
+                ],
+            );
+            doc
+        };
+
+        let (markdown, severities) = diagnostics_markdown(&doc, 1);
+        assert_eq!(severities, vec![Severity::Error, Severity::Hint]);
+        // With an answer under it, as a real hover has: a rule with nothing
+        // below it separates nothing, and the renderer takes it away.
+        let rendered = crate::syntax::markdown::render(
+            &format!("{markdown}```rust\nlet x: i32\n```"),
+            Language::Rust,
+        );
+        let bands = bands_for(&rendered.text, &rendered.rules, &severities);
+
+        assert_eq!(bands.len(), 2, "{:?} for\n{}", bands, rendered.text);
+        assert_eq!(bands[0].severity, Severity::Error);
+        assert_eq!(bands[1].severity, Severity::Hint);
+        // Disjoint, in order, and each one covering the lines it wrote — the
+        // first runs to two, because the blank line inside its message is
+        // collapsed rather than splitting it into a third complaint.
+        assert!(bands[0].to <= bands[1].from);
+        assert_eq!(bands[0].to - bands[0].from, 2);
+        assert_eq!(bands[1].to - bands[1].from, 1);
+        // And nothing is banded below the rule, where the answer lives.
+        let rule = rendered.rules[0];
+        assert!(bands.iter().all(|b| b.to <= rule));
     }
 
     /// "Close others" tidies away the scratch tabs, which is what it is for.

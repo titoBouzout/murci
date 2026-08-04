@@ -91,6 +91,15 @@ impl Severity {
     }
 }
 
+/// A run of lines washed with the colour of one severity, in a document the
+/// editor composed. `to` is exclusive.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Band {
+    pub from: usize,
+    pub to: usize,
+    pub severity: Severity,
+}
+
 /// Positions are LSP-native (line + UTF-16 code unit) and converted to character
 /// columns lazily, only for the handful of diagnostics actually on screen.
 #[derive(Clone, Debug)]
@@ -162,6 +171,13 @@ pub struct Document {
     /// and the signature from the prose, so it is drawn as a separator rather
     /// than left as three hyphens. Sorted, and empty for a file.
     pub rules: Vec<usize>,
+    /// Line runs drawn over a wash of the severity's own colour. What a
+    /// complaint at the top of a hover is: an error and a hint are two
+    /// different pieces of news, and telling them apart should not require
+    /// reading the word at the front of the sentence. Sorted by first line,
+    /// disjoint, and empty for a file — a document read off disk has no
+    /// severity, only the squiggles the server put in it.
+    pub bands: Vec<Band>,
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,
@@ -194,6 +210,7 @@ impl Document {
             emphasis: Vec::new(),
             links: Vec::new(),
             rules: Vec::new(),
+            bands: Vec::new(),
             read_only: false,
         }
     }

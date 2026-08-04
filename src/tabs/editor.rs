@@ -63,6 +63,9 @@ pub const SCROLLBAR_W: f32 = 9.0;
 /// *diagram* of the text, not a rendering of it: no glyphs, one rect per run.
 const MAP_ROW_H: f32 = 3.0;
 const MAP_COL_W: f32 = 1.5;
+/// How much of a severity's colour a band behind a complaint keeps. The text
+/// on top of it still has to be read, so it is a wash rather than a fill.
+const BAND_WASH: f32 = 0.16;
 /// How much of a style's colour the minimap keeps. The diagram is read out of
 /// the corner of the eye, so it sits behind the text it maps rather than
 /// competing with it for attention.
@@ -355,6 +358,37 @@ fn draw(
             carets_touching(carets, line.start, line.end)
                 .any(|c| c.cursor >= line.start && c.cursor <= line.end)
         };
+        // A severity wash, under everything else on the row: what a complaint
+        // at the top of a hover is coloured by, so an error and a hint are told
+        // apart by the colour of the block rather than by reading the word at
+        // the front of the sentence. Bands are sorted and disjoint, so the one
+        // covering this line is found by binary search — a document with a
+        // hundred complaints costs one lookup per row on screen.
+        if !doc.bands.is_empty() {
+            let found = doc
+                .bands
+                .binary_search_by(|b| {
+                    if line.line < b.from {
+                        std::cmp::Ordering::Greater
+                    } else if line.line >= b.to {
+                        std::cmp::Ordering::Less
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .ok();
+            if let Some(band) = found.and_then(|i| doc.bands.get(i)) {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(rect.left() + gutter_w, y),
+                        Vec2::new(rect.width() - gutter_w, row_h),
+                    ),
+                    0.0,
+                    theme.severity(band.severity).gamma_multiply(BAND_WASH),
+                );
+            }
+        }
+
         if banding && on_current_line() {
             painter.rect_filled(
                 Rect::from_min_size(
