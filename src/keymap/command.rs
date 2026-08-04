@@ -185,6 +185,9 @@ pub enum Command {
     PlaceCursor,
     /// Stretch the selection to where it was pointed, leaving other carets be.
     ExtendCursor,
+    /// The same by whole lines: what `extend_cursor` means over the line
+    /// numbers, where there is no column to point at.
+    ExtendCursorLines,
     /// Another caret where it was pointed, or one fewer when one is already
     /// there. This is what a modified click is for.
     AddCaret,
@@ -605,6 +608,7 @@ impl Command {
             }
             "place_cursor" | "move_cursor_to" => Command::PlaceCursor,
             "extend_cursor" | "extend_selection" => Command::ExtendCursor,
+            "extend_cursor_lines" | "extend_selection_lines" => Command::ExtendCursorLines,
             "add_caret" | "add_cursor" | "toggle_caret" => Command::AddCaret,
             "add_caret_above" | "add_cursor_above" => Command::AddCaretVertical { down: false },
             "add_caret_below" | "add_cursor_below" => Command::AddCaretVertical { down: true },
@@ -948,6 +952,10 @@ impl Command {
                 extend: false,
             },
             Command::ExtendCursor => Action::ExtendCursor {
+                tab: view?,
+                pos: at()?,
+            },
+            Command::ExtendCursorLines => Action::ExtendCursorLines {
                 tab: view?,
                 pos: at()?,
             },

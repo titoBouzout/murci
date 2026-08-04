@@ -225,6 +225,10 @@ pub enum Action {
     /// Stretch the primary caret's selection to a character index, leaving the
     /// other carets where they are — a shift-click, or a drag in progress.
     ExtendCursor { tab: TabId, pos: usize },
+    /// The same, by whole lines: the primary caret covers every line between
+    /// the one it started on and the one holding this character, terminator
+    /// included, in whichever direction that is. A drag down the line numbers.
+    ExtendCursorLines { tab: TabId, pos: usize },
     /// Add a caret at a character index, or take away the one already there.
     AddCaret { tab: TabId, pos: usize },
     /// Add a caret one line above or below the outermost one, same column.

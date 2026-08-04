@@ -704,7 +704,8 @@ fn draw(
             // Over the gutter a click means the start of the line pressed on,
             // and over the text the character pressed on. Either way it is one
             // character index resolved through the same bindings — so ctrl on
-            // the gutter adds a caret per line exactly as it does in the text.
+            // the gutter takes one more line exactly as it adds one more caret
+            // in the text.
             let target = if on_text {
                 // A selection dragged out over the rail keeps selecting: the
                 // pointer is clamped back into the text rather than ignored.
@@ -744,6 +745,11 @@ fn draw(
                         view: tab,
                         pos: target,
                     };
+                    // Over the line numbers the same chord means the same thing
+                    // to a whole line, so the mousemap still says what a click
+                    // does there — it is read in line terms rather than
+                    // character ones.
+                    let command = if on_text { command.clone() } else { gutter(command) };
                     if let Some(action) = command.to_action_for(state, &clicked) {
                         actions.push(action);
                     }
@@ -789,10 +795,13 @@ fn draw(
 
             // A drag continues whatever its press started — it is not a chord
             // of its own, so it stretches the caret that press left primary.
-            // Only in the text: a drag down the gutter is not a gesture we
-            // have anything to say about.
-            if on_text && response.dragged() && !response.drag_started() {
-                actions.push(Action::ExtendCursor { tab, pos: target });
+            // Down the gutter it stretches by whole lines, which is what the
+            // press there selected in the first place.
+            if response.dragged() && !response.drag_started() {
+                actions.push(match on_text {
+                    true => Action::ExtendCursor { tab, pos: target },
+                    false => Action::ExtendCursorLines { tab, pos: target },
+                });
             }
         }
     }
@@ -895,6 +904,24 @@ struct Leaving {
 
 /// How long a hover survives the pointer leaving the word, in milliseconds.
 ///
+/// What a chord means over the line numbers rather than over the text.
+///
+/// The gutter is a column of lines, not of characters: there is no column to
+/// point at there, so pointing at all means pointing at a whole line. Written
+/// as a translation of the *resolved* command rather than as a second set of
+/// bindings, so a mousemap that moves "add a caret" onto another modifier moves
+/// "add a line" with it, and a chord this has nothing to say about — the
+/// context menu, the side buttons — keeps working exactly as it does in text.
+fn gutter(command: &crate::keymap::Command) -> crate::keymap::Command {
+    use crate::keymap::Command;
+    match command {
+        Command::PlaceCursor => Command::SelectLine { add: false },
+        Command::AddCaret => Command::SelectLine { add: true },
+        Command::ExtendCursor => Command::ExtendCursorLines,
+        other => other.clone(),
+    }
+}
+
 /// Leaving the word is how you dismiss a hover, and it is also the only way to
 /// *reach* one: the popup hangs under the character it is about, so the pointer
 /// has to cross the gap to get there. Closing the instant the word is behind it

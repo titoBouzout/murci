@@ -1352,6 +1352,63 @@ impl AppState {
                     view.set_carets(carets);
                 }
             }
+            // A drag down the line numbers. Which line the press was on is read
+            // back out of the caret rather than remembered anywhere: a downward
+            // selection anchors at the start of that line, an upward one at the
+            // start of the line after it, so the origin survives the drag
+            // crossing back over where it began.
+            Action::ExtendCursorLines { tab, pos } => {
+                let carets = self.views.get(&tab).and_then(|view| {
+                    let doc = self.docs.get(view.doc)?;
+                    let text = &doc.text;
+                    let len = doc.len_chars();
+                    let last = text.len_lines().saturating_sub(1);
+                    let start_of = |line: usize| text.line_to_char(line.min(last));
+                    // The start of the line after, which is what takes the
+                    // terminator with the line — or the end of the document,
+                    // which is where the last line stops.
+                    let after = |line: usize| {
+                        if line + 1 <= last {
+                            text.line_to_char(line + 1)
+                        } else {
+                            len
+                        }
+                    };
+                    let at = text.char_to_line(pos.min(len));
+                    Some(
+                        view.carets()
+                            .iter()
+                            .map(|caret| {
+                                // Only the primary end moves: the carets a
+                                // modified click placed stay where they are.
+                                if !caret.primary {
+                                    return *caret;
+                                }
+                                let anchored = text.char_to_line(caret.anchor.min(len));
+                                let origin = if caret.cursor >= caret.anchor {
+                                    anchored
+                                } else {
+                                    anchored.saturating_sub(1)
+                                };
+                                let (anchor, cursor) = if at >= origin {
+                                    (start_of(origin), after(at))
+                                } else {
+                                    (after(origin), start_of(at))
+                                };
+                                Caret {
+                                    anchor,
+                                    cursor,
+                                    goal_col: None,
+                                    primary: true,
+                                }
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                });
+                if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
+                    view.set_carets(carets);
+                }
+            }
             // Pointed at a character, the word there and only there; otherwise
             // every caret takes the word it sits in.
             Action::SelectWord { tab, pos, add } => {
@@ -5255,6 +5312,62 @@ mod tests {
         // Typing is a different list, so the pick goes back to the top of it.
         state.apply(Action::SetPaletteQuery("save".into()), &w);
         assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
+    }
+
+    /// A drag down the line numbers takes whole lines, in either direction, and
+    /// crossing back over where it started flips the selection rather than
+    /// leaving a line behind.
+    #[test]
+    fn dragging_the_gutter_selects_whole_lines() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            None,
+            Rope::from_str(&(0..10).map(|n| format!("line {n}\n")).collect::<String>()),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let start_of = |state: &AppState, line: usize| state.docs[doc].text.line_to_char(line);
+
+        // The press: the whole line pressed on, terminator included.
+        let third = start_of(&state, 3);
+        state.apply(
+            Action::SelectLine { tab, pos: Some(third), add: false },
+            &w,
+        );
+        assert_eq!(
+            state.views[&tab].carets()[0].range(),
+            (third, start_of(&state, 4))
+        );
+
+        // Down to the seventh: every line from the third through it.
+        state.apply(
+            Action::ExtendCursorLines { tab, pos: start_of(&state, 7) + 2 },
+            &w,
+        );
+        assert_eq!(
+            state.views[&tab].carets()[0].range(),
+            (third, start_of(&state, 8))
+        );
+
+        // Back up past where it began: the third line is still in, the ones
+        // below it are not, and the anchor has moved to the far side.
+        state.apply(
+            Action::ExtendCursorLines { tab, pos: start_of(&state, 1) + 3 },
+            &w,
+        );
+        assert_eq!(
+            state.views[&tab].carets()[0].range(),
+            (start_of(&state, 1), start_of(&state, 4))
+        );
+
+        // And down again to the last line, which ends at the end of the file.
+        let len = state.docs[doc].len_chars();
+        state.apply(
+            Action::ExtendCursorLines { tab, pos: len },
+            &w,
+        );
+        assert_eq!(state.views[&tab].carets()[0].range(), (third, len));
     }
 
     /// A tab opens next to the one it was opened from, not at the end of the
