@@ -397,6 +397,19 @@ pub enum Action {
         syntax: Option<std::sync::Arc<str>>,
         map: HighlightMap,
     },
+    /// Ask the colourer what the caret is standing inside of. Answered by
+    /// `ScopeAt`, and by a popup at that character.
+    ShowScope { view: TabId, at: Option<usize> },
+    /// What the colourer says the caret is standing inside of: the scope stack
+    /// a `.sublime-syntax` built at that character, outermost first.
+    ScopeAt {
+        doc: DocId,
+        version: u64,
+        view: TabId,
+        at: usize,
+        syntax: Option<std::sync::Arc<str>>,
+        scopes: Vec<String>,
+    },
     Diagnostics { path: PathBuf, items: Vec<Diagnostic> },
     LspStatusChanged { language: Language, status: LspStatus },
     /// A language server answered a query. The request id is what says which

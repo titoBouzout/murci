@@ -2187,6 +2187,15 @@ impl AppState {
                     self.request_highlight(doc, w);
                 }
             }
+            Action::ShowScope { view, at } => self.ask_scope(view, at, w),
+            Action::ScopeAt {
+                doc,
+                version,
+                view,
+                at,
+                syntax,
+                scopes,
+            } => self.show_scope(doc, version, view, at, syntax, scopes, w),
             Action::Diagnostics { path, items } => {
                 if let Some(id) = self.doc_by_path(&path) {
                     if let Some(doc) = self.docs.get_mut(id) {
@@ -3222,13 +3231,7 @@ impl AppState {
         // Resolved here rather than on the worker, because both halves of it
         // live here: what somebody said about this one file beats what they
         // said about its extension, and the worker only obeys the answer.
-        let chosen: Option<std::sync::Arc<str>> = self.docs.get(doc).and_then(|d| {
-            d.syntax_choice.clone().or_else(|| {
-                pin_key(d.path.as_deref())
-                    .and_then(|key| self.syntax_by_extension.get(&key))
-                    .map(|name| std::sync::Arc::from(name.as_str()))
-            })
-        });
+        let chosen = self.syntax_choice_for(doc);
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
@@ -3491,6 +3494,94 @@ impl AppState {
         // A hover nobody asked for stays out of the way: no keyboard, and gone
         // when the pointer moves on.
         self.open_popup(ask.view, ask.anchor, title, PopupKind::Info, view, ask.auto, w);
+    }
+
+    /// Ask the colourer what the caret is standing inside of.
+    ///
+    /// Not coalesced against the colouring pass and not marked in flight: it is
+    /// one keystroke's worth of work on a worker that is already holding the
+    /// checkpoints, and it neither produces nor invalidates a highlight map.
+    /// `dirty_from` is *read* rather than taken, so the colour request that
+    /// still owes this document a pass keeps it.
+    fn ask_scope(&mut self, view: TabId, at: Option<usize>, w: &Workers) {
+        let Some(v) = self.views.get(&view) else {
+            return;
+        };
+        // The one place a scope is asked about. Not per-caret, deliberately:
+        // the answer is a popup, and a popup per caret is a screen of boxes
+        // covering the text they are about. Pointed at a character it is that
+        // character; from a chord it is the caret the view is following.
+        let at = at.unwrap_or_else(|| v.cursor());
+        let doc = v.doc;
+        let chosen = self.syntax_choice_for(doc);
+        let Some(document) = self.docs.get(doc) else {
+            return;
+        };
+        w.highlight.scope(crate::workers::highlight::ScopeRequest {
+            doc,
+            version: document.version,
+            view,
+            language: document.language,
+            path: document.path.clone(),
+            syntax_choice: chosen,
+            text: document.text.clone(),
+            dirty_from: document.dirty_from,
+            at: at.min(document.text.len_chars()),
+        });
+    }
+
+    /// The answer, in a popup at the character it was asked about — innermost
+    /// scope last, the order a `.sublime-syntax` writes them in and the order a
+    /// colour scheme's selectors are read in.
+    #[allow(clippy::too_many_arguments)]
+    fn show_scope(
+        &mut self,
+        doc: DocId,
+        version: u64,
+        view: TabId,
+        at: usize,
+        syntax: Option<std::sync::Arc<str>>,
+        scopes: Vec<String>,
+        w: &Workers,
+    ) {
+        // The scopes describe the text as it was when the question was asked.
+        // Typed over since, they describe nothing.
+        if self.docs.get(doc).is_none_or(|d| d.version != version) {
+            return;
+        }
+        if scopes.is_empty() {
+            self.set_status("no scope here".to_string());
+            return;
+        }
+        let title = syntax
+            .as_deref()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "scope".into());
+        let text = scopes.join("\n");
+        let popup_doc = self.docs.insert(Document::composed(
+            title.clone(),
+            Rope::from_str(&text),
+            Language::PlainText,
+            Vec::new(),
+        ));
+        let mut popup_view = self.new_view(popup_doc);
+        // A scope name is one token with dots in it. Wrapping one would break it
+        // where nothing breaks.
+        popup_view.word_wrap = false;
+        popup_view.minimap = false;
+        self.open_popup(view, at, title, PopupKind::Info, popup_view, false, w);
+    }
+
+    /// Which syntax this document has been *told* to use, if any: what somebody
+    /// said about this one file, else what they said about its extension.
+    fn syntax_choice_for(&self, doc: DocId) -> Option<std::sync::Arc<str>> {
+        self.docs.get(doc).and_then(|d| {
+            d.syntax_choice.clone().or_else(|| {
+                pin_key(d.path.as_deref())
+                    .and_then(|key| self.syntax_by_extension.get(&key))
+                    .map(|name| std::sync::Arc::from(name.as_str()))
+            })
+        })
     }
 
     /// Several places: a popup listing them, one per line. It is an ordinary

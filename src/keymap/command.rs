@@ -220,6 +220,12 @@ pub enum Command {
     /// leaves the click to whoever else wants it.
     OpenLink,
 
+    /// What the syntax definition says the caret is standing inside of: the
+    /// scope stack, which is where every colour on screen ultimately comes
+    /// from. The one way to find out why a piece of text is the colour it is,
+    /// and the name to write a rule about in a colour scheme.
+    ShowScope,
+
     // ---- language server ---------------------------------------------------
     /// Ask what is under the caret and show the answer in a popup.
     Hover,
@@ -371,6 +377,7 @@ impl Command {
             ("Find and Replace…".into(), Command::Find { names: false }),
             ("Find Files Named…".into(), Command::Find { names: true }),
             ("Replace All".into(), Command::ReplaceAll),
+            ("Show Scope Name".into(), Command::ShowScope),
             ("Show Type".into(), Command::Hover),
             (
                 "Go to Definition".into(),
@@ -649,6 +656,7 @@ impl Command {
             },
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
             "open_link" | "open_url" => Command::OpenLink,
+            "show_scope" | "show_scope_name" | "scope" => Command::ShowScope,
 
             // Every position query is the same command with a different name,
             // and `"args": { "peek": true }` is what makes it a popup.
@@ -1046,6 +1054,13 @@ impl Command {
                 });
                 Action::OsOpenUrl(doc.link_at(at)?.2)
             }
+
+            // Same rule as the queries below: pointed at a character it is
+            // about that character, and from a chord it is about the caret.
+            Command::ShowScope => Action::ShowScope {
+                view: view?,
+                at: at(),
+            },
 
             // Pointed at a character — a click — the question is about that
             // character; from a chord it is about the caret.

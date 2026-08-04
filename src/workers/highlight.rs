@@ -70,8 +70,34 @@ pub struct HighlightHandle {
     tx: Sender<Message>,
 }
 
+/// "What is the caret inside of?" — the scope stack a `.sublime-syntax` has
+/// built up at one character, which is the name every colour in the editor is
+/// ultimately decided from.
+///
+/// It is a highlight request with a character instead of a window, and it is
+/// answered the same way: resume from the nearest checkpoint, run forward. The
+/// checkpoints the colourer already laid down are what make it cheap, which is
+/// also why it belongs on this worker rather than in a parser of its own.
+pub struct ScopeRequest {
+    pub doc: DocId,
+    pub version: u64,
+    pub view: crate::state::tab::TabId,
+    pub language: Language,
+    pub path: Option<PathBuf>,
+    pub syntax_choice: Option<std::sync::Arc<str>>,
+    pub text: Rope,
+    /// Same meaning as a highlight request's: the first line whose text changed
+    /// since the colourer was last given this document. Checkpoints past it are
+    /// thrown away here too, so an answer is never read out of a parse state
+    /// belonging to text that has since been typed over.
+    pub dirty_from: usize,
+    /// Character offset in the document — where the caret is.
+    pub at: usize,
+}
+
 enum Message {
     Request(Box<HighlightRequest>),
+    Scope(Box<ScopeRequest>),
     Drop(DocId),
     /// The definitions on disk changed. Rebuild the set and forget every
     /// checkpoint: they were produced by syntaxes that may no longer exist.
@@ -81,6 +107,9 @@ enum Message {
 impl HighlightHandle {
     pub fn request(&self, req: HighlightRequest) {
         let _ = self.tx.send(Message::Request(Box::new(req)));
+    }
+    pub fn scope(&self, req: ScopeRequest) {
+        let _ = self.tx.send(Message::Scope(Box::new(req)));
     }
     pub fn drop_doc(&self, doc: DocId) {
         let _ = self.tx.send(Message::Drop(doc));
@@ -141,6 +170,23 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 // A definition dropped into the user folder is a name the menu
                 // did not have a moment ago.
                 let _ = actions.send(Action::SyntaxesListed(syntaxes.names()));
+            }
+            Message::Scope(req) => {
+                let (doc, version, view, at) = (req.doc, req.version, req.view, req.at);
+                let (scopes, syntax) = scope_at(&syntaxes, &mut docs, *req);
+                if actions
+                    .send(Action::ScopeAt {
+                        doc,
+                        version,
+                        view,
+                        at,
+                        syntax,
+                        scopes,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
             }
             Message::Request(req) => {
                 let doc = req.doc;
@@ -254,6 +300,114 @@ fn highlight(
     }
 
     (HighlightMap { first, lines }, Some(name))
+}
+
+/// The scope stack at one character: the same resume-from-a-checkpoint walk the
+/// colourer does, stopped at the caret instead of run to the end of a window.
+///
+/// It shares the colourer's checkpoints, and lays down the ones it passes, so
+/// asking costs a stride of lines rather than a file — and asking twice costs
+/// nothing the second time. The names come out innermost last, the order
+/// `.sublime-syntax` writes them in.
+fn scope_at(
+    syntaxes: &Syntaxes,
+    docs: &mut HashMap<DocId, DocCache>,
+    req: ScopeRequest,
+) -> (Vec<String>, Option<std::sync::Arc<str>>) {
+    let ScopeRequest {
+        doc,
+        language,
+        path,
+        syntax_choice,
+        text,
+        dirty_from,
+        at,
+        ..
+    } = req;
+
+    let at = at.min(text.len_chars());
+    let line = text.char_to_line(at);
+    let column = at - text.line_to_char(line);
+
+    let first_line: String = text.line(0).chars().take(256).collect();
+    let syntax = syntaxes.resolve(syntax_choice.as_deref(), language, path.as_deref(), &first_line);
+    let name: std::sync::Arc<str> = std::sync::Arc::from(syntax.name.as_str());
+
+    let cache = docs.entry(doc).or_insert_with(|| DocCache {
+        syntax: syntax.name.clone(),
+        checkpoints: Vec::new(),
+    });
+    if cache.syntax != syntax.name {
+        cache.syntax = syntax.name.clone();
+        cache.checkpoints.clear();
+    }
+    cache.checkpoints.truncate(dirty_from / STRIDE + 1);
+    if cache.checkpoints.is_empty() {
+        cache.checkpoints.push(Checkpoint {
+            state: ParseState::new(syntax),
+            stack: ScopeStack::new(),
+        });
+    }
+
+    let index = (line / STRIDE).min(cache.checkpoints.len() - 1);
+    let resume = &cache.checkpoints[index];
+    let mut state = resume.state.clone();
+    let mut stack = resume.stack.clone();
+
+    for n in index * STRIDE..line {
+        if n.is_multiple_of(STRIDE) && n / STRIDE == cache.checkpoints.len() {
+            cache.checkpoints.push(Checkpoint {
+                state: state.clone(),
+                stack: stack.clone(),
+            });
+        }
+        let text_line = text.line(n);
+        let owned;
+        let slice = match text_line.as_str() {
+            Some(s) => s,
+            None => {
+                owned = text_line.to_string();
+                &owned
+            }
+        };
+        if state.parse_line(slice, syntaxes.set()).is_ok_and(|ops| {
+            ops.iter().all(|(_, op)| stack.apply(op).is_ok())
+        }) {
+            continue;
+        }
+        // A syntax that cannot make progress leaves a stack nobody should
+        // report as fact.
+        return (Vec::new(), Some(name));
+    }
+
+    // The caret's own line, walked only as far as the caret. Scope operations
+    // come back at ascending byte offsets, so the stack after the last one at
+    // or before the caret is the stack the caret is standing in.
+    let text_line = text.line(line);
+    let owned;
+    let slice = match text_line.as_str() {
+        Some(s) => s,
+        None => {
+            owned = text_line.to_string();
+            &owned
+        }
+    };
+    let byte: usize = slice.chars().take(column).map(|c| c.len_utf8()).sum();
+    if let Ok(ops) = state.parse_line(slice, syntaxes.set()) {
+        for (offset, op) in ops {
+            if offset > byte {
+                break;
+            }
+            if stack.apply(&op).is_err() {
+                break;
+            }
+        }
+    }
+
+    (
+        stack.as_slice().iter().map(|s| s.build_string()).collect(),
+        Some(name),
+    )
 }
 
 /// One line: advance the state machine, and turn the scope stack at each token
@@ -420,6 +574,25 @@ mod tests {
             .0
         }
 
+        fn scope(&mut self, source: &str, language: Language, at: usize) -> Vec<String> {
+            scope_at(
+                &self.syntaxes,
+                &mut self.docs,
+                ScopeRequest {
+                    doc: self.doc,
+                    version: 1,
+                    view: crate::state::tab::TabId(0),
+                    language,
+                    path: None,
+                    syntax_choice: None,
+                    text: Rope::from_str(source),
+                    dirty_from: 0,
+                    at,
+                },
+            )
+            .0
+        }
+
         fn checkpoints(&self) -> usize {
             self.docs[&self.doc].checkpoints.len()
         }
@@ -567,6 +740,34 @@ mod tests {
         assert!(
             fenced.contains(&Style::Keyword),
             "fenced rust uncoloured: {fenced:?}"
+        );
+    }
+
+    /// The scope stack is what every colour is decided from, so asking for it
+    /// has to answer with the *innermost* scope at that exact character, not
+    /// with the scope of the line or of the file.
+    #[test]
+    fn a_scope_is_reported_where_the_caret_stands() {
+        let mut worker = Worker::new();
+        let source = "fn main() {\n    let s = \"text\";\n}\n";
+
+        // Inside the string on line 2 — the `e` of "text".
+        let inside = source.find("text").unwrap() + 1;
+        let scopes = worker.scope(source, Language::Rust, inside);
+        assert!(
+            scopes.iter().any(|s| s.starts_with("string")),
+            "not in a string: {scopes:?}"
+        );
+
+        // The keyword at the top of the file is not.
+        let scopes = worker.scope(source, Language::Rust, 1);
+        assert!(
+            scopes.first().is_some_and(|s| s.starts_with("source")),
+            "the outermost scope is the source: {scopes:?}"
+        );
+        assert!(
+            !scopes.iter().any(|s| s.starts_with("string")),
+            "a keyword is not a string: {scopes:?}"
         );
     }
 
