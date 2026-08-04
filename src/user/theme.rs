@@ -226,7 +226,7 @@ impl Default for Metrics {
             statusbar_padding: Edges::symmetric(2.0, 8.0),
             statusbar_gap: 12.0,
 
-            editor_padding: Edges::new(6.0, 0.0, 0.0, 10.0),
+            editor_padding: Edges::new(3.0, 0.0, 0.0, 5.0),
             gutter_padding: Edges::symmetric(0.0, 8.0),
             line_spacing: 0.0,
 

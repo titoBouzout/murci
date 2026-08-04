@@ -244,7 +244,17 @@ fn rows(
         if button(ui, "Disable Rule", state).clicked() {
             actions.push(Action::IgnoreRule { view, at });
         }
-        if button(ui, "Disable Scope", state).clicked() {
+        // Named, because "scope" is the one of the three that does not say
+        // what it is about: the word and the rule are on screen above, the
+        // scope is not, and it is the widest of the three — a button that
+        // silences every comment in every file has to say so before the click.
+        let scope = button(ui, "Disable Scope", state);
+        crate::ui::tooltip::on(
+            state,
+            &scope,
+            format!("stop checking text in {}", correction.scope),
+        );
+        if scope.clicked() {
             actions.push(Action::SkipScope { view, at });
         }
     });
