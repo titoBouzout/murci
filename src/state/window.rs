@@ -21,6 +21,18 @@ use crate::state::{Sidebar, filetree::FileTree};
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
 
+/// Which half of the window the user is working in.
+///
+/// The only thing it answers is what "here" means to a dialog — where a new
+/// file is offered to be saved, where an open dialog starts. Not what has the
+/// keyboard: that is `Window::focus`, and it is about a view.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub enum Pane {
+    #[default]
+    Editor,
+    Sidebar,
+}
+
 pub struct Window {
     pub id: WindowId,
     pub tabs: Vec<Tab>,
@@ -45,6 +57,12 @@ pub struct Window {
     /// time: it is modal, so nothing that could raise a second one can be
     /// reached while it is up.
     pub dialog: Option<Dialog>,
+    /// Which half of the window was last worked in, and the folder of the last
+    /// file on disk it showed. Together they are what a dialog opens on: the
+    /// folder the user is in, rather than the one the project happens to be
+    /// rooted at. Per window, because the two halves are this window's.
+    pub pane: Pane,
+    pub last_dir: Option<std::path::PathBuf>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -66,6 +84,8 @@ impl Window {
             pending_active: None,
             palette: None,
             dialog: None,
+            pane: Pane::default(),
+            last_dir: None,
             tab_scroll: 0.0,
         }
     }

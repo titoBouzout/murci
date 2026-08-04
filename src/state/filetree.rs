@@ -45,6 +45,30 @@ pub struct TreeCache {
     pub loading: HashSet<PathBuf>,
 }
 
+impl TreeCache {
+    /// Whether this path is a folder, according to what the disk has already
+    /// said — never by asking it again. The listing that holds the row is the
+    /// listing that put the row on screen, so a path the user can point at is
+    /// a path this can answer for.
+    ///
+    /// One listing scanned, and only when the parent's is in hand: the cost is
+    /// the size of one open folder, not of the project.
+    pub fn is_dir(&self, path: &Path) -> bool {
+        if self.listings.contains_key(path) {
+            return true;
+        }
+        path.parent()
+            .and_then(|parent| self.listings.get(parent))
+            .map(|listing| {
+                listing
+                    .entries
+                    .iter()
+                    .any(|entry| entry.is_dir && entry.path == path)
+            })
+            .unwrap_or(false)
+    }
+}
+
 /// One window's view of the tree: which folders it shows, which are open, and
 /// what is picked. Per window, like the tabs and the sidebar's shape — two
 /// windows are two places you are working, and one of them expanding a folder

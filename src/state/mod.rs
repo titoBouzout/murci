@@ -44,7 +44,7 @@ use document::{DocId, Document, Edit, Transaction};
 use filetree::{FileTree, SearchState, SelectMode};
 use jumps::{History, Jump, JUMP_LINES};
 use popup::{Job, Popup, PopupKind};
-use window::{Window, WindowId};
+use window::{Pane, Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Tab, TabId};
 
 /// A query in flight: what it was about, and what to do with the answer.
@@ -615,11 +615,37 @@ impl AppState {
         // place it went back from and forward would never get anywhere.
         let navigating = matches!(action, Action::Navigate { .. });
         let before = (self.applying == 0 && !navigating).then(|| self.here()).flatten();
+        let pane = (self.applying == 0).then(|| pane_of(&action)).flatten();
         self.applying += 1;
         self.apply_inner(action, w);
         self.applying -= 1;
         if self.applying == 0 {
             self.note_jump(before);
+            self.note_pane(pane);
+        }
+    }
+
+    /// Notice where the user is working: which half of the window this action
+    /// came from, and the folder of the file the keyboard is now in.
+    ///
+    /// Here rather than at every site that could move either, for the same
+    /// reason jumps are recorded here: it is one fact about any action, and a
+    /// rule written once cannot be forgotten by the next thing added. Two map
+    /// lookups and a `parent()` per outermost action.
+    fn note_pane(&mut self, pane: Option<Pane>) {
+        if let Some(pane) = pane {
+            self.win_mut().pane = pane;
+        }
+        let dir = self
+            .focused_doc()
+            .and_then(|doc| doc.path.as_deref())
+            .and_then(|path| path.parent())
+            .map(|dir| dir.to_path_buf());
+        // A buffer with no file leaves the last folder standing: it is exactly
+        // the buffer that needs somewhere to be saved, and the file that was
+        // being read beside it is the best guess anyone has.
+        if let Some(dir) = dir {
+            self.win_mut().last_dir = Some(dir);
         }
     }
 
@@ -718,7 +744,7 @@ impl AppState {
                 // "and this one too" door, so what is already in the sidebar
                 // stays where it is.
                 let tx = w.actions.clone();
-                let start = self.workspace.clone();
+                let start = self.cwd();
                 std::thread::spawn(move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
@@ -1209,7 +1235,7 @@ impl AppState {
             Action::OpenFileDialog => {
                 // Dialogs block; never on the UI thread.
                 let tx = w.actions.clone();
-                let start = self.workspace.clone();
+                let start = self.cwd();
                 std::thread::spawn(move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
@@ -1222,7 +1248,7 @@ impl AppState {
             }
             Action::OpenFolderDialog => {
                 let tx = w.actions.clone();
-                let start = self.workspace.clone();
+                let start = self.cwd();
                 std::thread::spawn(move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
@@ -2160,6 +2186,40 @@ impl AppState {
         }
     }
 
+    /// Where the user is, as a folder: what a dialog opens on, and what an
+    /// unsaved buffer is offered to be saved into.
+    ///
+    /// A project root is where the *project* is, which is rarely where the
+    /// person is — a file five folders down, or a folder they just picked in
+    /// the sidebar. So: what the sidebar is pointing at when that is the half
+    /// being worked in, else the folder of the last file on disk the editor
+    /// showed, and only then the workspace.
+    pub fn cwd(&self) -> Option<PathBuf> {
+        if self.win().pane == Pane::Sidebar {
+            // The row last clicked, not the first of the selection: with
+            // several rows picked, the one the pointer is on is the one meant.
+            let picked = self
+                .tree()
+                .anchor
+                .as_deref()
+                .or_else(|| self.tree().selected.first().map(|p| p.as_path()));
+            if let Some(path) = picked {
+                // A folder is where things go; a file means the folder it is in.
+                let dir = match self.tree_cache.is_dir(path) {
+                    true => Some(path.to_path_buf()),
+                    false => path.parent().map(|p| p.to_path_buf()),
+                };
+                if dir.is_some() {
+                    return dir;
+                }
+            }
+        }
+        self.win()
+            .last_dir
+            .clone()
+            .or_else(|| self.workspace.clone())
+    }
+
     /// Where a search runs: the folder that was right-clicked, else the
     /// workspace.
     fn search_root(&self) -> Option<PathBuf> {
@@ -3016,7 +3076,7 @@ impl AppState {
         let Some(document) = self.docs.get(doc) else { return };
         let tx = w.actions.clone();
         let text = document.text.clone();
-        let start = self.workspace.clone();
+        let start = self.cwd();
         let suggested = document.title();
         std::thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
@@ -4003,6 +4063,29 @@ impl AppState {
 // ---------------------------------------------------------------------------
 // Pure helpers: motion resolution and transaction building.
 // ---------------------------------------------------------------------------
+
+/// Which half of the window an action says the user is working in, if it says
+/// anything at all.
+///
+/// Only the actions that *are* the user pointing at something count: clicking a
+/// row in the tree, or putting the caret somewhere in a document. An action a
+/// worker sent, a setting reloading, a file arriving — none of those are the
+/// user moving, and none of them may move what a dialog means by "here".
+fn pane_of(action: &Action) -> Option<Pane> {
+    match action {
+        Action::SelectPath { .. } | Action::ToggleDir(_) | Action::RevealInTree(_) => {
+            Some(Pane::Sidebar)
+        }
+        Action::SelectTab(_)
+        | Action::PlaceCursor { .. }
+        | Action::ExtendCursor { .. }
+        | Action::ExtendCursorLines { .. }
+        | Action::AddCaret { .. }
+        | Action::MoveCursor { .. }
+        | Action::Edit { .. } => Some(Pane::Editor),
+        _ => None,
+    }
+}
 
 /// `"notes.txt"` -> `"notes copy.txt"`. The suffix is kept because a copy of a
 /// `.rs` file is still a `.rs` file.
@@ -5344,6 +5427,69 @@ mod tests {
         // Typing is a different list, so the pick goes back to the top of it.
         state.apply(Action::SetPaletteQuery("save".into()), &w);
         assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
+    }
+
+    /// A dialog opens where the user is, not where the project is: the folder
+    /// the sidebar points at while that is the half being worked in, else the
+    /// folder of the last file on disk the editor showed.
+    #[test]
+    fn a_dialog_opens_where_the_user_is_working() {
+        use crate::state::filetree::{DirListing, FsEntry};
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.workspace = Some(PathBuf::from("/p"));
+        assert_eq!(state.cwd(), Some(PathBuf::from("/p")));
+
+        // A file in the editor: a dialog starts in the folder holding it.
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/p/src/main.rs")),
+            Rope::new(),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::PlaceCursor { tab, pos: 0, extend: false }, &w);
+        assert_eq!(state.cwd(), Some(PathBuf::from("/p/src")));
+
+        // An unsaved buffer has no folder of its own, so it keeps the one the
+        // editor was last in — which is where it will want to be saved.
+        state.apply(Action::NewFile, &w);
+        assert_eq!(state.cwd(), Some(PathBuf::from("/p/src")));
+
+        // Clicking in the sidebar moves it. A folder is itself…
+        let entry = |name: &str, is_dir| FsEntry {
+            path: PathBuf::from(format!("/p/{name}")),
+            name: name.into(),
+            is_dir,
+            is_link: false,
+        };
+        state.tree_cache.listings.insert(
+            PathBuf::from("/p"),
+            DirListing {
+                entries: vec![entry("assets", true), entry("README.md", false)],
+                error: None,
+            },
+        );
+        state.apply(
+            Action::SelectPath {
+                path: PathBuf::from("/p/assets"),
+                mode: SelectMode::Replace,
+            },
+            &w,
+        );
+        assert_eq!(state.cwd(), Some(PathBuf::from("/p/assets")));
+        // …and a file is the folder it is in.
+        state.apply(
+            Action::SelectPath {
+                path: PathBuf::from("/p/README.md"),
+                mode: SelectMode::Replace,
+            },
+            &w,
+        );
+        assert_eq!(state.cwd(), Some(PathBuf::from("/p")));
+
+        // Back in the editor, and the sidebar stops answering for where we are.
+        state.apply(Action::SelectTab(0), &w);
+        assert_eq!(state.cwd(), Some(PathBuf::from("/p/src")));
     }
 
     /// A path is copied relative to the folder it is shown under — the
