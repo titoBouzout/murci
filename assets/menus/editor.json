@@ -10,6 +10,7 @@
   { "caption": "Go to Implementation", "command": "goto_implementation" },
   { "caption": "Find References", "command": "find_references" },
   { "caption": "-" },
+  { "caption": "Open File Under Cursor", "command": "open_under_cursor" },
   { "caption": "Open Link", "command": "open_link" },
   { "caption": "-" },
   { "caption": "Language Tool", "command": "toggle_language_tool" },

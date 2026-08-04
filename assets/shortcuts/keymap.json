@@ -5,6 +5,7 @@
   { "keys": "ctrl+n", "command": "new_file" },
   { "keys": "ctrl+o", "command": "open_file" },
   { "keys": "ctrl+shift+o", "command": "open_folder" },
+  { "keys": "alt+d", "command": "open_under_cursor" },
   { "keys": "ctrl+alt+o", "command": "recent_folders" },
   { "keys": "ctrl+shift+n", "command": "open_in_new_window" },
   { "keys": "ctrl+alt+n", "command": "new_window" },

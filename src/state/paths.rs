@@ -1,0 +1,356 @@
+//! Finding a file name inside a line of text.
+//!
+//! What a person points at when they say "open that" is almost never a path as
+//! the filesystem would spell it. It is `../lib/util.js` in an import, `src/
+//! main.rs:42:5` in a compiler's complaint, `<stdio.h>` in an include, a name
+//! in quotes in a JSON file, or a `file://` URI a terminal pasted. This module
+//! turns any of those into a [`Spec`] — the text of the path, plus the place
+//! inside the file that was named — and nothing here touches the filesystem:
+//! *where* such a path might actually live is [`Spec::candidates`], and trying
+//! them is the fs worker's job, off the UI thread.
+//!
+//! Everything here is bounded by the length of one line, which is what the
+//! caret is standing in the middle of.
+
+use std::path::{Path, PathBuf};
+
+/// A path pulled out of the text, and the place in it that was named.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec {
+    /// The path as the text spelled it — relative, absolute, `~`-prefixed or
+    /// anything else. Never a line number: that has been split off.
+    pub text: String,
+    /// 1-based, from a `:42` or a `#L42` suffix.
+    pub line: Option<usize>,
+    /// 1-based, from the `:5` after that.
+    pub col: Option<usize>,
+}
+
+/// Characters that end a path when nothing quoted it. Whitespace ends one too.
+///
+/// Quotes and brackets are here because they are what usually surrounds a path
+/// rather than what is in one; `*?|<>` because no path anyone types has them.
+/// `:` is deliberately absent — it is how `file:42` says which line — and so
+/// are `.`, `-`, `_`, `~`, `@`, `+`, `#`, `%` and `$`, which are ordinary
+/// characters in the names of real files.
+const DELIMITERS: &[char] = &[
+    '"', '\'', '`', '<', '>', '|', '*', '?', '(', ')', '[', ']', '{', '}', ',', ';', '=', '!',
+];
+
+/// Junk a path picks up from the sentence around it: the full stop that ended
+/// the line, the colon before the message, the comma between two names.
+const TRAILING: &[char] = &['.', ',', ':', ';', '!', '?', '\'', '"', '`', ')', ']', '}', '>'];
+
+/// Whether this is something the desktop's browser should have rather than the
+/// editor. Checked before anything else, because `https://x/y` is full of the
+/// characters a path is made of and is not a path.
+pub fn is_url(text: &str) -> bool {
+    ["http://", "https://", "ftp://", "mailto:", "ssh://"]
+        .iter()
+        .any(|scheme| text.starts_with(scheme))
+}
+
+/// The path-like run of text around a column of one line.
+///
+/// `col` is a character index into `line`; a caret sitting just past the end of
+/// a name still finds it, which is where a caret usually is after
+/// double-clicking one.
+pub fn spec_at(line: &str, col: usize) -> Option<Spec> {
+    let chars: Vec<char> = line.chars().collect();
+    let col = col.min(chars.len());
+    quoted(&chars, col)
+        .or_else(|| bare(&chars, col))
+        .and_then(|raw| spec(&raw))
+}
+
+/// A run the text itself delimited: `"…"`, `'…'`, `` `…` ``, `<…>`.
+///
+/// Taken first because it is the only form that can hold a space, and because
+/// what is between the quotes is exactly what the author meant by the name —
+/// no guessing about where it ends. The innermost pair containing the column
+/// wins, so a quoted name inside a longer quoted line is the one that is read.
+fn quoted(chars: &[char], col: usize) -> Option<String> {
+    let mut best: Option<(usize, usize)> = None;
+    for (open, close) in [('"', '"'), ('\'', '\''), ('`', '`'), ('<', '>')] {
+        let mut start: Option<usize> = None;
+        for (index, &c) in chars.iter().enumerate() {
+            match start {
+                // A pair closed: does it hold the column, and is it the
+                // tightest one found so far?
+                Some(at) if c == close => {
+                    if at < col && col <= index {
+                        let width = index - at;
+                        if best.is_none_or(|(a, b)| width < b - a) {
+                            best = Some((at + 1, index));
+                        }
+                    }
+                    start = None;
+                }
+                Some(_) => {}
+                None if c == open => start = Some(index),
+                None => {}
+            }
+        }
+    }
+    let (from, to) = best?;
+    let text: String = chars[from..to].iter().collect();
+    // `<div>` and `<T>` are quoted runs by this rule and are not files. A name
+    // has to look like one: a separator or a suffix somewhere in it.
+    let looks_like_a_path = text.contains('/') || text.contains('.');
+    (!text.trim().is_empty() && looks_like_a_path).then(|| text.trim().to_string())
+}
+
+/// The run of non-delimiter characters the column stands in.
+fn bare(chars: &[char], col: usize) -> Option<String> {
+    let boundary = |c: char| c.is_whitespace() || DELIMITERS.contains(&c);
+    // A caret just past the end of a name belongs to that name; one sitting on
+    // a boundary with a name before it does too.
+    let start_at = match chars.get(col) {
+        Some(&c) if !boundary(c) => col,
+        _ => col.checked_sub(1).filter(|&i| !boundary(chars[i]))?,
+    };
+    let mut from = start_at;
+    while from > 0 && !boundary(chars[from - 1]) {
+        from -= 1;
+    }
+    let mut to = start_at;
+    while to < chars.len() && !boundary(chars[to]) {
+        to += 1;
+    }
+    let text: String = chars[from..to].iter().collect();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The raw run, cleaned: scheme off the front, sentence punctuation off the
+/// back, and any `:line:col` or `#Lline` split out of it.
+fn spec(raw: &str) -> Option<Spec> {
+    let mut text = raw.trim().to_string();
+    if is_url(&text) {
+        return Some(Spec { text, line: None, col: None });
+    }
+    // A URI a terminal or a file manager pasted. `file://host/x` names another
+    // machine, so only the local spellings are unwrapped.
+    for prefix in ["file://localhost/", "file:///", "file://"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = match prefix {
+                "file://" => rest.to_string(),
+                _ => format!("/{rest}"),
+            };
+            text = unescape(&text);
+            break;
+        }
+    }
+    while text.ends_with(TRAILING) {
+        text.pop();
+    }
+    // `#L42` — how a forge writes a line number — and then `:42:5`, which is
+    // how every compiler, linter and grep in the world writes one.
+    let mut line = None;
+    let mut col = None;
+    if let Some((head, tail)) = text.rsplit_once("#L") {
+        if let Ok(n) = tail.parse::<usize>() {
+            line = Some(n);
+            text = head.to_string();
+        }
+    }
+    // Twice, so `x.rs:42:5` gives up the column and then the line. A `:` with
+    // anything but digits after it is part of the name and stops this.
+    for slot in [&mut col, &mut line] {
+        let Some((head, tail)) = text.rsplit_once(':') else { break };
+        let Ok(n) = tail.parse::<usize>() else { break };
+        if head.is_empty() {
+            break;
+        }
+        *slot = Some(n);
+        text = head.to_string();
+    }
+    // Only a column came off: it was the line all along.
+    if line.is_none() {
+        line = col.take();
+    }
+    while text.ends_with(TRAILING) {
+        text.pop();
+    }
+    // A run of pure punctuation, or a bare number somebody's caret landed on.
+    if text.is_empty() || text.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(Spec { text, line, col })
+}
+
+/// Percent-decoding, over bytes, because a path is bytes. Anything that does
+/// not come back as text this platform can name a file with is left as it was.
+fn unescape(text: &str) -> String {
+    if !text.contains('%') {
+        return text.to_string();
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+impl Spec {
+    /// Every place this path could be, best guess first — and it is only a
+    /// list of guesses: nothing here asks the filesystem anything.
+    ///
+    /// `bases` are the folders the text could be relative to, in the order they
+    /// deserve to be tried: the folder of the file the caret is in, then the
+    /// roots of the sidebar. An absolute path is itself first, and then — this
+    /// is the case that catches `/src/main.rs` in a web project, or a path out
+    /// of a build log from another machine — each root with the leading slash
+    /// taken off, which is what "absolute to the project" means.
+    ///
+    /// Bounded by `bases`, which is bounded by the folders the user opened.
+    pub fn candidates(&self, bases: &[PathBuf]) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        let mut push = |path: PathBuf| {
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        };
+        let text = Path::new(&self.text);
+        if let Some(rest) = self.text.strip_prefix("~/") {
+            if let Some(home) = home() {
+                push(home.join(rest));
+            }
+            return out;
+        }
+        if text.is_absolute() {
+            push(text.to_path_buf());
+            let under = self.text.trim_start_matches('/');
+            for base in bases {
+                push(base.join(under));
+            }
+            return out;
+        }
+        for base in bases {
+            push(base.join(text));
+        }
+        // A bare `foo/bar` in a project that spells its imports from the root
+        // is the same shape as one relative to the file, so both are tried and
+        // the file's own folder — first in `bases` — wins when both exist.
+        out
+    }
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(line: &str, col: usize) -> Option<Spec> {
+        spec_at(line, col)
+    }
+    fn text_at(line: &str, col: usize) -> Option<String> {
+        at(line, col).map(|s| s.text)
+    }
+
+    /// The shapes a path actually turns up in, and where the caret is when
+    /// somebody asks for it.
+    #[test]
+    fn a_path_is_found_in_the_shape_the_text_wrote_it() {
+        // An import, quoted, with the caret anywhere inside the quotes.
+        assert_eq!(
+            text_at("import x from './lib/util.js';", 20).as_deref(),
+            Some("./lib/util.js")
+        );
+        // The same import unquoted, in a language that does not quote them.
+        assert_eq!(
+            text_at("use ../lib/util.js here", 10).as_deref(),
+            Some("../lib/util.js")
+        );
+        // An include: angle brackets are a quote like any other.
+        assert_eq!(
+            text_at("#include <sys/stat.h>", 15).as_deref(),
+            Some("sys/stat.h")
+        );
+        // A tag is not a *quoted path* — the angle brackets do not make one —
+        // so it falls through to the bare run, which is a bare word like any
+        // other. `Makefile` and `README` are bare words too, so a guess is
+        // right to be made here; it is the filesystem that says no.
+        assert_eq!(text_at("<div>text</div>", 2).as_deref(), Some("div"));
+        // Absolute, in prose, with the full stop that ended the sentence.
+        assert_eq!(
+            text_at("It lives in /etc/hosts.", 16).as_deref(),
+            Some("/etc/hosts")
+        );
+        // A caret just past the end of the name still finds it.
+        assert_eq!(text_at("src/main.rs", 11).as_deref(), Some("src/main.rs"));
+        // Whitespace either side, nothing under the caret.
+        assert_eq!(text_at("a   b", 2), None);
+        // A bare number is not a file.
+        assert_eq!(text_at("line 42 of it", 6), None);
+    }
+
+    /// The place inside the file, however the tool that printed it writes one.
+    #[test]
+    fn the_line_and_column_come_off_the_name() {
+        let spec = at("src/main.rs:42:5: expected `;`", 4).unwrap();
+        assert_eq!(spec.text, "src/main.rs");
+        assert_eq!((spec.line, spec.col), (Some(42), Some(5)));
+
+        let spec = at("see src/main.rs:42", 8).unwrap();
+        assert_eq!(spec.text, "src/main.rs");
+        assert_eq!((spec.line, spec.col), (Some(42), None));
+
+        let spec = at("blob/main/src/main.rs#L17", 12).unwrap();
+        assert_eq!(spec.text, "blob/main/src/main.rs");
+        assert_eq!(spec.line, Some(17));
+
+        // A colon that is not a line number stays in the name.
+        let spec = at("weird:name.txt", 3).unwrap();
+        assert_eq!(spec.text, "weird:name.txt");
+        assert_eq!(spec.line, None);
+    }
+
+    /// A URI is unwrapped and unescaped; a web address is left to the browser.
+    #[test]
+    fn a_uri_is_a_path_and_a_url_is_not() {
+        assert_eq!(
+            text_at("file:///home/a/My%20Notes.md", 12).as_deref(),
+            Some("/home/a/My Notes.md")
+        );
+        let spec = at("see https://example.com/x here", 10).unwrap();
+        assert!(is_url(&spec.text));
+        assert_eq!(spec.text, "https://example.com/x");
+    }
+
+    /// Where a name might live: beside the file, under a root, and — for one
+    /// spelled from the root — under a root with its leading slash dropped.
+    #[test]
+    fn a_name_is_looked_for_where_it_could_be() {
+        let bases = vec![PathBuf::from("/p/src/ui"), PathBuf::from("/p")];
+        let spec = Spec { text: "../lib/x.js".into(), line: None, col: None };
+        assert_eq!(
+            spec.candidates(&bases),
+            vec![
+                PathBuf::from("/p/src/ui/../lib/x.js"),
+                PathBuf::from("/p/../lib/x.js")
+            ]
+        );
+        let spec = Spec { text: "/src/main.rs".into(), line: None, col: None };
+        assert_eq!(
+            spec.candidates(&bases),
+            vec![
+                PathBuf::from("/src/main.rs"),
+                PathBuf::from("/p/src/ui/src/main.rs"),
+                PathBuf::from("/p/src/main.rs"),
+            ]
+        );
+    }
+}

@@ -218,6 +218,11 @@ pub enum Command {
     Navigate { back: bool, global: bool },
     /// Put the caret at a line number, 1-based; negative counts from the end.
     GotoLine(isize),
+    /// Open whatever every caret is standing on: the file name, folder or URL
+    /// written in the text there. Multi-caret, so a list of names selected
+    /// down a column opens all of them.
+    OpenUnderCursor,
+
     /// Open the link the pointer is on with whatever the desktop opens links
     /// with. Nothing at all when what was pointed at is not one, which is what
     /// leaves the click to whoever else wants it.
@@ -327,6 +332,7 @@ impl Command {
             ("Save All".into(), Command::SaveAll),
             ("Revert File".into(), Command::Reload),
             ("Reveal in File Manager".into(), Command::Reveal),
+            ("Open File Under Cursor".into(), Command::OpenUnderCursor),
             ("Locate in Sidebar".into(), Command::Locate),
             ("Next Tab".into(), Command::NextTab),
             ("Previous Tab".into(), Command::PrevTab),
@@ -718,6 +724,9 @@ impl Command {
             },
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
             "open_link" | "open_url" => Command::OpenLink,
+            "open_under_cursor" | "open_path_under_cursor" | "open_file_under_cursor" => {
+                Command::OpenUnderCursor
+            }
             "show_scope" | "show_scope_name" | "scope" => Command::ShowScope,
 
             "toggle_language_tool" | "language_tool" | "toggle_spellcheck" => {
@@ -1131,6 +1140,10 @@ impl Command {
                     _ => return None,
                 },
             },
+
+            // Every caret, not the primary one: the names are pulled out of
+            // the text in `apply`, which is the only place that holds the rope.
+            Command::OpenUnderCursor => Action::OpenUnderCursors(view?),
 
             // A link is a property of the text, not of the view: pointed at
             // one it opens, pointed at anything else it does nothing.

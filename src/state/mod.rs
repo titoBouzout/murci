@@ -5,6 +5,7 @@ pub mod document;
 pub mod filetree;
 pub mod jumps;
 pub mod palette;
+pub mod paths;
 pub mod popup;
 pub mod window;
 pub mod tab;
@@ -1332,6 +1333,41 @@ impl AppState {
                         self.apply(Action::ToggleDir(path), w);
                     } else {
                         self.open_path(path, w);
+                    }
+                }
+            }
+            // What the carets are standing on. Two halves: the names come out
+            // of the text here, because only this thread has the rope, and
+            // where they *are* is asked of the fs worker, because that is the
+            // filesystem and the filesystem never happens on this thread.
+            Action::OpenUnderCursors(view) => self.open_under_cursors(view, w),
+            Action::PathsResolved { found, missed } => {
+                // Say what did not resolve rather than letting a typo look
+                // like the key did nothing — and say it first, so that a
+                // status the opening below sets is the one left standing.
+                self.set_status(match (found.is_empty(), missed.is_empty()) {
+                    (true, true) => "nothing under the cursor to open".to_string(),
+                    (_, false) => format!("no such file: {}", missed.join(", ")),
+                    _ => String::new(),
+                });
+                for item in found {
+                    // A folder is not a tab: showing it means showing what is
+                    // in it, which is the tree. A file with a place named in
+                    // it opens at that place; without one it simply opens.
+                    if item.dir {
+                        self.apply(Action::RevealInTree(item.path), w);
+                    } else if let Some(line) = item.line {
+                        self.apply(
+                            Action::RevealLocation {
+                                path: item.path,
+                                line: line.saturating_sub(1),
+                                col: item.col.unwrap_or(1).saturating_sub(1),
+                                utf16: false,
+                            },
+                            w,
+                        );
+                    } else {
+                        self.open_path(item.path, w);
                     }
                 }
             }
@@ -3285,6 +3321,105 @@ impl AppState {
             view.set_cursor(pos, false);
         }
         self.pending_goto = None;
+    }
+
+    /// Everything the carets are standing on, handed to the worker that can
+    /// say what it is.
+    ///
+    /// One name per caret, from the line that caret is in — so this is bounded
+    /// by the carets and the length of their lines, never by the document. A
+    /// selection is taken as written, because somebody who selected a path
+    /// means that path and nothing around it; without one the run of
+    /// path-shaped characters around the caret is read. A web address goes
+    /// straight to the desktop: it is not a file and there is nothing to look
+    /// for.
+    fn open_under_cursors(&mut self, view: TabId, w: &Workers) {
+        use crate::state::paths;
+
+        let Some(doc) = self.doc_of(view) else { return };
+        let Some(v) = self.views.get(&view) else { return };
+        let len = doc.len_chars();
+        let mut specs: Vec<paths::Spec> = Vec::new();
+        let mut urls: Vec<String> = Vec::new();
+        for caret in v.carets() {
+            let (from, to) = caret.range();
+            let (from, to) = (from.min(len), to.min(len));
+            let spec = if to > from {
+                paths::spec_at(&doc.text.slice(from..to).to_string(), 0)
+            } else {
+                let line = doc.text.char_to_line(from);
+                // The line without its terminator, and where the caret is in
+                // it: one line of text, whatever the document's length.
+                let (start, end) = doc.line_range(line);
+                paths::spec_at(
+                    &doc.text.slice(start..end).to_string(),
+                    from.saturating_sub(start),
+                )
+            };
+            let Some(spec) = spec else { continue };
+            if paths::is_url(&spec.text) {
+                if !urls.contains(&spec.text) {
+                    urls.push(spec.text);
+                }
+            } else if !specs.contains(&spec) {
+                specs.push(spec);
+            }
+        }
+        for url in urls {
+            crate::workers::os::open_url(&w.actions, url);
+        }
+        if specs.is_empty() {
+            self.set_status("nothing under the cursor to open");
+            return;
+        }
+        // Where a relative name could be, best first: beside the file the
+        // caret is in, then each root the sidebar shows, then the workspace.
+        // A list of folders the user opened — never a walk of any of them.
+        let mut bases: Vec<PathBuf> = Vec::new();
+        let mut base = |path: Option<PathBuf>| {
+            if let Some(path) = path {
+                if !bases.contains(&path) {
+                    bases.push(path);
+                }
+            }
+        };
+        base(
+            self.doc_of(view)
+                .and_then(|d| d.path.as_deref())
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf()),
+        );
+        for root in self.tree().roots.clone() {
+            base(Some(root));
+        }
+        base(self.workspace.clone());
+        base(std::env::current_dir().ok());
+        w.fs.resolve(specs, bases, self.import_extensions(view));
+    }
+
+    /// Suffixes to try on a name that has none — how an import that leaves the
+    /// extension off is followed. This file's own extension first, because a
+    /// `.ts` file importing `./util` means `./util.ts` before anything else.
+    fn import_extensions(&self, view: TabId) -> Vec<String> {
+        const COMMON: &[&str] = &[
+            ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".json", ".rs", ".py", ".css", ".scss",
+            ".html", ".md", ".vue", ".svelte", ".go", ".c", ".h", ".cpp", ".hpp", ".php", ".rb",
+        ];
+        let mut out: Vec<String> = Vec::new();
+        let own = self
+            .doc_of(view)
+            .and_then(|d| d.path.as_deref())
+            .and_then(|p| p.extension())
+            .map(|e| format!(".{}", e.to_string_lossy()));
+        if let Some(own) = own {
+            out.push(own);
+        }
+        for extension in COMMON {
+            if !out.iter().any(|e| e == extension) {
+                out.push((*extension).to_string());
+            }
+        }
+        out
     }
 
     fn open_path(&mut self, path: PathBuf, w: &Workers) {

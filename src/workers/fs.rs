@@ -68,6 +68,16 @@ pub enum FsRequest {
         names: bool,
         generation: u64,
     },
+    /// Where the names under the carets actually are. A handful of `metadata`
+    /// calls, which is why it rides the tree thread rather than queueing behind
+    /// a 200 MB read: the user pressed a key and is waiting for a tab.
+    Resolve {
+        specs: Vec<crate::state::paths::Spec>,
+        bases: Vec<PathBuf>,
+        /// Suffixes to try when the name as written is not there — how an
+        /// import that leaves the extension off is followed.
+        extensions: Vec<String>,
+    },
     Replace {
         root: PathBuf,
         query: String,
@@ -136,6 +146,20 @@ impl FsHandle {
             case_sensitive,
             names,
             generation,
+        });
+    }
+    /// Resolve the names pulled out from under the carets. One reply for the
+    /// whole set, so a chord with eight carets is one action rather than eight.
+    pub fn resolve(
+        &self,
+        specs: Vec<crate::state::paths::Spec>,
+        bases: Vec<PathBuf>,
+        extensions: Vec<String>,
+    ) {
+        let _ = self.tree.send(FsRequest::Resolve {
+            specs,
+            bases,
+            extensions,
         });
     }
     pub fn replace(
@@ -296,6 +320,7 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
         // itself twice is one diff. Coalesce, don't queue.
         let mut listings: Vec<PathBuf> = Vec::new();
         let mut rearm = false;
+        let mut resolves: Vec<FsRequest> = Vec::new();
         for req in std::iter::once(first).chain(rx.try_iter()) {
             match req {
                 FsRequest::ListDir(path) => {
@@ -305,8 +330,17 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 }
                 FsRequest::Watch { scope, dirs } => watches.declare(scope, dirs),
                 FsRequest::Rewatch => rearm = true,
+                // Not coalesced: two of these are two things the user asked
+                // for, and each has to be answered.
+                req @ FsRequest::Resolve { .. } => resolves.push(req),
                 _ => {}
             }
+        }
+        for req in resolves {
+            let FsRequest::Resolve { specs, bases, extensions } = req else {
+                continue;
+            };
+            let _ = actions.send(resolved(specs, &bases, &extensions));
         }
         // Watches first: arming before reading means a file that appears
         // between the two is reported rather than missed.
@@ -464,6 +498,9 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     search(&root, &query, case_sensitive, names, generation, actions)
                 });
             }
+            // Never sent down this channel: it rides the tree thread, which
+            // is the one that answers while the user is waiting.
+            FsRequest::Resolve { .. } => {}
             FsRequest::Replace {
                 root,
                 query,
@@ -957,5 +994,125 @@ mod tests {
         assert_eq!(count, 1);
 
         assert!(replace_in("nothing here", "zzz", "x", false).is_none());
+    }
+}
+
+/// What the names under the carets turned out to be.
+///
+/// Each spec is tried at every place it could be, in the order
+/// [`Spec::candidates`] lists them: the name as written first, everywhere, and
+/// only then the same name with a suffix on it. So `./util` beside the file
+/// beats `./util.js` two folders up, which is what an import means.
+///
+/// Bounded by the carets times the roots times the suffix list — a few hundred
+/// `metadata` calls in the worst case, on a worker, once per keystroke that
+/// asked for it. Nothing is walked and no directory is read.
+fn resolved(
+    specs: Vec<crate::state::paths::Spec>,
+    bases: &[PathBuf],
+    extensions: &[String],
+) -> Action {
+    let mut found = Vec::new();
+    let mut missed = Vec::new();
+    for spec in specs {
+        match find(&spec, bases, extensions) {
+            Some((path, dir)) => found.push(crate::state::action::Resolved {
+                path,
+                dir,
+                line: spec.line,
+                col: spec.col,
+            }),
+            None => missed.push(spec.text),
+        }
+    }
+    Action::PathsResolved { found, missed }
+}
+
+/// The first place a name is really at, and whether it is a folder.
+fn find(
+    spec: &crate::state::paths::Spec,
+    bases: &[PathBuf],
+    extensions: &[String],
+) -> Option<(PathBuf, bool)> {
+    let candidates = spec.candidates(bases);
+    let at = |path: &Path| std::fs::metadata(path).ok().map(|m| m.is_dir());
+    for path in &candidates {
+        if let Some(dir) = at(path) {
+            return Some((path.clone(), dir));
+        }
+    }
+    // Nothing as written. An import is allowed to leave the suffix off, and to
+    // mean the folder's index file rather than the folder — but only when the
+    // name has no suffix already, or `README.md` would be hunted for as
+    // `README.md.js`.
+    if spec.text.rsplit('/').next().is_some_and(|n| n.contains('.')) {
+        return None;
+    }
+    for path in &candidates {
+        for extension in extensions {
+            let mut with = path.clone().into_os_string();
+            with.push(extension);
+            let with = PathBuf::from(with);
+            if at(&with) == Some(false) {
+                return Some((with, false));
+            }
+            for stem in ["index", "mod"] {
+                let inside = path.join(format!("{stem}{extension}"));
+                if at(&inside) == Some(false) {
+                    return Some((inside, false));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+    use crate::state::paths::Spec;
+
+    fn spec(text: &str) -> Spec {
+        Spec { text: text.into(), line: None, col: None }
+    }
+
+    /// The four ways a name in the text turns into a file on disk: as written,
+    /// relative to the file the caret is in, spelled from the project root with
+    /// a leading slash, and an import with the suffix left off.
+    #[test]
+    fn a_name_in_the_text_finds_the_file_it_means() {
+        let root = std::env::temp_dir().join(format!("te-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/ui")).unwrap();
+        std::fs::create_dir_all(root.join("src/lib/deep")).unwrap();
+        std::fs::write(root.join("src/ui/view.js"), "").unwrap();
+        std::fs::write(root.join("src/lib/util.ts"), "").unwrap();
+        std::fs::write(root.join("src/lib/deep/index.ts"), "").unwrap();
+        std::fs::write(root.join("README.md"), "").unwrap();
+
+        // Beside the file first, then the roots: the caret is in `src/ui`.
+        let bases = vec![root.join("src/ui"), root.clone()];
+        let exts: Vec<String> = [".ts", ".js"].iter().map(|e| e.to_string()).collect();
+        let at = |text: &str| find(&spec(text), &bases, &exts).map(|(p, dir)| (p, dir));
+
+        // Relative to the file, exactly as written.
+        assert_eq!(at("./view.js").map(|r| r.0), Some(root.join("src/ui/./view.js")));
+        assert_eq!(at("../lib/util.ts").map(|r| r.0), Some(root.join("src/ui/../lib/util.ts")));
+        // Spelled from the project root, leading slash and all.
+        assert_eq!(at("/README.md").map(|r| r.0), Some(root.join("README.md")));
+        // An import with no suffix, and one that means a folder's index file.
+        assert_eq!(at("../lib/util").map(|r| r.0), Some(root.join("src/ui/../lib/util.ts")));
+        assert_eq!(
+            at("../lib/deep").map(|r| r.0),
+            Some(root.join("src/ui/../lib/deep"))
+        );
+        // A folder says so, so the caller can reveal it instead of opening it.
+        assert_eq!(at("../lib/deep").map(|r| r.1), Some(true));
+        // Nothing of the kind.
+        assert_eq!(at("nowhere/at/all.js"), None);
+        // A name that already has a suffix is not hunted for with another one.
+        assert_eq!(at("util.md"), None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

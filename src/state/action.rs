@@ -21,6 +21,16 @@ pub enum Side {
     Right,
 }
 
+/// One name from under a caret, and what the filesystem says it is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Resolved {
+    pub path: PathBuf,
+    pub dir: bool,
+    /// 1-based, when the text named a place inside the file.
+    pub line: Option<usize>,
+    pub col: Option<usize>,
+}
+
 /// A clipboard operation to ask the backend for.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum ClipOp {
@@ -222,6 +232,15 @@ pub enum Action {
     /// code units, everything of ours counts characters, and the file is the
     /// only thing that can convert between them.
     RevealLocation { path: PathBuf, line: usize, col: usize, utf16: bool },
+    /// Open whatever the carets are standing on. What is a file, a folder or
+    /// a URL is a question for the filesystem, so this only says *where to
+    /// look*: the names are pulled out of the text here — bounded by the
+    /// carets and the length of their lines — and the fs worker answers with
+    /// [`Action::PathsResolved`].
+    OpenUnderCursors(TabId),
+    /// The worker's answer: the names that turned out to be something, and the
+    /// ones that turned out to be nothing.
+    PathsResolved { found: Vec<Resolved>, missed: Vec<String> },
     OpenFileDialog,
     OpenFolderDialog,
     /// Pick a folder to *add* to the sidebar, leaving the roots already there.
