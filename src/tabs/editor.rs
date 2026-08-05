@@ -1352,17 +1352,23 @@ fn draw(
             // opens now rather than after the rest a hover would need. Not
             // transient — a click is deliberate, so the answer stays until it
             // is dismissed, the way the one a right click opens does.
-            if on_text
-                && !opened
-                && response.clicked_by(egui::PointerButton::Primary)
-                && doc.correction_at(target).is_some()
-            {
-                clicked_mark = Some(Action::ShowReport {
-                    view: tab,
-                    at: target,
-                    pointer: Some((pos.x, pos.y)),
-                    transient: false,
-                });
+            //
+            // The character *under* the pointer, not the one the caret went
+            // to: `char_at` rounds to the nearest boundary, so a click on the
+            // right half of a word's last letter is a caret after the word and
+            // an index the mark does not cover. A hover asks with `char_under`
+            // for the same reason, and the two have to agree about which word
+            // was pointed at.
+            let under = layout.char_under(&m, pos);
+            if on_text && !opened && response.clicked_by(egui::PointerButton::Primary) {
+                if let Some(at) = under.filter(|at| doc.correction_at(*at).is_some()) {
+                    clicked_mark = Some(Action::ShowReport {
+                        view: tab,
+                        at,
+                        pointer: Some((pos.x, pos.y)),
+                        transient: false,
+                    });
+                }
             }
 
             // Cleared by the button coming up, whatever came of the press —

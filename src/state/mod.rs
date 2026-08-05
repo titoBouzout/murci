@@ -1939,28 +1939,32 @@ impl AppState {
             // come from: a fractional offset is a half-drawn row, and the
             // caret ends up a line off from where the pointer is.
             Action::Scroll { tab, dx, dy } => {
-                // The report points at a character on screen. Moving the text
-                // under it makes it a box pointing at whatever slid into that
-                // place, so scrolling — by wheel, by bar, by anything — puts
-                // it away. It is a glance, not a panel.
-                self.close_report_of(tab);
                 let max = self.max_scroll_line(tab);
+                let mut moved = false;
                 if let Some(view) = self.views.get_mut(&tab) {
-                    view.scroll_y = (view.scroll_y + dy).round().clamp(0.0, max);
-                    view.scroll_x = (view.scroll_x + dx).round().max(0.0);
+                    let y = (view.scroll_y + dy).round().clamp(0.0, max);
+                    let x = (view.scroll_x + dx).round().max(0.0);
+                    moved = y != view.scroll_y || x != view.scroll_x;
+                    view.scroll_y = y;
+                    view.scroll_x = x;
                     view.scroll_to_cursor = false;
                     view.center_cursor = false;
                 }
+                self.scrolled(tab, moved);
             }
             Action::ScrollTo { tab, y, x } => {
-                self.close_report_of(tab);
                 let max = self.max_scroll_line(tab);
+                let mut moved = false;
                 if let Some(view) = self.views.get_mut(&tab) {
-                    view.scroll_y = y.round().clamp(0.0, max);
-                    view.scroll_x = x.round().max(0.0);
+                    let y = y.round().clamp(0.0, max);
+                    let x = x.round().max(0.0);
+                    moved = y != view.scroll_y || x != view.scroll_x;
+                    view.scroll_y = y;
+                    view.scroll_x = x;
                     view.scroll_to_cursor = false;
                     view.center_cursor = false;
                 }
+                self.scrolled(tab, moved);
             }
             // The window changed shape: the end of the file may now be closer
             // than the view is scrolled, so the clamp runs again.
@@ -4419,6 +4423,22 @@ impl AppState {
             pieces,
             config,
         });
+    }
+
+    /// What a scroll does to the report: the box points at a character on
+    /// screen, so text sliding under it makes it a box about whatever took
+    /// that place. It is a glance, not a panel, and it goes.
+    ///
+    /// Only when the text actually moved. A scroll that changes nothing is not
+    /// a scroll, and one of them arrives on the frame after *every* click:
+    /// placing the caret asks the view to follow it, and the view asks for the
+    /// offsets it already has. That was enough to take down the report a click
+    /// on a mark had just opened — one frame later, before it had been drawn
+    /// once, so clicking a squiggle looked like it did nothing at all.
+    fn scrolled(&mut self, tab: TabId, moved: bool) {
+        if moved {
+            self.close_report_of(tab);
+        }
     }
 
     /// Put away the report, if the one on screen is about this view. Called
@@ -9229,6 +9249,58 @@ mod tests {
         state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
         assert!(state.win().report.is_none());
         assert!(state.language_tool.ignores_word("main"));
+    }
+
+    /// A scroll that does not scroll leaves the report alone.
+    ///
+    /// Every click asks the view to follow the caret, and the view answers
+    /// with the offsets it already has. That request used to take the report
+    /// down, which meant a click on a mark opened a box that was gone the
+    /// frame after — before it had been drawn once.
+    #[test]
+    fn a_scroll_that_moves_nothing_leaves_the_report_up() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let version = state.docs[doc].version;
+        state.docs[doc].corrections.accept(
+            version,
+            vec![crate::state::document::Correction {
+                line: 0,
+                start_u16: 3,
+                end_line: 0,
+                end_u16: 7,
+                message: "Possible spelling mistake found.".into(),
+                short: "Spelling".into(),
+                replacements: vec!["main".into()],
+                rule: "MORFOLOGIK_RULE_EN_US".into(),
+                category: "TYPOS".into(),
+                misspelling: true,
+                scope: std::sync::Arc::from("comment"),
+                text: "main".into(),
+                language: "en-US".into(),
+            }],
+        );
+        let ask = Action::ShowReport {
+            view: tab,
+            at: 4,
+            pointer: Some((10.0, 10.0)),
+            transient: false,
+        };
+        state.apply(ask, &w);
+        assert!(state.win().report.is_some());
+
+        // What "follow the caret" comes to when the caret is already on
+        // screen: the offsets the view is at.
+        let (y, x) = (state.views[&tab].scroll_y, state.views[&tab].scroll_x);
+        state.apply(Action::ScrollTo { tab, y, x }, &w);
+        assert!(state.win().report.is_some(), "a scroll to where it already is");
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 0.0 }, &w);
+        assert!(state.win().report.is_some(), "a wheel that moved nothing");
+
+        // And one that does move the text still takes it down: the box would
+        // be pointing at whatever slid into that place.
+        state.apply(Action::Scroll { tab, dx: 3.0, dy: 0.0 }, &w);
+        assert!(state.win().report.is_none(), "the text moved under it");
     }
 
     /// Ignoring one word takes one mark off the screen and leaves the rest of
