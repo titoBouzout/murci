@@ -18,7 +18,7 @@
   "tab_padding": [3.0,9.0,3.0,9.0],
 
   // Gap between two tabs.
-  "tab_spacing": 2.0,
+  "tab_spacing": 4.0,
 
   // How narrow a tab may be squeezed before the strip starts to scroll.
   "tab_min_width": 54.0,
@@ -27,7 +27,7 @@
   "tab_max_width": 180.0,
 
   // Corner radius of a tab's two top corners.
-  "tab_rounding": 7.0,
+  "tab_rounding": 3.0,
 
   // Blank strip between the last tab and the buttons, kept there to drag the window by.
   "tabbar_grip": 30.0,

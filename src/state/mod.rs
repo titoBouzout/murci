@@ -8494,9 +8494,9 @@ mod tests {
     }
 
     /// "Close others" tidies away the scratch tabs, which is what it is for.
-    /// A buffer someone typed in and emptied again is dirty and holds nothing;
-    /// it used to survive the gesture that was asked to take it, while a buffer
-    /// with actual text in it still does.
+    /// A buffer someone typed in and emptied again holds nothing and has no
+    /// path to hold it against, so it is not dirty and there is nothing to ask
+    /// about; a buffer with actual text in it still is, and still stays.
     #[test]
     fn close_others_takes_an_empty_scratch_tab_and_leaves_a_written_one() {
         let (w, _rx) = Workers::new();
@@ -8506,12 +8506,12 @@ mod tests {
         state.apply(Action::NewFile, &w);
         let keep = state.active_tab_id().unwrap();
 
-        // Typed in and emptied again: dirty, and nothing to lose.
+        // Typed in and emptied again: nothing to lose, so nothing to mark.
         state.apply(Action::NewFile, &w);
         let empty = state.active_tab_id().unwrap();
         state.apply(Action::Edit { tab: empty, op: EditOp::Paste("x".into()) }, &w);
         state.apply(Action::Edit { tab: empty, op: EditOp::Backspace }, &w);
-        assert!(state.doc_of(empty).unwrap().is_dirty());
+        assert!(!state.doc_of(empty).unwrap().is_dirty());
         assert_eq!(state.doc_of(empty).unwrap().text.len_chars(), 0);
 
         // Typed in and left that way: work, and it stays.

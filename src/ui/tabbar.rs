@@ -481,6 +481,29 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     actions
 }
 
+/// The close glyph, centred on the mark itself.
+///
+/// `painter.text(.., CENTER_CENTER, ..)` centres a glyph's *line box* — ascent
+/// and descent, sized for letters with tails — and the cross is a small mark
+/// floating inside that box, so the two centres are not the same point. The dot
+/// that takes its place while a tab is dirty has no such box, and the pair
+/// disagreed by about a pixel. `mesh_bounds` is where the ink actually is, so
+/// the glyph is offset by the difference and the two marks share a centre.
+fn cross(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let galley = painter.layout_no_wrap(
+        super::icon::CLOSE.to_string(),
+        FontId::proportional(11.0),
+        color,
+    );
+    // A glyph with no ink — a font that has not loaded the icon — has nothing
+    // to centre on; the line box is the best guess left.
+    let ink = match galley.mesh_bounds.is_positive() {
+        true => galley.mesh_bounds.center().to_vec2(),
+        false => galley.rect.center().to_vec2(),
+    };
+    painter.galley(center - ink, galley, color);
+}
+
 /// One tab: its shape, its name, and the affordance that closes it.
 ///
 /// Split out so the tab under the pointer can be painted after its neighbours
@@ -525,10 +548,16 @@ fn paint_tab(
             );
         }
         painter.rect_filled(rect, rounding, theme.bg);
+        // The line along the top that says which tab you are in. Not the
+        // accent: a bar of grey names with one sky-blue stripe in it reads as a
+        // warning, and the stripe is not information — the panel shape under it
+        // already says which tab is active. So it is the tab's own colour,
+        // lifted towards the text just enough to be a highlight on the edge
+        // rather than a mark on it.
         painter.rect_filled(
             Rect::from_min_size(rect.left_top(), Vec2::new(rect.width(), 2.0)),
             crate::user::theme::top_rounding(metrics.tab_rounding),
-            theme.accent,
+            theme.bg.lerp_to_gamma(theme.text, 0.28),
         );
     } else if response.hovered() {
         painter.rect_filled(rect, rounding, theme.chrome_active);
@@ -536,9 +565,16 @@ fn paint_tab(
 
     // The close affordance sits against the tab's right padding, and the name
     // stops one gap short of it — no reserve wider than the thing reserved.
+    //
+    // Its middle is the *bar's* middle, the one the `+` and the window's cross
+    // are centred on, and not the middle of the tab: `tabbar_padding` is all at
+    // the top, so a tab is the padded rect and its centre sits half that padding
+    // low. Centring on the tab put every close cross a point and a half below
+    // the row of buttons beside it.
+    let pad = metrics.tabbar_padding;
     let close_center = Pos2::new(
         rect.right() - metrics.tab_padding.right - CLOSE_BOX * 0.5,
-        rect.center().y,
+        rect.center().y - (pad.top - pad.bottom) * 0.5,
     );
     // Two rects around the same centre: the one the affordance is *drawn* in,
     // which is what the name has to stop short of, and the slightly larger one
@@ -564,7 +600,10 @@ fn paint_tab(
         painter
             .with_clip_rect(label_rect.intersect(strip))
             .text(
-                label_rect.left_center(),
+                // The same middle the cross beside it is on, so a tab's name,
+                // its close cross and the buttons at the end of the bar all sit
+                // on one line.
+                Pos2::new(label_rect.left(), close_center.y),
                 Align2::LEFT_CENTER,
                 &title,
                 font.clone(),
@@ -574,29 +613,23 @@ fn paint_tab(
 
     // A dot while dirty, an × on hover — and the × wins, because a dirty tab
     // is the one you most need to be able to close.
+    //
+    // The two take turns in one place, so they have to land in the same place:
+    // a cross that sits a pixel above the dot it replaced reads as the tab
+    // twitching under the pointer. `cross` centres the glyph on its own ink
+    // rather than on its line box, which is a taller thing than the mark drawn
+    // in it and is what put the two a pixel apart.
     if close_hovered {
         painter.rect_filled(
             close_hit,
             crate::user::theme::rounding(metrics.row_rounding),
             theme.chrome_active,
         );
-        painter.text(
-            close_center,
-            Align2::CENTER_CENTER,
-            super::icon::CLOSE,
-            FontId::proportional(11.0),
-            theme.text,
-        );
+        cross(painter, close_center, theme.text);
     } else if dirty {
         painter.circle_filled(close_center, 3.5, theme.accent);
     } else if response.hovered() {
-        painter.text(
-            close_center,
-            Align2::CENTER_CENTER,
-            super::icon::CLOSE,
-            FontId::proportional(11.0),
-            theme.text_dim,
-        );
+        cross(painter, close_center, theme.text_dim);
     }
 
     if let Some(hover) = tab.content.tooltip(&cx) {

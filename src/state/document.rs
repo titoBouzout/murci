@@ -501,6 +501,15 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
+        // A buffer with no path and nothing in it has nothing to lose: there is
+        // no file it is out of step with, and no text that would be written to
+        // one. Typing into it and deleting it again puts it back to that, and
+        // the tab should stop claiming otherwise — the marker is a promise that
+        // closing this tab throws work away, and here it would throw away
+        // nothing. It also means such a tab closes without a question.
+        if self.path.is_none() && self.text.len_chars() == 0 {
+            return false;
+        }
         self.version != self.saved_version
     }
 
