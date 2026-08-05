@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use ropey::Rope;
@@ -644,9 +644,20 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(150);
 fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Action>) {
     let mut servers: HashMap<Key, Server> = HashMap::new();
     let mut pending: HashMap<PathBuf, (Key, u64, Rope)> = HashMap::new();
-    let ticker = crossbeam_channel::tick(FLUSH_INTERVAL);
+    // When the edits in hand are due at the server. Set by the first change of
+    // a batch and cleared when the batch goes, rather than a ticker that runs
+    // for the life of the process: with nothing to send there is nothing to
+    // wake up for, and an editor sitting idle should let its threads sit too.
+    // A deadline rather than a timer restarted per message, or a fast typist
+    // would push the flush ahead of themselves and the server would hear
+    // nothing until they stopped.
+    let mut due: Option<Instant> = None;
 
     loop {
+        let flush = match due {
+            Some(at) => crossbeam_channel::at(at),
+            None => crossbeam_channel::never(),
+        };
         crossbeam_channel::select! {
             recv(rx) -> msg => {
                 let Ok(msg) = msg else { break };
@@ -688,6 +699,9 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
 
                     LspMessage::DidChange { path, language, root, version, text } => {
                         pending.insert(path, ((language, root), version, text));
+                        // The first change of a batch decides when the batch
+                        // goes; the ones after it ride along with it.
+                        due.get_or_insert_with(|| Instant::now() + FLUSH_INTERVAL);
                     }
 
                     LspMessage::Query { request, kind, path, language, root, line, character } => {
@@ -782,7 +796,8 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                     }
                 }
             }
-            recv(ticker) -> _ => {
+            recv(flush) -> _ => {
+                due = None;
                 if !pending.is_empty() {
                     let batch: Vec<_> = pending.drain().collect();
                     for (path, (key, version, text)) in batch {

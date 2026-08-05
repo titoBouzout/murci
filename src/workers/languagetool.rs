@@ -75,9 +75,11 @@ pub fn spawn(actions: Sender<Action>) -> ProseHandle {
     ProseHandle { tx }
 }
 
-/// How often the thread wakes to see whether a pending check has gone quiet
-/// long enough. Coarse on purpose: the wait is `delay_ms`, and this only
-/// decides how precisely it is honoured.
+/// The longest this thread will sleep with a check waiting. The wait itself is
+/// `delay_ms`; this only decides how precisely the end of it is noticed, and it
+/// is a ceiling rather than a heartbeat — with nothing waiting the thread
+/// blocks, because there is no clock to watch and an editor sitting idle should
+/// not be waking a thread ten times a second to be told so.
 const TICK: Duration = Duration::from_millis(100);
 
 fn run(rx: Receiver<Message>, actions: Sender<Action>) {
@@ -89,7 +91,19 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     let mut reported: Option<String> = None;
 
     loop {
-        match rx.recv_timeout(TICK) {
+        // Until the soonest check comes due, and no longer than a tick so a
+        // delay is honoured about as closely as it was before. Nothing due
+        // means nothing to wake up for.
+        let until = waiting
+            .values()
+            .map(|(due, _)| *due)
+            .min()
+            .map(|due| due.saturating_duration_since(Instant::now()).min(TICK));
+        let next = match until {
+            Some(left) => rx.recv_timeout(left),
+            None => rx.recv().map_err(|_| crossbeam_channel::RecvTimeoutError::Disconnected),
+        };
+        match next {
             Ok(Message::Check(check)) => {
                 let due = Instant::now() + Duration::from_millis(check.config.delay_ms);
                 waiting.insert(check.doc, (due, check));
