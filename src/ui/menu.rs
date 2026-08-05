@@ -97,6 +97,23 @@ pub fn submenu<R>(
     });
 }
 
+/// The same, for content that scrolls itself: the room and the no-wrap rule of
+/// [`scrolled`] without its scroll area, so a list that virtualises its own rows
+/// is not put inside a second scroller that can only scroll onto blank space.
+pub fn submenu_scrolling<R>(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    caption: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) {
+    let label = label(state, ui, Mark::None, caption);
+    ui.menu_button(label, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.set_max_height(room(state, ui));
+        add(ui);
+    });
+}
+
 /// The text of a row, as one laid-out run: the glyph in the colour that says
 /// whether it is on, then the caption in the colour text is.
 fn label(

@@ -263,29 +263,36 @@ fn syntax_menu(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Actio
     };
 
     let key = crate::state::pin_key(doc.path.as_deref());
-    super::menu::scrolled(state, ui, |ui| {
-        if let Some(key) = &key {
-            let pinned = state.settings().syntax_by_extension.get(key).map(String::as_str);
-            super::menu::submenu(state, ui, &format!("Open every {key} as…"), |ui| {
-                let caption = match pinned {
-                    Some(name) => format!("Automatic (now {name})"),
-                    None => "Automatic".to_string(),
-                };
-                list(state, ui, pinned, &caption, Command::PinSyntax, &mut run);
-            });
-            ui.separator();
-        }
-        // This file only. `Automatic` is the way back: without it a file told
-        // once what it is could never be told to work it out again.
-        list(
-            state,
-            ui,
-            doc.syntax_choice.as_deref(),
-            "Automatic",
-            Command::SetSyntax,
-            &mut run,
-        );
-    });
+    // Not `menu::scrolled`: this menu *is* the long list, and `list` builds the
+    // scroll area itself so it can virtualise its rows. Wrapping it in a second
+    // one nests two scrollers, and the outer one — whose content is the inner
+    // one, already as tall as the room there is, plus the rows above it — scrolls
+    // by exactly the height of those rows onto nothing. That was the blank space
+    // under the list. So the room is given here and the only scroller is the
+    // list's, sized to whatever is left after the rows drawn above it.
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    ui.set_max_height(super::menu::room(state, ui));
+    if let Some(key) = &key {
+        let pinned = state.settings().syntax_by_extension.get(key).map(String::as_str);
+        super::menu::submenu_scrolling(state, ui, &format!("Open every {key} as…"), |ui| {
+            let caption = match pinned {
+                Some(name) => format!("Automatic (now {name})"),
+                None => "Automatic".to_string(),
+            };
+            list(state, ui, pinned, &caption, Command::PinSyntax, &mut run);
+        });
+        ui.separator();
+    }
+    // This file only. `Automatic` is the way back: without it a file told
+    // once what it is could never be told to work it out again.
+    list(
+        state,
+        ui,
+        doc.syntax_choice.as_deref(),
+        "Automatic",
+        Command::SetSyntax,
+        &mut run,
+    );
     actions
 }
 
@@ -317,8 +324,19 @@ fn list(
     // `menu::scrolled`, because it is the one menu long enough to need its rows
     // virtualised — so the width rule it would have inherited is set here.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-    let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-    let room = super::menu::room(state, ui);
+    // What one row costs from the top of one to the top of the next, worked out
+    // the way a `Button` is: its caption plus the padding around it, never less
+    // than the height a click is given, plus the gap the layout puts under it.
+    // `show_rows` reserves `rows × this` and draws the rows at their real size,
+    // so a guess that is too big leaves a strip of nothing under the last row
+    // and one that is too small hides it — the number has to be the real one.
+    let row = (ui.text_style_height(&egui::TextStyle::Button)
+        + ui.spacing().button_padding.y * 2.0)
+        .max(ui.spacing().interact_size.y)
+        + ui.spacing().item_spacing.y;
+    // Whatever room is left where this list sits: the caller has already capped
+    // the menu at the window, and the rows above this one have had their share.
+    let room = ui.available_height();
     egui::ScrollArea::vertical().max_height(room).show_rows(
         ui,
         row,
