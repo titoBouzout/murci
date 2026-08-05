@@ -325,6 +325,12 @@ pub enum Case {
     Upper,
     Lower,
     Title,
+    /// `fooBar`: the words run together, the first one lowercase.
+    Camel,
+    /// `foo_bar`.
+    Snake,
+    /// `foo-bar`.
+    Kebab,
 }
 
 #[derive(Clone, Debug)]

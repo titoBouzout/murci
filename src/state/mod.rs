@@ -5835,12 +5835,77 @@ pub(crate) fn suggest_copy_name(name: &str) -> String {
     }
 }
 
+/// The words in an identifier, however it was written: `fooBar`, `foo_bar`,
+/// `foo-bar`, `foo bar` and `HTTPServer` all come apart the same way.
+///
+/// Bounded by the text handed in, which is one selection.
+fn words_of(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut prev: Option<char> = None;
+    for ch in text.chars() {
+        if !ch.is_alphanumeric() {
+            // A separator of any kind ends the word and is not part of one.
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            prev = None;
+            continue;
+        }
+        // `fooBar` is two words, and so is the `HTTPServer` kind of run: the
+        // capital that starts a lowercase tail belongs to the tail.
+        if let Some(p) = prev {
+            let camel = p.is_lowercase() && ch.is_uppercase();
+            let digit = p.is_alphabetic() != ch.is_alphabetic();
+            if (camel || digit) && !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        }
+        word.push(ch);
+        prev = Some(ch);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    // `HTTPServer`: the run of capitals is one word until the last of them,
+    // which starts the next. Done as a second pass because it needs to know
+    // what came *after*.
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    for word in words {
+        let chars: Vec<char> = word.chars().collect();
+        let split = chars
+            .windows(2)
+            .position(|pair| pair[0].is_uppercase() && pair[1].is_lowercase());
+        match split.filter(|at| *at > 0) {
+            Some(at) => {
+                out.push(chars[..at].iter().collect());
+                out.push(chars[at..].iter().collect());
+            }
+            None => out.push(word),
+        }
+    }
+    out
+}
+
 /// Recase a run of text. Title case starts a word at any non-alphanumeric
-/// boundary, so `foo_bar-baz` becomes `Foo_Bar-Baz`.
+/// boundary, so `foo_bar-baz` becomes `Foo_Bar-Baz`. The identifier cases —
+/// camel, snake, kebab — take the text apart into words first, so any of them
+/// converts into any other.
+///
+/// Line by line, so a selection spanning several of them is several
+/// identifiers rather than one very long one.
 fn recase(text: &str, case: Case) -> String {
+    if matches!(case, Case::Camel | Case::Snake | Case::Kebab) {
+        return text
+            .split('\n')
+            .map(|line| recase_identifier(line, case))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     match case {
         Case::Upper => text.to_uppercase(),
         Case::Lower => text.to_lowercase(),
+        Case::Camel | Case::Snake | Case::Kebab => unreachable!("handled above"),
         Case::Title => {
             let mut out = String::with_capacity(text.len());
             let mut at_start = true;
@@ -5855,6 +5920,55 @@ fn recase(text: &str, case: Case) -> String {
             out
         }
     }
+}
+
+/// One line's worth of camel, snake or kebab. Leading and trailing whitespace
+/// is left exactly as it was: recasing the word does not also reindent it.
+fn recase_identifier(line: &str, case: Case) -> String {
+    let lead: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+    let tail: String = line
+        .chars()
+        .rev()
+        .take_while(|c| c.is_whitespace())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let body = &line[lead.len()..line.len() - tail.len().min(line.len() - lead.len())];
+    let words = words_of(body);
+    if words.is_empty() {
+        return line.to_string();
+    }
+    let joined = match case {
+        Case::Snake => words
+            .iter()
+            .map(|w| w.to_lowercase())
+            .collect::<Vec<_>>()
+            .join("_"),
+        Case::Kebab => words
+            .iter()
+            .map(|w| w.to_lowercase())
+            .collect::<Vec<_>>()
+            .join("-"),
+        Case::Camel => words
+            .iter()
+            .enumerate()
+            .map(|(index, word)| {
+                let lower = word.to_lowercase();
+                if index == 0 {
+                    return lower;
+                }
+                let mut chars = lower.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => lower,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => unreachable!("only the identifier cases come here"),
+    };
+    format!("{lead}{joined}{tail}")
 }
 
 fn char_class(c: char) -> u8 {
@@ -7429,6 +7543,34 @@ mod tests {
 
     /// F9: the selected lines sorted, with the repeats gone — and with
     /// nothing selected, the file.
+    /// Any of the identifier cases converts into any of the others, whichever
+    /// one the text was written in.
+    #[test]
+    fn identifiers_recase_between_every_shape() {
+        let all = |text: &str| {
+            (
+                recase(text, Case::Camel),
+                recase(text, Case::Snake),
+                recase(text, Case::Kebab),
+            )
+        };
+        for source in ["fooBarBaz", "foo_bar_baz", "foo-bar-baz", "Foo Bar Baz"] {
+            assert_eq!(
+                all(source),
+                ("fooBarBaz".into(), "foo_bar_baz".into(), "foo-bar-baz".into()),
+                "from {source}"
+            );
+        }
+        // A run of capitals is one word up to the last of them.
+        assert_eq!(recase("HTTPServer", Case::Snake), "http_server");
+        // Digits start a word of their own.
+        assert_eq!(recase("utf8Text", Case::Kebab), "utf-8-text");
+        // The indentation is not part of the identifier.
+        assert_eq!(recase("    fooBar", Case::Snake), "    foo_bar");
+        // A selection over several lines is several identifiers.
+        assert_eq!(recase("fooBar\nbazQux", Case::Snake), "foo_bar\nbaz_qux");
+    }
+
     #[test]
     fn sorting_lines_sorts_and_uniques() {
         assert_eq!(

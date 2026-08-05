@@ -37,5 +37,8 @@
   { "caption": "-" },
   { "caption": "Title Case", "command": "title_case" },
   { "caption": "lowercase", "command": "lowercase" },
-  { "caption": "UPPERCASE", "command": "uppercase" }
+  { "caption": "UPPERCASE", "command": "uppercase" },
+  { "caption": "camelCase", "command": "camel_case" },
+  { "caption": "snake_case", "command": "snake_case" },
+  { "caption": "kebab-case", "command": "kebab_case" }
 ]

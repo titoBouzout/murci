@@ -387,6 +387,9 @@ impl Command {
             ("Title Case".into(), Command::Recase(Case::Title)),
             ("lowercase".into(), Command::Recase(Case::Lower)),
             ("UPPERCASE".into(), Command::Recase(Case::Upper)),
+            ("camelCase".into(), Command::Recase(Case::Camel)),
+            ("snake_case".into(), Command::Recase(Case::Snake)),
+            ("kebab-case".into(), Command::Recase(Case::Kebab)),
             (
                 "Add Caret Above".into(),
                 Command::AddCaretVertical { down: false },
@@ -802,6 +805,9 @@ impl Command {
             "uppercase" | "upper_case" => Command::Recase(Case::Upper),
             "lowercase" | "lower_case" => Command::Recase(Case::Lower),
             "title_case" | "titlecase" => Command::Recase(Case::Title),
+            "camel_case" | "camelcase" => Command::Recase(Case::Camel),
+            "snake_case" | "snakecase" => Command::Recase(Case::Snake),
+            "kebab_case" | "kebabcase" => Command::Recase(Case::Kebab),
 
             "command_palette" | "show_command_palette" | "commands" => Command::CommandPalette,
             "close_palette" | "close_command_palette" => Command::ClosePalette,
