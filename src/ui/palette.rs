@@ -28,7 +28,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         return Vec::new();
     };
     let mut actions: Vec<Action> = Vec::new();
-    let theme = &state.theme;
+    let theme = state.theme();
     let metrics = &theme.metrics;
     let rows_shown = metrics.palette_rows;
 

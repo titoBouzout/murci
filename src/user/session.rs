@@ -6,9 +6,13 @@
 //! here only when it differs from the file, so the ordinary tab is still a
 //! path and the file is still read from disk.
 //!
-//! Preferences — zoom, font size, word wrap, the sidebar's shape —
-//! live in `settings.json`, because they are choices rather than the residue of
-//! one work session, and this file is rewritten on every exit.
+//! Preferences — zoom, font size, word wrap, the sidebar's shape — live in
+//! `settings.json`, because they are choices rather than the residue of one
+//! work session, and this file is rewritten on every exit. What is here is
+//! *which window* said something different: the file is one set of defaults,
+//! and a second window with the sidebar on the other side is part of the shape
+//! of the session rather than a second opinion about the program. The first
+//! window is what the file says, so only the others carry any.
 //!
 //! It lives in the user folder next to the maps, is plain JSON, and every field
 //! is optional-by-default — an older or hand-edited file loses at most the
@@ -48,6 +52,15 @@ pub struct Session {
     pub expanded: Vec<PathBuf>,
 }
 
+/// What one window had said for itself: the preferences where it disagreed
+/// with `settings.json`, by name.
+///
+/// Only the disagreements, because that is what a window's own answers *are*
+/// — see `settings::overrides`. Writing the lot would freeze a window at the
+/// values it happened to have, and an edit to `settings.json` afterwards would
+/// reach nothing.
+pub type Overrides = serde_json::Map<String, serde_json::Value>;
+
 /// One more window, and what it was showing — its tabs *and* its sidebar.
 ///
 /// The listings are shared by every window, but which folders a window shows
@@ -68,6 +81,10 @@ pub struct WindowSession {
     pub tabs: Vec<TabSession>,
     pub tree_roots: Vec<PathBuf>,
     pub expanded: Vec<PathBuf>,
+    /// What this window had said for itself: the sidebar on the right, its own
+    /// scheme, word wrap off. Without it a second window comes back wearing
+    /// the file's answers, which is the arrangement you had, undone.
+    pub settings: Overrides,
 }
 
 /// One tab, and what it takes to bring it back.

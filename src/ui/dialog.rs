@@ -18,7 +18,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         return Vec::new();
     };
     let mut actions = Vec::new();
-    let theme = &state.theme;
+    let theme = state.theme();
     let metrics = &theme.metrics;
 
     // Keys first, and consumed, so Enter and Escape mean the dialog rather
@@ -54,7 +54,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
             ui.label(
                 egui::RichText::new(&dialog.title)
                     .strong()
-                    .size(state.font_size + 1.0)
+                    .size(state.settings().font_size + 1.0)
                     .color(theme.text),
             );
             ui.add_space(metrics.dialog_gap);

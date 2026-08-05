@@ -123,7 +123,7 @@ fn label(
         // The one in force is in the accent, the rest in the dim: a menu is
         // read by glancing down the left edge of it, and the answer has to be
         // findable there without reading a single caption.
-        run(glyph, if on { state.theme.accent } else { state.theme.text_dim });
+        run(glyph, if on { state.theme().accent } else { state.theme().text_dim });
         run(" ", text);
     }
     run(caption, text);
@@ -155,7 +155,7 @@ pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui:
     // scrolling — the entries would simply not be there.
     let frame = ui.style().spacing.menu_margin.sum().y + 8.0;
     let window = ui.ctx().viewport_rect().height() - frame;
-    let cap = state.theme.metrics.menu_max_height;
+    let cap = state.theme().metrics.menu_max_height;
     let room = if cap > 0.0 { window.min(cap) } else { window }.max(64.0);
     // The room has to be *given* as well as asked for. A scroll area is no
     // taller than the space its parent offers, and the space a popup offers is
@@ -173,6 +173,6 @@ pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui:
 pub fn room(state: &AppState, ui: &egui::Ui) -> f32 {
     let frame = ui.style().spacing.menu_margin.sum().y + 8.0;
     let window = ui.ctx().viewport_rect().height() - frame;
-    let cap = state.theme.metrics.menu_max_height;
+    let cap = state.theme().metrics.menu_max_height;
     if cap > 0.0 { window.min(cap) } else { window }.max(64.0)
 }

@@ -591,11 +591,11 @@ impl Command {
                     .and_then(|d| d.path.as_deref())?;
                 !state.language_tool.skips_file(path)
             }
-            Command::ToggleSidebar => state.win().sidebar.visible,
+            Command::ToggleSidebar => state.settings().sidebar_visible,
             Command::ToggleMinimap => view.and_then(|v| state.views.get(&v))?.minimap,
             Command::ToggleCurrentLine => view.and_then(|v| state.views.get(&v))?.current_line,
-            Command::ToggleWhitespace => state.show_whitespace,
-            Command::ToggleIndentGuides => state.indent_guides,
+            Command::ToggleWhitespace => state.settings().show_whitespace,
+            Command::ToggleIndentGuides => state.settings().indent_guides,
             Command::ToggleWordWrap => view.and_then(|v| state.views.get(&v))?.word_wrap,
             _ => return None,
         })

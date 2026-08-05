@@ -337,6 +337,60 @@ impl Settings {
     }
 }
 
+/// What a window has said for itself: the preferences where it disagrees with
+/// the file, by name.
+///
+/// This is the whole of "a window branches out". There is no flag per setting
+/// and nothing to keep in step — a window's own answers are, by definition,
+/// the ones that differ from the defaults, so they can be worked out whenever
+/// they are wanted and never go stale. Named rather than typed so that a
+/// setting added later is carried without a line of code here, and so that a
+/// session written by an older build loses only the settings it never knew of.
+///
+/// Costs one comparison per setting: a fixed number, however long the session.
+pub fn overrides(mine: &Settings, defaults: &Settings) -> serde_json::Map<String, serde_json::Value> {
+    let (Ok(serde_json::Value::Object(mine)), Ok(serde_json::Value::Object(theirs))) =
+        (serde_json::to_value(mine), serde_json::to_value(defaults))
+    else {
+        return Default::default();
+    };
+    mine.into_iter()
+        .filter(|(key, value)| theirs.get(key) != Some(value))
+        .collect()
+}
+
+/// The defaults, with a window's own answers put back over them. The inverse
+/// of `overrides`, and what a window is restored from.
+pub fn with_overrides(
+    defaults: &Settings,
+    overrides: &serde_json::Map<String, serde_json::Value>,
+) -> Settings {
+    let Ok(serde_json::Value::Object(mut base)) = serde_json::to_value(defaults) else {
+        return defaults.clone();
+    };
+    for (key, value) in overrides {
+        // A name this build does not know is dropped rather than kept: it
+        // would only be handed straight back to a deserialiser that refuses
+        // it, taking the settings that *are* understood down with it.
+        if base.contains_key(key) {
+            base.insert(key.clone(), value.clone());
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(base))
+        .map(Settings::clamped)
+        .unwrap_or_else(|_| defaults.clone())
+}
+
+/// The file has changed: what this window should be wearing now.
+///
+/// Where it agreed with the old file it follows the new one — that is a hand
+/// edit reaching the windows that never disagreed. Where it did not, it keeps
+/// its own answer, because that answer is the user having said something about
+/// *this* window and no read may take it back.
+pub fn rebase(mine: &Settings, was: &Settings, now: &Settings) -> Settings {
+    with_overrides(now, &overrides(mine, was))
+}
+
 /// Every setting, in the order the file lists them, and the one line each gets
 /// above it. The list is checked against the struct by a test, so a new
 /// preference that nobody described does not compile past `cargo test` — a

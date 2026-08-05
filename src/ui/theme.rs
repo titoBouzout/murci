@@ -12,6 +12,10 @@ use crate::user::theme::Metrics;
 /// three lists that must agree is two lists that will not.
 macro_rules! colors {
     ($($field:ident = $name:literal, $doc:literal, $r:literal $g:literal $b:literal;)*) => {
+        // Cloned per window: a window wears its own scheme, and the cheapest
+        // way to give it one is to hand it a copy of the colours rather than
+        // to re-read the file it came from.
+        #[derive(Clone)]
         pub struct Theme {
             $(pub $field: Color32,)*
             styles: [Color32; Style::COUNT],

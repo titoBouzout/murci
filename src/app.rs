@@ -24,13 +24,18 @@ pub struct App {
     applied_zoom: f32,
     /// The font name the atlas was built from, for the same reason.
     applied_font: String,
+    /// The colours egui's own frames — menus, tooltips, the shadow under a
+    /// popup — were last dressed in: the scheme's name and the revision it was
+    /// built at. Windows may wear different ones, so this is per *pass* rather
+    /// than per frame, and only when it changed: see `dress`.
+    applied_scheme: (String, u64),
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let (workers, inbox) = Workers::new();
         let state = AppState::default();
-        state.theme.apply(&cc.egui_ctx);
+        state.theme().apply(&cc.egui_ctx);
         // Before anything is drawn: it rebuilds the font atlas, and every
         // glyph in the chrome comes out of it.
         ui::icon::install(&cc.egui_ctx, "");
@@ -41,6 +46,7 @@ impl App {
             inbox,
             applied_zoom: 1.0,
             applied_font: String::new(),
+            applied_scheme: (String::new(), 0),
         };
 
         // The user's maps, layered over the built-in ones.
@@ -220,6 +226,22 @@ fn claim_dropped_tab(ctx: &egui::Context, state: &mut AppState, workers: &Worker
     }
 }
 
+/// Dress egui's own frames — menus, tooltips, the shadow under a popup — in
+/// the colours of the window about to be drawn.
+///
+/// Only when they changed: two windows wearing one scheme, which is the
+/// ordinary case, is one call on the first frame and none after it. Everything
+/// the editor paints itself already reads `state.theme()`, which is this
+/// window's; this is for the parts egui draws.
+fn dress(ctx: &egui::Context, state: &AppState, applied: &mut (String, u64)) {
+    let now = (state.settings().color_scheme.clone(), state.theme_rev);
+    if *applied == now {
+        return;
+    }
+    *applied = now;
+    state.theme().apply(ctx);
+}
+
 /// Push it only when it changes: setting a title is a round trip to the window
 /// manager, and it is the same string on all but a handful of frames.
 fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: WindowId) {
@@ -241,6 +263,7 @@ impl eframe::App for App {
             inbox,
             applied_zoom,
             applied_font,
+            applied_scheme,
         } = self;
 
         // 1. Worker replies. Bounded per frame so a flood of diagnostics can
@@ -267,6 +290,7 @@ impl eframe::App for App {
         let mut focused = None;
 
         state.apply(Action::FocusWindow(windows[0]), workers);
+        dress(&ctx, state, applied_scheme);
         let actions = ui::render(state, ui);
         dirty |= !actions.is_empty();
         for action in actions {
@@ -290,14 +314,17 @@ impl eframe::App for App {
                 .with_min_inner_size([700.0, 420.0])
                 .with_title(window_title(state, id))
                 // Whatever the first window wears, so a second one is the same
-                // program rather than a differently-shaped one.
-                .with_decorations(state.window_decorations)
+                // program rather than a differently-shaped one — and a window
+                // is built with its decorations, so this is not a preference a
+                // window can change for itself anyway.
+                .with_decorations(state.file_settings().window_decorations)
                 .with_icon(ui::icon::app_icon());
             ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
                 state.apply(Action::FocusWindow(id), workers);
+                dress(ctx, state, applied_scheme);
                 let mut actions = Vec::new();
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE.fill(state.theme.bg))
+                    .frame(egui::Frame::NONE.fill(state.theme().bg))
                     .show(ctx, |ui| actions = ui::render(state, ui));
                 // The window manager's close button. The window goes; the
                 // documents in it survive as long as another window shows them.
@@ -364,17 +391,24 @@ impl eframe::App for App {
 
         // Zoom is the one piece of state egui owns rather than us; push it
         // across only when it actually moved (it rebuilds the font atlas).
-        if state.zoom != *applied_zoom {
-            *applied_zoom = state.zoom;
-            ctx.set_zoom_factor(state.zoom);
+        //
+        // It is also the one preference that cannot be per window, however
+        // much it is one: egui keeps a single zoom factor for the process and
+        // applies it at the outermost viewport, so there is nowhere to put a
+        // second one. Every window is drawn at the focused window's zoom, and
+        // each still remembers its own across a restart. The font below is
+        // global for the same kind of reason — one glyph atlas.
+        if state.settings().zoom != *applied_zoom {
+            *applied_zoom = state.settings().zoom;
+            ctx.set_zoom_factor(state.settings().zoom);
         }
 
         // And the font, for exactly the same reason: naming one rebuilds the
         // glyph atlas, so it happens on the frame the setting changed and not
         // on any of the frames after it.
-        if state.font != *applied_font {
-            applied_font.clone_from(&state.font);
-            ui::icon::install(&ctx, &state.font);
+        if state.settings().font != *applied_font {
+            applied_font.clone_from(&state.settings().font);
+            ui::icon::install(&ctx, &state.settings().font);
         }
 
         // Dragging blank tab bar moves the window: there is no title bar to
@@ -426,8 +460,10 @@ impl eframe::App for App {
             eprintln!("places: {err}");
         }
         // Preferences changed with a chord (zoom, font size, word wrap) are
-        // still preferences, so they go back to the file they came from.
-        if let Err(err) = self.state.settings().save() {
+        // still preferences, so they go back to the file they came from — the
+        // first window's, which is the window the file follows. A second
+        // window's are its own and went into the session with it.
+        if let Err(err) = self.state.file_settings().save() {
             eprintln!("settings: {err}");
         }
         self.workers.lsp.shutdown();

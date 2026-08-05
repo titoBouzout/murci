@@ -82,7 +82,7 @@ pub fn taken(ctx: &egui::Context) -> Option<Action> {
 /// Where a tooltip is put and what it is drawn in — the half that is the same
 /// for both entry points.
 fn raise(state: &AppState, mut tip: egui::Tooltip<'_>, text: String) {
-    let theme = &state.theme;
+    let theme = state.theme();
     let metrics = &theme.metrics;
     let frame = egui::Frame::NONE
         .fill(theme.tooltip)

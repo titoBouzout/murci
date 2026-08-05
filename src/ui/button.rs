@@ -25,7 +25,7 @@ pub fn icon(
     hint: &str,
     selected: bool,
 ) -> egui::Response {
-    let side = state.theme.metrics.icon_button;
+    let side = state.theme().metrics.icon_button;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     paint(state, ui, rect, glyph, selected, response.hovered());
     super::tooltip::on(state, &response, hint);
@@ -42,7 +42,7 @@ pub fn icon_at(
     glyph: &str,
     hint: &str,
 ) -> egui::Response {
-    let side = state.theme.metrics.icon_button;
+    let side = state.theme().metrics.icon_button;
     let square = Rect::from_center_size(rect.center(), Vec2::splat(side.min(rect.height())));
     let response = ui.interact(rect, id, Sense::click());
     paint(state, ui, square, glyph, false, response.hovered());
@@ -60,7 +60,7 @@ fn paint(
     selected: bool,
     hovered: bool,
 ) {
-    let theme = &state.theme;
+    let theme = state.theme();
     let metrics = &theme.metrics;
     if selected || hovered {
         ui.painter().rect_filled(
@@ -89,7 +89,7 @@ pub fn icon_menu<R>(
     hint: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) {
-    let side = state.theme.metrics.icon_button;
+    let side = state.theme().metrics.icon_button;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
     paint(state, ui, rect, glyph, open, response.hovered());

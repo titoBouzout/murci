@@ -44,7 +44,7 @@ const SLIDE: f32 = 0.12;
 /// screen — and never to the documents behind them.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
-    let theme = &state.theme;
+    let theme = state.theme();
     let metrics = &theme.metrics;
     let full = ui.max_rect();
     let count = state.win().tabs.len();
@@ -526,7 +526,7 @@ fn paint_tab(
     response: &egui::Response,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
-    let theme = &state.theme;
+    let theme = state.theme();
     let metrics = &theme.metrics;
     let tab = &state.win().tabs[index];
     let cx = super::Ctx {

@@ -63,7 +63,7 @@ impl Panel for FileTreePanel {
         if rows.is_empty() {
             return None;
         }
-        let metrics = &cx.state.theme.metrics;
+        let metrics = &cx.state.theme().metrics;
         let font = egui::FontId::proportional(13.0);
         let widest = ctx.fonts_mut(|fonts| {
             rows.iter()
@@ -87,7 +87,7 @@ impl Panel for FileTreePanel {
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {
         let mut actions = Vec::new();
         let state = cx.state;
-        let theme = &state.theme;
+        let theme = state.theme();
 
         // Empty because no folder was opened, or because the user closed every
         // root: either way there is nothing to show but the way back.

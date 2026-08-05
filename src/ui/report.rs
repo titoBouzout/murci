@@ -57,7 +57,7 @@ pub fn show(
     anchor: Pos2,
 ) -> Vec<Action> {
     let mut actions: Vec<Action> = Vec::new();
-    let theme = &state.theme;
+    let theme = state.theme();
     let metrics = &theme.metrics;
     let (view, at) = (report.view, report.at);
 
@@ -103,12 +103,12 @@ pub fn show(
     // real one is not known until the rows have been laid out. Only for the
     // box that hangs under a mark: a pointer-placed one is already where the
     // measurement says it goes.
-    let guess = state.font_size * 9.0;
+    let guess = state.settings().font_size * 9.0;
     if pointer.is_none()
         && screen.bottom() - pos.y < guess
         && pos.y - screen.top() > screen.bottom() - pos.y
     {
-        pos.y = (pos.y - state.font_size - guess).max(screen.top());
+        pos.y = (pos.y - state.settings().font_size - guess).max(screen.top());
     }
 
     let mut first_button: Option<Rect> = None;
@@ -186,9 +186,9 @@ fn rows(
     correction: &Correction,
     actions: &mut Vec<Action>,
 ) -> Option<Rect> {
-    let theme = &state.theme;
+    let theme = state.theme();
     let gap = theme.metrics.report_gap;
-    let size = state.font_size;
+    let size = state.settings().font_size;
 
     // The title, with the language the server decided it was reading in
     // brackets after it. Worth the room: the language is detected sentence by
@@ -329,7 +329,7 @@ pub const CAPTIONS: [&str; 4] = ["Ignore", "Disable Rule", "Disable Scope", "Dis
 /// around one, and the gaps between them. Four strings and a font — it is not
 /// proportional to anything, and it runs only while a report is open.
 fn buttons_width(ui: &egui::Ui, state: &AppState) -> f32 {
-    let font = egui::FontId::proportional(state.font_size - 2.0);
+    let font = egui::FontId::proportional(state.settings().font_size - 2.0);
     let padding = ui.spacing().button_padding.x * 2.0;
     let gaps = ui.spacing().item_spacing.x * (CAPTIONS.len() - 1) as f32;
     let text: f32 = ui.ctx().fonts_mut(|f| {
@@ -346,8 +346,8 @@ fn buttons_width(ui: &egui::Ui, state: &AppState) -> f32 {
 fn button(ui: &mut egui::Ui, caption: &str, state: &AppState) -> egui::Response {
     ui.add(egui::Button::new(
         egui::RichText::new(caption)
-            .size(state.font_size - 2.0)
-            .color(state.theme.text_dim),
+            .size(state.settings().font_size - 2.0)
+            .color(state.theme().text_dim),
     ))
 }
 
@@ -357,9 +357,9 @@ fn suggestion(ui: &mut egui::Ui, caption: &str, state: &AppState) -> egui::Respo
     ui.add(
         egui::Button::new(
             egui::RichText::new(caption)
-                .size(state.font_size)
-                .color(state.theme.text),
+                .size(state.settings().font_size)
+                .color(state.theme().text),
         )
-        .fill(state.theme.accent.gamma_multiply(0.55)),
+        .fill(state.theme().accent.gamma_multiply(0.55)),
     )
 }

@@ -280,11 +280,11 @@ fn draw(
     chrome: Chrome,
 ) -> Vec<Action> {
     let state = cx.state;
-    let theme: &Theme = &state.theme;
+    let theme: &Theme = state.theme();
     let mut actions: Vec<Action> = Vec::new();
 
     let metrics = &theme.metrics;
-    let font = FontId::monospace(state.font_size);
+    let font = FontId::monospace(state.settings().font_size);
     let (row_h, char_w) = ui.ctx().fonts_mut(|f| {
         (
             // `line_spacing` is air the theme adds to every row, so a file can
@@ -364,8 +364,8 @@ fn draw(
     // appeared or vanished between them.
     // `Some(width)` when this view wants the diagram, `None` when it wants the
     // plain bar — the same shape `Rail::layout` reads.
-    let minimap = (view.minimap && chrome.minimap).then_some(state.minimap_width);
-    let coarse = if state.scroll_past_end {
+    let minimap = (view.minimap && chrome.minimap).then_some(state.settings().minimap_width);
+    let coarse = if state.settings().scroll_past_end {
         (line_count as f32).max(1.0) - 1.0
     } else {
         (line_count.saturating_sub(rows_fit) as f32).max(0.0)
@@ -378,10 +378,10 @@ fn draw(
     };
     let probe = Rail::layout(&m, view, line_count, coarse, minimap);
     let probe_wrap = view.word_wrap.then(|| cols_of(&probe) as usize);
-    let max_scroll = if state.scroll_past_end {
+    let max_scroll = if state.settings().scroll_past_end {
         coarse
     } else {
-        tail_line(doc, state.tab_width, probe_wrap, rows_fit) as f32
+        tail_line(doc, state.settings().tab_width, probe_wrap, rows_fit) as f32
     };
     let rail = Rail::layout(&m, view, line_count, max_scroll, minimap);
     let text_right = rail.as_ref().map(|r| r.rect.left()).unwrap_or(rect.right());
@@ -435,11 +435,11 @@ fn draw(
     // testing all read this, and it is bounded by the rows that fit.
     let layout = Layout::visible(
         doc,
-        state.tab_width,
+        state.settings().tab_width,
         first_line,
         visible_rows,
         wrap,
-        state.show_whitespace,
+        state.settings().show_whitespace,
     );
 
     // Carets are sorted and disjoint, so the ones a row touches are a
@@ -468,7 +468,7 @@ fn draw(
     // read rather than edited: a band across a hover is a caret nobody put
     // there.
     let banding = if state.is_popup(tab) {
-        state.popup_current_line
+        state.settings().popup_current_line
     } else {
         view.current_line
     };
@@ -482,7 +482,7 @@ fn draw(
     // is tiny by construction, which is why the row loop below can scan it
     // rather than index it.
     let mut brackets: Vec<usize> = Vec::new();
-    if !state.bracket_pairs.is_empty() && cx.is_active_tab {
+    if !state.settings().bracket_pairs.is_empty() && cx.is_active_tab {
         let span = layout.span();
         for caret in carets_touching(carets, span.0, span.1) {
             // Only a caret that is *placed*, not one dragging a selection: a
@@ -494,8 +494,8 @@ fn draw(
             if let Some((open, close)) = bracket_pair(
                 &doc.text,
                 caret.cursor,
-                &state.bracket_pairs,
-                state.bracket_scan,
+                &state.settings().bracket_pairs,
+                state.settings().bracket_scan,
             ) {
                 brackets.push(open);
                 brackets.push(close);
@@ -506,8 +506,8 @@ fn draw(
     // How far each laid-out line's indentation reaches, in display columns —
     // where its hairlines stop. Empty when the guides are off, which is also
     // the whole of the cost of having them off.
-    let guides = state.indent_guides.then(|| indents(&layout));
-    let tab_stop = state.tab_width.max(1) as u32;
+    let guides = state.settings().indent_guides.then(|| indents(&layout));
+    let tab_stop = state.settings().tab_width.max(1) as u32;
 
     // The band of squiggle the pointer is on, and what it says: the tooltip is
     // centred on the band, so the box it explains has to be carried with it.
@@ -1004,7 +1004,7 @@ fn draw(
                 t
             }
         };
-        let alpha = caret_alpha(t - started, state.caret_blink_ms);
+        let alpha = caret_alpha(t - started, state.settings().caret_blink_ms);
         let span = layout.span();
         let mut any = false;
         for caret in carets_touching(carets, span.0, span.1) {
@@ -1021,7 +1021,7 @@ fn draw(
                 );
             }
         }
-        if any && state.caret_blink_ms > 0 {
+        if any && state.settings().caret_blink_ms > 0 {
             // Blinking means the frame after next always differs — but only
             // during a fade is that difference worth a frame each. On the
             // plateaus the caret is the same caret, so the editor idles there
@@ -1056,7 +1056,7 @@ fn draw(
                 theme,
                 rail,
                 doc,
-                state.tab_width,
+                state.settings().tab_width,
                 line_count,
                 carets,
                 banding,
@@ -1589,7 +1589,7 @@ fn draw(
         if !view.word_wrap {
             let (line_start, line_end) = doc.line_range(cursor_line);
             let raw: String = doc.text.slice(line_start..line_end).to_string();
-            let (_, cols, _) = expand(&raw, state.tab_width, false);
+            let (_, cols, _) = expand(&raw, state.settings().tab_width, false);
             let col = cols[(cursor.clamp(line_start, line_end) - line_start).min(cols.len() - 1)]
                 as f32;
             x = view.scroll_x;
@@ -1724,7 +1724,7 @@ fn hover_watch(
     let leave_id = response.id.with("hover_leave");
     let report_leave = response.id.with("report_leave");
     let now = ui.input(|i| i.time);
-    let delay = state.hover_delay_ms;
+    let delay = state.settings().hover_delay_ms;
 
     // Take down what the pointer opened, once it has been away long enough to
     // mean it. Called every frame the pointer is off the word, and the clock

@@ -19,7 +19,7 @@ impl Panel for SearchPanel {
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {
         let mut actions = Vec::new();
         let state = cx.state;
-        let theme = &state.theme;
+        let theme = state.theme();
 
         let names = state.search.names;
 
@@ -103,7 +103,7 @@ impl Panel for SearchPanel {
 
         // A hit is two lines — the file, then the line it matched on — so the
         // theme's row height is doubled and its padding counted once.
-        let metrics = &cx.state.theme.metrics;
+        let metrics = &cx.state.theme().metrics;
         let row_h = (metrics.row_height * 2.0)
             .max(ui.text_style_height(&egui::TextStyle::Body) * 2.0 + metrics.row_padding.vertical());
         egui::ScrollArea::vertical()

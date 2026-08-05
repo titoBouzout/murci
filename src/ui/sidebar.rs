@@ -15,31 +15,31 @@ const WIDTH_RANGE: egui::Rangef = egui::Rangef { min: 140.0, max: 800.0 };
 /// The tab bar asks this and leaves the cross out when the answer is yes, so
 /// there is exactly one of them and it does not move when the sidebar flips.
 pub fn owns_window_close(state: &AppState) -> bool {
-    state.win().sidebar.visible && state.win().sidebar.side == Side::Right
+    state.settings().sidebar_visible && state.settings().sidebar_side == Side::Right
 }
 
 /// The sidebar host. Flipping sides is a state read, not a rebuild: the panel
 /// list and the active panel are identical either way.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
-    if !state.win().sidebar.visible {
+    if !state.settings().sidebar_visible {
         return actions;
     }
 
     let id = egui::Id::new(("sidebar", state.win().id.0));
-    let panel = match state.win().sidebar.side {
+    let panel = match state.settings().sidebar_side {
         Side::Left => egui::Panel::left(id),
         Side::Right => egui::Panel::right(id),
     };
 
     let response = panel
         .resizable(true)
-        .default_size(state.win().sidebar.width)
+        .default_size(state.settings().sidebar_width)
         .size_range(egui::Rangef::new(WIDTH_RANGE.min, WIDTH_RANGE.max))
         .frame(
             egui::Frame::NONE
-                .fill(state.theme.chrome)
-                .inner_margin(state.theme.metrics.sidebar_padding),
+                .fill(state.theme().chrome)
+                .inner_margin(state.theme().metrics.sidebar_padding),
         )
         .show(ui, |ui| {
             // The strip across the top: which panel is showing, the folders
@@ -66,7 +66,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             let grip = ui.interact(
                 egui::Rect::from_min_size(
                     band.min,
-                    egui::vec2(band.width(), state.theme.metrics.icon_button),
+                    egui::vec2(band.width(), state.theme().metrics.icon_button),
                 ),
                 ui.id().with("sidebar_grip"),
                 egui::Sense::click_and_drag(),
@@ -81,14 +81,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // allocated right to left centred itself in what was left, so the
             // two ends of one strip sat on two different middles. One band, one
             // middle, and both ends land on it.
-            let row = egui::vec2(ui.available_width(), state.theme.metrics.icon_button);
+            let row = egui::vec2(ui.available_width(), state.theme().metrics.icon_button);
             ui.allocate_ui_with_layout(
                 row,
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for panel in &state.panels {
-                    let selected = state.win().sidebar.active == panel.id();
+                    let selected = state.settings().panel == panel.id();
                     if super::button::icon(state, ui, panel.icon(), panel.title(), selected)
                         .clicked()
                     {
@@ -115,7 +115,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     super::button::icon_menu(state, ui, super::icon::FOLDERS, "Folders", |ui| {
                         actions.extend(folders_menu(state, ui));
                     });
-                    let flip = match state.win().sidebar.side {
+                    let flip = match state.settings().sidebar_side {
                         Side::Left => (super::icon::CHEVRON_RIGHT, Side::Right, "Move sidebar right"),
                         Side::Right => (super::icon::CHEVRON_LEFT, Side::Left, "Move sidebar left"),
                     };
@@ -137,7 +137,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 tab: state.active_tab_id(),
                 is_active_tab: false,
             };
-            if let Some(panel) = state.panels.iter().find(|p| p.id() == state.win().sidebar.active) {
+            if let Some(panel) = state.panels.iter().find(|p| p.id() == state.settings().panel) {
                 actions.extend(panel.ui(&cx, ui));
             }
         });
@@ -145,7 +145,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // The user's drag is authoritative; write it back through an action so the
     // stored width and the rendered width can never disagree.
     let width = response.response.rect.width();
-    if (width - state.win().sidebar.width).abs() > 0.5 {
+    if (width - state.settings().sidebar_width).abs() > 0.5 {
         actions.push(Action::SetSidebarWidth(width));
     }
 
@@ -162,7 +162,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let fit = state
             .panels
             .iter()
-            .find(|p| p.id() == state.win().sidebar.active)
+            .find(|p| p.id() == state.settings().panel)
             .and_then(|p| p.preferred_width(&cx, ui.ctx()))
             .map(|w| w.clamp(WIDTH_RANGE.min, WIDTH_RANGE.max));
         if let Some(fit) = fit {
@@ -171,7 +171,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // there as well — otherwise the state would say one thing and the
             // screen show another.
             let mut outer = response.response.rect;
-            match state.win().sidebar.side {
+            match state.settings().sidebar_side {
                 Side::Left => outer.max.x = outer.min.x + fit,
                 Side::Right => outer.min.x = outer.max.x - fit,
             }

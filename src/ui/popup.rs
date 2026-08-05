@@ -37,11 +37,11 @@ const MEASURED: usize = 40;
 /// bottom-left of the character it was asked about.
 pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Action> {
     let state = cx.state;
-    let theme = &state.theme;
+    let theme = state.theme();
     let mut actions: Vec<Action> = Vec::new();
     let focused = state.focus() == Some(popup.id);
 
-    let font = egui::FontId::monospace(state.font_size);
+    let font = egui::FontId::monospace(state.settings().font_size);
     let (row_h, char_w) = ui.ctx().fonts_mut(|f| {
         (
             f.row_height(&font).max(1.0),
@@ -61,7 +61,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let doc = state
         .view(popup.id)
         .and_then(|v| state.docs.get(v.doc));
-    let cap = if wraps { state.popup_code_width.max(8) } else { usize::MAX };
+    let cap = if wraps { state.settings().popup_code_width.max(8) } else { usize::MAX };
     let (lines, cols) = match doc {
         Some(doc) => {
             let cols = doc
@@ -89,7 +89,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         }
         None => (1, 0),
     };
-    let pad = state.popup_padding;
+    let pad = state.settings().popup_padding;
     let title_h = row_h + 8.0;
     // Hover text carries no title bar: it says what is under the pointer, and
     // a strip saying "hover" over the top of that is a label on a label. The
@@ -113,15 +113,15 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let chrome = popup.content.chrome();
     // The same two numbers the editor lays itself out with: the gutter's own
     // width, plus the air between it and the first character.
-    let gutter_w = state.theme.metrics.editor_padding.left
+    let gutter_w = state.theme().metrics.editor_padding.left
         + if chrome.gutter {
-            digits(lines) as f32 * char_w + state.theme.metrics.gutter_padding.horizontal() + 2.0
+            digits(lines) as f32 * char_w + state.theme().metrics.gutter_padding.horizontal() + 2.0
         } else {
             0.0
         };
     let floor = if titled { MIN_W } else { MIN_W_BARE };
     let wanted_h = lines as f32 * row_h + chrome_h + pad * 2.0
-        + state.theme.metrics.editor_padding.top;
+        + state.theme().metrics.editor_padding.top;
 
     // How tall it gets is not a choice and never was: below the character it
     // points at, or above when there is more room there, and as much of that
@@ -139,7 +139,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let w = match popup.width {
         Some(w) => w.clamp(floor, screen.width()),
         None => (cols as f32 * char_w + gutter_w + rail_w + pad * 2.0 + 2.0)
-            .min(state.popup_width.unwrap_or(MAX_W))
+            .min(state.settings().popup_width.unwrap_or(MAX_W))
             .clamp(floor, screen.width()),
     };
     let size = Vec2::new(w, h);
@@ -321,7 +321,7 @@ fn resize_grip(ui: &egui::Ui, popup: &Popup, size: Vec2) -> Vec<Action> {
 
 fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec<Action> {
     let mut actions = Vec::new();
-    let theme = &cx.state.theme;
+    let theme = cx.state.theme();
     let hint = match &popup.kind {
         PopupKind::Locations(_) => Some("enter opens, shift+enter peeks"),
         // A peek is a view onto the real file, so it says so: what is typed in

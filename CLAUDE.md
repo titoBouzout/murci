@@ -166,6 +166,38 @@ because a task would be easier from a clean tree.
   fine; per workflow rule 3, `git show HEAD:assets/<file>` is how a user copy
   is checked without touching anything.
 
+## The eighth hard rule: a preference belongs to a window
+
+`settings.json` is where a window *starts*, not what every window is. Zoom,
+word wrap, the minimap, the scheme, the side the sidebar is on — each is a
+choice about the window you are looking at, and a second window is a second
+place you are working, not a second opinion about the program.
+
+- **`AppState::settings()` is this window's** (`Window::settings`), and it is
+  the only way to read a preference. There is no program-wide answer to "is
+  word wrap on". `AppState::defaults` is the *file*, and is read for exactly
+  two things: what a window with no parent starts from, and what says which of
+  a window's answers are its own.
+- **A window inherits, then branches.** `open_window` copies the settings and
+  the colours of the window it was opened from; from then on the two disagree
+  freely. A window's own answers are worked out, never tracked: they are the
+  ones that differ from `defaults` (`settings::overrides`), so there is no flag
+  per setting and nothing that can go stale.
+- **A read of the file may not undo them.** `apply_settings` rebases every
+  window — the new value where it agreed with the old file, its own where it
+  did not — so a hand edit reaches the windows that never disagreed and none of
+  the ones that did. That is the sixth rule, per window.
+- **The first window is the one the file follows** (`file_settings`), which is
+  what a single-window editor has always done; every other window's are carried
+  across a restart by `session.json`, as overrides. Once it is closed nothing
+  writes the file: a window closing is not the user saying its answers should
+  become everyone's.
+- **The exceptions are the ones that are not about a window.** A syntax pinned
+  to an extension is about a file type, and that file may be open in the other
+  window: `set_everywhere`, with the reason at the site. Zoom and the font are
+  the other way round — per window in state, but applied to whichever window is
+  focused, because egui keeps one zoom factor and one glyph atlas per process.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a
@@ -258,7 +290,8 @@ was in each file it has been in lately) for where you were, and `syntaxes/` and
 with a `user: ` prefix wherever it is named.
 
 Preferences (zoom, font size, word wrap, the sidebar's shape, which scheme)
-live in `settings.json`; geometry — every padding and margin — in `theme.json`;
+live in `settings.json` — as the defaults a window starts from, per the eighth
+rule; geometry — every padding and margin — in `theme.json`;
 colours in a scheme; `session.json` holds only what was open. It is created on
 demand from the compiled-in templates in `assets/`, existing files are never
 rewritten, and a folder laid out an older way is migrated on the next start

@@ -20,7 +20,7 @@ impl Panel for DiagnosticsPanel {
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action> {
         let mut actions = Vec::new();
         let state = cx.state;
-        let theme = &state.theme;
+        let theme = state.theme();
 
         ui.label(
             egui::RichText::new("LANGUAGE SERVERS")

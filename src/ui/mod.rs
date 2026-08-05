@@ -63,11 +63,11 @@ fn drop_hint(state: &AppState, ui: &egui::Ui) {
         egui::Order::Foreground,
         egui::Id::new(("drop-hint", state.win().id.0)),
     ));
-    painter.rect_filled(rect, 0.0, state.theme.accent.gamma_multiply(0.08));
+    painter.rect_filled(rect, 0.0, state.theme().accent.gamma_multiply(0.08));
     painter.rect_stroke(
         rect.shrink(2.0),
         0.0,
-        egui::Stroke::new(2.0, state.theme.accent),
+        egui::Stroke::new(2.0, state.theme().accent),
         egui::StrokeKind::Inside,
     );
 }
@@ -94,7 +94,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         actions.extend(dropped(ui.ctx()));
         actions
     };
-    let theme = &state.theme;
+    let theme = state.theme();
     let metrics = &theme.metrics;
     let win = state.win().id.0;
 
@@ -193,7 +193,7 @@ const EDGE: f32 = 5.0;
 fn edges(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     use egui::{Rect, ResizeDirection as Dir, Vec2};
 
-    if state.window_decorations {
+    if state.settings().window_decorations {
         return Vec::new();
     }
     let mut actions = Vec::new();

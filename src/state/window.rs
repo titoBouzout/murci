@@ -13,10 +13,12 @@
 //! status line says.
 
 use crate::state::dialog::Dialog;
+use crate::state::filetree::FileTree;
 use crate::state::palette::Palette;
 use crate::state::popup::{Popup, Report};
 use crate::state::tab::Tab;
-use crate::state::{Sidebar, filetree::FileTree};
+use crate::ui::theme::Theme;
+use crate::user::settings::Settings;
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
@@ -40,7 +42,23 @@ pub struct Window {
     /// The popup chain, innermost last. The last one is what has the keyboard.
     /// Per window because a popup hangs off a view, and a view is in a window.
     pub popups: Vec<Popup>,
-    pub sidebar: Sidebar,
+    /// How this window is set: everything `settings.json` can say, as *this*
+    /// window answers it.
+    ///
+    /// A preference is a choice about the window you are looking at, not about
+    /// the program: the sidebar goes on the right in the one you keep beside
+    /// the browser, and stays on the left in the other. So the file is the
+    /// answer a window *starts* with — a new window inherits from the one it
+    /// was opened from, and from then on it is its own. Where they still agree
+    /// they follow the file, so an edit to `settings.json` still reaches every
+    /// window that never disagreed with it.
+    pub settings: Settings,
+    /// The colours this window draws with — its `color_scheme`, over the
+    /// geometry from `theme.json`, which is one set of numbers for the
+    /// program. Here rather than on `AppState` because the scheme is a
+    /// preference like any other, and a scheme picked in one window is not the
+    /// other window being asked anything.
+    pub theme: Theme,
     /// Which folders this window shows, which of them are open, and what is
     /// picked. Per window like the tabs: two windows are two places you are
     /// working, and one of them opening a folder is not the other one saying
@@ -91,13 +109,16 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn new(id: WindowId) -> Self {
+    /// A window opens wearing what it was given: the file's preferences for
+    /// the first one, and the parent window's for every one after it.
+    pub fn new(id: WindowId, settings: Settings, theme: Theme) -> Self {
         Window {
             id,
             tabs: Vec::new(),
             active_tab: None,
             popups: Vec::new(),
-            sidebar: Sidebar::default(),
+            settings,
+            theme,
             tree: FileTree::default(),
             workspace: None,
             status: String::new(),

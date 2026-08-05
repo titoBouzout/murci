@@ -17,7 +17,7 @@ use crate::workers::lsp::LspStatus;
 /// them there are.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
-    let theme = &state.theme;
+    let theme = state.theme();
     let small = |text: String| egui::RichText::new(text).size(11.0).color(theme.text_dim);
 
     ui.horizontal(|ui| {
@@ -104,7 +104,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     let mut actions = Vec::new();
     let tabs = doc.indent_tabs;
-    let width = state.tab_width;
+    let width = state.settings().tab_width;
     let ending = doc.line_ending;
     let caption = match tabs {
         true => format!("Tab Width: {width} · {}", ending.label()),
@@ -114,7 +114,7 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
         false,
         egui::RichText::new(caption)
             .size(11.0)
-            .color(state.theme.text_dim),
+            .color(state.theme().text_dim),
     );
     super::tooltip::on(
         state,
@@ -147,13 +147,13 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                 ui.separator();
                 run(
                     ui,
-                    Mark::Check(state.show_whitespace),
+                    Mark::Check(state.settings().show_whitespace),
                     "Show Whitespace",
                     Command::ToggleWhitespace,
                 );
                 run(
                     ui,
-                    Mark::Check(state.indent_guides),
+                    Mark::Check(state.settings().indent_guides),
                     "Show Indentation Guides",
                     Command::ToggleIndentGuides,
                 );
@@ -190,7 +190,7 @@ fn syntax_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
         false,
         egui::RichText::new(named)
             .size(11.0)
-            .color(state.theme.text_dim),
+            .color(state.theme().text_dim),
     );
     super::tooltip::on(state, &response, "what is colouring this file");
     egui::Popup::menu(&response)
@@ -224,7 +224,7 @@ fn syntax_menu(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Actio
     let key = crate::state::pin_key(doc.path.as_deref());
     super::menu::scrolled(state, ui, |ui| {
         if let Some(key) = &key {
-            let pinned = state.syntax_by_extension.get(key).map(String::as_str);
+            let pinned = state.settings().syntax_by_extension.get(key).map(String::as_str);
             super::menu::submenu(state, ui, &format!("Open every {key} as…"), |ui| {
                 let caption = match pinned {
                     Some(name) => format!("Automatic (now {name})"),
@@ -304,7 +304,7 @@ fn lsp(
     small: impl Fn(String) -> egui::RichText,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
-    let theme = &state.theme;
+    let theme = state.theme();
 
     // Right to left, so these are written in the order they are read: the
     // diagnostics are furthest from the syntax, the server's state nearest it.

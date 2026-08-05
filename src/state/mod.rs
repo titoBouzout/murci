@@ -41,7 +41,7 @@ use crate::user::settings::BinaryFiles;
 use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
 
-use action::{Action, Side};
+use action::Action;
 use document::{Band, DocId, Document, Edit, Severity, Transaction};
 use filetree::{FileTree, SearchState, SelectMode};
 use jumps::{History, Jump, JUMP_LINES};
@@ -92,6 +92,11 @@ struct PendingDrop {
 /// like it opened a window straight away.
 const DROP_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// The window the platform gave us at startup, and the one `settings.json`
+/// follows. Every other window is opened by us, numbered from two, and is a
+/// branch of the one it was opened from.
+const FIRST_WINDOW: WindowId = WindowId(1);
+
 /// How long the preferences have to stay still before they are written back to
 /// `settings.json`. Long enough that a zoom held down is one write.
 const SETTINGS_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
@@ -103,25 +108,6 @@ struct PendingPeek {
     anchor: usize,
     line: usize,
     character: usize,
-}
-
-#[derive(Clone)]
-pub struct Sidebar {
-    pub side: Side,
-    pub width: f32,
-    pub visible: bool,
-    pub active: PanelId,
-}
-
-impl Default for Sidebar {
-    fn default() -> Self {
-        Sidebar {
-            side: Side::Left,
-            width: 260.0,
-            visible: true,
-            active: PanelId::Files,
-        }
-    }
 }
 
 pub struct AppState {
@@ -159,14 +145,14 @@ pub struct AppState {
     /// to work, not a property of a shell. Read from the file and written back
     /// by a worker — never grown here, or two windows would disagree with disk.
     pub folders: Vec<PathBuf>,
-    pub theme: Theme,
-    /// The colour scheme in force, by name — what `settings.json` says and
-    /// what the switcher shows a tick beside.
-    pub color_scheme: String,
     /// What was wrong with it, if anything. Reported like a keymap error
     /// rather than being fatal: a scheme that will not parse leaves the
     /// built-in colours, which is what you need to go and fix it.
     pub theme_errors: Vec<String>,
+    /// Bumped whenever any window's colours are rebuilt. Nothing here reads
+    /// it: it is how the frame loop knows the frames egui draws for itself
+    /// need dressing again, without comparing two themes to find out.
+    pub theme_rev: u64,
     pub keymap: Keymap,
     pub menus: Menus,
     /// What the prose checker asks and where — `language-tool.json`, whole. Shared
@@ -176,93 +162,12 @@ pub struct AppState {
     pub language_tool: std::sync::Arc<crate::user::language_tool::LanguageTool>,
     /// Clipboard work for the frame loop: egui owns the clipboard, not us.
     pub clipboard: Vec<ClipboardJob>,
-    pub font_size: f32,
-    /// Whether editors draw the minimap instead of a plain scrollbar.
-    pub minimap: bool,
-    /// How wide that strip is, in points — dragged by its left edge.
-    pub minimap_width: f32,
-    /// Whether editors band the line the caret is on. The band stays up while
-    /// there is a selection: it marks where the caret is, and the caret does
-    /// not stop existing because it is dragging a selection behind it.
-    pub current_line: bool,
-    /// Whether the editor draws a dot where a space is and an arrow where a
-    /// tab is. Never about the characters that have no glyph at all — those are
-    /// named on screen whatever this says, because a file that behaves in a way
-    /// its text does not explain is the thing this whole feature is for.
-    pub show_whitespace: bool,
-    /// Whether the editor rules a hairline down each level of indentation.
-    pub indent_guides: bool,
-    /// Soft-wrap long lines instead of scrolling sideways.
-    pub word_wrap: bool,
-    /// UI zoom factor, applied by the frame loop as egui's points-per-pixel.
-    pub zoom: f32,
-    pub tab_width: usize,
-    /// How long the pointer rests on a word before the editor asks what it is.
-    /// Zero turns automatic hover off; the chord still works.
-    pub hover_delay_ms: u64,
-    /// Whether a view may scroll past its last line. Off, the end of the file
-    /// stops at the bottom of the window.
-    pub scroll_past_end: bool,
-    /// How long one whole blink of the caret takes, in milliseconds. Zero
-    /// leaves it solid.
-    pub caret_blink_ms: u64,
-    /// Whether the windows wear the desktop's title bar. Read at start and
-    /// carried here so a second window is built like the first; changing it
-    /// takes effect on the next start, because a window's decorations are
-    /// decided when the window is made.
-    pub window_decorations: bool,
-    /// Which display server the session was told to use, kept only so that
-    /// writing `settings.json` back does not lose it. Nothing reads it after
-    /// `main` has chosen.
-    pub display_server: Option<String>,
-    /// Air between a popup's frame and what it shows, in points.
-    pub popup_padding: f32,
-    /// Whether a popup bands the line its caret is on, as a tab does. Off: a
-    /// hover is read, not edited, and a band across it is a caret nobody put
-    /// there.
-    pub popup_current_line: bool,
-    /// Whether a hover's fenced code is run through the language's own
-    /// formatter, and how wide it is told the popup is.
-    pub format_code: bool,
-    pub popup_code_width: usize,
-    /// The largest a popup may open, once one has been dragged by its corner:
-    /// the size the user last chose, kept as a preference and read as a
-    /// ceiling. A popup always measures itself around what it shows; these
-    /// only stop it growing past what the user said was too big.
-    pub popup_width: Option<f32>,
-    /// Where "Update Sublime Syntaxes" fetches definitions from.
-    pub syntax_source: String,
     /// Every syntax the colourer can use, by name, alphabetically. Told to us
     /// by the highlight worker, which is the only thread the definitions live
     /// on; empty until it has read them, which is the first thing it does.
     /// Around two hundred short names — a list to pick from, never walked for
     /// anything else.
     pub syntax_names: Vec<std::sync::Arc<str>>,
-    /// Extensions pinned to a syntax, from `settings.json`. See
-    /// `Settings::syntax_by_extension`.
-    pub syntax_by_extension: std::collections::BTreeMap<String, String>,
-    /// What a word stops at: everything not listed here and not whitespace is
-    /// part of one. See `Settings::word_separators`.
-    /// What opening a file with no text in it does. See
-    /// `Settings::binary_files`.
-    pub binary_files: crate::user::settings::BinaryFiles,
-    /// Whether typing `>` closes the tag it finishes. See
-    /// `Settings::auto_close_tags`.
-    pub auto_close_tags: bool,
-    pub word_separators: String,
-    /// Which characters pair with which, read two at a time, and how far the
-    /// hunt for a partner may read. See `Settings::bracket_pairs`.
-    /// The font the editor draws with, or empty for the one that ships with
-    /// it. Read by `App`, which rebuilds the atlas when it changes.
-    pub font: String,
-    pub bracket_pairs: String,
-    pub bracket_scan: usize,
-    /// Whether saving first takes the trailing whitespace off the lines that
-    /// have been edited. See `Settings::trim_trailing_whitespace_on_save`.
-    pub trim_on_save: bool,
-    /// Whether "Copy Relative Path" copies a whole path rather than one below
-    /// the folder it is in. See `Settings::copy_path_absolute`.
-    pub copy_path_absolute: bool,
     pub should_quit: bool,
     /// The command the palette last ran. What it opens on next time, so a
     /// command you use twice in a row is the chord and Enter.
@@ -334,9 +239,20 @@ pub struct AppState {
     /// like anyone else's, and reloading a file we just wrote would throw away
     /// its undo history for nothing.
     self_writes: HashMap<PathBuf, std::time::Instant>,
-    /// The preferences as the file last had them — what was read from
-    /// `settings.json`, or last written to it. See `sync_settings`.
-    settings_known: Option<Settings>,
+    /// What `settings.json` says: read from it, or last written to it.
+    ///
+    /// Never the live answer to anything — that is `settings()`, which is the
+    /// window's. This is the file, and it has two jobs. It is what a *new*
+    /// window with no parent starts from, and it is what says which of a
+    /// window's preferences are its own: the ones that differ from this. So a
+    /// hand edit reaches every window that never disagreed, and none of the
+    /// ones that did.
+    ///
+    /// The first window is kept equal to it — a preference changed there is a
+    /// preference written to the file, which is what a single-window editor
+    /// has always done. A second window branches instead, and the branch is
+    /// carried across a restart by `session.json`. See `file_settings`.
+    pub defaults: Settings,
     /// When the preferences last moved away from that, if they have.
     settings_touched: Option<std::time::Instant>,
     /// Files that changed on disk while the buffer held unsaved work, and
@@ -363,7 +279,11 @@ impl Default for AppState {
             docs: SlotMap::with_key(),
             views: HashMap::new(),
             next_tab_id: 1,
-            windows: vec![Window::new(WindowId(1))],
+            windows: vec![Window::new(
+                WindowId(1),
+                Settings::default(),
+                Theme::default(),
+            )],
             window: WindowId(1),
             next_window_id: 2,
             panels: default_panels(),
@@ -371,43 +291,13 @@ impl Default for AppState {
             search: SearchState::default(),
             lsp: HashMap::new(),
             folders: Vec::new(),
-            theme: Theme::default(),
-            color_scheme: crate::user::schemes::DEFAULT_SCHEME.to_string(),
             theme_errors: Vec::new(),
+            theme_rev: 0,
             keymap: Keymap::default(),
             menus: Menus::default(),
             language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
             clipboard: Vec::new(),
-            font_size: 14.0,
-            minimap: true,
-            minimap_width: 120.0,
-            current_line: true,
-            show_whitespace: false,
-            indent_guides: true,
-            word_wrap: false,
-            zoom: 1.0,
-            tab_width: 4,
-            hover_delay_ms: 450,
-            scroll_past_end: false,
-            caret_blink_ms: 1600,
-            window_decorations: false,
-            display_server: None,
-            popup_padding: 6.0,
-            popup_current_line: false,
-            format_code: true,
-            popup_code_width: 60,
-            popup_width: None,
-            syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             syntax_names: Vec::new(),
-            syntax_by_extension: std::collections::BTreeMap::new(),
-            binary_files: crate::user::settings::BinaryFiles::Desktop,
-            auto_close_tags: false,
-            word_separators: crate::user::settings::DEFAULT_WORD_SEPARATORS.to_string(),
-            font: String::new(),
-            bracket_pairs: "()[]{}".to_string(),
-            bracket_scan: 20_000,
-            trim_on_save: false,
-            copy_path_absolute: false,
             should_quit: false,
             last_command: None,
             should_raise: None,
@@ -427,7 +317,7 @@ impl Default for AppState {
             next_ask: 1,
             pending_peek: None,
             self_writes: HashMap::new(),
-            settings_known: None,
+            defaults: Settings::default(),
             settings_touched: None,
             conflicts: HashSet::new(),
             watching: HashMap::new(),
@@ -461,6 +351,48 @@ impl AppState {
     pub fn win(&self) -> &Window {
         self.win_by(self.window)
             .unwrap_or_else(|| &self.windows[0])
+    }
+
+    /// This window's preferences. *The* way to read a setting: there is no
+    /// program-wide answer to "is word wrap on" — there is this window's, and
+    /// the next window is free to disagree.
+    pub fn settings(&self) -> &Settings {
+        &self.win().settings
+    }
+
+    /// The colours this window draws with.
+    pub fn theme(&self) -> &Theme {
+        &self.win().theme
+    }
+
+    fn settings_mut(&mut self) -> &mut Settings {
+        &mut self.win_mut().settings
+    }
+
+    /// Change a preference in every window at once.
+    ///
+    /// For the few that are not about a window at all — a syntax pinned to an
+    /// extension is about a file type, and the file is quite possibly open in
+    /// the other window. Everything else is `settings_mut`, which is this
+    /// window's and nobody else's.
+    fn set_everywhere(&mut self, change: impl Fn(&mut Settings)) {
+        for win in self.windows.iter_mut() {
+            change(&mut win.settings);
+        }
+    }
+
+    /// What belongs in `settings.json`: the first window's preferences.
+    ///
+    /// The window the platform gave us is the one the file follows — it is
+    /// there before any preference can be changed, and every other window is a
+    /// branch of it, carried across a restart by the session instead. Once it
+    /// is closed nothing writes the file any more: the survivor's own answers
+    /// are its own, and a window closing is not the user saying they should
+    /// become everyone's.
+    pub fn file_settings(&self) -> &Settings {
+        self.win_by(FIRST_WINDOW)
+            .map(|win| &win.settings)
+            .unwrap_or(&self.defaults)
     }
 
     fn win_mut(&mut self) -> &mut Window {
@@ -809,22 +741,22 @@ impl AppState {
     fn apply_inner(&mut self, action: Action, w: &Workers) {
         match action {
             // ---- shell ---------------------------------------------------
-            Action::ToggleSidebar => self.win_mut().sidebar.visible = !self.win().sidebar.visible,
+            Action::ToggleSidebar => self.settings_mut().sidebar_visible = !self.settings().sidebar_visible,
             // How a view draws is the view's, so a toggle lands on the one the
             // keyboard is in and leaves every other view of that document —
             // clones, second windows, peeks — exactly as they were. The global
             // is moved with it because it is the *default*: what the next view
             // opens as, and what `settings.json` remembers.
             Action::ToggleMinimap => {
-                self.minimap = !self.minimap;
-                let on = self.minimap;
+                self.settings_mut().minimap = !self.settings().minimap;
+                let on = self.settings().minimap;
                 if let Some(view) = self.focus().and_then(|t| self.views.get_mut(&t)) {
                     view.minimap = on;
                 }
             }
             Action::ToggleCurrentLine => {
-                self.current_line = !self.current_line;
-                let on = self.current_line;
+                self.settings_mut().current_line = !self.settings().current_line;
+                let on = self.settings().current_line;
                 if let Some(view) = self.focus().and_then(|t| self.views.get_mut(&t)) {
                     view.current_line = on;
                 }
@@ -834,49 +766,49 @@ impl AppState {
             // answer it differently from the tab beside it would be two ideas
             // of what the same file contains.
             Action::ToggleWhitespace => {
-                self.show_whitespace = !self.show_whitespace;
-                let on = self.show_whitespace;
+                self.settings_mut().show_whitespace = !self.settings().show_whitespace;
+                let on = self.settings().show_whitespace;
                 self.set_status(format!("whitespace {}", if on { "shown" } else { "hidden" }));
             }
             Action::ToggleIndentGuides => {
-                self.indent_guides = !self.indent_guides;
-                let on = self.indent_guides;
+                self.settings_mut().indent_guides = !self.settings().indent_guides;
+                let on = self.settings().indent_guides;
                 self.set_status(format!(
                     "indentation guides {}",
                     if on { "shown" } else { "hidden" }
                 ));
             }
             Action::SetSidebarSide(side) => {
-                self.win_mut().sidebar.side = side;
-                self.win_mut().sidebar.visible = true;
+                self.settings_mut().sidebar_side = side;
+                self.settings_mut().sidebar_visible = true;
             }
-            Action::SetSidebarWidth(width) => self.win_mut().sidebar.width = width.clamp(140.0, 800.0),
+            Action::SetSidebarWidth(width) => self.settings_mut().sidebar_width = width.clamp(140.0, 800.0),
             // The same range `Settings::clamped` uses, so a drag and a
             // hand-edited file cannot disagree about the limits.
-            Action::SetMinimapWidth(width) => self.minimap_width = width.clamp(30.0, 600.0),
+            Action::SetMinimapWidth(width) => self.settings_mut().minimap_width = width.clamp(30.0, 600.0),
             Action::ActivatePanel(id) => {
-                if self.win().sidebar.active == id && self.win().sidebar.visible {
-                    self.win_mut().sidebar.visible = false;
+                if self.settings().panel == id && self.settings().sidebar_visible {
+                    self.settings_mut().sidebar_visible = false;
                 } else {
-                    self.win_mut().sidebar.active = id;
-                    self.win_mut().sidebar.visible = true;
+                    self.settings_mut().panel = id;
+                    self.settings_mut().sidebar_visible = true;
                 }
             }
-            Action::SetFontSize(size) => self.font_size = size.clamp(6.0, 48.0),
+            Action::SetFontSize(size) => self.settings_mut().font_size = size.clamp(6.0, 48.0),
             // Relative, so several wheel notches in one frame accumulate
             // instead of the last one winning.
             Action::AdjustFontSize(delta) => {
-                self.font_size = (self.font_size + delta).clamp(6.0, 48.0);
-                self.set_status(format!("font size {:.0}", self.font_size));
+                self.settings_mut().font_size = (self.settings().font_size + delta).clamp(6.0, 48.0);
+                self.set_status(format!("font size {:.0}", self.settings().font_size));
             }
-            Action::SetZoom(zoom) => self.zoom = zoom.clamp(0.4, 4.0),
+            Action::SetZoom(zoom) => self.settings_mut().zoom = zoom.clamp(0.4, 4.0),
             Action::AdjustZoom(delta) => {
-                self.zoom = (self.zoom + delta).clamp(0.4, 4.0);
-                self.set_status(format!("zoom {:.0}%", self.zoom * 100.0));
+                self.settings_mut().zoom = (self.settings().zoom + delta).clamp(0.4, 4.0);
+                self.set_status(format!("zoom {:.0}%", self.settings().zoom * 100.0));
             }
             Action::ToggleWordWrap => {
-                self.word_wrap = !self.word_wrap;
-                let on = self.word_wrap;
+                self.settings_mut().word_wrap = !self.settings().word_wrap;
+                let on = self.settings().word_wrap;
                 self.set_status(format!("word wrap {}", if on { "on" } else { "off" }));
                 if let Some(view) = self.focus().and_then(|t| self.views.get_mut(&t)) {
                     view.word_wrap = on;
@@ -944,7 +876,7 @@ impl AppState {
                         palette::Palette::commands(self.last_command.as_ref())
                     }
                     palette::Kind::ColorScheme => {
-                        palette::Palette::color_schemes(&self.color_scheme)
+                        palette::Palette::color_schemes(&self.settings().color_scheme)
                     }
                     palette::Kind::Folder => palette::Palette::folders(&self.folders),
                     palette::Kind::Line => palette::Palette::line(),
@@ -961,8 +893,8 @@ impl AppState {
             Action::NewColorScheme => {
                 // Serialised here, where the theme is; written and named on a
                 // thread, because both touch disk and one of them blocks.
-                let text = crate::user::schemes::to_jsonc(&self.theme);
-                let suggested = format!("{}-copy.json", self.color_scheme);
+                let text = crate::user::schemes::to_jsonc(&self.theme());
+                let suggested = format!("{}-copy.json", self.settings().color_scheme);
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
                     let dir = match crate::user::ensure().map(|d| d.join(crate::user::SCHEMES_DIR)) {
@@ -992,12 +924,11 @@ impl AppState {
                 // *is* `settings.json`'s answer, and writing it anywhere else
                 // would leave the file disagreeing with the window.
                 self.win_mut().palette = None;
-                let mut settings = self.settings();
-                settings.color_scheme = name;
-                self.apply_settings(settings);
+                self.settings_mut().color_scheme = name;
+                self.reload_window_theme();
                 let message = match self.theme_errors.first() {
                     Some(first) => format!("colour scheme: {first}"),
-                    None => format!("colour scheme: {}", self.color_scheme),
+                    None => format!("colour scheme: {}", self.settings().color_scheme),
                 };
                 self.set_status(message);
             }
@@ -1046,8 +977,8 @@ impl AppState {
             }
             Action::OpenUserFolder => {
                 // Show the tree straight away; the folder arrives as an action.
-                self.win_mut().sidebar.active = PanelId::Files;
-                self.win_mut().sidebar.visible = true;
+                self.settings_mut().panel = PanelId::Files;
+                self.settings_mut().sidebar_visible = true;
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
                     let _ = tx.send(match crate::user::ensure() {
@@ -1598,14 +1529,24 @@ impl AppState {
                     self.set_status("nothing to pin: this buffer has no file");
                     return;
                 };
+                // Every window, unlike the preferences that shape one: a pin
+                // is about a *file type*, and the file it is about may well be
+                // open in the other window. Two windows disagreeing about what
+                // `.h` is would be one file coloured two ways.
                 match &name {
                     Some(name) => {
-                        self.syntax_by_extension
-                            .insert(key.clone(), name.to_string());
+                        let name = name.to_string();
+                        let key = key.clone();
+                        self.set_everywhere(|s| {
+                            s.syntax_by_extension.insert(key.clone(), name.clone());
+                        });
                         self.set_status(format!("{key} opens as {name}"));
                     }
                     None => {
-                        self.syntax_by_extension.remove(&key);
+                        let key = key.clone();
+                        self.set_everywhere(|s| {
+                            s.syntax_by_extension.remove(&key);
+                        });
                         self.set_status(format!("{key} opens as whatever it looks like"));
                     }
                 }
@@ -1766,7 +1707,7 @@ impl AppState {
             // direction" shape, because it is the same gesture at a different
             // grain. What a drag out of a double click means.
             Action::ExtendCursorWords { tab, pos } => {
-                let separators = self.word_separators.clone();
+                let separators = self.settings().word_separators.clone();
                 let carets = self.views.get(&tab).and_then(|view| {
                     let doc = self.docs.get(view.doc)?;
                     let text = &doc.text;
@@ -1815,7 +1756,7 @@ impl AppState {
                 let carets = self.views.get(&tab).and_then(|view| {
                     let doc = self.docs.get(view.doc)?;
                     let pick = |pos: usize, primary: bool| {
-                        let (start, end) = word_or_blank_at(&doc.text, pos, &self.word_separators);
+                        let (start, end) = word_or_blank_at(&doc.text, pos, &self.settings().word_separators);
                         Caret {
                             anchor: start,
                             cursor: end,
@@ -1841,7 +1782,7 @@ impl AppState {
             Action::SelectOccurrence { tab, mode } => {
                 let carets = self.views.get(&tab).and_then(|view| {
                     let doc = self.docs.get(view.doc)?;
-                    occurrences(&doc.text, view, mode, &self.word_separators)
+                    occurrences(&doc.text, view, mode, &self.settings().word_separators)
                 });
                 if let (Some(carets), Some(view)) = (carets, self.views.get_mut(&tab)) {
                     view.set_carets(carets);
@@ -1919,7 +1860,7 @@ impl AppState {
                 // narrower whenever it has less to show. There is no height to
                 // remember: a popup is as tall as its answer, or as tall as the
                 // screen leaves room for.
-                self.popup_width = Some(w);
+                self.settings_mut().popup_width = Some(w);
             }
             Action::ClosePopupsOf { view } => {
                 if let Some(index) = self.win().popups.iter().position(|p| p.origin == view) {
@@ -2021,8 +1962,8 @@ impl AppState {
             Action::SelectPath { path, mode } => self.select_path(path, mode),
             Action::TreeRevealed => self.tree_mut().reveal = None,
             Action::RevealInTree(path) => {
-                self.win_mut().sidebar.active = PanelId::Files;
-                self.win_mut().sidebar.visible = true;
+                self.settings_mut().panel = PanelId::Files;
+                self.settings_mut().sidebar_visible = true;
                 // One canonical spelling, so `starts_with` against the roots —
                 // which are canonical — answers the question it looks like it
                 // is answering.
@@ -2220,8 +2161,8 @@ impl AppState {
                 self.search.names = names;
                 self.search.results.clear();
                 self.search.truncated = false;
-                self.win_mut().sidebar.active = PanelId::Search;
-                self.win_mut().sidebar.visible = true;
+                self.settings_mut().panel = PanelId::Search;
+                self.settings_mut().sidebar_visible = true;
             }
             Action::RunSearch => {
                 match self.search_root() {
@@ -2299,7 +2240,7 @@ impl AppState {
                 // Whatever happens next, it is not becoming a tab here.
                 self.abandon_open(&path);
                 w.ipc.retract(path.clone());
-                match self.binary_files {
+                match self.settings().binary_files {
                     BinaryFiles::Desktop => {
                         self.set_status(format!("{}: opened with the desktop", path.display()));
                         crate::workers::os::open(&w.actions, vec![path]);
@@ -2627,7 +2568,7 @@ impl AppState {
                     }
                 }
             }
-            Action::SetTabWidth(width) => self.tab_width = width.clamp(1, 16),
+            Action::SetTabWidth(width) => self.settings_mut().tab_width = width.clamp(1, 16),
             Action::SetLineEnding { view, ending } => self.set_line_ending(view, ending, w),
             Action::ShowScope { view, at } => self.ask_scope(view, at, w),
             Action::ScopeAt {
@@ -2831,68 +2772,102 @@ impl AppState {
 
     /// Colours and geometry: a scheme in `color-schemes/` and `theme.json`.
     /// Both are watched, and both have to reach the screen without a restart.
+    ///
+    /// Every window, because the scheme is a preference and two windows may be
+    /// wearing two of them — but one read per *distinct* scheme, which in the
+    /// ordinary case is one read however many windows are open. The geometry
+    /// is read once: `theme.json` is the program's, not a window's.
     fn reload_theme(&mut self) {
-        let (mut theme, mut errors) = crate::user::schemes::theme(&self.color_scheme);
+        let (metrics, mut errors) = crate::user::theme::Metrics::load();
+        let mut built: Vec<(String, Theme)> = Vec::new();
+        for i in 0..self.windows.len() {
+            let name = self.windows[i].settings.color_scheme.clone();
+            let theme = match built.iter().find(|(n, _)| *n == name) {
+                Some((_, theme)) => theme.clone(),
+                None => {
+                    let (mut theme, scheme_errors) = crate::user::schemes::theme(&name);
+                    theme.metrics = metrics.clone();
+                    errors.extend(scheme_errors);
+                    built.push((name, theme.clone()));
+                    theme
+                }
+            };
+            self.windows[i].theme = theme;
+        }
+        self.theme_errors = errors;
+        self.theme_rev += 1;
+    }
+
+    /// Rebuild just this window's colours: a scheme picked in one window is
+    /// not the other window being asked anything.
+    fn reload_window_theme(&mut self) {
+        let (mut theme, mut errors) = crate::user::schemes::theme(&self.settings().color_scheme);
         let (metrics, metric_errors) = crate::user::theme::Metrics::load();
         theme.metrics = metrics;
         errors.extend(metric_errors);
-        self.theme = theme;
+        self.win_mut().theme = theme;
         self.theme_errors = errors;
+        self.theme_rev += 1;
     }
 
+    /// The file has been read (or read again): give it to every window that
+    /// has not said otherwise.
+    ///
+    /// A window's preferences are its own the moment it changes one, so a
+    /// re-read must not put the file back over them — that is the sixth rule,
+    /// and it is why `defaults` exists. Which of a window's preferences are
+    /// *its own* is not bookkeeping we have to keep: it is exactly the ones
+    /// that differ from what the file said last time. So each window is
+    /// rebased onto the new file — new value where it agreed with the old one,
+    /// its own value where it did not — and the first window, which is the one
+    /// the file follows, simply becomes the file.
+    ///
+    /// Costs one comparison per preference per window: a fixed number of
+    /// fields and a handful of windows, on a file event.
     fn apply_settings(&mut self, settings: Settings) {
         let settings = settings.clamped();
-        self.font_size = settings.font_size;
-        self.tab_width = settings.tab_width;
-        self.hover_delay_ms = settings.hover_delay_ms;
-        self.scroll_past_end = settings.scroll_past_end;
-        self.caret_blink_ms = settings.caret_blink_ms;
-        self.popup_padding = settings.popup_padding;
-        self.popup_current_line = settings.popup_current_line;
-        self.format_code = settings.format_code;
-        self.syntax_source = settings.syntax_source;
-        self.syntax_by_extension = settings.syntax_by_extension;
-        self.binary_files = settings.binary_files;
-        self.auto_close_tags = settings.auto_close_tags;
-        self.word_separators = settings.word_separators;
-        self.font = settings.font;
-        self.bracket_pairs = settings.bracket_pairs;
-        self.bracket_scan = settings.bracket_scan;
-        self.trim_on_save = settings.trim_trailing_whitespace_on_save;
-        self.copy_path_absolute = settings.copy_path_absolute;
-        self.window_decorations = settings.window_decorations;
-        self.display_server = settings.display_server;
-        self.popup_code_width = settings.popup_code_width;
-        self.popup_width = settings.popup_width;
-        self.zoom = settings.zoom;
-        self.word_wrap = settings.word_wrap;
-        self.minimap = settings.minimap;
-        self.minimap_width = settings.minimap_width;
-        self.current_line = settings.current_line;
-        self.show_whitespace = settings.show_whitespace;
-        self.indent_guides = settings.indent_guides;
+        // What the file said before this read: which of a window's answers
+        // were its own, and which were only the file's.
+        let was = std::mem::replace(&mut self.defaults, settings.clone());
+        for i in 0..self.windows.len() {
+            self.windows[i].settings = match self.windows[i].id {
+                FIRST_WINDOW => settings.clone(),
+                _ => crate::user::settings::rebase(&self.windows[i].settings, &was, &settings),
+            };
+        }
         // Colours and geometry come from two files of their own: a scheme in
         // `color-schemes/` and `theme.json`. Which scheme is a preference, so
         // reading this file is also the moment to read those.
-        self.color_scheme = settings.color_scheme;
         self.reload_theme();
         // Views normally answer for themselves, but the file having just been
         // read *is* the user saying what they want to see: a reload that left
-        // every open view wearing the old answer would look like it had failed.
-        for view in self.views.values_mut() {
-            view.word_wrap = settings.word_wrap;
-            view.minimap = settings.minimap;
-            view.current_line = settings.current_line;
+        // every open view wearing the old answer would look like it had
+        // failed. Each view takes it from the window it is in — a view is in
+        // exactly one window, and that window is the one whose preferences it
+        // has been following.
+        for i in 0..self.windows.len() {
+            let (wrap, map, line) = {
+                let s = &self.windows[i].settings;
+                (s.word_wrap, s.minimap, s.current_line)
+            };
+            let views: Vec<TabId> = self.windows[i]
+                .tabs
+                .iter()
+                .map(|t| t.id)
+                .chain(self.windows[i].popups.iter().map(|p| p.id))
+                .collect();
+            for id in views {
+                if let Some(view) = self.views.get_mut(&id) {
+                    view.word_wrap = wrap;
+                    view.minimap = map;
+                    view.current_line = line;
+                }
+            }
         }
-        self.win_mut().sidebar.side = settings.sidebar_side;
-        self.win_mut().sidebar.width = settings.sidebar_width;
-        self.win_mut().sidebar.visible = settings.sidebar_visible;
-        self.win_mut().sidebar.active = settings.panel;
         // The file has just spoken, so this is what it says: a read must never
         // come back round as a write, or hand-editing `settings.json` would
         // have the editor rewrite it — comments, order and all — a moment
         // later.
-        self.settings_known = Some(self.settings());
         self.settings_touched = None;
     }
 
@@ -2911,15 +2886,10 @@ impl AppState {
     /// Returns how long until a pending write is due, for the frame loop to
     /// come back on.
     pub fn sync_settings(&mut self, w: &Workers) -> Option<std::time::Duration> {
-        let now = self.settings();
-        match &self.settings_known {
-            // The first frame, or straight after a read: this *is* the file.
-            None => self.settings_known = Some(now),
-            Some(known) if *known != now => {
-                self.settings_known = Some(now);
-                self.settings_touched = Some(std::time::Instant::now());
-            }
-            Some(_) => {}
+        let now = self.file_settings().clone();
+        if now != self.defaults {
+            self.defaults = now;
+            self.settings_touched = Some(std::time::Instant::now());
         }
         let at = self.settings_touched?;
         // A zoom is a stream of steps and a drag on the sidebar is a stream of
@@ -2937,7 +2907,7 @@ impl AppState {
     /// Write `settings.json` back, off the UI thread, marked as ours so the
     /// watcher does not read it straight back in.
     fn save_settings(&mut self, w: &Workers) {
-        let settings = self.settings();
+        let settings = self.defaults.clone();
         let tx = w.actions.clone();
         if let Some(path) = crate::user::settings_path() {
             self.self_writes.insert(path, std::time::Instant::now());
@@ -2947,47 +2917,6 @@ impl AppState {
                 let _ = tx.send(Action::Error(format!("settings.json: {err}")));
             }
         });
-    }
-
-    /// What to write back to `settings.json`: preferences only, nothing about
-    /// what happened to be open.
-    pub fn settings(&self) -> Settings {
-        Settings {
-            font_size: self.font_size,
-            tab_width: self.tab_width,
-            hover_delay_ms: self.hover_delay_ms,
-            scroll_past_end: self.scroll_past_end,
-            caret_blink_ms: self.caret_blink_ms,
-            popup_padding: self.popup_padding,
-            popup_current_line: self.popup_current_line,
-            format_code: self.format_code,
-            popup_code_width: self.popup_code_width,
-            popup_width: self.popup_width,
-            syntax_source: self.syntax_source.clone(),
-            syntax_by_extension: self.syntax_by_extension.clone(),
-            binary_files: self.binary_files,
-            auto_close_tags: self.auto_close_tags,
-            word_separators: self.word_separators.clone(),
-            font: self.font.clone(),
-            bracket_pairs: self.bracket_pairs.clone(),
-            bracket_scan: self.bracket_scan,
-            trim_trailing_whitespace_on_save: self.trim_on_save,
-            copy_path_absolute: self.copy_path_absolute,
-            window_decorations: self.window_decorations,
-            display_server: self.display_server.clone(),
-            zoom: self.zoom,
-            word_wrap: self.word_wrap,
-            minimap: self.minimap,
-            minimap_width: self.minimap_width,
-            current_line: self.current_line,
-            show_whitespace: self.show_whitespace,
-            indent_guides: self.indent_guides,
-            color_scheme: self.color_scheme.clone(),
-            sidebar_side: self.win().sidebar.side,
-            sidebar_width: self.win().sidebar.width,
-            sidebar_visible: self.win().sidebar.visible,
-            panel: self.win().sidebar.active,
-        }
     }
 
     /// Where the user is, as a folder: what a dialog opens on, and what an
@@ -3040,7 +2969,7 @@ impl AppState {
     /// Bounded by how many roots the sidebar shows, which is what a person put
     /// there by hand.
     pub fn relative_path(&self, path: &Path) -> PathBuf {
-        if self.copy_path_absolute {
+        if self.settings().copy_path_absolute {
             return path.to_path_buf();
         }
         let root = self
@@ -3221,6 +3150,11 @@ impl AppState {
             tabs,
             tree_roots: win.tree.roots.clone(),
             expanded,
+            // What this window said for itself, against what the file says —
+            // which is the first window's, always. The first window's own
+            // entry therefore comes out empty, and it is restored from the
+            // file like any window that never disagreed with it.
+            settings: crate::user::settings::overrides(&win.settings, &self.defaults),
         }
     }
 
@@ -3284,10 +3218,32 @@ impl AppState {
                 tabs: session.tabs,
                 tree_roots: session.tree_roots,
                 expanded: session.expanded,
+                // The first window is `settings.json`, which has already been
+                // read: it never carries any of its own.
+                settings: Default::default(),
             },
         )];
         for window in extra {
-            restoring.push((self.open_window(), window));
+            // Opened first, so it inherits, and then given back what it had
+            // said for itself: a window that put the sidebar on the right
+            // comes back with it there, and everything it never touched
+            // follows `settings.json` as it stands *now* — including whatever
+            // was hand-edited since.
+            let id = self.open_window();
+            let settings =
+                crate::user::settings::with_overrides(&self.defaults, &window.settings);
+            let scheme_moved = settings.color_scheme != self.win().settings.color_scheme;
+            if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
+                win.settings = settings;
+            }
+            // A scheme of its own is the one preference that is not just a
+            // number: the colours behind it have to be read. Only when it
+            // differs — the ordinary window inherited them already.
+            if scheme_moved {
+                self.window = id;
+                self.reload_window_theme();
+            }
+            restoring.push((id, window));
         }
         for (id, window) in restoring {
             self.window = id;
@@ -3406,9 +3362,9 @@ impl AppState {
     /// one function rather than a rule every call site has to remember.
     fn new_view(&self, doc: DocId) -> EditorView {
         let mut view = EditorView::new(doc);
-        view.word_wrap = self.word_wrap;
-        view.minimap = self.minimap;
-        view.current_line = self.current_line;
+        view.word_wrap = self.settings().word_wrap;
+        view.minimap = self.settings().minimap;
+        view.current_line = self.settings().current_line;
         view
     }
 
@@ -3544,10 +3500,12 @@ impl AppState {
     fn open_window(&mut self) -> WindowId {
         let id = WindowId(self.next_window_id);
         self.next_window_id += 1;
-        // The shape of the sidebar is a preference, so a new window opens
-        // looking like the one it was opened from rather than like a default.
-        let mut window = Window::new(id);
-        window.sidebar = self.win().sidebar.clone();
+        // A window inherits from the one it was opened from — the shape of
+        // the sidebar, the scheme, word wrap, all of it — rather than from the
+        // file: a second window onto what you are doing should look like the
+        // one you are doing it in. From here it is its own, and changing a
+        // preference in one of them says nothing about the other.
+        let mut window = Window::new(id, self.settings().clone(), self.theme().clone());
         // And working in the same project, for the same reason: a second
         // window onto what you are doing is the common case, and it talks to
         // the servers already running rather than starting a second set.
@@ -4092,7 +4050,7 @@ impl AppState {
         }
 
         let path = path.expect("checked above");
-        if self.trim_on_save {
+        if self.settings().trim_trailing_whitespace_on_save {
             self.trim_trailing(tab, doc_id, w);
         }
         let Some(doc) = self.docs.get(doc_id) else { return };
@@ -4681,7 +4639,7 @@ impl AppState {
                 // twice, and composing the document twice to do it is work
                 // nobody sees the first half of. The ask goes back in the book
                 // to be answered when the reply lands.
-                let fenced = self.format_code && markdown.contains("```");
+                let fenced = self.settings().format_code && markdown.contains("```");
                 if fenced && !ask.formatted {
                     let language = self
                         .docs
@@ -4693,7 +4651,7 @@ impl AppState {
                         request,
                         markdown,
                         language,
-                        self.popup_code_width,
+                        self.settings().popup_code_width,
                     );
                     let mut ask = ask;
                     ask.formatted = true;
@@ -4935,7 +4893,7 @@ impl AppState {
     /// it. Asked before every read, so the answer travels with the request and
     /// a file nobody wants to see is never decoded at all.
     fn reads_binaries(&self) -> bool {
-        self.binary_files == BinaryFiles::Open
+        self.settings().binary_files == BinaryFiles::Open
     }
 
     /// A path moved. The buffers that were there are still the same buffers —
@@ -5202,7 +5160,7 @@ impl AppState {
         self.docs.get(doc).and_then(|d| {
             d.syntax_choice.clone().or_else(|| {
                 pin_key(d.path.as_deref())
-                    .and_then(|key| self.syntax_by_extension.get(&key))
+                    .and_then(|key| self.settings().syntax_by_extension.get(&key))
                     .map(|name| std::sync::Arc::from(name.as_str()))
             })
         })
@@ -5518,7 +5476,7 @@ impl AppState {
             w,
         );
         self.set_status("updating syntax definitions");
-        crate::workers::syntaxes::run(&w.actions, dir, self.syntax_source.clone());
+        crate::workers::syntaxes::run(&w.actions, dir, self.settings().syntax_source.clone());
     }
 
     /// The fetch ended. On success the colourer re-reads the folder and every
@@ -5712,7 +5670,7 @@ impl AppState {
             return 0.0;
         };
         let lines = self.docs.get(view.doc).map(|d| d.len_lines()).unwrap_or(0);
-        if self.scroll_past_end {
+        if self.settings().scroll_past_end {
             return lines.saturating_sub(1) as f32;
         }
         // What the widget measured, when it has: only it knows where the text
@@ -5826,9 +5784,9 @@ impl AppState {
         };
         let doc_id = view.doc;
         let before: Vec<Caret> = view.carets().to_vec();
-        let tab_width = self.tab_width;
-        let close_tags = self.auto_close_tags;
-        let separators = self.word_separators.clone();
+        let tab_width = self.settings().tab_width;
+        let close_tags = self.settings().auto_close_tags;
+        let separators = self.settings().word_separators.clone();
         let separators = separators.as_str();
         let Some(doc) = self.docs.get_mut(doc_id) else {
             return;
@@ -8212,7 +8170,7 @@ mod tests {
     fn typing_the_end_of_a_tag_closes_it() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.auto_close_tags = true;
+        state.settings_mut().auto_close_tags = true;
         state.apply(Action::NewFile, &w);
         let tab = state.active_tab_id().unwrap();
         let doc = state.view(tab).unwrap().doc;
@@ -8549,7 +8507,7 @@ mod tests {
     fn saving_trims_the_ends_of_lines_but_not_the_line_being_typed() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.trim_on_save = true;
+        state.settings_mut().trim_trailing_whitespace_on_save = true;
         state.apply(Action::NewFile, &w);
         let tab = state.active_tab_id().unwrap();
         let doc = state.view(tab).unwrap().doc;
@@ -8586,7 +8544,7 @@ mod tests {
         use crate::state::document::Touched;
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.trim_on_save = true;
+        state.settings_mut().trim_trailing_whitespace_on_save = true;
         state.apply(Action::NewFile, &w);
         let tab = state.active_tab_id().unwrap();
         let doc = state.view(tab).unwrap().doc;
@@ -8835,7 +8793,7 @@ mod tests {
         let wrap = crate::keymap::Command::ToggleWordWrap;
         state.apply(Action::RunCommand(wrap.clone()), &w);
         assert!(state.win().palette.is_none());
-        assert!(state.word_wrap, "the command it picked actually ran");
+        assert!(state.settings().word_wrap, "the command it picked actually ran");
 
         state.apply(Action::OpenPalette(palette::Kind::Command), &w);
         let at = crate::keymap::Command::catalogue()
@@ -8943,7 +8901,7 @@ mod tests {
             _ => panic!("a path to copy resolves to copying text"),
         };
         assert_eq!(copied(&state), "a%20b.rs");
-        state.copy_path_absolute = true;
+        state.settings_mut().copy_path_absolute = true;
         assert_eq!(copied(&state), "/p/deep/nested/a%20b.rs");
         let _ = w;
     }
@@ -9080,7 +9038,7 @@ mod tests {
 
         // The preference moved with it, because it says what the *next* view
         // opens as — and that is the only thing it says.
-        assert!(state.word_wrap);
+        assert!(state.settings().word_wrap);
         state.apply(Action::NewFile, &w);
         let third = state.active_tab_id().unwrap();
         assert!(state.views[&third].word_wrap);
@@ -9437,7 +9395,7 @@ mod tests {
         assert_eq!(state.views[&tab].scroll_y, 11.0);
 
         // Off, the last line may sit at the top like any other.
-        state.scroll_past_end = true;
+        state.settings_mut().scroll_past_end = true;
         state.apply(Action::Scroll { tab, dx: 0.0, dy: 9_999.0 }, &w);
         assert_eq!(state.views[&tab].scroll_y, 100.0);
     }
@@ -10159,6 +10117,124 @@ mod tests {
         assert!(session.windows[0].tree_roots.is_empty());
     }
 
+    /// A preference belongs to the window it was changed in. A second window
+    /// opens wearing the first one's, and from then on the two disagree
+    /// freely — the sidebar on the right here and on the left there.
+    #[test]
+    fn each_window_keeps_its_own_preferences() {
+        use crate::state::action::Side;
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let first = state.win().id;
+        state.apply(Action::SetSidebarSide(Side::Left), &w);
+
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+        assert_eq!(
+            state.settings().sidebar_side,
+            Side::Left,
+            "a new window opens looking like the one it came from"
+        );
+
+        // The second window branches out.
+        state.apply(Action::SetSidebarSide(Side::Right), &w);
+        state.apply(Action::SetFontSize(22.0), &w);
+        state.apply(Action::ToggleWordWrap, &w);
+        assert_eq!(state.win_by(second).unwrap().settings.sidebar_side, Side::Right);
+        assert_eq!(
+            state.win_by(first).unwrap().settings.sidebar_side,
+            Side::Left,
+            "and the window it came from is left exactly as it was"
+        );
+        assert_eq!(state.win_by(first).unwrap().settings.font_size, 14.0);
+        assert!(!state.win_by(first).unwrap().settings.word_wrap);
+
+        // The file is the first window's, not whichever one was last touched.
+        assert_eq!(state.file_settings().sidebar_side, Side::Left);
+        assert_eq!(state.file_settings().font_size, 14.0);
+    }
+
+    /// And it survives a restart: a window that put its sidebar on the right
+    /// comes back with it there, while everything it never disagreed with
+    /// follows `settings.json` as it stands *now* — including a hand edit made
+    /// in between.
+    #[test]
+    fn a_windows_own_preferences_come_back_with_it() {
+        use crate::state::action::Side;
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewWindow, &w);
+        state.apply(Action::SetSidebarSide(Side::Right), &w);
+        state.apply(Action::SetFontSize(22.0), &w);
+
+        let session = state.session();
+        let second = &session.windows[0];
+        assert_eq!(
+            second.settings.keys().cloned().collect::<Vec<_>>(),
+            vec!["font_size".to_string(), "sidebar_side".to_string()],
+            "only what it said for itself, so the rest still follows the file"
+        );
+
+        // Start again, with a `settings.json` that has been edited since.
+        let mut back = AppState::default();
+        let mut file = Settings::default();
+        file.tab_width = 8;
+        file.font_size = 11.0;
+        back.apply_settings(file);
+        back.restore_session(session, &w);
+
+        let second = back.windows[1].id;
+        assert_eq!(
+            back.win_by(second).unwrap().settings.sidebar_side,
+            Side::Right,
+            "what the window said for itself"
+        );
+        assert_eq!(
+            back.win_by(second).unwrap().settings.font_size,
+            22.0,
+            "including where it disagreed with a value the file also changed"
+        );
+        assert_eq!(
+            back.win_by(second).unwrap().settings.tab_width,
+            8,
+            "and the hand edit reaches everything it never disagreed with"
+        );
+    }
+
+    /// Re-reading `settings.json` — a save, a watcher event, another of our
+    /// files changing — must not put the file back over a window that has
+    /// said otherwise. That is the sixth rule, per window.
+    #[test]
+    fn a_reload_reaches_the_windows_that_never_disagreed() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewWindow, &w);
+        // One preference of its own; everything else still the file's.
+        state.apply(Action::SetFontSize(22.0), &w);
+        let second = state.win().id;
+
+        let mut file = Settings::default();
+        file.font_size = 9.0;
+        file.tab_width = 8;
+        state.apply_settings(file);
+
+        assert_eq!(
+            state.win_by(second).unwrap().settings.font_size,
+            22.0,
+            "a read may not undo what the user set in this window"
+        );
+        assert_eq!(
+            state.win_by(second).unwrap().settings.tab_width,
+            8,
+            "but everything it never touched is still the file's to say"
+        );
+        assert_eq!(
+            state.win_by(FIRST_WINDOW).unwrap().settings.font_size,
+            9.0,
+            "and the first window is the file, always"
+        );
+    }
+
     /// Two windows are two projects. Opening a folder in one leaves the other
     /// where it was working — its tree, its searches and its language servers
     /// — and each file talks to the server rooted at the project it is in,
@@ -10326,7 +10402,7 @@ mod tests {
         let mut state = AppState::default();
         state.apply(Action::SetZoom(1.6), &w);
         state.apply(Action::ToggleWordWrap, &w);
-        let wrapped = state.word_wrap;
+        let wrapped = state.settings().word_wrap;
 
         state.reload_user_file(crate::user::UserFile::LanguageTool);
         state.reload_user_file(crate::user::UserFile::Keymap);
@@ -10334,8 +10410,8 @@ mod tests {
         state.reload_user_file(crate::user::UserFile::Folders);
         state.reload_user_file(crate::user::UserFile::Theme);
 
-        assert_eq!(state.zoom, 1.6, "none of those files is where the zoom lives");
-        assert_eq!(state.word_wrap, wrapped);
+        assert_eq!(state.settings().zoom, 1.6, "none of those files is where the zoom lives");
+        assert_eq!(state.settings().word_wrap, wrapped);
     }
 
     /// The session's "this tab was showing" is spent on the restore and never
