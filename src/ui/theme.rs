@@ -76,6 +76,9 @@ colors! {
     warning = "warning", "A warning.", 0xe5 0xc0 0x7b;
     info = "info", "An informational diagnostic.", 0x61 0xaf 0xef;
     hint = "hint", "A hint — the quietest of the four.", 0x7d 0x84 0x90;
+    indent_guide = "indent_guide", "The hairline down each level of indentation.", 0x33 0x37 0x3e;
+    whitespace = "whitespace", "The dot standing in for a space and the arrow for a tab, while those are shown.", 0x45 0x4a 0x54;
+    invisible = "invisible", "The name a character with no glyph of its own is drawn under, like a zero-width space.", 0xb9 0x7d 0x4a;
     spelling = "spelling", "The dotted mark under a word the prose checker cannot spell.", 0xb0 0x7c 0xd8;
     grammar = "grammar", "The same, for a matter of grammar, style or punctuation rather than spelling.", 0x5c 0xa8 0x9e;
 }

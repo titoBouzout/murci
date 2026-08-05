@@ -2,6 +2,7 @@ pub mod button;
 pub mod context_menu;
 pub mod dialog;
 pub mod icon;
+pub mod menu;
 pub mod palette;
 pub mod popup;
 pub mod report;

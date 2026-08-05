@@ -185,6 +185,13 @@ pub struct AppState {
     /// there is a selection: it marks where the caret is, and the caret does
     /// not stop existing because it is dragging a selection behind it.
     pub current_line: bool,
+    /// Whether the editor draws a dot where a space is and an arrow where a
+    /// tab is. Never about the characters that have no glyph at all — those are
+    /// named on screen whatever this says, because a file that behaves in a way
+    /// its text does not explain is the thing this whole feature is for.
+    pub show_whitespace: bool,
+    /// Whether the editor rules a hairline down each level of indentation.
+    pub indent_guides: bool,
     /// Soft-wrap long lines instead of scrolling sideways.
     pub word_wrap: bool,
     /// UI zoom factor, applied by the frame loop as egui's points-per-pixel.
@@ -375,6 +382,8 @@ impl Default for AppState {
             minimap: true,
             minimap_width: 120.0,
             current_line: true,
+            show_whitespace: false,
+            indent_guides: true,
             word_wrap: false,
             zoom: 1.0,
             tab_width: 4,
@@ -819,6 +828,23 @@ impl AppState {
                 if let Some(view) = self.focus().and_then(|t| self.views.get_mut(&t)) {
                     view.current_line = on;
                 }
+            }
+            // Not per view, unlike the two above: whether a space is drawn as a
+            // dot is a decision about how *text* is read, and having one tab
+            // answer it differently from the tab beside it would be two ideas
+            // of what the same file contains.
+            Action::ToggleWhitespace => {
+                self.show_whitespace = !self.show_whitespace;
+                let on = self.show_whitespace;
+                self.set_status(format!("whitespace {}", if on { "shown" } else { "hidden" }));
+            }
+            Action::ToggleIndentGuides => {
+                self.indent_guides = !self.indent_guides;
+                let on = self.indent_guides;
+                self.set_status(format!(
+                    "indentation guides {}",
+                    if on { "shown" } else { "hidden" }
+                ));
             }
             Action::SetSidebarSide(side) => {
                 self.win_mut().sidebar.side = side;
@@ -2839,6 +2865,8 @@ impl AppState {
         self.minimap = settings.minimap;
         self.minimap_width = settings.minimap_width;
         self.current_line = settings.current_line;
+        self.show_whitespace = settings.show_whitespace;
+        self.indent_guides = settings.indent_guides;
         // Colours and geometry come from two files of their own: a scheme in
         // `color-schemes/` and `theme.json`. Which scheme is a preference, so
         // reading this file is also the moment to read those.
@@ -2948,6 +2976,8 @@ impl AppState {
             minimap: self.minimap,
             minimap_width: self.minimap_width,
             current_line: self.current_line,
+            show_whitespace: self.show_whitespace,
+            indent_guides: self.indent_guides,
             color_scheme: self.color_scheme.clone(),
             sidebar_side: self.win().sidebar.side,
             sidebar_width: self.win().sidebar.width,

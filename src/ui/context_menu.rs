@@ -11,7 +11,9 @@
 //!
 //! A menu is exactly as wide as its widest caption. Nothing here sets a
 //! minimum: a floor wider than the words is blank space to the right of every
-//! entry, and a menu is a list of names, not a panel.
+//! entry, and a menu is a list of names, not a panel. Nothing here sets a
+//! maximum either — the rows come from [`super::menu`], which is where "a
+//! caption is never broken across lines" lives.
 
 use crate::keymap::command::Target;
 use crate::state::action::Action;
@@ -40,7 +42,7 @@ pub fn attach(
         })
         .align_alternatives(&[])
         .show(|ui| {
-            scrolled(state, ui, |ui| {
+            super::menu::scrolled(state, ui, |ui| {
                 let list = resolve(state, state.menus.get(id), &target);
                 entries(state, ui, list, actions);
             });
@@ -103,42 +105,6 @@ fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Show
         out.pop();
     }
     out
-}
-
-/// What a switch that is on wears, and the space a switch that is off keeps,
-/// so the captions of both line up with each other.
-const TICK: &str = "\u{2713}";
-const BLANK: &str = "\u{2007}";
-
-/// A menu no taller than the window it is in.
-///
-/// A menu is as long as it has entries — nothing here shortens one that fits,
-/// and by default nothing shortens one at all until it runs out of window.
-/// `menu_max_height` is a ceiling for anyone who wants one, and `0` — the
-/// default — means the only ceiling is the window: the scroll area shrinks to
-/// its content, so the bar appears solely when the entries genuinely do not
-/// fit. Without any cap the entries past the edge are drawn where no pointer
-/// can reach them, which is a menu that lies about what it offers.
-pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    // The window, less what the menu's own frame is about to add around the
-    // rows: margin at both ends and the hairline round it. Measure the rows
-    // against the window itself and the frame pushes the last of them past the
-    // bottom edge, where the scroll area has already decided nothing needs
-    // scrolling — the entries would simply not be there.
-    let frame = ui.style().spacing.menu_margin.sum().y + 8.0;
-    let window = ui.ctx().viewport_rect().height() - frame;
-    let cap = state.theme.metrics.menu_max_height;
-    let room = if cap > 0.0 { window.min(cap) } else { window }.max(64.0);
-    // The room has to be *given* as well as asked for. A scroll area is no
-    // taller than the space its parent offers, and the space a popup offers is
-    // whatever egui sized its area to on the frame it opened — 400 points, the
-    // default size of an area that has never been measured. That is where the
-    // scroll bar on a menu with a screenful of space beneath it came from: not
-    // from the ceiling here, from the floor under it.
-    ui.set_max_height(room);
-    egui::ScrollArea::vertical()
-        .max_height(room)
-        .show(ui, add);
 }
 
 #[cfg(test)]
@@ -220,8 +186,8 @@ fn entries(
                 ui.separator();
             }
             Shown::Submenu { caption, children } => {
-                ui.menu_button(caption, |ui| {
-                    scrolled(state, ui, |ui| entries(state, ui, children, actions));
+                super::menu::submenu(state, ui, caption, |ui| {
+                    entries(state, ui, children, actions)
                 });
             }
             Shown::Item {
@@ -230,15 +196,9 @@ fn entries(
                 checked,
             } => {
                 // A switch says which way it is set where its name is, not by
-                // making you remember. The tick is in the caption rather than
-                // in a widget of its own so an entry that is a switch is the
-                // same shape and the same width as one that is not.
-                let label = match checked {
-                    Some(true) => format!("{TICK} {caption}"),
-                    Some(false) => format!("{BLANK} {caption}"),
-                    None => caption.to_string(),
-                };
-                if ui.button(label).clicked() {
+                // making you remember.
+                let mark = super::menu::Mark::check(checked);
+                if super::menu::item(state, ui, mark, &caption).clicked() {
                     ui.close();
                     actions.push(action);
                 }

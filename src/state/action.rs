@@ -58,6 +58,12 @@ pub enum Action {
     /// Show or hide the band marking the line the caret is on, in that same
     /// view.
     ToggleCurrentLine,
+    /// Draw a dot where a space is and an arrow where a tab is, or stop. A
+    /// preference about how text is read rather than a property of one view, so
+    /// unlike the minimap it lands everywhere at once.
+    ToggleWhitespace,
+    /// Rule a hairline down each level of indentation, or stop.
+    ToggleIndentGuides,
     /// The width the minimap strip was dragged to, in points.
     SetMinimapWidth(f32),
     SetSidebarSide(Side),

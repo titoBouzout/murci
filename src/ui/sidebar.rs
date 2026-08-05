@@ -205,22 +205,19 @@ fn folders_menu(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // the target is a directory, and a menu that stats every folder it lists on
     // every frame it is open is filesystem work on the UI thread. What a row
     // shows is decided from state alone.
-    let mut entry = |ui: &mut egui::Ui, caption: &str, command: Command, target: Target, enabled: bool| {
-        if ui
-            .add_enabled(enabled, egui::Button::new(caption))
-            .clicked()
-        {
+    let mut entry = |ui: &mut egui::Ui, caption: &str, command: Command, target: Target| {
+        if super::menu::item(state, ui, super::menu::Mark::None, caption).clicked() {
             ui.close();
             actions.extend(command.to_action_for(state, &target));
         }
     };
 
-    super::context_menu::scrolled(state, ui, |ui| {
-        entry(ui, "Load Folder…", Command::AddFolder, Target::None, true);
-        entry(ui, "Edit Folders…", Command::EditFolders, Target::None, true);
+    super::menu::scrolled(state, ui, |ui| {
+        entry(ui, "Load Folder…", Command::AddFolder, Target::None);
+        entry(ui, "Edit Folders…", Command::EditFolders, Target::None);
         ui.separator();
         if state.folders.is_empty() {
-            ui.add_enabled(false, egui::Button::new("No folders yet"));
+            super::menu::note(state, ui, "No folders yet");
         }
         for folder in &state.folders {
             entry(
@@ -229,12 +226,11 @@ fn folders_menu(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // The same command the tree's "Add Folder to Sidebar" uses:
                 // one name, one behaviour, wherever it is invoked from — and
                 // it adds a root rather than replacing what is there.
-                Command::Promote,
-                Target::Paths(vec![folder.clone()]),
                 // Always a live row. Already in the sidebar means `Promote`
                 // resolves to no action, so the click is a no-op — which is
                 // the whole of "existing folders are not replaced".
-                true,
+                Command::Promote,
+                Target::Paths(vec![folder.clone()]),
             );
         }
         ui.separator();
@@ -243,7 +239,6 @@ fn folders_menu(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             "Clear Missing Folders",
             Command::ClearMissingFolders,
             Target::None,
-            true,
         );
     });
     actions

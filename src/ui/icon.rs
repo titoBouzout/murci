@@ -108,6 +108,14 @@ pub const WARNING: &str = "\u{e002}";
 pub const ERROR: &str = "\u{e000}";
 pub const CHEVRON_LEFT: &str = "\u{e5cb}";
 pub const CHEVRON_RIGHT: &str = "\u{e5cc}";
+/// What a switch in a menu wears: a box, ticked or empty. Both are drawn, never
+/// one and a blank — an empty box says "this can be turned on", and a gap says
+/// nothing at all.
+pub const CHECK_BOX: &str = "\u{e834}";
+pub const CHECK_BOX_BLANK: &str = "\u{e835}";
+/// The same for one of a set, where turning this on turns the others off.
+pub const RADIO_ON: &str = "\u{e837}";
+pub const RADIO_OFF: &str = "\u{e836}";
 
 /// What to draw beside a symbol in the list of what a file declares, and what
 /// colour to draw it in.

@@ -59,6 +59,15 @@
   // A hint — the quietest of the four.
   "hint": "#6b7178",
 
+  // The hairline down each level of indentation.
+  "indent_guide": "#dfe2e7",
+
+  // The dot standing in for a space and the arrow for a tab, while those are shown.
+  "whitespace": "#c3c8d0",
+
+  // The name a character with no glyph of its own is drawn under, like a zero-width space.
+  "invisible": "#b3541e",
+
   // The dotted mark under a word the prose checker cannot spell.
   "spelling": "#8250df",
 

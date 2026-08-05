@@ -20,6 +20,12 @@
   // Band the line each caret is on, and every line a selection reaches into.
   "current_line": true,
 
+  // Draw a dot where a space is and an arrow where a tab is. Characters with no glyph at all — a zero-width space, a non-breaking space, a bidi override — are named on screen whatever this says.
+  "show_whitespace": false,
+
+  // Rule a hairline down each level of indentation.
+  "indent_guides": true,
+
   // Which colour scheme to draw with: a name from color-schemes/, or a built-in one.
   "color_scheme": "dark",
 

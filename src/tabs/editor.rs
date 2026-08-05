@@ -120,24 +120,122 @@ impl TabContent for EditorTab {
     }
 }
 
+/// Something painted over a line rather than in it, at a display column of its
+/// own: the name of a character that draws nothing, or the dot standing in for
+/// a space while those are shown.
+///
+/// Kept beside the expanded text instead of inside it so the two can be
+/// coloured apart — a zero-width space is a thing to *notice*, a run of
+/// ordinary spaces is a thing to see through, and the code they sit in is
+/// neither. Where a mark is, `chars` holds blanks the same width, so the text
+/// pass draws nothing there and the two never overprint.
+struct Mark {
+    /// Display column the mark begins at.
+    col: u32,
+    text: String,
+    kind: MarkKind,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum MarkKind {
+    /// A character with no glyph, written out as `<0x200e>`: always drawn,
+    /// whatever the whitespace preference says. These are the ones that make a
+    /// file behave in a way the text on screen does not explain.
+    Named,
+    /// A space or a tab, drawn only when asked for.
+    Blank,
+}
+
+/// A dot where a space is, an arrow where a tab is.
+const DOT: char = '\u{00b7}';
+const ARROW: char = '\u{2192}';
+
+/// A character nothing would draw, or would draw as a blank the reader cannot
+/// tell from a space.
+///
+/// The set is deliberately wide: every control code, every space that is not
+/// *the* space, and everything that joins, separates or reorders without
+/// occupying a column of its own. A file that looks right and behaves wrong is
+/// almost always one of these, and the cost of naming one that did not need it
+/// is that the reader sees a character they already knew was there.
+fn named(ch: char) -> Option<String> {
+    let hidden = match ch {
+        // The three the editor already draws — or deliberately does not.
+        ' ' | '\t' | '\n' | '\r' => false,
+        // Every other control code, C0 and C1 alike.
+        c if c.is_control() => true,
+        // The spaces that are not the space.
+        '\u{00a0}' | '\u{1680}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => true,
+        c if ('\u{2000}'..='\u{200a}').contains(&c) => true,
+        // Zero-width: the soft hyphen, the joiners, the byte-order mark.
+        '\u{00ad}' | '\u{180e}' | '\u{feff}' => true,
+        c if ('\u{200b}'..='\u{200f}').contains(&c) => true,
+        // Bidirectional embedding, overrides and isolates.
+        c if ('\u{202a}'..='\u{202e}').contains(&c) => true,
+        c if ('\u{2060}'..='\u{2064}').contains(&c) => true,
+        c if ('\u{2066}'..='\u{2069}').contains(&c) => true,
+        _ => false,
+    };
+    hidden.then(|| format!("<0x{:04x}>", ch as u32))
+}
+
 /// Expand tabs for display and record the display column of every character.
 /// `cols` has one extra entry so `cols[n]` is the column just past the line.
-fn expand(line: &str, tab_width: usize) -> (Vec<char>, Vec<u32>) {
+///
+/// A character with no glyph is expanded too — to the width of the name it will
+/// be drawn under — so everything downstream that measures in columns, from the
+/// caret to hit testing to wrapping, agrees about where the rest of the line
+/// starts. That is why naming them is not a preference: making it one would
+/// mean two layouts of the same line.
+///
+/// `whitespace` only adds marks; it never moves a column. So the callers that
+/// want columns and nothing else pass `false` and get exactly the layout the
+/// screen is using.
+fn expand(line: &str, tab_width: usize, whitespace: bool) -> (Vec<char>, Vec<u32>, Vec<Mark>) {
     let mut out = Vec::with_capacity(line.len());
     let mut cols = Vec::with_capacity(line.len() + 1);
+    let mut marks: Vec<Mark> = Vec::new();
     for ch in line.chars() {
         cols.push(out.len() as u32);
+        let col = out.len() as u32;
         if ch == '\t' {
             let pad = tab_width - (out.len() % tab_width);
+            if whitespace {
+                marks.push(Mark { col, text: ARROW.to_string(), kind: MarkKind::Blank });
+            }
             out.extend(std::iter::repeat_n(' ', pad));
         } else if ch == '\r' || ch == '\n' {
             // Terminators are never drawn.
+        } else if ch == ' ' {
+            if whitespace {
+                dot(&mut marks, col);
+            }
+            out.push(' ');
+        } else if let Some(name) = named(ch) {
+            out.extend(std::iter::repeat_n(' ', name.chars().count()));
+            marks.push(Mark { col, text: name, kind: MarkKind::Named });
         } else {
             out.push(ch);
         }
     }
     cols.push(out.len() as u32);
-    (out, cols)
+    (out, cols, marks)
+}
+
+/// One more dot, joined to the run of them already there when it touches it.
+/// The indentation of a file is one mark rather than one per column, which is
+/// what keeps a screen of dots costing a handful of draw calls a row.
+fn dot(marks: &mut Vec<Mark>, col: u32) {
+    if let Some(last) = marks.last_mut() {
+        if last.kind == MarkKind::Blank
+            && last.text.ends_with(DOT)
+            && last.col + last.text.chars().count() as u32 == col
+        {
+            last.text.push(DOT);
+            return;
+        }
+    }
+    marks.push(Mark { col, text: DOT.to_string(), kind: MarkKind::Blank });
 }
 
 pub fn digits(n: usize) -> usize {
@@ -334,7 +432,14 @@ fn draw(
 
     // Everything on screen, laid out once: the paint pass, the caret and hit
     // testing all read this, and it is bounded by the rows that fit.
-    let layout = Layout::visible(doc, state.tab_width, first_line, visible_rows, wrap);
+    let layout = Layout::visible(
+        doc,
+        state.tab_width,
+        first_line,
+        visible_rows,
+        wrap,
+        state.show_whitespace,
+    );
 
     // Carets are sorted and disjoint, so the ones a row touches are a
     // contiguous slice found by binary search: the paint pass stays
@@ -396,6 +501,12 @@ fn draw(
             }
         }
     }
+
+    // How far each laid-out line's indentation reaches, in display columns —
+    // where its hairlines stop. Empty when the guides are off, which is also
+    // the whole of the cost of having them off.
+    let guides = state.indent_guides.then(|| indents(&layout));
+    let tab_stop = state.tab_width.max(1) as u32;
 
     // The band of squiggle the pointer is on, and what it says: the tooltip is
     // centred on the band, so the box it explains has to be carried with it.
@@ -490,6 +601,30 @@ fn draw(
             }
         }
 
+        // A hairline down each level this line is indented past, under the
+        // text: it is the shape of the block you are inside, which is a thing
+        // to see out of the corner of an eye rather than a thing to read.
+        // Bounded by the levels this line actually has, which is bounded by the
+        // width of the window — a line indented past the right edge draws
+        // nothing, because the guides past `base` are all that is on screen.
+        if let Some(indent) = guides.as_ref().map(|g| g[row.line]) {
+            let mut col = base as u32;
+            // The first guide at or after this row's left edge: on an unwrapped
+            // line that is column zero, and on a continuation row it is
+            // wherever the row happens to start.
+            if col % tab_stop != 0 {
+                col += tab_stop - col % tab_stop;
+            }
+            while col < indent {
+                let x = (m.text_x0 + (col as f32 - base) * char_w).round() + 0.5;
+                painter.line_segment(
+                    [Pos2::new(x, y), Pos2::new(x, y + row_h)],
+                    Stroke::new(1.0, theme.indent_guide),
+                );
+                col += tab_stop;
+            }
+        }
+
         // The matched brackets, marked under the text rather than around it: an
         // outline drawn at one character's width sits between the glyph and the
         // ones either side of it, and at small sizes that is a smear. `brackets`
@@ -578,6 +713,43 @@ fn draw(
         }
         if col < row_end {
             emit(col, row_end, Style::Default, &painter);
+        }
+
+        // What the text pass left blank: the name of a character that draws
+        // nothing, and the dots and arrows standing in for whitespace when
+        // those are asked for. Clipped to this row's columns, so a run of dots
+        // that a wrap cut in half is drawn in the halves it was cut into.
+        //
+        // Bounded by the marks of one line — runs of spaces are one mark each,
+        // so an indented line of code is a handful — and only ever on a line
+        // that has any, which for most files is none.
+        if !line.marks.is_empty() {
+            let first = cols[row_start.min(n)];
+            let last = cols[row_end.min(n)];
+            for mark in &line.marks {
+                let width = mark.text.chars().count() as u32;
+                if mark.col >= last || mark.col + width <= first {
+                    continue;
+                }
+                let from = first.saturating_sub(mark.col);
+                let at = mark.col + from;
+                let text: String = mark
+                    .text
+                    .chars()
+                    .skip(from as usize)
+                    .take((last - at) as usize)
+                    .collect();
+                painter.text(
+                    Pos2::new(m.text_x0 + (at as f32 - base) * char_w, y + lead),
+                    Align2::LEFT_TOP,
+                    text,
+                    font.clone(),
+                    match mark.kind {
+                        MarkKind::Named => theme.invisible,
+                        MarkKind::Blank => theme.whitespace,
+                    },
+                );
+            }
         }
 
         // Diagnostic underlines, for the part of the range on this row.
@@ -1385,7 +1557,7 @@ fn draw(
         if !view.word_wrap {
             let (line_start, line_end) = doc.line_range(cursor_line);
             let raw: String = doc.text.slice(line_start..line_end).to_string();
-            let (_, cols) = expand(&raw, state.tab_width);
+            let (_, cols, _) = expand(&raw, state.tab_width, false);
             let col = cols[(cursor.clamp(line_start, line_end) - line_start).min(cols.len() - 1)]
                 as f32;
             x = view.scroll_x;
@@ -1772,6 +1944,9 @@ struct LineLayout {
     end: usize,
     chars: Vec<char>,
     cols: Vec<u32>,
+    /// Sorted by column, and usually empty: what this line has that the text
+    /// pass will not draw.
+    marks: Vec<Mark>,
 }
 
 struct VisualRow {
@@ -1925,6 +2100,51 @@ fn in_play(carets: &[Caret], start: usize, end: usize) -> bool {
     })
 }
 
+/// How far each laid-out line's indentation reaches, in display columns.
+///
+/// A blank line has no indentation of its own, and drawing nothing on it would
+/// break every guide on the screen at every empty line in a function — which is
+/// most of them. So it borrows: the narrower of the nearest indented line above
+/// and the nearest below, which is the level the block it sits in is at.
+///
+/// Both neighbours are looked for *within the layout*, never in the document.
+/// It costs two passes over the lines on screen and never a walk to find where
+/// a block started, which could be the length of the file. The price is that a
+/// run of blank lines at the very top of the window takes its level from below
+/// alone until the line above it scrolls in — a guide that grows a little as
+/// you scroll, rather than a scroll that reads the file to avoid it.
+fn indents(layout: &Layout) -> Vec<u32> {
+    let own: Vec<Option<u32>> = layout
+        .lines
+        .iter()
+        .map(|line| {
+            line.chars
+                .iter()
+                .position(|c| *c != ' ')
+                .map(|col| col as u32)
+        })
+        .collect();
+    let mut out = vec![0u32; own.len()];
+    let mut above = 0u32;
+    for (i, indent) in own.iter().enumerate() {
+        if let Some(col) = indent {
+            above = *col;
+        }
+        out[i] = above;
+    }
+    let mut below = 0u32;
+    for i in (0..own.len()).rev() {
+        match own[i] {
+            Some(col) => {
+                below = col;
+                out[i] = col;
+            }
+            None => out[i] = out[i].min(below),
+        }
+    }
+    out
+}
+
 impl Layout {
     /// Character span the laid-out lines cover — what can possibly be drawn.
     fn span(&self) -> (usize, usize) {
@@ -1940,6 +2160,7 @@ impl Layout {
         first_line: usize,
         max_rows: usize,
         wrap: Option<usize>,
+        whitespace: bool,
     ) -> Layout {
         let mut layout = Layout {
             lines: Vec::new(),
@@ -1950,7 +2171,7 @@ impl Layout {
         while line < line_count && layout.rows.len() < max_rows {
             let (start, end) = doc.line_range(line);
             let raw: String = doc.text.slice(start..end).to_string();
-            let (chars, cols) = expand(&raw, tab_width);
+            let (chars, cols, marks) = expand(&raw, tab_width, whitespace);
             let n = end - start;
             let ranges = match wrap {
                 Some(width) => wrap_rows(&raw, &cols, n, width.max(1)),
@@ -1963,6 +2184,7 @@ impl Layout {
                 end,
                 chars,
                 cols,
+                marks,
             });
             for range in ranges {
                 if layout.rows.len() >= max_rows {
@@ -2151,7 +2373,7 @@ fn tail_line(doc: &Document, tab_width: usize, wrap: Option<usize>, rows: usize)
     while line > 0 {
         let (start, end) = doc.line_range(line - 1);
         let raw: String = doc.text.slice(start..end).to_string();
-        let (_, cols) = expand(&raw, tab_width);
+        let (_, cols, _) = expand(&raw, tab_width, false);
         used += wrap_rows(&raw, &cols, end - start, width.max(1)).len();
         if used > rows {
             break;
@@ -2604,6 +2826,68 @@ mod tests {
         assert_eq!(bracket_pair(&text, 0, "", 1000), None);
     }
 
+    /// A character with no glyph takes the columns of the name it is drawn
+    /// under, so everything measured in columns agrees with the screen — and it
+    /// does so whether or not whitespace is being shown, because the layout of
+    /// a line is not a preference.
+    #[test]
+    fn an_invisible_character_is_as_wide_as_its_name() {
+        for whitespace in [false, true] {
+            let (chars, cols, marks) = expand("a\u{200e}b", 4, whitespace);
+            // `a`, eight blanks where `<0x200e>` goes, `b`.
+            assert_eq!(chars.len(), 10);
+            assert_eq!(cols, vec![0, 1, 9, 10]);
+            let named: Vec<_> = marks.iter().filter(|m| m.kind == MarkKind::Named).collect();
+            assert_eq!(named.len(), 1);
+            assert_eq!(named[0].col, 1);
+            assert_eq!(named[0].text, "<0x200e>");
+            // Nothing is drawn where the name will be: the two never overprint.
+            assert!(chars[1..9].iter().all(|c| *c == ' '));
+        }
+        // A non-breaking space is one of these; an ordinary space is not.
+        assert_eq!(named('\u{00a0}').as_deref(), Some("<0x00a0>"));
+        assert_eq!(named(' '), None);
+        assert_eq!(named('\t'), None);
+        assert_eq!(named('é'), None);
+    }
+
+    /// Spaces and tabs are marked only when asked for, a run of spaces is one
+    /// mark rather than one each, and none of it moves a column.
+    #[test]
+    fn whitespace_is_marked_on_request_and_costs_no_columns() {
+        let (_, plain, marks) = expand("\tif   x", 4, false);
+        assert!(marks.is_empty());
+        let (_, shown, marks) = expand("\tif   x", 4, true);
+        assert_eq!(plain, shown);
+        let text: Vec<&str> = marks.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(text, ["\u{2192}", "\u{00b7}\u{00b7}\u{00b7}"]);
+        // The arrow sits at the tab's own column, the dots where the run starts.
+        assert_eq!(marks[0].col, 0);
+        assert_eq!(marks[1].col, 6);
+    }
+
+    /// A blank line takes the level of the block it sits in, so a guide is not
+    /// broken by every empty line in a function — and it is found among the
+    /// lines on screen, never by walking the document.
+    #[test]
+    fn a_blank_line_borrows_the_indentation_around_it() {
+        let mut layout = Layout { lines: Vec::new(), rows: Vec::new() };
+        for (line, text) in ["a", "    b", "", "        c", "", "d"].iter().enumerate() {
+            let (chars, cols, marks) = expand(text, 4, false);
+            layout.lines.push(LineLayout {
+                line,
+                start: line * 20,
+                end: line * 20 + text.len(),
+                chars,
+                cols,
+                marks,
+            });
+        }
+        // The blank between 4 and 8 takes the narrower of the two; the one
+        // between 8 and 0 takes nothing, because the block ended there.
+        assert_eq!(indents(&layout), vec![0, 4, 4, 8, 0, 0]);
+    }
+
     /// A blink that is mostly plateau: solid at the start of the cycle, gone at
     /// the middle, and never stuck at some permanent half-drawn grey.
     #[test]
@@ -2683,6 +2967,7 @@ mod tests {
                 end: i * 10 + 4,
                 chars: "abcd".chars().collect(),
                 cols: vec![0, 1, 2, 3, 4],
+                marks: Vec::new(),
             });
             layout.rows.push(VisualRow {
                 line: i,
@@ -2722,7 +3007,7 @@ mod tests {
     fn wrapping_breaks_on_words_and_loses_nothing() {
         let check = |text: &str, width: usize| -> Vec<String> {
             let chars: Vec<char> = text.chars().collect();
-            let (_, cols) = expand(text, 4);
+            let (_, cols, _) = expand(text, 4, false);
             let rows = wrap_rows(text, &cols, chars.len(), width);
             // Contiguous, in order, covering the line.
             assert_eq!(rows.first().unwrap().0, 0);
@@ -2751,7 +3036,7 @@ mod tests {
     fn clicks_on_a_wrapped_row_land_in_the_right_half() {
         let m = metrics(0, 0.0);
         let text = "the quick brown fox";
-        let (chars, cols) = expand(text, 4);
+        let (chars, cols, _) = expand(text, 4, false);
         let rows = wrap_rows(text, &cols, chars.len(), 10);
         let layout = Layout {
             lines: vec![LineLayout {
@@ -2760,6 +3045,7 @@ mod tests {
                 end: 100 + chars.len(),
                 chars,
                 cols,
+                marks: Vec::new(),
             }],
             rows: rows
                 .into_iter()
@@ -2787,7 +3073,7 @@ mod tests {
     fn nothing_is_under_the_pointer_past_the_end_of_a_line() {
         let m = metrics(0, 0.0);
         let text = "the quick brown fox";
-        let (chars, cols) = expand(text, 4);
+        let (chars, cols, _) = expand(text, 4, false);
         let n = chars.len();
         let layout = Layout {
             lines: vec![LineLayout {
@@ -2796,6 +3082,7 @@ mod tests {
                 end: 100 + n,
                 chars,
                 cols,
+                marks: Vec::new(),
             }],
             rows: vec![VisualRow { line: 0, range: (0, n) }],
         };

@@ -34,6 +34,18 @@ pub struct Settings {
     pub minimap_width: f32,
     /// Band the line the caret is on, selection or not.
     pub current_line: bool,
+    /// Draw a dot where a space is and an arrow where a tab is.
+    ///
+    /// Off by default, and only ever about *ordinary* whitespace: a space and a
+    /// tab are the two characters a reader already knows are there, so a screen
+    /// of dots between every word is noise until the moment you are counting
+    /// them. The characters nobody can see at all — a zero-width space, a
+    /// non-breaking space, a bidi override — are named on screen whatever this
+    /// says, because those are the ones that make a file behave in a way its
+    /// text does not explain.
+    pub show_whitespace: bool,
+    /// Rule a hairline down each level of indentation.
+    pub indent_guides: bool,
     /// Which colour scheme the editor draws with: the name of a file in
     /// `color-schemes/`, or of one of the schemes compiled in. A name nothing
     /// answers to leaves the built-in default in force rather than being an
@@ -192,6 +204,8 @@ impl Default for Settings {
             minimap: true,
             minimap_width: 120.0,
             current_line: true,
+            show_whitespace: false,
+            indent_guides: true,
             color_scheme: super::schemes::DEFAULT_SCHEME.to_string(),
             font: String::new(),
             sidebar_side: Side::Left,
@@ -336,6 +350,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("minimap", "Draw the miniature of the document instead of a plain scrollbar."),
     ("minimap_width", "How wide that miniature is, in points. Dragged by its left edge."),
     ("current_line", "Band the line each caret is on, and every line a selection reaches into."),
+    ("show_whitespace", "Draw a dot where a space is and an arrow where a tab is. Characters with no glyph at all — a zero-width space, a non-breaking space, a bidi override — are named on screen whatever this says."),
+    ("indent_guides", "Rule a hairline down each level of indentation."),
     ("color_scheme", "Which colour scheme to draw with: a name from color-schemes/, or a built-in one."),
     ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
     ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),

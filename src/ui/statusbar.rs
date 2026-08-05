@@ -104,20 +104,19 @@ fn line_ending_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Ve
     egui::Popup::menu(&response)
         .align(egui::RectAlign::TOP_END)
         .show(|ui| {
-            for ending in LineEnding::ALL {
-                // The same bullet the syntax list uses for the one in force:
-                // every row the same shape, one of them marked.
-                let mark = if ending == current { "• " } else { "  " };
-                if ui
-                    .add(egui::Button::new(format!("{mark}{}", ending.caption())))
-                    .clicked()
-                {
-                    ui.close();
-                    actions.extend(
-                        Command::SetLineEnding(ending).to_action_for(state, &Target::None),
-                    );
+            super::menu::scrolled(state, ui, |ui| {
+                for ending in LineEnding::ALL {
+                    // One of a set: picking one puts the others out, so the mark
+                    // is the radio button that means exactly that.
+                    let mark = super::menu::Mark::Radio(ending == current);
+                    if super::menu::item(state, ui, mark, &ending.caption()).clicked() {
+                        ui.close();
+                        actions.extend(
+                            Command::SetLineEnding(ending).to_action_for(state, &Target::None),
+                        );
+                    }
                 }
-            }
+            });
         });
     actions
 }
@@ -128,6 +127,12 @@ fn line_ending_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Ve
 /// the file rather than of the caret, glanced at when something looks wrong.
 /// Every row resolves a command, so all of it is bindable and none of it is a
 /// code path only this button can reach.
+///
+/// The two switches at the bottom are about indentation as well — whether the
+/// whitespace it is made of is drawn, and whether the levels it comes to are
+/// ruled — so they are here rather than in a menu of their own. They are
+/// switches, not choices: each is independently on or off, which is why they
+/// wear boxes where the rows above them wear radio buttons.
 fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     let mut actions = Vec::new();
     let tabs = doc.indent_tabs;
@@ -147,32 +152,40 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
     egui::Popup::menu(&response)
         .align(egui::RectAlign::TOP_END)
         .show(|ui| {
-            let mut run = |ui: &mut egui::Ui, on: bool, label: String, command: Command| {
-                let mark = if on { "• " } else { "  " };
-                if ui.add(egui::Button::new(format!("{mark}{label}"))).clicked() {
-                    ui.close();
-                    actions.extend(command.to_action_for(state, &Target::None));
+            super::menu::scrolled(state, ui, |ui| {
+                let mut run = |ui: &mut egui::Ui,
+                               mark: super::menu::Mark,
+                               label: &str,
+                               command: Command| {
+                    if super::menu::item(state, ui, mark, label).clicked() {
+                        ui.close();
+                        actions.extend(command.to_action_for(state, &Target::None));
+                    }
+                };
+                use super::menu::Mark;
+                run(ui, Mark::Radio(tabs), "Indent Using Tabs", Command::SetIndent { tabs: true });
+                run(ui, Mark::Radio(!tabs), "Indent Using Spaces", Command::SetIndent { tabs: false });
+                ui.separator();
+                for n in [2usize, 3, 4, 8] {
+                    run(ui, Mark::Radio(n == width), &format!("Tab Width: {n}"), Command::SetTabWidth(n));
                 }
-            };
-            run(ui, tabs, "Indent Using Tabs".into(), Command::SetIndent { tabs: true });
-            run(ui, !tabs, "Indent Using Spaces".into(), Command::SetIndent { tabs: false });
-            ui.separator();
-            for n in [2usize, 3, 4, 8] {
-                run(ui, n == width, format!("Tab Width: {n}"), Command::SetTabWidth(n));
-            }
-            ui.separator();
-            run(
-                ui,
-                false,
-                "Convert Indentation to Tabs".into(),
-                Command::ConvertIndent { tabs: true },
-            );
-            run(
-                ui,
-                false,
-                "Convert Indentation to Spaces".into(),
-                Command::ConvertIndent { tabs: false },
-            );
+                ui.separator();
+                run(ui, Mark::None, "Convert Indentation to Tabs", Command::ConvertIndent { tabs: true });
+                run(ui, Mark::None, "Convert Indentation to Spaces", Command::ConvertIndent { tabs: false });
+                ui.separator();
+                run(
+                    ui,
+                    Mark::Check(state.show_whitespace),
+                    "Show Whitespace",
+                    Command::ToggleWhitespace,
+                );
+                run(
+                    ui,
+                    Mark::Check(state.indent_guides),
+                    "Show Indentation Guides",
+                    Command::ToggleIndentGuides,
+                );
+            });
         });
     actions
 }
@@ -217,18 +230,18 @@ fn syntax_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
 /// `Language` enum: the enum knows twenty names and the set knows two hundred.
 fn syntax_menu(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     let mut actions = Vec::new();
-    let mut run = |ui: &mut egui::Ui, caption: &str, command: Command| {
-        if ui.add(egui::Button::new(caption)).clicked() {
+    let mut run = |ui: &mut egui::Ui, mark: super::menu::Mark, caption: &str, command: Command| {
+        if super::menu::item(state, ui, mark, caption).clicked() {
             ui.close();
             actions.extend(command.to_action_for(state, &Target::None));
         }
     };
 
     let key = crate::state::pin_key(doc.path.as_deref());
-    super::context_menu::scrolled(state, ui, |ui| {
+    super::menu::scrolled(state, ui, |ui| {
         if let Some(key) = &key {
             let pinned = state.syntax_by_extension.get(key).map(String::as_str);
-            ui.menu_button(format!("Open every {key} as…"), |ui| {
+            super::menu::submenu(state, ui, &format!("Open every {key} as…"), |ui| {
                 let caption = match pinned {
                     Some(name) => format!("Automatic (now {name})"),
                     None => "Automatic".to_string(),
@@ -264,31 +277,33 @@ fn list(
     current: Option<&str>,
     automatic: &str,
     command: impl Fn(Option<String>) -> Command,
-    run: &mut impl FnMut(&mut egui::Ui, &str, Command),
+    run: &mut impl FnMut(&mut egui::Ui, super::menu::Mark, &str, Command),
 ) {
+    use super::menu::Mark;
     if state.syntax_names.is_empty() {
-        ui.add_enabled(false, egui::Button::new("still reading the definitions…"));
+        super::menu::note(state, ui, "still reading the definitions…");
         return;
     }
-    run(ui, automatic, command(None));
+    // "Automatic" is one of the answers, so it wears the same radio button the
+    // named ones do, and is the one in force when nothing was chosen by hand.
+    run(ui, Mark::Radio(current.is_none()), automatic, command(None));
     ui.separator();
+    // This list builds its own scroll area rather than going through
+    // `menu::scrolled`, because it is the one menu long enough to need its rows
+    // virtualised — so the width rule it would have inherited is set here.
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     let row = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-    let window = ui.ctx().viewport_rect().height() - ui.style().spacing.menu_margin.sum().y - 8.0;
-    let cap = state.theme.metrics.menu_max_height;
-    let room = if cap > 0.0 { window.min(cap) } else { window }.max(64.0);
+    let room = super::menu::room(state, ui);
     egui::ScrollArea::vertical().max_height(room).show_rows(
         ui,
         row,
         state.syntax_names.len(),
         |ui, rows| {
             for name in &state.syntax_names[rows] {
-                // A bullet rather than a checkmark widget: every row in this
-                // list is the same shape, and the one in force is the one with
-                // a mark against it.
-                let mark = if current == Some(&**name) { "• " } else { "  " };
                 run(
                     ui,
-                    &format!("{mark}{name}"),
+                    Mark::Radio(current == Some(&**name)),
+                    name,
                     command(Some(name.to_string())),
                 );
             }
