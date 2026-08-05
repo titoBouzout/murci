@@ -2528,6 +2528,9 @@ impl AppState {
                     self.request_corrections(doc, w);
                 }
             }
+            Action::MoveRoot { path, to } => {
+                self.win_mut().tree.move_root(&path, to);
+            }
             Action::SetIndentTabs { view, tabs } => {
                 // The document's, not the view's: two tabs onto one file are
                 // one file, and a file indents one way.

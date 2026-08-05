@@ -202,6 +202,21 @@ impl FileTree {
         true
     }
 
+    /// Put a root somewhere else in the list. The order is the user's — it is
+    /// which project sits above which — so it is theirs to drag around.
+    pub fn move_root(&mut self, path: &Path, to: usize) -> bool {
+        let Some(from) = self.roots.iter().position(|root| root == path) else {
+            return false;
+        };
+        let to = to.min(self.roots.len().saturating_sub(1));
+        if from == to {
+            return false;
+        }
+        let root = self.roots.remove(from);
+        self.roots.insert(to, root);
+        true
+    }
+
     pub fn is_root(&self, path: &Path) -> bool {
         self.roots.iter().any(|root| root == path)
     }
@@ -516,6 +531,25 @@ mod tests {
 
     /// Promoting adds a top-level row; unpromoting takes it away again, and
     /// says whether anything else still shows the folder.
+    #[test]
+    fn a_root_can_be_dragged_to_another_place() {
+        let mut tree = FileTree::default();
+        for path in ["/a", "/b", "/c"] {
+            tree.add_root(PathBuf::from(path));
+        }
+        assert!(tree.move_root(Path::new("/c"), 0));
+        assert_eq!(
+            tree.roots,
+            vec![PathBuf::from("/c"), PathBuf::from("/a"), PathBuf::from("/b")]
+        );
+        // Where it already is is nothing to do, and past the end is the end.
+        assert!(!tree.move_root(Path::new("/c"), 0));
+        assert!(tree.move_root(Path::new("/c"), 9));
+        assert_eq!(tree.roots.last(), Some(&PathBuf::from("/c")));
+        // A path that is not a root has no place in the list to move.
+        assert!(!tree.move_root(Path::new("/nope"), 0));
+    }
+
     #[test]
     fn roots_come_and_go() {
         let mut tree = FileTree::default();

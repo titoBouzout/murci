@@ -155,15 +155,62 @@ impl Panel for FileTreePanel {
 
         let modifiers = ui.input(|i| i.modifiers);
 
+        // Which root each row belongs to, so a pointer anywhere in a root's
+        // block — its own row or one of its children — names that root. One
+        // pass over the rows already flattened, which is bounded by what is
+        // expanded.
+        let root_of: Vec<usize> = {
+            let mut out = Vec::with_capacity(rows.len());
+            let mut current = 0usize;
+            for (index, row) in rows.iter().enumerate() {
+                if row.depth == 0 && index > 0 {
+                    current += 1;
+                }
+                out.push(current);
+            }
+            out
+        };
+        // Where the roots are being dragged from and to, filled in as the rows
+        // are drawn and acted on once they have all been seen.
+        let mut dragged_root: Option<(usize, std::path::PathBuf)> = None;
+        let mut over_root: Option<usize> = None;
+        let pointer = ui.ctx().pointer_interact_pos();
+
         area.show_rows(ui, row_h, rows.len(), |ui, range| {
             for index in range {
                 let row = &rows[index];
                 let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
 
-                let (rect, response) = ui.allocate_exact_size(
+                // A root can be dragged up and down the list; everything else
+                // is a click. Dragging a file is not a gesture this tree has,
+                // and a row that senses drags is a row that stops sensing
+                // clicks the moment the pointer twitches.
+                let sense = if row.depth == 0 {
+                    Sense::click_and_drag()
+                } else {
+                    Sense::click()
+                };
+                let (slot, response) = ui.allocate_exact_size(
                     Vec2::new(ui.available_width().max(120.0), row_h),
-                    Sense::click(),
+                    sense,
                 );
+                // Rows slide to where they now belong rather than appearing
+                // there: the animated value is the row's *place in the list*,
+                // not its y, so scrolling moves nothing and a reorder moves
+                // everything that changed place. One eased value per visible
+                // row — never per row that exists.
+                let shown = ui.ctx().animate_value_with_time(
+                    ui.id().with(("tree-slot", &row.entry.path)),
+                    index as f32,
+                    0.12,
+                );
+                let rect = slot.translate(Vec2::new(0.0, (shown - index as f32) * row_h));
+                if row.depth == 0 && response.dragged() {
+                    dragged_root = Some((root_of[index], row.entry.path.clone()));
+                }
+                if pointer.is_some_and(|p| slot.y_range().contains(p.y)) {
+                    over_root = Some(root_of[index]);
+                }
                 let selected = state.tree().is_selected(&row.entry.path);
                 let rounding = crate::user::theme::rounding(metrics.row_rounding);
                 if selected {
@@ -260,6 +307,15 @@ impl Panel for FileTreePanel {
                 }
             }
         });
+
+        // A root dragged over another one changes places with it, as it
+        // crosses rather than when it is let go: the list under the pointer is
+        // the answer, and the rows ease into their new places.
+        if let (Some((from, path)), Some(to)) = (dragged_root, over_root) {
+            if from != to {
+                actions.push(Action::MoveRoot { path, to });
+            }
+        }
 
         actions
     }

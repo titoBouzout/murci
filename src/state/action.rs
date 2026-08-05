@@ -465,6 +465,10 @@ pub enum Action {
         syntax: Option<std::sync::Arc<str>>,
         map: HighlightMap,
     },
+    /// Put a sidebar root at another place in the list: what dragging one up
+    /// or down the tree means. Nothing is listed again — the roots are a list
+    /// of paths and this reorders it.
+    MoveRoot { path: std::path::PathBuf, to: usize },
     /// What this file indents with, from here on. The file's own answer, like
     /// its terminators — not a preference, which is what a *new* file starts
     /// as.
