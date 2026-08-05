@@ -2826,6 +2826,37 @@ fn handle_keys(
         parts.join("\n")
     };
 
+    // Nothing selected is not nothing to copy: it is the line the caret is on,
+    // terminator included, the way every editor with this gesture behaves.
+    // Every caret's line, in document order — a caret is never one — and a
+    // line two carets share is one line, not two copies of it.
+    let caret_lines = || -> String {
+        let len = doc.len_chars();
+        let text = &doc.text;
+        let mut out = String::new();
+        let mut last: Option<usize> = None;
+        for caret in view.carets() {
+            let line = text.char_to_line(caret.cursor.min(len));
+            if last == Some(line) {
+                continue;
+            }
+            last = Some(line);
+            let start = text.line_to_char(line);
+            let end = if line + 1 < text.len_lines() {
+                text.line_to_char(line + 1)
+            } else {
+                len
+            };
+            out.push_str(&text.slice(start..end).to_string());
+            // The last line of a file has no terminator of its own, and a line
+            // pasted back without one is not a line.
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        out
+    };
+
     for event in events {
         match event {
             egui::Event::Text(text) if !text.is_empty() => {
@@ -2843,6 +2874,8 @@ fn handle_keys(
             egui::Event::Copy => {
                 if view.has_selection() {
                     ui.ctx().copy_text(selected_text());
+                } else {
+                    ui.ctx().copy_text(caret_lines());
                 }
             }
             egui::Event::Cut => {
@@ -2851,6 +2884,12 @@ fn handle_keys(
                     actions.push(Action::Edit {
                         tab,
                         op: EditOp::DeleteSelection,
+                    });
+                } else {
+                    ui.ctx().copy_text(caret_lines());
+                    actions.push(Action::Edit {
+                        tab,
+                        op: EditOp::DeleteLines,
                     });
                 }
             }
