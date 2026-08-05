@@ -768,7 +768,33 @@ fn draw(
         // to say where typing lands. `alpha` holds at 1 and at 0 for most of
         // the cycle — a caret that spent every frame mid-fade would be a caret
         // that is never quite drawn — and eases between the two.
-        let alpha = caret_alpha(t, state.caret_blink_ms);
+        // The beat starts again whenever the caret moves. A caret that blinks
+        // off the instant it arrives somewhere is a caret you then have to
+        // look for, and the blink is there to *find* it — so every click, every
+        // arrow key and every edit restarts the cycle at fully drawn, the way
+        // every text field anywhere does.
+        //
+        // What "moved" means is one number, not a walk of the carets: the
+        // primary's two ends, how many there are, and the buffer's version. An
+        // edit that leaves the primary where it was still moved the text under
+        // it, and a caret added or dropped elsewhere changes the count. In
+        // egui's transient memory, like the other properties of a gesture: it
+        // is a phase, and a phase that is lost is one blink out of step.
+        let beat_id = ui.id().with(("caret_beat", tab));
+        let beat = (
+            carets.first().map(|c| c.cursor).unwrap_or(0),
+            carets.last().map(|c| c.cursor).unwrap_or(0),
+            carets.len(),
+            doc.version,
+        );
+        let started = match ui.data(|d| d.get_temp::<((usize, usize, usize, u64), f64)>(beat_id)) {
+            Some((was, since)) if was == beat => since,
+            _ => {
+                ui.data_mut(|d| d.insert_temp(beat_id, (beat, t)));
+                t
+            }
+        };
+        let alpha = caret_alpha(t - started, state.caret_blink_ms);
         let span = layout.span();
         let mut any = false;
         for caret in carets_touching(carets, span.0, span.1) {
@@ -1152,7 +1178,14 @@ fn draw(
             // user's hand, and crossing out of it would turn it back. So the
             // target is resolved in the gesture's own terms as well — the line
             // the pointer is on for a line drag, the character for the others.
-            if response.dragged() && !response.drag_started() {
+            // Only the left button. A drag is how a selection is stretched, and the
+            // press that started it is the press that placed the caret — the
+            // other buttons never placed one, so there is nothing of theirs to
+            // stretch. Right-clicking and moving the hand a little on the way to
+            // the menu used to select the text it passed over.
+            if response.dragged_by(egui::PointerButton::Primary)
+                && !response.drag_started_by(egui::PointerButton::Primary)
+            {
                 let by_word = ui.data(|d| d.get_temp::<bool>(word_drag)) == Some(true);
                 let by_line = ui.data(|d| d.get_temp::<bool>(line_drag)) == Some(true);
                 if by_line {

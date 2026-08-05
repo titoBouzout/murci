@@ -1696,7 +1696,7 @@ impl AppState {
                     let doc = self.docs.get(view.doc)?;
                     let text = &doc.text;
                     let len = doc.len_chars();
-                    let (at_start, at_end) = word_at(text, pos.min(len), &separators);
+                    let (at_start, at_end) = word_or_blank_at(text, pos.min(len), &separators);
                     Some(
                         view.carets()
                             .iter()
@@ -1714,7 +1714,7 @@ impl AppState {
                                 } else {
                                     caret.anchor.min(len).saturating_sub(1)
                                 };
-                                let (from, to) = word_at(text, anchored, &separators);
+                                let (from, to) = word_or_blank_at(text, anchored, &separators);
                                 let (anchor, cursor) = if at_end >= to {
                                     (from, at_end)
                                 } else {
@@ -1740,7 +1740,7 @@ impl AppState {
                 let carets = self.views.get(&tab).and_then(|view| {
                     let doc = self.docs.get(view.doc)?;
                     let pick = |pos: usize, primary: bool| {
-                        let (start, end) = word_at(&doc.text, pos, &self.word_separators);
+                        let (start, end) = word_or_blank_at(&doc.text, pos, &self.word_separators);
                         Caret {
                             anchor: start,
                             cursor: end,
@@ -6208,6 +6208,49 @@ fn word_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize) {
     (start, end)
 }
 
+/// What a double click takes: the word under the pointer, or — when there is no
+/// word there — the run of blanks it landed in.
+///
+/// `word_at` answers nothing between two spaces, because nothing there is a
+/// word, and that is the right answer for every caller that wants a name to
+/// look up. It is the wrong answer for a *gesture*: double-clicking inside
+/// `"    "` is a person asking for the indentation, and an empty selection is
+/// the editor claiming there was nothing to point at.
+///
+/// Blanks only, and never across a line ending: a run that swallowed the
+/// newline would take the start of the next line's indent with it, and a
+/// gesture that selects into a line you did not click on is a gesture that
+/// deletes text you cannot see. Punctuation keeps answering nothing — a click
+/// between `)` and `;` has no obvious run to mean.
+fn word_or_blank_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize) {
+    let (start, end) = word_at(text, pos, separators);
+    if end > start {
+        return (start, end);
+    }
+    let blank = |c: char| c.is_whitespace() && c != '\n' && c != '\r';
+    let len = text.len_chars();
+    let pos = pos.min(len);
+    // The character the pointer is on is the one to the right of the caret
+    // position it resolved to; a click at the very end of a run is inside it,
+    // so the one to the left counts too.
+    let here = text.chars_at(pos).next().is_some_and(blank);
+    let before = text.chars_at(pos).prev().is_some_and(blank);
+    if !here && !before {
+        return (start, end);
+    }
+    let mut start = pos;
+    let mut chars = text.chars_at(pos);
+    while chars.prev().is_some_and(blank) {
+        start -= 1;
+    }
+    let mut end = pos;
+    let mut chars = text.chars_at(pos);
+    while chars.next().is_some_and(blank) {
+        end += 1;
+    }
+    (start, end)
+}
+
 /// What counts as being *inside* a word: anything the user did not list as a
 /// separator and is not whitespace. Stated this way round so a script whose
 /// letters nobody thought about — Greek, Cyrillic, CJK — is words by default
@@ -8403,6 +8446,44 @@ mod tests {
         // Back to the word it started on, and that is all that is left.
         state.apply(Action::ExtendCursorWords { tab, pos: 3 }, &w);
         assert_eq!(selection(&state), "hello");
+    }
+
+    /// Double-clicking between two quotes takes the blanks that are there.
+    /// There is no word to take, and an empty selection is the editor saying
+    /// there was nothing to point at when the run of spaces is exactly what was
+    /// pointed at. It stops at the line ending, so the gesture never reaches
+    /// into a line the pointer was not on.
+    #[test]
+    fn a_double_click_in_a_run_of_blanks_takes_the_run() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(
+            Action::Edit {
+                tab,
+                op: EditOp::Paste("a(\"    \")\n    b".into()),
+            },
+            &w,
+        );
+        let selection = |state: &AppState| {
+            let view = state.view(tab).unwrap();
+            let (from, to) = view.carets()[0].range();
+            state.doc_of(tab).unwrap().text.slice(from..to).to_string()
+        };
+
+        // Inside the quotes: the four spaces, and neither quote.
+        state.apply(Action::SelectWord { tab, pos: Some(4), add: false }, &w);
+        assert_eq!(selection(&state), "    ");
+
+        // The indent of the next line is its own run: the newline is not blank
+        // enough to join them.
+        state.apply(Action::SelectWord { tab, pos: Some(12), add: false }, &w);
+        assert_eq!(selection(&state), "    ");
+
+        // And a word is still a word.
+        state.apply(Action::SelectWord { tab, pos: Some(0), add: false }, &w);
+        assert_eq!(selection(&state), "a");
     }
 
     /// The same gesture the other way: the word it started on is still in it.
