@@ -402,7 +402,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             continue;
         }
         let response = ui.interact(rect, ui.id().with(id), Sense::click_and_drag());
-        if response.drag_started() {
+        // The left button only: the right one opens the menu below, and a
+        // right-press that wandered a pixel would otherwise hand the window to
+        // the compositor to drag while the menu was coming up.
+        if response.drag_started_by(egui::PointerButton::Primary) {
             actions.push(Action::DragWindow(state.win().id));
         }
         // The grip is a control, not a gap, so it answers the pointer the way
@@ -422,6 +425,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         if response.double_clicked() {
             actions.extend(crate::keymap::Command::NewFile.to_action(state));
         }
+        // And right-clicking it is the same menu a tab has. `Target::None`
+        // rather than a tab index: nothing here was pointed at, so every entry
+        // falls back to the active tab, and the ones that need a tab when
+        // there is none take themselves out.
+        super::context_menu::attach(state, &response, MenuId::Tab, Target::None, &mut actions);
     }
     // What makes the grip read as a grip rather than as a gap: the drag handle
     // every toolkit draws, from the same icon font as the buttons beside it —
