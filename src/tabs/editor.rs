@@ -1457,20 +1457,20 @@ fn draw(
         }
     }
 
-    // The editor's menu acts on the document in this tab, and — when the
-    // pointer was over a word the prose checker had something to say about —
-    // that word gets its report instead of the menu.
-    //
-    // Instead, not as well: the four answers to a squiggle are a box of their
-    // own (`ui::report`), because the complaint is a sentence and a menu row
-    // is a caption. Right-clicking a mark asks about the mark; right-clicking
-    // anything else is the ordinary menu, unchanged.
+    // The editor's menu acts on the document in this tab, and a right click
+    // opens it wherever it lands — including on one of the prose checker's
+    // marks. A squiggle used to swallow the right click and put its own box up
+    // instead, which cost the menu on exactly the words where "Cut" and "Select
+    // Word" are as wanted as anywhere else. The report is a *left* click on the
+    // mark, which is the shorter gesture and the one the underline invites; the
+    // menu still offers it by name, and the entry is only there when the word
+    // under the pointer has a complaint, because `show_report` resolves to
+    // nothing when it does not.
     //
     // The character is remembered from the press rather than read now: by the
     // time the menu is up the pointer has moved onto it, and the entries have
     // to be about where the click landed.
     let menu_at = response.id.with("menu_at");
-    let mut marked = false;
     if response.secondary_clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
             let pos = Pos2::new(pos.x.min(text_right - 1.0), pos.y);
@@ -1479,15 +1479,6 @@ fn draw(
                 false => doc.line_range(layout.line_at(&m, pos)).0,
             };
             ui.data_mut(|d| d.insert_temp(menu_at, at));
-            if doc.correction_at(at).is_some() {
-                marked = true;
-                actions.push(Action::ShowReport {
-                    view: tab,
-                    at,
-                    pointer: Some((pos.x, pos.y)),
-                    transient: false,
-                });
-            }
         }
     }
     let clicked_char = ui.data(|d| d.get_temp::<usize>(menu_at));
@@ -1495,17 +1486,13 @@ fn draw(
         Some(pos) => crate::keymap::command::Target::Char { view: tab, pos },
         None => crate::keymap::command::Target::None,
     };
-    // Attaching the menu is what opens it, so not attaching it on the frame
-    // the report was asked for is how the two stay out of each other's way.
-    if !marked {
-        crate::ui::context_menu::attach(
-            state,
-            &response,
-            crate::user::menus::MenuId::Editor,
-            target,
-            &mut actions,
-        );
-    }
+    crate::ui::context_menu::attach(
+        state,
+        &response,
+        crate::user::menus::MenuId::Editor,
+        target,
+        &mut actions,
+    );
 
     if cx.is_active_tab {
         // The text area is a focusable widget like any other, and while it is

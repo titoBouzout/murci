@@ -13,6 +13,7 @@
   { "caption": "Open File Under Cursor", "command": "open_under_cursor" },
   { "caption": "Open Link", "command": "open_link" },
   { "caption": "-" },
+  { "caption": "Spelling and Grammar Report", "command": "show_report" },
   { "caption": "Language Tool", "command": "toggle_language_tool" },
   { "caption": "Check This File", "command": "toggle_file_checked" },
   { "caption": "-" },
