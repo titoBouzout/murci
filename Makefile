@@ -69,6 +69,7 @@ install-bin: build
 	install -d $(INSTALL_DIR)
 	install -m 755 $(TARGET) $(INSTALL_DIR)/$(BIN)
 	install -m 644 assets/text-editor.svg $(INSTALL_DIR)/$(BIN).svg
+	install -m 644 assets/text-editor-dark.svg $(INSTALL_DIR)/$(BIN)-dark.svg
 
 # Desktop integration is Linux/BSD only; skip it silently elsewhere.
 install-desktop:

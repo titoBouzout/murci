@@ -168,6 +168,13 @@ pub fn symbol(kind: u32) -> (&'static str, crate::syntax::Style) {
 
 /// The same file the desktop entry installs, compiled in: one icon, so the
 /// window in the task switcher and the launcher entry cannot drift apart.
+///
+/// It is the light artwork, because that is what an icon is seen against: a
+/// task bar, a launcher grid and a title bar are pale on most desktops, and a
+/// near-black plate there reads as a hole rather than as a mark. The dark
+/// plate is still shipped, as `text-editor-dark.svg` beside it, for a desktop
+/// whose panels are dark — it is a `.desktop` entry pointing at the other
+/// file, not a setting here, since the launcher's icon is the launcher's.
 const APP_SVG: &str = include_str!("../../assets/text-editor.svg");
 
 /// How big the window icon is rasterised, in pixels. Twice the artwork's 64,
@@ -347,10 +354,10 @@ mod tests {
             &icon.rgba[at..at + 4]
         };
         // The middle of the plate is the plate's colour, opaque.
-        assert_eq!(at(super::APP_PX / 2, super::APP_PX - 12), [30, 32, 36, 255]);
+        assert_eq!(at(super::APP_PX / 2, super::APP_PX - 12), [251, 251, 252, 255]);
         // A corner is rounded away, so nothing was painted there at all.
         assert_eq!(at(0, 0)[3], 0);
         // And the top line of "code" is the colour the file gives it.
-        assert_eq!(at(70, 31)[..3], [198, 120, 221]);
+        assert_eq!(at(70, 31)[..3], [166, 38, 164]);
     }
 }
