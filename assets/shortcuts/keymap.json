@@ -86,6 +86,8 @@
 
   { "keys": "ctrl+=", "command": "adjust_zoom", "args": { "delta": 0.1 } },
   { "keys": "ctrl++", "command": "adjust_zoom", "args": { "delta": 0.1 } },
+  { "keys": "ctrl+shift+=", "command": "adjust_zoom", "args": { "delta": 0.1 } },
+  { "keys": "ctrl+shift++", "command": "adjust_zoom", "args": { "delta": 0.1 } },
   { "keys": "ctrl+-", "command": "adjust_zoom", "args": { "delta": -0.1 } },
   { "keys": "ctrl+0", "command": "set_zoom", "args": { "zoom": 1.0 } },
   { "keys": "ctrl+alt+0", "command": "set_font_size", "args": { "size": 14 } },

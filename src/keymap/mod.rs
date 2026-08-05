@@ -197,14 +197,18 @@ impl Keymap {
                 // A chord with nothing to do right now does not eat the key:
                 // Escape bound to "collapse the extra carets" must still close
                 // a menu on the frames where there are no extra carets.
-                // Gated on the key having actually been pressed, so resolving —
+                // Gated on the chord having actually been pressed, so resolving —
                 // which builds an `Action` — happens for the one or two chords
                 // in play, not for every binding on every frame.
-                if !input.key_pressed(key) || binding.command.to_action(state).is_none() {
+                let pressed = input
+                    .events
+                    .iter()
+                    .any(|e| key_chord_pressed(e, binding.modifiers, key));
+                if !pressed || binding.command.to_action(state).is_none() {
                     continue;
                 }
                 // Key repeat can deliver the same chord more than once.
-                while input.consume_key(binding.modifiers, key) {
+                for _ in 0..consume_key_exact(input, binding.modifiers, key) {
                     also_text |= binding.modifiers.alt;
                     fired.push(&binding.command);
                 }
@@ -271,6 +275,38 @@ impl Keymap {
         let commands = fired.into_iter().cloned().chain(resolved);
         commands.filter_map(|c| c.to_action(state)).collect()
     }
+}
+
+/// Is this event a press of exactly this chord?
+///
+/// Exactly, because egui's own `key_pressed` ignores modifiers entirely and
+/// its `consume_key` matches them *logically* — extra shift and alt are
+/// ignored, so a binding for `ctrl+d` swallows `ctrl+shift+d` and the chord
+/// that adds a modifier never gets to run. A map where a chord means what it
+/// says cannot be built on that: `matches_exact`, the same test clicks
+/// already use.
+fn key_chord_pressed(event: &egui::Event, modifiers: Modifiers, key: Key) -> bool {
+    matches!(
+        event,
+        egui::Event::Key {
+            key: ev_key,
+            modifiers: ev_mods,
+            pressed: true,
+            ..
+        } if *ev_key == key && ev_mods.matches_exact(modifiers)
+    )
+}
+
+/// Take every press of this chord out of the frame's events, and say how many
+/// there were — key repeat can deliver the same chord more than once.
+fn consume_key_exact(input: &mut egui::InputState, modifiers: Modifiers, key: Key) -> usize {
+    let mut count = 0;
+    input.events.retain(|event| {
+        let hit = key_chord_pressed(event, modifiers, key);
+        count += hit as usize;
+        !hit
+    });
+    count
 }
 
 /// How much of a "notch" one wheel event is worth.
@@ -574,6 +610,39 @@ mod tests {
                 .any(|e| matches!(e, egui::Event::Text(_))),
             "{leftover:?}"
         );
+    }
+
+    /// Adding a modifier means a different chord, not the same chord with an
+    /// extra key held. Ctrl+Shift+O must open a folder even when Ctrl+O is
+    /// bound later — which is how Ctrl+Shift+D used to be eaten by Ctrl+D.
+    #[test]
+    fn a_chord_is_not_shadowed_by_the_one_with_fewer_modifiers() {
+        let mut keymap = Keymap::default();
+        // Later bindings win, so this is the worst case: the shorter chord is
+        // the one dispatch looks at first.
+        keymap.extend_from_json(r#"[{ "keys": "ctrl+o", "command": "open_file" }]"#, "test");
+        let state = AppState::default();
+        let ctx = egui::Context::default();
+
+        let ctrl_shift = Modifiers {
+            shift: true,
+            ..Modifiers::COMMAND
+        };
+        let mut input = egui::RawInput::default();
+        input.modifiers = ctrl_shift;
+        input.events.push(egui::Event::Key {
+            key: Key::O,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: ctrl_shift,
+        });
+
+        let mut actions = Vec::new();
+        let _ = ctx.run_ui(input, |ui| {
+            actions = keymap.dispatch(&state, ui.ctx());
+        });
+        assert!(matches!(actions.as_slice(), [Action::OpenFolderDialog]));
     }
 
     #[test]
