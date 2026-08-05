@@ -147,6 +147,25 @@ user wrote by hand may be rewritten because the editor read it.
   editor would rewrite a hand-edited file in its own format, comments and
   order and all, a moment after the user saved it.
 
+## The seventh hard rule: the working tree is the user's
+
+Uncommitted work in this repository belongs to the user and must survive every
+change made here, untouched. Git commands that can discard, hide or rewrite it
+are never run — not to "clean up first", not to get a build to pass, not
+because a task would be easier from a clean tree.
+
+- **Never run:** `git stash` (or `pop`/`drop`/`clear`), `git checkout` or
+  `git restore` over a modified file, `git reset --hard`, `git clean`,
+  `git rebase`, `git commit --amend`, force push, branch or tag deletion.
+- **Add and commit only what the change is.** `git add -A` sweeps up edits the
+  user was in the middle of; name the paths this change touched. Workflow rule
+  2 asks for a commit per change, not for a clean `git status`.
+- **A modified file is a fact, not an obstacle.** If something here appears to
+  need one of the commands above, stop and ask the user to run it themselves,
+  saying what for. Reading — `git show`, `git diff`, `git log` — is always
+  fine; per workflow rule 3, `git show HEAD:assets/<file>` is how a user copy
+  is checked without touching anything.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a
