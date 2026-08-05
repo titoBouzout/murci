@@ -4,6 +4,8 @@
 //! A 200k-line file costs the same per frame as a 20-line one. All input is
 //! turned into `Action`s; nothing is mutated in place.
 
+use std::time::Duration;
+
 use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::state::action::Action;
@@ -977,6 +979,12 @@ fn draw(
     let focused = cx.is_active_tab;
     if focused {
         let t = ui.input(|i| i.time);
+        // A window the keyboard is not in is not where typing lands, so its
+        // caret has nothing to say and blinking it is a frame a second thirty
+        // times over for a window nobody is looking at — the whole of what
+        // this editor was doing while it sat idle behind something else. It
+        // stays drawn, solid, so the window still shows where you were.
+        let has_keyboard = ui.ctx().input(|i| i.viewport().focused).unwrap_or(true);
         // Every caret blinks on the same beat: out of phase they read as
         // separate cursors rather than one multi-caret edit.
         //
@@ -998,25 +1006,33 @@ fn draw(
         // it, and a caret added or dropped elsewhere changes the count. In
         // egui's transient memory, like the other properties of a gesture: it
         // is a phase, and a phase that is lost is one blink out of step.
+        //
+        // Coming back to the window is in there too: a caret that resumes
+        // half-faded is one the eye has to find again, which is the same
+        // reason a moved caret restarts.
         let beat_id = ui.id().with(("caret_beat", tab));
         let beat = (
             carets.first().map(|c| c.cursor).unwrap_or(0),
             carets.last().map(|c| c.cursor).unwrap_or(0),
             carets.len(),
             doc.version,
+            has_keyboard,
         );
-        let started = match ui.data(|d| d.get_temp::<((usize, usize, usize, u64), f64)>(beat_id)) {
+        type Beat = (usize, usize, usize, u64, bool);
+        let started = match ui.data(|d| d.get_temp::<(Beat, f64)>(beat_id)) {
             Some((was, since)) if was == beat => since,
             _ => {
                 ui.data_mut(|d| d.insert_temp(beat_id, (beat, t)));
                 t
             }
         };
-        let alpha = caret_alpha(
-            t - started,
-            state.settings().caret_blink_ms,
-            state.settings().caret_blink_smooth,
-        );
+        let blink_ms = if has_keyboard {
+            state.settings().caret_blink_ms
+        } else {
+            0
+        };
+        let smooth = state.settings().caret_blink_smooth;
+        let alpha = caret_alpha(t - started, blink_ms, smooth);
         let span = layout.span();
         let mut any = false;
         for caret in carets_touching(carets, span.0, span.1) {
@@ -1075,20 +1091,20 @@ fn draw(
                 }
             }
         }
-        if any && state.settings().caret_blink_ms > 0 {
-            // Blinking means the frame after next always differs — but only
-            // during a fade is that difference worth a frame each. On the
-            // plateaus the caret is the same caret, so the editor idles there
-            // instead of repainting sixty times a second to draw it unchanged.
-            // A blink that snaps has no fade at all, so it is asked for one
-            // frame per half-cycle and none in between.
-            let next = match state.settings().caret_blink_smooth {
-                true if alpha > 0.0 && alpha < 1.0 => 16,
-                true => 80,
-                false => (state.settings().caret_blink_ms / 2).max(16),
-            };
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(next));
+        if any && let Some(next) = caret_wake(t - started, blink_ms, smooth) {
+            // The one frame the caret is worth: when it will next look
+            // different. On a plateau that is the far end of the plateau and
+            // the editor sleeps until then; mid-fade it is the next step of
+            // the fade. Nothing here polls, so an editor with nothing
+            // happening in it wakes a handful of times a second at most, and
+            // an unfocused one — `blink_ms` of zero above — not at all.
+            //
+            // Asked for with the frame time added back: egui subtracts its
+            // predicted frame time from every deadline so as not to overshoot,
+            // which turns a request for the next fade step into a request for
+            // *now* and the whole idle editor into a spin at refresh rate.
+            let slack = Duration::from_secs_f32(ui.input(|i| i.predicted_dt));
+            ui.ctx().request_repaint_after(next + slack);
         }
     }
 
@@ -2132,7 +2148,67 @@ fn caret_alpha(time: f64, period_ms: u64, smooth: bool) -> f32 {
         return if phase < 0.5 { 1.0 } else { 0.0 };
     }
     let wave = (std::f64::consts::TAU * phase).cos() * 0.5 + 0.5;
-    ((wave as f32) * 1.8 - 0.4).clamp(0.0, 1.0)
+    ((wave as f32) * FADE_SLOPE - FADE_LIFT).clamp(0.0, 1.0)
+}
+
+/// How steep the ramp is, and how far it is pushed down before clipping. Above
+/// one, so the cosine reaches full and empty before its own turning points and
+/// spends the rest of the cycle on the plateaus.
+const FADE_SLOPE: f32 = 1.8;
+const FADE_LIFT: f32 = 0.4;
+
+/// How often the fade is redrawn, at most. A fade is a soft edge and nobody
+/// reads its steps, so it does not deserve a frame per refresh: at 25 a second
+/// a 1600 ms blink costs about a dozen frames in a whole cycle, and the two
+/// plateaus either side of it cost nothing at all.
+const FADE_STEP: Duration = Duration::from_millis(40);
+
+/// When the caret will next *look* different, `time` into its cycle — the only
+/// moment a blink is a reason to paint again.
+///
+/// This is the whole of what the editor does while nothing is happening, so it
+/// has to be exact rather than a poll: on the plateaus the answer is the far
+/// end of the plateau, seconds away, and the frame loop sleeps until then.
+/// `None` is a caret that is not going to change at all, and a frame that is
+/// never asked for.
+fn caret_wake(time: f64, period_ms: u64, smooth: bool) -> Option<Duration> {
+    if period_ms == 0 {
+        return None;
+    }
+    let period = period_ms as f64 / 1000.0;
+    let phase = (time / period).rem_euclid(1.0);
+    // The phases where the caret's appearance changes. A blink that snaps has
+    // two, on and off; one that fades has four, the two ends of each ramp —
+    // found by asking the cosine where it passes the levels the ramp clips at,
+    // so the curve above stays the one definition of the shape.
+    let edge = |alpha: f32| {
+        let wave = (alpha + FADE_LIFT) as f64 / FADE_SLOPE as f64;
+        (wave * 2.0 - 1.0).clamp(-1.0, 1.0).acos() / std::f64::consts::TAU
+    };
+    let (full, gone) = (edge(1.0), edge(0.0));
+    let edges: &[f64] = if smooth {
+        &[full, gone, 1.0 - gone, 1.0 - full]
+    } else {
+        &[0.0, 0.5]
+    };
+    // The next one round the cycle, wrapping past the end of it. An edge this
+    // frame is *at* is behind us: waking a millisecond before it is a whole
+    // frame spent drawing the caret this frame already drew.
+    let touching = 0.001 / period;
+    let next = edges
+        .iter()
+        .find(|&&e| e > phase + touching)
+        .copied()
+        .unwrap_or(edges[0] + 1.0);
+    let until = Duration::from_secs_f64((next - phase) * period);
+    // Mid-fade there is a frame to draw before that edge arrives; on a plateau
+    // the edge itself is the next thing that happens.
+    let alpha = caret_alpha(time, period_ms, smooth);
+    Some(if alpha > 0.0 && alpha < 1.0 {
+        until.min(FADE_STEP)
+    } else {
+        until
+    })
 }
 
 /// The two halves of the pair a caret at `at` is touching, if it is touching
@@ -3166,6 +3242,43 @@ mod tests {
         for i in 0..20 {
             assert_eq!(caret_alpha(i as f64 * 0.13, 0, true), 1.0);
         }
+    }
+
+    /// What an idle editor costs: the caret is the only thing moving in it, so
+    /// the frames it asks for are the whole bill. A cycle's worth of wakes,
+    /// walked the way the frame loop walks them — each one asked for by the
+    /// frame before it — is a couple of dozen frames a second at worst, and
+    /// nothing at all on the plateaus.
+    #[test]
+    fn an_idle_caret_asks_for_few_frames() {
+        for smooth in [true, false] {
+            let mut t = 0.0;
+            let mut wakes = 0;
+            while t < 1.6 {
+                let next = caret_wake(t, 1600, smooth).expect("a blinking caret sleeps forever");
+                assert!(next > Duration::ZERO, "a wake now is a spin: {t} {smooth}");
+                t += next.as_secs_f64();
+                wakes += 1;
+            }
+            // A fade costs its steps; a snap costs its two edges.
+            let ceiling = if smooth { 40 } else { 4 };
+            assert!(wakes <= ceiling, "{wakes} frames in one blink ({smooth})");
+        }
+        // The wake lands on the change: a step through the fade never skips
+        // past the plateau it ends at.
+        let mut t = 0.0;
+        while t < 1.6 {
+            let next = caret_wake(t, 1600, true).unwrap();
+            let (before, after) = (caret_alpha(t, 1600, true), caret_alpha(t + next.as_secs_f64(), 1600, true));
+            assert!(
+                before != after || next >= FADE_STEP,
+                "a frame at {t} that drew the same caret"
+            );
+            t += next.as_secs_f64();
+        }
+        // A caret that does not blink is a caret that never needs a frame.
+        assert_eq!(caret_wake(0.3, 0, true), None);
+        assert_eq!(caret_wake(0.3, 0, false), None);
     }
 
     fn metrics(first_line: usize, frac: f32) -> Metrics {

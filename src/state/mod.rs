@@ -9899,6 +9899,89 @@ mod tests {
     /// and the popup drawn over it through the editor's own code. It is the
     /// test that a popup is really just a view: if it were not, laying one out
     /// inside the editor that owns it is where that would fall apart.
+    /// What an editor with nothing happening in it asks the frame loop for.
+    ///
+    /// This is the whole of idle cost: eframe sleeps until the shortest delay
+    /// the frame asked for, so a frame that asks for zero is an editor pinned
+    /// at the refresh rate for as long as it is open. It has been one: the
+    /// caret's fade asked for its next step 16 ms out, egui subtracts its
+    /// predicted frame time from every deadline, and 16 ms became "now".
+    ///
+    /// A real file, drawn at a window's size, through the whole UI — the
+    /// cheapest way to ask the question is to run a frame and read the answer.
+    #[test]
+    fn an_idle_frame_lets_the_editor_sleep() {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let text = std::fs::read_to_string("src/tabs/editor.rs").unwrap();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/idle.rs")),
+            Rope::from_str(&text),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::ViewportRows { tab, rows: 40, tail: 0.0 }, &workers);
+
+        let frame = |state: &mut AppState, ctx: &egui::Context, time: f64, focused: bool| {
+            let mut viewports = egui::ViewportIdMap::default();
+            viewports.insert(
+                egui::ViewportId::ROOT,
+                egui::ViewportInfo { focused: Some(focused), ..Default::default() },
+            );
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 880.0),
+                )),
+                viewports,
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let out = ctx.run_ui(raw, |ui| actions = crate::ui::render(state, ui));
+            for action in actions {
+                state.apply(action, &workers);
+            }
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+
+        // A cycle of the caret's blink, each frame arriving when the one
+        // before it asked to be woken. The first frames are a view learning
+        // its size and asking for its colours; from then on nothing but the
+        // caret is moving, and it is worth a couple of dozen frames a second
+        // at its busiest — not the hundreds an immediate repaint would take.
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frames = 0;
+        for _ in 0..4 {
+            time += frame(&mut state, &ctx, time, true).as_secs_f64();
+        }
+        while time < 2.0 {
+            let delay = frame(&mut state, &ctx, time, true);
+            assert!(
+                delay > std::time::Duration::ZERO,
+                "an idle frame asked to be drawn again immediately: {:?}",
+                ctx.repaint_causes()
+            );
+            time += delay.as_secs_f64();
+            frames += 1;
+        }
+        assert!(frames < 60, "{frames} frames in two idle seconds");
+
+        // And a window the keyboard is not in asks for nothing at all: there
+        // is no caret to blink there, so the process sleeps until the user
+        // comes back to it.
+        let ctx = egui::Context::default();
+        frame(&mut state, &ctx, 9.0, false);
+        let delay = frame(&mut state, &ctx, 9.0, false);
+        assert_eq!(
+            delay,
+            std::time::Duration::MAX,
+            "an unfocused window kept painting: {:?}",
+            ctx.repaint_causes()
+        );
+    }
+
     fn render_with(
         state: &AppState,
         events: Vec<egui::Event>,
