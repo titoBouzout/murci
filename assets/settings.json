@@ -39,7 +39,7 @@
   "font": "",
 
   // Which edge the sidebar sits on: "left" or "right".
-  "sidebar_side": "left",
+  "sidebar_side": "right",
 
   // How wide the sidebar opens, in points.
   "sidebar_width": 260.0,

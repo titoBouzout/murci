@@ -10601,8 +10601,8 @@ mod tests {
         assert_eq!(state.file_settings().font_size, 14.0);
     }
 
-    /// And it survives a restart: a window that put its sidebar on the right
-    /// comes back with it there, while everything it never disagreed with
+    /// And it survives a restart: a window that moved its sidebar off the side
+    /// the file names comes back with it there, while everything it never disagreed with
     /// follows `settings.json` as it stands *now* — including a hand edit made
     /// in between.
     #[test]
@@ -10611,7 +10611,9 @@ mod tests {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         state.apply(Action::NewWindow, &w);
-        state.apply(Action::SetSidebarSide(Side::Right), &w);
+        // The side the file does *not* say, so it is a thing this window said
+        // for itself rather than one it inherited.
+        state.apply(Action::SetSidebarSide(Side::Left), &w);
         state.apply(Action::SetFontSize(22.0), &w);
 
         let session = state.session();
@@ -10633,7 +10635,7 @@ mod tests {
         let second = back.windows[1].id;
         assert_eq!(
             back.win_by(second).unwrap().settings.sidebar_side,
-            Side::Right,
+            Side::Left,
             "what the window said for itself"
         );
         assert_eq!(

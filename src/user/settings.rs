@@ -246,7 +246,7 @@ impl Default for Settings {
             show_line_numbers: true,
             color_scheme: super::schemes::DEFAULT_SCHEME.to_string(),
             font: String::new(),
-            sidebar_side: Side::Left,
+            sidebar_side: Side::Right,
             sidebar_width: 260.0,
             sidebar_visible: true,
             panel: PanelId::Files,
