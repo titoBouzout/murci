@@ -7,6 +7,7 @@
 use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::state::action::Action;
+use crate::state::AppState;
 use crate::state::document::{DocId, Document};
 use crate::state::tab::{Caret, EditOp, EditorView, Motion, TabId};
 use crate::syntax::Style;
@@ -1186,7 +1187,17 @@ fn draw(
     // A link the pointer is on with the modifier held: underlined, and a
     // pointing hand, because it is about to behave like a link and the text
     // has to say so before the click rather than after it.
-    let link = link_under(ui, &response, doc, &layout, &m, gutter_w);
+    let link = link_under(
+        state,
+        ui,
+        &response,
+        tab,
+        doc,
+        &layout,
+        &m,
+        gutter_w,
+        &mut actions,
+    );
     if let Some((start, end, _)) = &link {
         underline(&painter, &m, &layout, (*start, *end), theme.accent);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1953,14 +1964,24 @@ fn hover_watch(
 /// The link the pointer is over, while the modifier that follows links is
 /// held. `None` the rest of the time, which is most of the time: nothing is
 /// looked at unless the key is down and the pointer is on the text.
+///
+/// A URL is a link on sight. A file name is one only if there is a file — so
+/// the first frame the pointer rests on a name asks the worker
+/// ([`Action::ProbeLink`]) and underlines nothing, and the frames after it
+/// draw the answer. Nothing that is not there ever underlines itself, and the
+/// asking is one `metadata` call per name the pointer stops on.
+#[allow(clippy::too_many_arguments)]
 fn link_under(
+    state: &AppState,
     ui: &egui::Ui,
     response: &egui::Response,
+    tab: TabId,
     doc: &Document,
     layout: &Layout,
     m: &Metrics,
     gutter_w: f32,
-) -> Option<(usize, usize, String)> {
+    actions: &mut Vec<Action>,
+) -> Option<(usize, usize, crate::state::document::LinkTarget)> {
     // The modifier is what keeps a click in a *file* from being stolen from the
     // caret. A document that cannot be typed into has no caret to steal from,
     // so a link in one is simply a link: it is drawn underlined all the time,
@@ -1971,7 +1992,32 @@ fn link_under(
     let pos = response
         .hover_pos()
         .filter(|p| p.x >= m.rect.left() + gutter_w)?;
-    doc.link_at(layout.char_at(m, pos))
+    let (start, end, target) = doc.link_at(layout.char_at(m, pos))?;
+    if matches!(target, crate::state::document::LinkTarget::Url(_)) {
+        return Some((start, end, target));
+    }
+    match state
+        .link_probe
+        .as_ref()
+        .filter(|probe| probe.about(tab, start, end, doc.version))
+    {
+        // Asked and answered: a file, or a word that merely looked like one.
+        // Still asked, and the pointer resting still is no reason to paint
+        // again — so the frame the answer lands on has to be asked for, or the
+        // underline waits for whatever the user does next.
+        Some(probe) => {
+            if probe.found.is_none() {
+                ui.ctx().request_repaint();
+            }
+            probe.found?.then_some((start, end, target))
+        }
+        // A name nobody has asked about yet — or a different one from the one
+        // in the slot, which is the pointer having moved.
+        None => {
+            actions.push(Action::ProbeLink { view: tab, start, end });
+            None
+        }
+    }
 }
 
 /// Underline a character range, one segment per visual row it covers — a

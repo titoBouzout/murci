@@ -1280,13 +1280,23 @@ impl Command {
             Command::OpenUnderCursor => Action::OpenUnderCursors(view?),
 
             // A link is a property of the text, not of the view: pointed at
-            // one it opens, pointed at anything else it does nothing.
+            // one it opens, pointed at anything else it does nothing. Where it
+            // goes — the browser, a tab, the file's own application — is
+            // decided where the answer is, because a name is only a file if
+            // the disk says so and this thread may not ask.
             Command::OpenLink => {
                 let doc = state.doc_of(view?)?;
                 let at = at().unwrap_or_else(|| {
                     state.view(view.unwrap()).map(|v| v.cursor()).unwrap_or(0)
                 });
-                Action::OsOpenUrl(doc.link_at(at)?.2)
+                match doc.link_at(at)?.2 {
+                    // A URL is a link because of how it is spelled, so there is
+                    // nothing to find out: it goes to the desktop from here.
+                    crate::state::document::LinkTarget::Url(url) => Action::OsOpenUrl(url),
+                    crate::state::document::LinkTarget::Path(_) => {
+                        Action::OpenLinkAt { view: view?, at }
+                    }
+                }
             }
 
             // Same rule as the queries below: pointed at a character it is

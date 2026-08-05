@@ -78,6 +78,19 @@ pub enum FsRequest {
         /// import that leaves the extension off is followed.
         extensions: Vec<String>,
     },
+    /// The same question asked about one name, for the pointer resting on it:
+    /// is there a file there, so that the run can underline itself. The run and
+    /// the version it was read at ride along, because the answer means nothing
+    /// without them — the pointer has moved on by the time it lands.
+    Probe {
+        spec: crate::state::paths::Spec,
+        bases: Vec<PathBuf>,
+        extensions: Vec<String>,
+        view: crate::state::tab::TabId,
+        start: usize,
+        end: usize,
+        version: u64,
+    },
     Replace {
         root: PathBuf,
         query: String,
@@ -160,6 +173,30 @@ impl FsHandle {
             specs,
             bases,
             extensions,
+        });
+    }
+    /// Ask about the one name the pointer is on. Coalesced in the worker: a
+    /// pointer crossing a line of code asks about every word on it, and only
+    /// the last of them is a question anybody is still waiting for.
+    #[allow(clippy::too_many_arguments)]
+    pub fn probe(
+        &self,
+        spec: crate::state::paths::Spec,
+        bases: Vec<PathBuf>,
+        extensions: Vec<String>,
+        view: crate::state::tab::TabId,
+        start: usize,
+        end: usize,
+        version: u64,
+    ) {
+        let _ = self.tree.send(FsRequest::Probe {
+            spec,
+            bases,
+            extensions,
+            view,
+            start,
+            end,
+            version,
         });
     }
     pub fn replace(
@@ -321,6 +358,7 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
         let mut listings: Vec<PathBuf> = Vec::new();
         let mut rearm = false;
         let mut resolves: Vec<FsRequest> = Vec::new();
+        let mut probe: Option<FsRequest> = None;
         for req in std::iter::once(first).chain(rx.try_iter()) {
             match req {
                 FsRequest::ListDir(path) => {
@@ -333,8 +371,29 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 // Not coalesced: two of these are two things the user asked
                 // for, and each has to be answered.
                 req @ FsRequest::Resolve { .. } => resolves.push(req),
+                // Coalesced down to one, which the pointer's own is: the
+                // questions behind it are about words it has already left.
+                req @ FsRequest::Probe { .. } => probe = Some(req),
                 _ => {}
             }
+        }
+        if let Some(FsRequest::Probe {
+            spec,
+            bases,
+            extensions,
+            view,
+            start,
+            end,
+            version,
+        }) = probe
+        {
+            let _ = actions.send(Action::LinkProbed {
+                view,
+                start,
+                end,
+                version,
+                found: find(&spec, &bases, &extensions).is_some(),
+            });
         }
         for req in resolves {
             let FsRequest::Resolve { specs, bases, extensions } = req else {
@@ -500,7 +559,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
             }
             // Never sent down this channel: it rides the tree thread, which
             // is the one that answers while the user is waiting.
-            FsRequest::Resolve { .. } => {}
+            FsRequest::Resolve { .. } | FsRequest::Probe { .. } => {}
             FsRequest::Replace {
                 root,
                 query,

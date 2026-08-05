@@ -271,6 +271,30 @@ pub struct AppState {
     /// others must record one jump, not one per step, so only the outermost
     /// call compares where the caret was against where it ended up.
     applying: u32,
+    /// The name the pointer is resting on, and whether the disk has one. One
+    /// slot, because there is one pointer: a name is a link only if it is
+    /// really a file, and that is a question this thread may not answer.
+    pub link_probe: Option<LinkProbe>,
+}
+
+/// One name the pointer stopped on, the run of text it was written across, and
+/// the answer — `None` while the worker still has the question. Carries the
+/// version it was read at, so an answer about text that has since been edited
+/// is thrown away rather than underlining the wrong run.
+#[derive(Clone, Debug)]
+pub struct LinkProbe {
+    pub view: TabId,
+    pub start: usize,
+    pub end: usize,
+    pub version: u64,
+    pub found: Option<bool>,
+}
+
+impl LinkProbe {
+    /// Whether this is the answer to a run being drawn now.
+    pub fn about(&self, view: TabId, start: usize, end: usize, version: u64) -> bool {
+        (self.view, self.start, self.end, self.version) == (view, start, end, version)
+    }
 }
 
 impl Default for AppState {
@@ -323,6 +347,7 @@ impl Default for AppState {
             watching: HashMap::new(),
             jumps: History::default(),
             applying: 0,
+            link_probe: None,
         }
     }
 }
@@ -1388,6 +1413,18 @@ impl AppState {
             // where they *are* is asked of the fs worker, because that is the
             // filesystem and the filesystem never happens on this thread.
             Action::OpenUnderCursors(view) => self.open_under_cursors(view, w),
+            Action::OpenLinkAt { view, at } => self.open_link_at(view, at, w),
+            Action::ProbeLink { view, start, end } => self.probe_link(view, start, end, w),
+            Action::LinkProbed { view, start, end, version, found } => {
+                // Only the question that is still open — the pointer may have
+                // moved to another name, or the text may have been edited out
+                // from under this one, while the worker was answering.
+                if let Some(probe) = self.link_probe.as_mut() {
+                    if probe.about(view, start, end, version) {
+                        probe.found = Some(found);
+                    }
+                }
+            }
             Action::PathsResolved { found, missed } => {
                 // Say what did not resolve rather than letting a typo look
                 // like the key did nothing — and say it first, so that a
@@ -3829,9 +3866,14 @@ impl AppState {
             self.set_status("nothing under the cursor to open");
             return;
         }
-        // Where a relative name could be, best first: beside the file the
-        // caret is in, then each root the sidebar shows, then the workspace.
-        // A list of folders the user opened — never a walk of any of them.
+        let bases = self.link_bases(view);
+        w.fs.resolve(specs, bases, self.import_extensions(view));
+    }
+
+    /// Where a relative name could be, best first: beside the file it was
+    /// written in, then each root the sidebar shows, then the workspace. A list
+    /// of folders the user opened — never a walk of any of them.
+    fn link_bases(&self, view: TabId) -> Vec<PathBuf> {
         let mut bases: Vec<PathBuf> = Vec::new();
         let mut base = |path: Option<PathBuf>| {
             if let Some(path) = path {
@@ -3851,7 +3893,56 @@ impl AppState {
         }
         base(self.win().workspace.clone());
         base(std::env::current_dir().ok());
-        w.fs.resolve(specs, bases, self.import_extensions(view));
+        bases
+    }
+
+    /// Follow the link written across one character: a URL goes to the
+    /// desktop, and a name goes to the worker to be found. What ctrl-clicking
+    /// one does, and it is the same journey `alt+d` takes — the answer comes
+    /// back as [`Action::PathsResolved`] and opens a tab, a folder in the tree
+    /// or the file's own application.
+    fn open_link_at(&mut self, view: TabId, at: usize, w: &Workers) {
+        let Some(doc) = self.doc_of(view) else { return };
+        match doc.link_at(at) {
+            Some((_, _, crate::state::document::LinkTarget::Url(url))) => {
+                crate::workers::os::open_url(&w.actions, url)
+            }
+            Some((_, _, crate::state::document::LinkTarget::Path(spec))) => {
+                let bases = self.link_bases(view);
+                w.fs.resolve(vec![spec], bases, self.import_extensions(view));
+            }
+            None => self.set_status("nothing under the pointer to open"),
+        }
+    }
+
+    /// Ask whether the name under the pointer is really there. One question at
+    /// a time — the pointer is in one place — and only when the run or the text
+    /// under it has changed, so resting on a name costs one `metadata` call
+    /// rather than one a frame.
+    fn probe_link(&mut self, view: TabId, start: usize, end: usize, w: &Workers) {
+        let Some(doc) = self.doc_of(view) else { return };
+        let version = doc.version;
+        if self
+            .link_probe
+            .as_ref()
+            .is_some_and(|p| (p.view, p.start, p.end, p.version) == (view, start, end, version))
+        {
+            return;
+        }
+        let Some((_, _, crate::state::document::LinkTarget::Path(spec))) = doc.link_at(start)
+        else {
+            return;
+        };
+        let bases = self.link_bases(view);
+        let extensions = self.import_extensions(view);
+        self.link_probe = Some(LinkProbe {
+            view,
+            start,
+            end,
+            version,
+            found: None,
+        });
+        w.fs.probe(spec, bases, extensions, view, start, end, version);
     }
 
     /// Suffixes to try on a name that has none — how an import that leaves the

@@ -343,6 +343,15 @@ pub struct Correction {
 /// A URL longer than this is not one anybody meant to click.
 const MAX_LINK: usize = 512;
 
+/// Where a link in the text goes. Two kinds, because there are two answers:
+/// the desktop's browser has the web, and the editor has the disk — and a file
+/// name may say which line of it was meant, which a URL never does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkTarget {
+    Url(String),
+    Path(crate::state::paths::Spec),
+}
+
 pub struct Document {
     pub path: Option<PathBuf>,
     /// What to call it when there is no file to name it after.
@@ -630,13 +639,56 @@ impl Document {
         &self.emphasis[lo..lo + hi]
     }
 
-    /// The link a character sits in: where it starts, where it ends, and the
-    /// URL it means.
+    /// The link a character sits in: where it starts, where it ends, and where
+    /// it goes — a URL for the browser, or a file name for the editor.
     ///
     /// Bounded by [`MAX_LINK`] characters either way and stopped by the line
     /// ends, so asking about a character costs the same in a one-line 10MB
     /// file as anywhere else — it is asked every frame the modifier is held.
-    pub fn link_at(&self, at: usize) -> Option<(usize, usize, String)> {
+    ///
+    /// A URL is a link because of how it is spelled, and nothing has to be
+    /// asked to know it. A file name is only a link if there is a file: this
+    /// says where one was *named*, and whether anything is there is the
+    /// filesystem's answer, off this thread ([`crate::state::LinkProbe`]).
+    pub fn link_at(&self, at: usize) -> Option<(usize, usize, LinkTarget)> {
+        if let Some((start, end, url)) = self.url_at(at) {
+            return Some((start, end, LinkTarget::Url(url)));
+        }
+        self.path_at(at)
+    }
+
+    /// A file name under a character, with the place inside it the text named:
+    /// `src/main.rs:42:5` in a compiler's complaint, `./util.js` in an import,
+    /// a name in quotes. One window of the line either side of the character,
+    /// so it costs the same in any file.
+    fn path_at(&self, at: usize) -> Option<(usize, usize, LinkTarget)> {
+        let at = at.min(self.len_chars());
+        let line = self.text.char_to_line(at);
+        let (line_start, line_end) = self.line_range(line);
+        let at = at.clamp(line_start, line_end);
+        let floor = line_start.max(at.saturating_sub(MAX_LINK));
+        let ceiling = line_end.min(at + MAX_LINK);
+        let window: String = self.text.slice(floor..ceiling).to_string();
+        let (from, to, spec) = crate::state::paths::span_at(&window, at - floor)?;
+        // Every word in a file is a run of characters a name could be made of,
+        // and asking the disk about each one the pointer crosses is a stat per
+        // word. A name has to look like one first: a separator in it, a home
+        // directory, a suffix, or a line number after it — which is every
+        // shape a path is actually written in.
+        let named = spec.text.contains('/')
+            || spec.text.contains('\\')
+            || spec.text.starts_with('~')
+            || spec.line.is_some()
+            || matches!(spec.text.rsplit_once('.'), Some((head, ext))
+                if !head.is_empty()
+                    && (1..=8).contains(&ext.chars().count())
+                    && ext.chars().all(|c| c.is_ascii_alphanumeric()));
+        named.then(|| (floor + from, floor + to, LinkTarget::Path(spec)))
+    }
+
+    /// The URL a character sits in, by how it is spelled: a scheme, or the
+    /// `www.` everybody means a link by.
+    fn url_at(&self, at: usize) -> Option<(usize, usize, String)> {
         let line = self.text.char_to_line(at.min(self.len_chars()));
         let (line_start, line_end) = self.line_range(line);
         let at = at.clamp(line_start, line_end);
@@ -742,7 +794,7 @@ impl Document {
             let anchored = chars[at..].starts_with(&[':', '/', '/'])
                 || chars[at..].starts_with(&['w', 'w', 'w', '.']);
             if anchored {
-                if let Some(link) = self.link_at(start + at) {
+                if let Some(link) = self.url_at(start + at) {
                     at = link.1 - start;
                     // A recorded run whose words happen to *be* the URL is the
                     // same link found twice, not two of them.
@@ -877,16 +929,28 @@ mod tests {
         Document::new(None, Rope::from_str(text))
     }
 
+    /// The URL a character is inside of, or nothing.
+    fn url(d: &Document, at: usize) -> Option<String> {
+        match d.link_at(at) {
+            Some((_, _, LinkTarget::Url(url))) => Some(url),
+            _ => None,
+        }
+    }
+
     /// What ctrl held over the text underlines, and what a click on it opens.
     #[test]
     fn a_link_is_what_the_pointer_is_inside_of() {
         let d = doc("see https://example.com/a_b?c=1 for more");
-        let (start, end, url) = d.link_at(10).unwrap();
-        assert_eq!(url, "https://example.com/a_b?c=1");
+        let (start, end, target) = d.link_at(10).unwrap();
+        assert_eq!(target, LinkTarget::Url("https://example.com/a_b?c=1".into()));
         assert_eq!((start, end), (4, 31));
         // Every character of it is the same link, and nothing outside it is.
         for at in start..end {
-            assert_eq!(d.link_at(at).map(|l| l.2), Some(url.clone()), "at {at}");
+            assert_eq!(
+                url(&d, at).as_deref(),
+                Some("https://example.com/a_b?c=1"),
+                "at {at}"
+            );
         }
         assert!(d.link_at(2).is_none());
         assert!(d.link_at(end + 1).is_none());
@@ -896,20 +960,47 @@ mod tests {
     fn prose_around_a_link_is_not_part_of_it() {
         // A sentence's full stop, a comment's markers, a bare host.
         assert_eq!(
-            doc("Go to https://example.com.").link_at(8).unwrap().2,
-            "https://example.com"
+            url(&doc("Go to https://example.com."), 8).as_deref(),
+            Some("https://example.com")
         );
         assert_eq!(
-            doc("// (see http://x.test/y) below").link_at(12).unwrap().2,
-            "http://x.test/y"
+            url(&doc("// (see http://x.test/y) below"), 12).as_deref(),
+            Some("http://x.test/y")
         );
         assert_eq!(
-            doc("docs at www.example.com today").link_at(10).unwrap().2,
-            "https://www.example.com"
+            url(&doc("docs at www.example.com today"), 10).as_deref(),
+            Some("https://www.example.com")
         );
-        // Not a link: no scheme, and a word that merely contains a colon.
-        assert!(doc("example.com").link_at(3).is_none());
+        // A word that merely contains a colon is neither a URL nor a name.
         assert!(doc("foo::bar").link_at(2).is_none());
+    }
+
+    /// A file name is a link too — the run the reader can see, line number and
+    /// all, and whether there is really a file there is the worker's answer.
+    #[test]
+    fn a_file_name_is_a_link_and_says_where_in_the_file() {
+        let d = doc("at src/main.rs:42:5: expected `;`");
+        let (start, end, target) = d.link_at(6).unwrap();
+        assert_eq!((start, end), (3, 19));
+        let LinkTarget::Path(spec) = target else {
+            panic!("a name is a path")
+        };
+        assert_eq!(spec.text, "src/main.rs");
+        assert_eq!((spec.line, spec.col), (Some(42), Some(5)));
+
+        // A name with nothing about it that says "file" is not offered: every
+        // word in a file would otherwise be a question for the disk.
+        assert!(doc("let value = other").link_at(13).is_none());
+        // A suffix, a separator or a `~` is enough for the question to be
+        // worth asking; the filesystem gives the answer.
+        assert!(matches!(
+            doc("see README.md").link_at(6),
+            Some((_, _, LinkTarget::Path(_)))
+        ));
+        assert!(matches!(
+            doc("~/notes/today").link_at(3),
+            Some((_, _, LinkTarget::Path(_)))
+        ));
     }
 
     /// The hunt is bounded, so one absurd line costs no more than any other.

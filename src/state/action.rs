@@ -273,9 +273,20 @@ pub enum Action {
     /// carets and the length of their lines — and the fs worker answers with
     /// [`Action::PathsResolved`].
     OpenUnderCursors(TabId),
+    /// The same for one character rather than every caret: what following a
+    /// link in the text means, the name being whatever is written around that
+    /// character. Answered by [`Action::PathsResolved`] like any other.
+    OpenLinkAt { view: TabId, at: usize },
     /// The worker's answer: the names that turned out to be something, and the
     /// ones that turned out to be nothing.
     PathsResolved { found: Vec<Resolved>, missed: Vec<String> },
+    /// Ask whether the name written across this run is really a file, so that
+    /// the pointer resting on it can underline it — or not, which is the
+    /// commoner answer. One question at a time, replaced as the pointer moves.
+    ProbeLink { view: TabId, start: usize, end: usize },
+    /// The answer to that, carrying the run and the version it was asked
+    /// about: a reply about text that has since been edited is dropped.
+    LinkProbed { view: TabId, start: usize, end: usize, version: u64, found: bool },
     OpenFileDialog,
     OpenFolderDialog,
     /// Pick a folder to *add* to the sidebar, leaving the roots already there.

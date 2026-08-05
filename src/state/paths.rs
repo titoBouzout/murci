@@ -56,11 +56,31 @@ pub fn is_url(text: &str) -> bool {
 /// a name still finds it, which is where a caret usually is after
 /// double-clicking one.
 pub fn spec_at(line: &str, col: usize) -> Option<Spec> {
+    span_at(line, col).map(|(_, _, spec)| spec)
+}
+
+/// The same, with the columns the run covers — what a link has to know to
+/// underline itself. The span is the text as written, punctuation the sentence
+/// left on the end taken off: `src/main.rs:42:5` out of
+/// `src/main.rs:42:5: expected ';'`, so the line and column the reader can see
+/// are part of what is underlined and the colon after them is not.
+///
+/// Character indices into `line`, half-open, and bounded by it like everything
+/// else here.
+pub fn span_at(line: &str, col: usize) -> Option<(usize, usize, Spec)> {
     let chars: Vec<char> = line.chars().collect();
     let col = col.min(chars.len());
-    quoted(&chars, col)
-        .or_else(|| bare(&chars, col))
-        .and_then(|raw| spec(&raw))
+    let (from, mut to) = quoted(&chars, col).or_else(|| bare(&chars, col))?;
+    let raw: String = chars[from..to].iter().collect();
+    let spec = spec(&raw)?;
+    // What `spec` trimmed off the end of the string, trimmed off the span too.
+    // A URL keeps whatever it was given: its own trailing rules are `link_at`'s.
+    if !is_url(&spec.text) {
+        while to > from && TRAILING.contains(&chars[to - 1]) {
+            to -= 1;
+        }
+    }
+    (to > from && col >= from && col <= to).then_some((from, to, spec))
 }
 
 /// A run the text itself delimited: `"…"`, `'…'`, `` `…` ``, `<…>`.
@@ -69,7 +89,7 @@ pub fn spec_at(line: &str, col: usize) -> Option<Spec> {
 /// what is between the quotes is exactly what the author meant by the name —
 /// no guessing about where it ends. The innermost pair containing the column
 /// wins, so a quoted name inside a longer quoted line is the one that is read.
-fn quoted(chars: &[char], col: usize) -> Option<String> {
+fn quoted(chars: &[char], col: usize) -> Option<(usize, usize)> {
     let mut best: Option<(usize, usize)> = None;
     for (open, close) in [('"', '"'), ('\'', '\''), ('`', '`'), ('<', '>')] {
         let mut start: Option<usize> = None;
@@ -92,16 +112,24 @@ fn quoted(chars: &[char], col: usize) -> Option<String> {
             }
         }
     }
-    let (from, to) = best?;
+    let (mut from, mut to) = best?;
+    // The whitespace inside the quotes is not part of the name, and so is not
+    // part of the span either.
+    while from < to && chars[from].is_whitespace() {
+        from += 1;
+    }
+    while to > from && chars[to - 1].is_whitespace() {
+        to -= 1;
+    }
     let text: String = chars[from..to].iter().collect();
     // `<div>` and `<T>` are quoted runs by this rule and are not files. A name
     // has to look like one: a separator or a suffix somewhere in it.
     let looks_like_a_path = text.contains('/') || text.contains('.');
-    (!text.trim().is_empty() && looks_like_a_path).then(|| text.trim().to_string())
+    (!text.is_empty() && looks_like_a_path).then_some((from, to))
 }
 
 /// The run of non-delimiter characters the column stands in.
-fn bare(chars: &[char], col: usize) -> Option<String> {
+fn bare(chars: &[char], col: usize) -> Option<(usize, usize)> {
     let boundary = |c: char| c.is_whitespace() || DELIMITERS.contains(&c);
     // A caret just past the end of a name belongs to that name; one sitting on
     // a boundary with a name before it does too.
@@ -117,8 +145,7 @@ fn bare(chars: &[char], col: usize) -> Option<String> {
     while to < chars.len() && !boundary(chars[to]) {
         to += 1;
     }
-    let text: String = chars[from..to].iter().collect();
-    (!text.is_empty()).then_some(text)
+    (to > from).then_some((from, to))
 }
 
 /// The raw run, cleaned: scheme off the front, sentence punctuation off the
@@ -316,6 +343,26 @@ mod tests {
         let spec = at("weird:name.txt", 3).unwrap();
         assert_eq!(spec.text, "weird:name.txt");
         assert_eq!(spec.line, None);
+    }
+
+    /// What a link underlines: the name as the reader can see it, the place
+    /// inside the file included and the sentence's punctuation left out.
+    #[test]
+    fn the_span_is_the_name_the_reader_sees() {
+        let line = "at src/main.rs:42:5: expected `;`";
+        let (from, to, spec) = span_at(line, 6).unwrap();
+        assert_eq!(&line[from..to], "src/main.rs:42:5");
+        assert_eq!(spec.text, "src/main.rs");
+
+        // Quoted: what is between the quotes, and not the quotes themselves.
+        let line = "import x from './lib/util.js';";
+        let (from, to, _) = span_at(line, 20).unwrap();
+        assert_eq!(&line[from..to], "./lib/util.js");
+
+        // The full stop that ended the sentence is not part of the name.
+        let line = "It lives in /etc/hosts.";
+        let (from, to, _) = span_at(line, 16).unwrap();
+        assert_eq!(&line[from..to], "/etc/hosts");
     }
 
     /// A URI is unwrapped and unescaped; a web address is left to the browser.
