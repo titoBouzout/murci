@@ -62,8 +62,11 @@
   // Air between the status line's edge and its text.
   "statusbar_padding": [2.0,8.0,2.0,8.0],
 
-  // Gap between two things in the status line.
+  // Gap between two things in the status line, measured between their texts.
   "statusbar_gap": 12.0,
+
+  // Air inside one thing on the status line — what a clickable one highlights around its caption, and what a plain fact wears too so the gaps stay even.
+  "statusbar_item_padding": 4.0,
 
   // Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code.
   "editor_padding": [3.0,0.0,0.0,5.0],

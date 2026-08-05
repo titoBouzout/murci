@@ -159,6 +159,11 @@ pub struct Metrics {
     pub statusbar_height: f32,
     pub statusbar_padding: Edges,
     pub statusbar_gap: f32,
+    /// Air inside one thing on the status line, whether it can be clicked or
+    /// not. It is what keeps the rhythm even: the gap above is measured
+    /// between the *texts*, so a fact wears the same padding a button does and
+    /// the spacing between them is whatever is left of the gap.
+    pub statusbar_item_padding: f32,
 
     // ---- the editor ------------------------------------------------------
     pub editor_padding: Edges,
@@ -225,6 +230,7 @@ impl Default for Metrics {
             statusbar_height: 22.0,
             statusbar_padding: Edges::symmetric(2.0, 8.0),
             statusbar_gap: 12.0,
+            statusbar_item_padding: 4.0,
 
             editor_padding: Edges::new(3.0, 0.0, 0.0, 5.0),
             gutter_padding: Edges::symmetric(0.0, 8.0),
@@ -326,6 +332,10 @@ impl Metrics {
         self.statusbar_height = self.statusbar_height.clamp(12.0, 80.0);
         self.statusbar_padding = edges(self.statusbar_padding);
         self.statusbar_gap = self.statusbar_gap.clamp(0.0, 60.0);
+        // Two items' padding has to fit inside the gap between them, or the
+        // boxes they wear would overlap and the gap the line is tuned to would
+        // stop being the gap you see.
+        self.statusbar_item_padding = self.statusbar_item_padding.clamp(0.0, self.statusbar_gap / 2.0);
 
         self.editor_padding = edges(self.editor_padding);
         self.gutter_padding = edges(self.gutter_padding);
@@ -383,7 +393,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("row_rounding", "Corner radius of a row's highlight."),
     ("statusbar_height", "Height of the status line."),
     ("statusbar_padding", "Air between the status line's edge and its text."),
-    ("statusbar_gap", "Gap between two things in the status line."),
+    ("statusbar_gap", "Gap between two things in the status line, measured between their texts."),
+    ("statusbar_item_padding", "Air inside one thing on the status line — what a clickable one highlights around its caption, and what a plain fact wears too so the gaps stay even."),
     ("editor_padding", "Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code."),
     ("gutter_padding", "Air on each side of the line numbers."),
     ("line_spacing", "Extra height given to every line of text, on top of the font's own."),

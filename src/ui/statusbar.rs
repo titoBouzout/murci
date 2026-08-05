@@ -15,13 +15,29 @@ use crate::workers::lsp::LspStatus;
 /// language and the two are read together. What is left of the line, on the
 /// left, is about the caret: where it is, how much is selected, how many of
 /// them there are.
+///
+/// One rhythm holds across all of it: every item — a fact, a button, a count —
+/// is drawn through `fact` or wears the same padding it does, one
+/// `statusbar_gap` of air stands between any two of them, and a divider stands
+/// only where one *group* of items ends and the next begins. Groups, not
+/// items: the caret's three numbers read as one thing, so do the file's, and so
+/// does everything the language server has to say.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
     let small = |text: String| egui::RichText::new(text).size(11.0).color(theme.text_dim);
+    let pad = theme.metrics.statusbar_item_padding;
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = theme.metrics.statusbar_gap;
+        // The gap is between the *texts*, and a clickable item carries padding
+        // between its edge and its caption. So the padding is set here — every
+        // button on the line gets exactly the one `fact` wears — and the
+        // spacing is what remains of the gap once both neighbours' padding has
+        // been counted. Spacing alone would put a button a padding further from
+        // its neighbour than two plain facts are from each other, twice that
+        // between two buttons: the unevenness you see before you can name it.
+        ui.spacing_mut().button_padding.x = pad;
+        ui.spacing_mut().item_spacing.x = (theme.metrics.statusbar_gap - pad * 2.0).max(0.0);
         // The focused view, not the active tab: while a popup is up, that is
         // where the caret the user is moving actually is. Except when the
         // focus is a *composed* document — a hover reply, an install offer —
@@ -33,14 +49,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         };
         let Some((doc, view)) = focused.or_else(|| state.active_doc().zip(state.active_view()))
         else {
-            ui.label(small("no document".into()));
+            fact(ui, pad, small("no document".into()));
             return;
         };
 
         let pos = view.cursor().min(doc.len_chars());
         let line = doc.text.char_to_line(pos);
         let col = pos - doc.text.line_to_char(line);
-        ui.label(small(format!("Ln {}, Col {}", line + 1, col + 1)));
+        fact(ui, pad, small(format!("Ln {}, Col {}", line + 1, col + 1)));
 
         // With several carets the total is what matters — one caret's own
         // range says nothing about what Cut is about to take.
@@ -53,14 +69,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             })
             .sum();
         if selected > 0 {
-            ui.label(small(format!("({selected} selected)")));
+            fact(ui, pad, small(format!("({selected} selected)")));
         }
         if view.carets().len() > 1 {
-            ui.label(small(format!("{} carets", view.carets().len())));
+            fact(ui, pad, small(format!("{} carets", view.carets().len())));
         }
 
-        ui.separator();
-        ui.label(small(format!("{} lines", doc.len_lines())));
+        divider(ui, pad);
+        fact(ui, pad, small(format!("{} lines", doc.len_lines())));
         // What the file is: how big, and what branch it is on. Both are about
         // the file rather than the caret, and both sit beside the line count
         // for that reason.
@@ -71,9 +87,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // already keeps, so nothing is scanned to produce it. (A CRLF file
         // reads a byte per line short of what lands on disk, since the rope
         // holds the terminators it was read with.)
-        ui.label(small(size(doc.text.len_bytes())));
+        fact(ui, pad, small(size(doc.text.len_bytes())));
         if let Some(branch) = &doc.git_branch {
-            let response = ui.label(
+            let response = fact(
+                ui,
+                pad,
                 egui::RichText::new(format!("{} {branch}", super::icon::BRANCH))
                     .size(11.0)
                     .color(theme.text_dim),
@@ -86,20 +104,49 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // file's identity lives — and a message that comes and goes must not
         // push that around every time it does.
         if !state.win().status.is_empty() {
-            ui.separator();
-            ui.label(small(state.win().status.clone()));
+            divider(ui, pad);
+            fact(ui, pad, small(state.win().status.clone()));
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             actions.extend(syntax_button(state, ui, doc));
-            ui.separator();
+            divider(ui, pad);
             actions.extend(indent_button(state, ui, doc));
-            ui.separator();
-            actions.extend(lsp(state, ui, doc, small));
+            divider(ui, pad);
+            actions.extend(lsp(state, ui, doc, pad, small));
         });
     });
 
     actions
+}
+
+/// One plain fact on the line, wearing the padding a clickable item wears.
+///
+/// Nothing here is drawn with a bare `ui.label`: a label's box is its text, a
+/// button's box is its text plus `button_padding`, and mixing the two under one
+/// `item_spacing` is exactly how a line ends up with three different gaps in it.
+/// The padding goes on both kinds, so the spacing between any two of them
+/// measures the same distance between what is actually read.
+fn fact(ui: &mut egui::Ui, pad: f32, text: egui::RichText) -> egui::Response {
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: pad as i8,
+            right: pad as i8,
+            top: 0,
+            bottom: 0,
+        })
+        .show(ui, |ui| ui.label(text))
+        .inner
+}
+
+/// Where one group of items ends and the next begins.
+///
+/// The line is painted in the middle of the width the separator is given, so
+/// two paddings' worth of it puts the line one `statusbar_gap` from the text on
+/// either side — the same distance two items keep from each other, rather than
+/// egui's default six points on top of whatever the spacing happens to be.
+fn divider(ui: &mut egui::Ui, pad: f32) {
+    ui.add(egui::Separator::default().spacing(pad * 2.0));
 }
 
 /// A byte count as a person reads it. Three significant figures at most: the
@@ -361,6 +408,7 @@ fn lsp(
     state: &AppState,
     ui: &mut egui::Ui,
     doc: &Document,
+    pad: f32,
     small: impl Fn(String) -> egui::RichText,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -369,9 +417,13 @@ fn lsp(
     // Right to left, so these are written in the order they are read: the
     // diagnostics are furthest from the syntax, the server's state nearest it.
     // Honest signal first: colours on screen predate the newest keystroke.
+    //
+    // A divider under it and not between the ones below: what the highlighter
+    // is doing is not the server's business, while the server's state and what
+    // it has complained about are one thing said in two parts.
     if doc.highlights.is_stale(doc.version) {
-        ui.label(small("syntax…".into()));
-        ui.separator();
+        fact(ui, pad, small("syntax…".into()));
+        divider(ui, pad);
     }
 
     if let Some(items) = doc.diagnostics.get() {
@@ -384,17 +436,20 @@ fn lsp(
             .filter(|d| d.severity == Severity::Warning)
             .count();
         if errors + warnings > 0 {
-            ui.label(
+            fact(
+                ui,
+                pad,
                 egui::RichText::new(format!("{} {warnings}", super::icon::WARNING))
                     .size(11.0)
                     .color(theme.warning),
             );
-            ui.label(
+            fact(
+                ui,
+                pad,
                 egui::RichText::new(format!("{} {errors}", super::icon::ERROR))
                     .size(11.0)
                     .color(theme.error),
             );
-            ui.separator();
         }
     }
 
@@ -414,7 +469,7 @@ fn lsp(
             }
         }
         _ => {
-            ui.label(label);
+            fact(ui, pad, label);
         }
     }
     actions
