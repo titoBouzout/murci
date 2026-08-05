@@ -198,6 +198,27 @@ place you are working, not a second opinion about the program.
   the other way round — per window in state, but applied to whichever window is
   focused, because egui keeps one zoom factor and one glyph atlas per process.
 
+## The ninth hard rule: the screen is the user's
+
+Never take a screenshot to check your work, and never drive the desktop to set
+one up. The machine this runs on is being used by somebody: a screenshot means
+raising windows, stealing focus, moving their pointer and typing into whatever
+is in front — in the middle of what they were doing. It is theirs, and a change
+of yours is not a reason to take it over.
+
+- **Verify by the things that answer without a screen:** `make check`, the
+  tests, and reading the code you changed. A layout you cannot be sure of from
+  the code is a layout to reason about at the widget until you can — that
+  reasoning belongs in a comment there anyway.
+- **Nothing that synthesises input.** No `uinput`, no `xdotool`/`ydotool`/
+  `wtype`, no clicking, no key injection, no window activation, no screen
+  capture (`spectacle`, `grim`, `import`, …), whatever the desktop allows.
+- **Say what you could not check.** "Built, installed, not looked at" is an
+  honest report and the user has the window open anyway. A guess dressed as a
+  verification is the thing this rule exists to stop.
+- **Running the editor is still fine** when the *user* asks for it — `make run`
+  puts it in front of them to look at. What is theirs is the looking.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a
