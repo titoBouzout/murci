@@ -1123,24 +1123,14 @@ impl AppState {
                     self.sync_tree_watches(w);
                     return;
                 }
-                // Otherwise drop exactly what that root was keeping alive —
-                // bounded by what is expanded, never by what is on disk.
-                let gone: Vec<PathBuf> = self
-                    .tree()
-                    .expanded
-                    .iter()
-                    .filter(|dir| dir.starts_with(&path))
-                    .cloned()
-                    .collect();
-                for dir in gone {
-                    self.tree_mut().expanded.remove(&dir);
-                    self.tree_cache.loading.remove(&dir);
-                }
+                // Otherwise drop what that root was keeping alive here too. What
+                // the window itself remembered — which folders were open, what
+                // was picked — went with the root, in `remove_root`; the
+                // listings and the pending ones are the shared cache of the
+                // disk, and this is the last window that was looking at them.
+                // Bounded by what has been listed, never by what is on disk.
+                self.tree_cache.loading.retain(|dir| !dir.starts_with(&path));
                 self.tree_cache.listings.retain(|dir, _| !dir.starts_with(&path));
-                self.tree_mut().selected.retain(|p| !p.starts_with(&path));
-                if self.tree_mut().anchor.as_ref().is_some_and(|a| a.starts_with(&path)) {
-                    self.tree_mut().anchor = None;
-                }
                 self.sync_tree_watches(w);
             }
             Action::RestoreSession(session) => self.restore_session(*session, w),
@@ -3335,7 +3325,13 @@ impl AppState {
             }
         }
         for dir in window.expanded.iter().take(session::MAX_EXPANDED) {
-            if self.tree().expanded.contains(dir) || !dir.is_dir() {
+            // Only the ones a root still shows. A session names its roots and
+            // its open folders separately, so a root that is gone — dropped
+            // past `MAX_TREE_ROOTS`, or the workspace closed just above — can
+            // leave folders behind that nothing in the sidebar leads to, and
+            // an open folder no row can reach is a listing and a watch for a
+            // row that is never drawn.
+            if !self.tree().covered(dir) || self.tree().expanded.contains(dir) || !dir.is_dir() {
                 continue;
             }
             self.tree_mut().expanded.insert(dir.clone());

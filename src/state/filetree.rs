@@ -199,7 +199,30 @@ impl FileTree {
             return false;
         };
         self.roots.remove(index);
+        self.prune();
         true
+    }
+
+    /// Forget everything filed under a folder no root shows any more.
+    ///
+    /// `expanded` remembers folders inside *collapsed* ones so that reopening
+    /// one restores the shape it had — but a folder under no root at all is not
+    /// collapsed, it is off screen with nothing that can bring it back. Left in
+    /// the set it would outlive every root it could have belonged to, be
+    /// written into `session.json` at exit and read back next start, so the
+    /// list of open folders would only ever grow. The selection is the same
+    /// question: a row that is gone is not still picked.
+    ///
+    /// Costs one pass over what is expanded and selected — what the user has
+    /// opened and clicked, never what is on disk.
+    fn prune(&mut self) {
+        let roots = &self.roots;
+        let covered = |path: &Path| roots.iter().any(|root| path.starts_with(root));
+        self.expanded.retain(|dir| covered(dir));
+        self.selected.retain(|path| covered(path));
+        if self.anchor.as_deref().is_some_and(|a| !covered(a)) {
+            self.anchor = None;
+        }
     }
 
     /// Put a root somewhere else in the list. The order is the user's — it is
@@ -571,6 +594,42 @@ mod tests {
         assert!(tree.remove_root(Path::new("/project")));
         assert!(!tree.covered(Path::new("/project/src")));
         assert!(tree.rows(&TreeCache::default()).is_empty());
+    }
+
+    /// A root leaving takes what was open and picked under it. What stays is
+    /// what another root still shows — a folder promoted out of a project keeps
+    /// its shape when its own row goes, because the project is still there.
+    #[test]
+    fn a_root_leaving_takes_its_open_folders() {
+        let mut tree = FileTree::default();
+        tree.reset(PathBuf::from("/project"));
+        tree.add_root(PathBuf::from("/elsewhere"));
+        for dir in ["/project/src", "/elsewhere/lib", "/elsewhere/lib/deep"] {
+            tree.expanded.insert(PathBuf::from(dir));
+        }
+        tree.selected = vec![
+            PathBuf::from("/elsewhere/lib/deep/file.rs"),
+            PathBuf::from("/project/src/main.rs"),
+        ];
+        tree.selected.sort();
+        tree.anchor = Some(PathBuf::from("/elsewhere/lib/deep/file.rs"));
+
+        assert!(tree.remove_root(Path::new("/elsewhere")));
+        assert_eq!(
+            tree.expanded,
+            [PathBuf::from("/project"), PathBuf::from("/project/src")]
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(tree.selected, [PathBuf::from("/project/src/main.rs")]);
+        assert_eq!(tree.anchor, None);
+
+        // Promoted out of a root that stays: nothing left the screen, so
+        // nothing it remembered is dropped.
+        tree.add_root(PathBuf::from("/project/src"));
+        assert!(tree.remove_root(Path::new("/project/src")));
+        assert!(tree.expanded.contains(Path::new("/project/src")));
+        assert_eq!(tree.selected, [PathBuf::from("/project/src/main.rs")]);
     }
 
     /// Only what is on screen is watched — never a whole tree.
