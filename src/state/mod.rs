@@ -2432,6 +2432,10 @@ impl AppState {
                 doc.touched.saved();
                 doc.undo.clear();
                 doc.redo.clear();
+                // And the one kept from last time is not this buffer's either,
+                // for exactly the same reason — an empty stack here means "we
+                // threw it away", not "nothing has happened yet".
+                doc.replaced = true;
                 doc.dirty_from = 0;
                 // The colours are *not* thrown away. They describe the file as
                 // it was a moment ago, and a reload is usually a few lines
@@ -6086,16 +6090,21 @@ impl AppState {
 
     /// Whether this document might have a history on disk worth asking for.
     ///
-    /// Both stacks empty is the whole test, and it is exact: a transaction is
-    /// pushed by every edit and never dropped except by undo, which pushes to
-    /// the other stack. So a document with neither has not been edited since
-    /// it was opened, which is precisely the state a restored tab is in — and
-    /// precisely the state in which its text is still the text the stored
-    /// history was recorded against.
+    /// Both stacks empty is almost the whole test, and it is exact: a
+    /// transaction is pushed by every edit and never dropped except by undo,
+    /// which pushes it to the other stack. So a document with neither has not
+    /// been edited since it was opened — which is precisely the state a
+    /// restored tab is in, and precisely the state in which its text is still
+    /// the text a stored history was recorded against.
+    ///
+    /// The exception is a buffer that was *emptied* rather than never filled:
+    /// a reload or a revert clears both stacks on purpose, and handing that
+    /// buffer a history from last time would put back something the editor had
+    /// just decided no longer applies. `replaced` is the difference.
     fn wants_history(&self, doc: DocId) -> bool {
-        self.docs
-            .get(doc)
-            .is_some_and(|d| d.path.is_some() && d.undo.is_empty() && d.redo.is_empty())
+        self.docs.get(doc).is_some_and(|d| {
+            d.path.is_some() && !d.replaced && d.undo.is_empty() && d.redo.is_empty()
+        })
     }
 
     /// Give a document the history that was kept for it, if it is still that
@@ -6158,7 +6167,12 @@ impl AppState {
                 // Untouched this session, so what was kept for it still
                 // describes it — including the stamp, which is why it is
                 // carried whole rather than re-stamped.
-                if let Some(entry) = kept.get(&path) {
+                //
+                // Unless the text was replaced under it: a buffer that was
+                // reloaded or reverted is not what the kept entry describes,
+                // and writing it out again would leave the next run to work
+                // that out from a stamp. It is known here, so it goes here.
+                if let Some(entry) = kept.get(&path).filter(|_| !doc.replaced) {
                     out.insert(path, entry.clone());
                 }
                 continue;
@@ -9059,6 +9073,65 @@ mod tests {
         back.apply(Action::UndoHistoryLoaded(Box::new(store)), &w);
         assert!(back.docs[doc].undo.is_empty(), "not this buffer's history");
         assert_eq!(back.docs[doc].text.to_string(), "something else entirely\n");
+    }
+
+    /// A buffer whose text was replaced under it — a formatter rewriting the
+    /// file, or the user reverting — has an empty stack because the editor
+    /// emptied it, not because nothing has happened. Neither may be handed a
+    /// history from last time, and the stale one stops being written out.
+    #[test]
+    fn a_reloaded_buffer_is_not_given_last_times_history() {
+        let (w, _rx) = Workers::new();
+        let dir = std::env::temp_dir().join("text-editor-undo-reload");
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.canonicalize().unwrap();
+        let path = dir.join("a.rs");
+        std::fs::write(&path, "hello\n").unwrap();
+
+        let mut state = AppState::default();
+        state.apply(Action::FileLoaded { path: path.clone(), text: "hello\n".into() }, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        // Last time's history is in hand, and it is this file's.
+        let mut store = crate::user::undo::Store::default();
+        store.insert(
+            path.clone(),
+            crate::user::undo::Entry {
+                stamp: crate::user::undo::Stamp::of(Some(&path), 6, false),
+                undo: vec![crate::state::document::Transaction {
+                    edits: vec![crate::state::document::Edit {
+                        start: 0,
+                        removed: String::new(),
+                        inserted: "hello".into(),
+                    }],
+                    before: vec![Caret::at(0)],
+                    after: vec![Caret::at(5)],
+                }],
+                redo: Vec::new(),
+            },
+        );
+        state.undo_store = Some(store);
+
+        // Something outside rewrote it, and the tab followed.
+        std::fs::write(&path, "formatted\n").unwrap();
+        state.apply(
+            Action::FileReloaded { path: path.clone(), text: "formatted\n".into() },
+            &w,
+        );
+        assert!(state.docs[doc].replaced);
+
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "formatted\n",
+            "an empty stack the reload emptied is not one to fill from last time"
+        );
+        // And it is not written back out, so the next run does not have to
+        // work out from a stamp that it no longer applies.
+        let out = state.undo_histories().expect("the store was read");
+        assert!(out.get(&path).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A session that edited nothing and asked for nothing does not rewrite

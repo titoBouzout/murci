@@ -376,6 +376,18 @@ pub struct Document {
 
     pub undo: Vec<Transaction>,
     pub redo: Vec<Transaction>,
+    /// Whether the text has been replaced under this buffer since it was
+    /// opened — a reload, or a revert. Both throw the history away on purpose,
+    /// and this is what stops one being handed back.
+    ///
+    /// Without it, "both stacks empty" would mean two different things: a tab
+    /// that has not been touched since it opened, and one whose history was
+    /// deliberately dropped a moment ago. Only the first may be given the
+    /// history kept for that file in `user::undo` — a reverted buffer is the
+    /// user saying there is nothing to go back to, and a reloaded one is not
+    /// the text anything recorded before it describes. Never unset: the text
+    /// it was opened holding is not coming back.
+    pub replaced: bool,
 
     /// Lowest line edited since the last highlight request. The colourer
     /// resumes from a saved parse state at or before it, so this is how an
@@ -479,6 +491,7 @@ impl Document {
             prose_sent: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            replaced: false,
             dirty_from: 0,
             highlight_window: (0, 0),
             syntax: None,
