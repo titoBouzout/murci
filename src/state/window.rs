@@ -109,6 +109,16 @@ pub struct Window {
     /// on, and leave the window that lost it with nothing to undo. Bounded by
     /// `session::MAX_CLOSED`, so a long session cannot accumulate a list.
     pub closed: Vec<(std::path::PathBuf, crate::user::session::ViewSession)>,
+    /// The command the palette last ran *here*. What it opens on next time, so
+    /// a command you use twice in a row is the chord and Enter.
+    ///
+    /// Per window, and carried across a restart in `session.json`, because it
+    /// is a fact about the work going on in this window: the one you keep on
+    /// the notes is running the prose checker and the other is running the
+    /// build, and neither of them is the answer to what the other last did.
+    /// The same reason `closed` is per window — repeating what you last did is
+    /// no use if "you" means whichever window you happened to type in.
+    pub last_command: Option<crate::keymap::Command>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -140,6 +150,7 @@ impl Window {
             pane: Pane::default(),
             last_dir: None,
             closed: Vec::new(),
+            last_command: None,
             tab_scroll: 0.0,
         }
     }

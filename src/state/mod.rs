@@ -169,9 +169,6 @@ pub struct AppState {
     /// anything else.
     pub syntax_names: Vec<std::sync::Arc<str>>,
     pub should_quit: bool,
-    /// The command the palette last ran. What it opens on next time, so a
-    /// command you use twice in a row is the chord and Enter.
-    pub last_command: Option<crate::keymap::Command>,
     /// A window to bring to the front: another process handed us a file one of
     /// our windows already holds, and showing it is no good if the user is
     /// looking at a different window.
@@ -324,7 +321,6 @@ impl Default for AppState {
             clipboard: Vec::new(),
             syntax_names: Vec::new(),
             should_quit: false,
-            last_command: None,
             should_raise: None,
             should_drag: None,
             should_resize: None,
@@ -944,7 +940,7 @@ impl AppState {
                     // Opened on what it last ran, so a command used twice
                     // running is the chord and Enter.
                     palette::Kind::Command => {
-                        palette::Palette::commands(self.last_command.as_ref())
+                        palette::Palette::commands(self.win().last_command.as_ref())
                     }
                     palette::Kind::ColorScheme => {
                         palette::Palette::color_schemes(&self.settings().color_scheme)
@@ -1029,7 +1025,7 @@ impl AppState {
             }
             Action::RunCommand(command) => {
                 self.win_mut().palette = None;
-                self.last_command = Some(command.clone());
+                self.win_mut().last_command = Some(command.clone());
                 // Resolved *after* the palette is down: a command asks what is
                 // focused, and until this moment the answer was the palette.
                 if let Some(action) = command.to_action(self) {
@@ -3148,6 +3144,7 @@ impl AppState {
             tree_roots: first.tree_roots,
             expanded: first.expanded,
             closed: first.closed,
+            last_command: first.last_command,
         }
     }
 
@@ -3267,6 +3264,10 @@ impl AppState {
                     view: view.clone(),
                 })
                 .collect(),
+            // What its palette last ran, so the command you were repeating all
+            // afternoon is still under the cursor in the morning. By caption,
+            // which is the row it selects.
+            last_command: win.last_command.as_ref().and_then(|c| c.caption()),
             // What this window said for itself, against what the file says —
             // which is the first window's, always. The first window's own
             // entry therefore comes out empty, and it is restored from the
@@ -3370,6 +3371,7 @@ impl AppState {
                 tree_roots: session.tree_roots,
                 expanded: session.expanded,
                 closed: session.closed,
+                last_command: session.last_command,
                 // The first window is `settings.json`, which has already been
                 // read: it never carries any of its own.
                 settings: Default::default(),
@@ -3413,6 +3415,13 @@ impl AppState {
                 .rev()
                 .map(|c| (c.path.clone(), c.view.clone()))
                 .collect();
+            // And what it last ran, so the palette opens where this window
+            // left it. A caption this build no longer lists simply says
+            // nothing, and the palette opens at the top.
+            self.win_mut().last_command = window
+                .last_command
+                .as_deref()
+                .and_then(crate::keymap::Command::by_caption);
             // Its project first: the tree is rooted at it, so this has to
             // happen before the roots the window also showed are added back.
             if let Some(root) = window.workspace.clone().filter(|root| root.is_dir()) {
@@ -9109,6 +9118,24 @@ mod tests {
         // Typing is a different list, so the pick goes back to the top of it.
         state.apply(Action::SetPaletteQuery("save".into()), &w);
         assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
+        state.apply(Action::ClosePalette, &w);
+
+        // It belongs to the window it was run in: the next window along has
+        // its own work going on and has not run anything yet.
+        state.apply(Action::NewWindow, &w);
+        state.apply(Action::OpenPalette(palette::Kind::Command), &w);
+        assert_eq!(state.win().palette.as_ref().map(|p| p.selected), Some(0));
+        state.apply(Action::ClosePalette, &w);
+        let other = crate::keymap::Command::ToggleMinimap;
+        state.apply(Action::RunCommand(other.clone()), &w);
+
+        // And both survive a restart, each in the window that ran it.
+        let session = state.session();
+        assert_eq!(session.last_command.as_deref(), Some("Toggle Word Wrap"));
+        let mut back = AppState::default();
+        back.restore_session(session, &w);
+        assert_eq!(back.windows[0].last_command, Some(wrap));
+        assert_eq!(back.windows[1].last_command, Some(other));
     }
 
     /// A dialog opens where the user is, not where the project is: the folder

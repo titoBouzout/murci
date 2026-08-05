@@ -54,6 +54,10 @@ pub struct Session {
     /// `undo_close_tab` walks back through. Here for the same reason as the
     /// other first-window fields.
     pub closed: Vec<ClosedSession>,
+    /// The command the first window's palette last ran, by the caption it is
+    /// listed under. Here for the same reason as the other first-window
+    /// fields; every window's is in its own entry.
+    pub last_command: Option<String>,
 }
 
 /// What one window had said for itself: the preferences where it disagreed
@@ -87,6 +91,11 @@ pub struct WindowSession {
     pub expanded: Vec<PathBuf>,
     /// What this window closed lately, oldest first.
     pub closed: Vec<ClosedSession>,
+    /// The command this window's palette last ran, by the caption the palette
+    /// lists it under — a name a person can read and edit, and one that says
+    /// nothing if this build no longer has that entry. Per window like the
+    /// tabs: repeating what you last did is about the window you did it in.
+    pub last_command: Option<String>,
     /// What this window had said for itself: the sidebar on the right, its own
     /// scheme, word wrap off. Without it a second window comes back wearing
     /// the file's answers, which is the arrangement you had, undone.

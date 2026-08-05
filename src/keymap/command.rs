@@ -590,6 +590,33 @@ impl Command {
         out
     }
 
+    /// The caption the palette lists this command under, if it lists it at
+    /// all — and the way back from one.
+    ///
+    /// A caption rather than a `parse` name, because the thing being written
+    /// down is *a row of the palette*: the round trip has to land on the entry
+    /// the user picked, and the catalogue is what has entries. A command that
+    /// is not in it — a line number typed into the palette — has no caption,
+    /// so nothing is written and the palette opens at the top, which is where
+    /// it would have opened anyway. Both directions scan the catalogue, which
+    /// is a fixed list built the same way for the palette itself.
+    pub fn caption(&self) -> Option<String> {
+        Command::catalogue()
+            .into_iter()
+            .find(|(_, command)| command == self)
+            .map(|(caption, _)| caption)
+    }
+
+    /// The command a caption names, or `None` when nothing is listed under it
+    /// — a session written by a build that spelled the entry differently, or
+    /// by one that had a command this build does not.
+    pub fn by_caption(caption: &str) -> Option<Command> {
+        Command::catalogue()
+            .into_iter()
+            .find(|(name, _)| name == caption)
+            .map(|(_, command)| command)
+    }
+
     /// Whether this command is a *switch*, and which way it is set.
     ///
     /// `None` is the ordinary case of a command that does something rather
