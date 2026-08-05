@@ -132,16 +132,30 @@ impl Panel for FileTreePanel {
         let row_h = metrics
             .row_height
             .max(ui.text_style_height(&egui::TextStyle::Body) + metrics.row_padding.vertical());
+        // What one row costs from the top of one to the top of the next: the
+        // row plus the gap the layout puts under it. `show_rows` virtualises on
+        // exactly this, so anything that turns a row number into a y — the
+        // reveal, the drop line, the row a pointer is over — has to use it too,
+        // or it drifts one gap further down the list with every row.
+        let pitch = row_h + ui.spacing().item_spacing.y;
+
+        // Vertical only. Every row is allocated exactly the width that is
+        // there and the name is *painted* into it, so there is never anything
+        // to the right to scroll to; a horizontal bar could only ever appear
+        // from a rounding crumb, which is what used to flash up along the
+        // bottom of the tree the moment the pointer interacted with it. A name
+        // too long for the sidebar is read by widening the sidebar — that is
+        // what double-clicking its edge is for.
+        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
 
         // A locate asks for a row that may not have existed yet when it was
         // asked for. Fill the request the frame the row turns up, and say so,
         // so it is not re-scrolled on every frame after.
-        let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
         if let Some(wanted) = &state.tree().reveal {
             match rows.iter().position(|row| &row.entry.path == wanted) {
                 Some(index) => {
                     let middle = (ui.available_height() - row_h) * 0.5;
-                    area = area.vertical_scroll_offset((index as f32 * row_h - middle).max(0.0));
+                    area = area.vertical_scroll_offset((index as f32 * pitch - middle).max(0.0));
                     actions.push(Action::TreeRevealed);
                 }
                 // Nothing left to list and still no row: the path is not in the
@@ -155,28 +169,26 @@ impl Panel for FileTreePanel {
 
         let modifiers = ui.input(|i| i.modifiers);
 
-        // Which root each row belongs to, so a pointer anywhere in a root's
-        // block — its own row or one of its children — names that root. One
-        // pass over the rows already flattened, which is bounded by what is
-        // expanded.
-        let root_of: Vec<usize> = {
-            let mut out = Vec::with_capacity(rows.len());
-            let mut current = 0usize;
-            for (index, row) in rows.iter().enumerate() {
-                if row.depth == 0 && index > 0 {
-                    current += 1;
-                }
-                out.push(current);
+        // The root being dragged, if one is: kept in egui's own scratch memory
+        // rather than in `AppState`, because it is a gesture in progress and
+        // not something the editor knows. It lives exactly as long as the
+        // pointer is down.
+        let drag_id = ui.id().with("root-drag");
+        let scroll_id = ui.id().with("root-drag-scroll");
+        let mut drag: Option<RootDrag> = ui.ctx().data(|d| d.get_temp(drag_id));
+        // Dragging against an edge scrolls the list, and the scroll it asked
+        // for last frame is what this frame's area starts at — the offset can
+        // only be *given* to a scroll area before it is built.
+        if drag.is_some() {
+            if let Some(offset) = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)) {
+                area = area.vertical_scroll_offset(offset);
             }
-            out
-        };
-        // Where the roots are being dragged from and to, filled in as the rows
-        // are drawn and acted on once they have all been seen.
-        let mut dragged_root: Option<(usize, std::path::PathBuf)> = None;
-        let mut over_root: Option<usize> = None;
+        }
+        // Where a drag begins, filled in by the row it begins on.
+        let mut started: Option<RootDrag> = None;
         let pointer = ui.ctx().pointer_interact_pos();
 
-        area.show_rows(ui, row_h, rows.len(), |ui, range| {
+        let out = area.show_rows(ui, row_h, rows.len(), |ui, range| {
             for index in range {
                 let row = &rows[index];
                 let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
@@ -204,12 +216,18 @@ impl Panel for FileTreePanel {
                     index as f32,
                     0.12,
                 );
-                let rect = slot.translate(Vec2::new(0.0, (shown - index as f32) * row_h));
-                if row.depth == 0 && response.dragged() {
-                    dragged_root = Some((root_of[index], row.entry.path.clone()));
-                }
-                if pointer.is_some_and(|p| slot.y_range().contains(p.y)) {
-                    over_root = Some(root_of[index]);
+                let rect = slot.translate(Vec2::new(0.0, (shown - index as f32) * pitch));
+                // A drag takes hold of the row where the pointer landed on it,
+                // and remembers where on the row that was: the row rides under
+                // the pointer for as long as the gesture lasts instead of
+                // snapping its middle to it.
+                if row.depth == 0 && response.drag_started() {
+                    if let Some(at) = response.interact_pointer_pos() {
+                        started = Some(RootDrag {
+                            path: row.entry.path.clone(),
+                            grab: at.y - rect.top(),
+                        });
+                    }
                 }
                 let selected = state.tree().is_selected(&row.entry.path);
                 let rounding = crate::user::theme::rounding(metrics.row_rounding);
@@ -308,15 +326,156 @@ impl Panel for FileTreePanel {
             }
         });
 
-        // A root dragged over another one changes places with it, as it
-        // crosses rather than when it is let go: the list under the pointer is
-        // the answer, and the rows ease into their new places.
-        if let (Some((from, path)), Some(to)) = (dragged_root, over_root) {
-            if from != to {
-                actions.push(Action::MoveRoot { path, to });
+        if let Some(begun) = started {
+            drag = Some(begun);
+        }
+
+        // Dragging a root does not reorder anything until it is dropped. The
+        // list used to change places under the pointer as it crossed a row,
+        // which moved the row that was crossed, which crossed again — a swap
+        // per frame, and every root between the two ends sliding while the
+        // pointer stood still. What moves now is the row itself, held at the
+        // pointer, and a line between two roots saying where it will land; the
+        // order changes once, when it is let go, and the rows ease into it.
+        if let Some(held) = drag.clone() {
+            let from = state.tree().roots.iter().position(|r| *r == held.path);
+            let (Some(from), Some(pointer)) = (from, pointer) else {
+                // The root was closed out from under the gesture, or the
+                // pointer left the window: there is nothing to drop.
+                end_drag(ui.ctx(), drag_id, scroll_id);
+                return actions;
+            };
+
+            // Where each root's own row sits in the flattened list, and so
+            // where one root's block ends and the next begins. One pass over
+            // the rows, and only while a drag is in progress — the rest of the
+            // time nothing here asks the question.
+            let mut root_rows: Vec<usize> = Vec::new();
+            for (index, row) in rows.iter().enumerate() {
+                if row.depth == 0 {
+                    root_rows.push(index);
+                }
             }
+
+            let visible = out.inner_rect;
+            let top_of = |index: f32| visible.top() - out.state.offset.y + index * pitch;
+            // The row as it is being drawn — held where it was grabbed — and
+            // the middle of it, which is what decides where it goes: a row
+            // reads as being between the two rows its middle is between.
+            let ghost = egui::Rect::from_min_size(
+                egui::pos2(visible.left(), pointer.y - held.grab),
+                Vec2::new(visible.width(), row_h),
+            );
+            let at = (ghost.center().y - top_of(0.0)) / pitch;
+
+            // The gap it would drop into: the first root whose block the
+            // middle has not passed, counted in the list as it is now.
+            let mut gap = root_rows.len();
+            for (root, &start) in root_rows.iter().enumerate() {
+                let end = root_rows.get(root + 1).copied().unwrap_or(rows.len());
+                if at < (start + end) as f32 * 0.5 {
+                    gap = root;
+                    break;
+                }
+            }
+            // A gap below the root's own place is one place higher once the
+            // root has been lifted out of the list.
+            let to = if gap > from { gap - 1 } else { gap };
+
+            // Painted after the rows and clipped to them, so the line and the
+            // row being carried sit above the list without escaping it.
+            let painter = ui.painter().with_clip_rect(visible);
+            let boundary = root_rows.get(gap).copied().unwrap_or(rows.len());
+            // In the gap itself, halfway between the row above and the row
+            // below: a line drawn on either row's edge reads as belonging to
+            // that row rather than to the space between them.
+            let line = (top_of(boundary as f32) - ui.spacing().item_spacing.y * 0.5)
+                .clamp(visible.top(), visible.bottom());
+            painter.hline(
+                visible.x_range(),
+                line,
+                egui::Stroke::new(metrics.border * 2.0, theme.accent),
+            );
+
+            let rounding = crate::user::theme::rounding(metrics.row_rounding);
+            painter.rect_filled(ghost, rounding, theme.chrome_active.gamma_multiply(0.9));
+            let row = &rows[root_rows[from]];
+            let indent = metrics.row_padding.left;
+            let offset = name_offset(metrics);
+            painter.text(
+                ghost.left_center() + Vec2::new(indent + offset * 0.5, 0.0),
+                egui::Align2::CENTER_CENTER,
+                glyph(&row.entry, row.expanded),
+                egui::FontId::proportional(metrics.icon_size),
+                theme.text_dim,
+            );
+            painter.text(
+                ghost.left_center() + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
+                egui::Align2::LEFT_CENTER,
+                &row.entry.name,
+                egui::FontId::proportional(13.0),
+                theme.text,
+            );
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+
+            // Held against the top or bottom edge, the list comes to the
+            // pointer: a root can be taken past the end of what is on screen
+            // without letting go of it. Proportional to how far past the edge
+            // the pointer is, and to the time the frame took — never to how
+            // many rows there are.
+            let margin = row_h;
+            let past = if pointer.y < visible.top() + margin {
+                pointer.y - (visible.top() + margin)
+            } else if pointer.y > visible.bottom() - margin {
+                pointer.y - (visible.bottom() - margin)
+            } else {
+                0.0
+            };
+            if past != 0.0 {
+                let dt = ui.input(|i| i.stable_dt).min(0.1);
+                let limit = (rows.len() as f32 * pitch - visible.height()).max(0.0);
+                let offset = (out.state.offset.y + past * 8.0 * dt).clamp(0.0, limit);
+                ui.ctx().data_mut(|d| d.insert_temp(scroll_id, offset));
+                ui.ctx().request_repaint();
+            }
+
+            // Let go: the one reorder this gesture makes.
+            if !ui.input(|i| i.pointer.any_down()) {
+                if to != from {
+                    actions.push(Action::MoveRoot { path: held.path, to });
+                }
+                drag = None;
+                end_drag(ui.ctx(), drag_id, scroll_id);
+            }
+        }
+
+        if let Some(held) = drag {
+            ui.ctx().data_mut(|d| d.insert_temp(drag_id, held));
         }
 
         actions
     }
+}
+
+/// A root part-way through being dragged somewhere else in the list: which one
+/// it is, and how far down it the pointer took hold, so it can be drawn where
+/// the hand is holding it rather than centred on the pointer.
+///
+/// Held by path, not by index: what is being dragged is a folder, and the list
+/// it is in can change underneath the gesture — a watcher, another window, or
+/// the drop itself.
+#[derive(Clone)]
+struct RootDrag {
+    path: std::path::PathBuf,
+    grab: f32,
+}
+
+/// Forget everything the gesture was keeping: the root, and the scroll it was
+/// asking the list for. Left behind, the offset would pin the tree where the
+/// drag left it the next time one started.
+fn end_drag(ctx: &egui::Context, drag_id: egui::Id, scroll_id: egui::Id) {
+    ctx.data_mut(|d| {
+        d.remove::<RootDrag>(drag_id);
+        d.remove::<f32>(scroll_id);
+    });
 }
