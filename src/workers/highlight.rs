@@ -40,6 +40,22 @@ const STRIDE: usize = 128;
 /// trip to the worker.
 const MARGIN: usize = 64;
 
+/// Lines of catch-up one pass will run before handing the thread back.
+///
+/// The first look into a region no checkpoint covers has to run the state
+/// machine down to it, and in a very long file that is seconds of work — a
+/// Sublime Rust definition costs around 60 µs a line, so a jump to the end of a
+/// 200,000-line file is about thirteen of them. There is no making that walk
+/// shorter, but there is no reason for it to be *one* piece of work: this
+/// worker serves every document, and a file being walked must not be a file
+/// nothing else gets coloured behind.
+///
+/// So a pass that cannot reach the window inside this many lines stops, keeps
+/// the checkpoints it laid — they are the progress — and returns unfinished.
+/// The loop takes anything else that is waiting, then resumes. At the price of
+/// 60 µs a line that is a quarter of a second before another document's turn.
+const CATCH_UP: usize = 4096;
+
 pub struct HighlightRequest {
     pub doc: DocId,
     pub version: u64,
@@ -164,15 +180,62 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // `Language` enum happens to carry.
     let _ = actions.send(Action::SyntaxesListed(syntaxes.names()));
 
-    while let Ok(msg) = rx.recv() {
+    // A walk that ran out of budget before it reached its window, waiting to be
+    // picked up again once everything else that was asked for has been
+    // answered. At most one: the state layer keeps one job per document in
+    // flight, and this one has not replied yet, so nothing new can arrive for
+    // the document it belongs to.
+    let mut resume: Option<Box<HighlightRequest>> = None;
+
+    loop {
+        // Block only when there is nothing half-done. With a walk in hand the
+        // queue is drained first — a document somebody is looking at now beats
+        // finishing a walk into one they were looking at a moment ago — and
+        // then the walk carries on.
+        let msg = match resume.is_some() {
+            true => match rx.try_recv() {
+                Ok(msg) => Some(msg),
+                Err(crossbeam_channel::TryRecvError::Empty) => None,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => return,
+            },
+            false => match rx.recv() {
+                Ok(msg) => Some(msg),
+                Err(_) => return,
+            },
+        };
+        let Some(msg) = msg else {
+            // Nothing waiting: another slice of the walk. `highlight` resumes
+            // from the furthest checkpoint it laid, so the request describes
+            // where it is going, never how far it has got.
+            let req = resume.take().expect("a resumed pass with nothing to resume");
+            let (doc, version) = (req.doc, req.version);
+            match highlight(&syntaxes, &mut styler, &mut docs, req) {
+                Pass::More(req) => resume = Some(req),
+                Pass::Done(map, syntax) => {
+                    if actions
+                        .send(Action::Highlights { doc, version, syntax, map })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+            continue;
+        };
         match msg {
             Message::Drop(doc) => {
                 docs.remove(&doc);
+                // Its checkpoints are gone, so a walk into it would start from
+                // the top of a document nobody is showing.
+                resume = resume.filter(|req| req.doc != doc);
             }
             Message::Reload => {
                 syntaxes = Syntaxes::load();
                 styler = Styler::new();
                 docs.clear();
+                // Every checkpoint was produced by a syntax that may no longer
+                // exist, the half-finished walk's included.
+                resume = None;
                 // A definition dropped into the user folder is a name the menu
                 // did not have a moment ago.
                 let _ = actions.send(Action::SyntaxesListed(syntaxes.names()));
@@ -197,61 +260,65 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             Message::Request(req) => {
                 let doc = req.doc;
                 let version = req.version;
-                let (map, syntax) = highlight(&syntaxes, &mut styler, &mut docs, *req);
-                if actions
-                    .send(Action::Highlights {
-                        doc,
-                        version,
-                        syntax,
-                        map,
-                    })
-                    .is_err()
-                {
-                    return;
+                match highlight(&syntaxes, &mut styler, &mut docs, req) {
+                    Pass::More(req) => resume = Some(req),
+                    Pass::Done(map, syntax) => {
+                        if actions
+                            .send(Action::Highlights {
+                                doc,
+                                version,
+                                syntax,
+                                map,
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+/// What one pass of the colourer produced: the window, or the news that it is
+/// still on its way to it.
+enum Pass {
+    Done(HighlightMap, Option<std::sync::Arc<str>>),
+    /// The same request, to be given back to `highlight` when the thread is
+    /// free. Nothing is sent to the editor for it: the job is still in flight
+    /// as far as the state layer is concerned, and the colours on screen are
+    /// the ones it already had rather than a flash of none.
+    More(Box<HighlightRequest>),
+}
+
 fn highlight(
     syntaxes: &Syntaxes,
     styler: &mut Styler,
     docs: &mut HashMap<DocId, DocCache>,
-    req: HighlightRequest,
-) -> (HighlightMap, Option<std::sync::Arc<str>>) {
-    let HighlightRequest {
-        doc,
-        language,
-        path,
-        syntax_choice,
-        text,
-        dirty_from,
-        window,
-        segments,
-        prose_scopes,
-        skip_scopes,
-        ..
-    } = req;
+    mut req: Box<HighlightRequest>,
+) -> Pass {
+    let doc = req.doc;
+    let text = req.text.clone();
 
     // Built per request rather than kept: the list is a handful of selectors
     // from a file the user edits, and a request is a viewport.
-    let mut proser = Proser::new(&prose_scopes, &skip_scopes);
+    let mut proser = Proser::new(&req.prose_scopes, &req.skip_scopes);
 
     let line_count = text.len_lines();
     let (first, last) = (
-        window.0.saturating_sub(MARGIN).min(line_count),
-        (window.1 + MARGIN).min(line_count),
+        req.window.0.saturating_sub(MARGIN).min(line_count),
+        (req.window.1 + MARGIN).min(line_count),
     );
 
     // A composed document — a hover reply, an install offer — is several
     // syntaxes stacked in one buffer, and is bounded by construction. It is
     // built once and read, never edited, so there is no state worth keeping
     // between requests.
-    if !segments.is_empty() {
+    if !req.segments.is_empty() {
         docs.remove(&doc);
-        return (
-            highlight_segments(syntaxes, styler, &text, &segments),
+        return Pass::Done(
+            highlight_segments(syntaxes, styler, &text, &req.segments),
             None,
         );
     }
@@ -259,7 +326,12 @@ fn highlight(
     // Enough of it to carry a shebang or a modeline, and never a whole line
     // of minified anything.
     let first_line: String = text.line(0).chars().take(256).collect();
-    let syntax = syntaxes.resolve(syntax_choice.as_deref(), language, path.as_deref(), &first_line);
+    let syntax = syntaxes.resolve(
+        req.syntax_choice.as_deref(),
+        req.language,
+        req.path.as_deref(),
+        &first_line,
+    );
     let name: std::sync::Arc<str> = std::sync::Arc::from(syntax.name.as_str());
 
     let cache = docs.entry(doc).or_insert_with(|| DocCache {
@@ -273,7 +345,7 @@ fn highlight(
     // Everything the edit could not reach survives. Checkpoint `i` describes
     // the state before line `i * STRIDE`, so it is still true whenever that
     // line is at or before the first line that changed.
-    cache.checkpoints.truncate(dirty_from / STRIDE + 1);
+    cache.checkpoints.truncate(req.dirty_from / STRIDE + 1);
     if cache.checkpoints.is_empty() {
         cache.checkpoints.push(Checkpoint {
             state: ParseState::new(syntax),
@@ -283,13 +355,24 @@ fn highlight(
 
     // Resume from the nearest checkpoint at or below the window.
     let index = (first / STRIDE).min(cache.checkpoints.len() - 1);
+    // How far this pass will get. Reaching the window is the whole job when it
+    // is a stride or two away, which is every edit and every scroll; when it is
+    // a hundred thousand lines away — the first look into the far end of a long
+    // file — the walk stops at the budget and the loop comes back to it. The
+    // window itself is never cut in half: once the catch-up is done the rest is
+    // a viewport, and a viewport is what a pass is for.
+    let unfinished = first > index * STRIDE + CATCH_UP;
+    let end = match unfinished {
+        true => index * STRIDE + CATCH_UP,
+        false => last,
+    };
     let resume = &cache.checkpoints[index];
     let mut state = resume.state.clone();
     let mut stack = resume.stack.clone();
     let mut lines: Vec<Box<[Span]>> = Vec::with_capacity(last.saturating_sub(first));
     let mut prose: Vec<Prose> = Vec::new();
 
-    for line in index * STRIDE..last {
+    for line in index * STRIDE..end {
         // Laid down on the way past, so the next request resumes here.
         if line.is_multiple_of(STRIDE) && line / STRIDE == cache.checkpoints.len() {
             cache.checkpoints.push(Checkpoint {
@@ -324,7 +407,19 @@ fn highlight(
         }
     }
 
-    (HighlightMap { first, lines, prose }, Some(name))
+    if unfinished {
+        // The state before the line the walk stopped at, so the next pass
+        // starts exactly here rather than a stride back.
+        if end / STRIDE == cache.checkpoints.len() {
+            cache.checkpoints.push(Checkpoint { state, stack });
+        }
+        // The progress is in the checkpoints now, and throwing them away on
+        // the next pass is the one thing that would make this loop forever.
+        req.dirty_from = usize::MAX;
+        return Pass::More(req);
+    }
+
+    Pass::Done(HighlightMap { first, lines, prose }, Some(name))
 }
 
 /// The scope stack at one character: the same resume-from-a-checkpoint walk the
@@ -640,25 +735,42 @@ mod tests {
             prose_scopes: &str,
             skip_scopes: &str,
         ) -> HighlightMap {
-            highlight(
-                &self.syntaxes,
-                &mut self.styler,
-                &mut self.docs,
-                HighlightRequest {
-                    doc: self.doc,
-                    version: 1,
-                    language,
-                    path: None,
-                    syntax_choice: None,
-                    text: Rope::from_str(source),
-                    dirty_from,
-                    window,
-                    segments: Vec::new(),
-                    prose_scopes: prose_scopes.to_string(),
-                    skip_scopes: skip_scopes.to_string(),
-                },
-            )
-            .0
+            self.passes(source, language, window, dirty_from, prose_scopes, skip_scopes)
+                .0
+        }
+
+        /// The map, and how many passes it took — a long walk hands the thread
+        /// back at the budget and is given it again, the way the worker's loop
+        /// does between messages.
+        fn passes(
+            &mut self,
+            source: &str,
+            language: Language,
+            window: (usize, usize),
+            dirty_from: usize,
+            prose_scopes: &str,
+            skip_scopes: &str,
+        ) -> (HighlightMap, usize) {
+            let mut req = Box::new(HighlightRequest {
+                doc: self.doc,
+                version: 1,
+                language,
+                path: None,
+                syntax_choice: None,
+                text: Rope::from_str(source),
+                dirty_from,
+                window,
+                segments: Vec::new(),
+                prose_scopes: prose_scopes.to_string(),
+                skip_scopes: skip_scopes.to_string(),
+            });
+            for pass in 1.. {
+                match highlight(&self.syntaxes, &mut self.styler, &mut self.docs, req) {
+                    Pass::Done(map, _) => return (map, pass),
+                    Pass::More(more) => req = more,
+                }
+            }
+            unreachable!()
         }
 
         fn scope(&mut self, source: &str, language: Language, at: usize) -> Vec<String> {
@@ -760,6 +872,41 @@ mod tests {
         // than reading the file again.
         let resumed = worker.ask(&source, Language::Python, (line, line + 1), usize::MAX);
         assert_eq!(styles(&resumed, line), vec![Style::String]);
+    }
+
+    /// A walk into a region no checkpoint covers is handed back at the budget
+    /// and resumed, and what comes out the far end is what one long pass would
+    /// have produced. The colours are the point: a pass that resumed from its
+    /// own checkpoint in the wrong place would colour the far window as if the
+    /// text above it were not there.
+    #[test]
+    fn a_long_walk_is_taken_in_bounded_pieces() {
+        // A string opened at the top and closed at the bottom: every line
+        // between is a string only because of what came thousands of lines
+        // above it, so nothing but a correctly resumed walk can colour it.
+        let mut source = String::from("s = \"\"\"\n");
+        source.push_str(&"still inside the string\n".repeat(CATCH_UP * 3));
+        source.push_str("\"\"\"\nx = 1\n");
+        let line = CATCH_UP * 3 - 4;
+
+        let mut worker = Worker::new();
+        let (map, passes) = worker.passes(&source, Language::Python, (line, line + 2), 0, "", "");
+        assert_eq!(styles(&map, line), vec![Style::String]);
+        // Three budgets of catch-up, so it cannot have been done in one; and
+        // the number of pieces is the distance over the budget, not more.
+        assert!((3..=5).contains(&passes), "{passes} passes");
+
+        // The same window again is one pass now — the checkpoints the walk
+        // laid down are its progress, and they survived it.
+        let (again, passes) = worker.passes(&source, Language::Python, (line, line + 2), usize::MAX, "", "");
+        assert_eq!(passes, 1, "a walk that had already arrived went again");
+        assert_eq!(styles(&again, line), vec![Style::String]);
+
+        // And a window a stride away is still one pass: the budget only ever
+        // splits the catch-up, never the viewport.
+        let (near, passes) = worker.passes(&source, Language::Python, (line - 200, line - 198), usize::MAX, "", "");
+        assert_eq!(passes, 1);
+        assert_eq!(styles(&near, line - 200), vec![Style::String]);
     }
 
     /// An edit invalidates what is below it and keeps what is above: the cost
