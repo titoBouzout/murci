@@ -61,6 +61,25 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
         ui.separator();
         ui.label(small(format!("{} lines", doc.len_lines())));
+        // What the file is: how big, and what branch it is on. Both are about
+        // the file rather than the caret, and both sit beside the line count
+        // for that reason.
+        //
+        // The size is the buffer's, not the disk's: the rope is what a save
+        // writes, so this is the size the file has — and it says so while you
+        // are typing rather than a save later. It is a byte count `ropey`
+        // already keeps, so nothing is scanned to produce it. (A CRLF file
+        // reads a byte per line short of what lands on disk, since the rope
+        // holds the terminators it was read with.)
+        ui.label(small(size(doc.text.len_bytes())));
+        if let Some(branch) = &doc.git_branch {
+            let response = ui.label(
+                egui::RichText::new(format!("{} {branch}", super::icon::BRANCH))
+                    .size(11.0)
+                    .color(theme.text_dim),
+            );
+            super::tooltip::on(state, &response, "the branch this file's repository is on");
+        }
 
         // Whatever the editor last had to say, in the room the two ends leave
         // between them. It used to sit at the right, which is now where the
@@ -81,6 +100,28 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     });
 
     actions
+}
+
+/// A byte count as a person reads it. Three significant figures at most: the
+/// status line is glanced at, and "4.3 KB" answers what it is asked while
+/// "4,382 bytes" has to be counted. Bytes stay bytes — under a kilobyte the
+/// exact number is as short as any rounding of it, and it is the one range
+/// where the exact number is interesting.
+fn size(bytes: usize) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    match value < 10.0 {
+        true => format!("{value:.1} {}", UNITS[unit]),
+        false => format!("{value:.0} {}", UNITS[unit]),
+    }
 }
 
 /// What this file's whitespace is made of, and the menu that changes it: what
@@ -358,4 +399,21 @@ fn lsp(
         }
     }
     actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::size;
+
+    /// A size is read at a glance or it is not read at all.
+    #[test]
+    fn a_size_is_written_the_way_it_is_read() {
+        assert_eq!(size(0), "0 B");
+        assert_eq!(size(999), "999 B");
+        assert_eq!(size(1024), "1.0 KB");
+        assert_eq!(size(4382), "4.3 KB");
+        assert_eq!(size(1024 * 999), "999 KB");
+        assert_eq!(size(1024 * 1024 * 3 / 2), "1.5 MB");
+        assert_eq!(size(8 * 1024 * 1024 * 1024), "8.0 GB");
+    }
 }

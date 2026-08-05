@@ -97,6 +97,10 @@ pub enum FsRequest {
         replacement: String,
         case_sensitive: bool,
     },
+    /// Which branch the repository containing `dir` is on. A walk *up* one
+    /// path and one small read — never a `git` subprocess, and never anything
+    /// proportional to the repository.
+    GitHead(PathBuf),
 }
 
 /// Two threads, because they answer to different clocks. Listing a directory
@@ -198,6 +202,12 @@ impl FsHandle {
             end,
             version,
         });
+    }
+    /// Ask what branch the repository holding this folder is on. On the tree
+    /// thread with the listings: it is a handful of `metadata` calls and a
+    /// two-line file, and the status line is waiting for it.
+    pub fn git_head(&self, dir: PathBuf) {
+        let _ = self.tree.send(FsRequest::GitHead(dir));
     }
     pub fn replace(
         &self,
@@ -359,6 +369,7 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
         let mut rearm = false;
         let mut resolves: Vec<FsRequest> = Vec::new();
         let mut probe: Option<FsRequest> = None;
+        let mut heads: Vec<PathBuf> = Vec::new();
         for req in std::iter::once(first).chain(rx.try_iter()) {
             match req {
                 FsRequest::ListDir(path) => {
@@ -374,6 +385,13 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 // Coalesced down to one, which the pointer's own is: the
                 // questions behind it are about words it has already left.
                 req @ FsRequest::Probe { .. } => probe = Some(req),
+                // Coalesced by folder: opening twenty files out of one
+                // directory asks about that directory once.
+                FsRequest::GitHead(dir) => {
+                    if !heads.contains(&dir) {
+                        heads.push(dir);
+                    }
+                }
                 _ => {}
             }
         }
@@ -400,6 +418,10 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 continue;
             };
             let _ = actions.send(resolved(specs, &bases, &extensions));
+        }
+        for dir in heads {
+            let branch = git_branch(&dir);
+            let _ = actions.send(Action::GitBranch { dir, branch });
         }
         // Watches first: arming before reading means a file that appears
         // between the two is reported rather than missed.
@@ -464,7 +486,10 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 }
             }
             // Listings and watches belong to the tree thread.
-            FsRequest::ListDir(_) | FsRequest::Watch { .. } | FsRequest::Rewatch => {}
+            FsRequest::ListDir(_)
+            | FsRequest::Watch { .. }
+            | FsRequest::Rewatch
+            | FsRequest::GitHead(_) => {}
             // File operations report back as an FsChanged for the containing
             // directory, which is the same path a change from outside takes.
             FsRequest::Create { path, dir } => {
@@ -581,6 +606,60 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
 /// waiting out the watcher's debounce. Same shape as a change from outside.
 fn notify_parent(actions: &Sender<Action>, path: &Path) {
     let _ = actions.send(Action::FsChanged(vec![path.to_path_buf()]));
+}
+
+/// What branch the repository holding `dir` is on, if any.
+///
+/// Read out of the repository rather than asked of `git`: spawning a process
+/// to learn one line costs milliseconds and a fork of an editor that may be
+/// holding a gigabyte, and this is one open and one short read. It is also the
+/// only way that works when git is not installed at all.
+///
+/// The walk is *up*, so it costs the depth of the file's path and nothing to
+/// do with the size of the repository. `None` means no repository above it —
+/// which is most of the filesystem, and is not an error.
+fn git_branch(dir: &Path) -> Option<String> {
+    let mut current = Some(dir);
+    while let Some(dir) = current {
+        let dot = dir.join(".git");
+        // The ordinary case: `.git` is the repository's own directory.
+        if let Some(branch) = head_of(&dot) {
+            return Some(branch);
+        }
+        // A worktree or a submodule keeps a *file* there, naming the real
+        // directory. Its own HEAD is the branch that worktree is on, which is
+        // the answer for a file inside it.
+        if dot.is_file() {
+            let text = std::fs::read_to_string(&dot).ok()?;
+            let named = text.split_once("gitdir:").map(|(_, rest)| rest.trim())?;
+            let real = match Path::new(named).is_absolute() {
+                true => PathBuf::from(named),
+                false => dir.join(named),
+            };
+            return head_of(&real);
+        }
+        current = dir.parent();
+    }
+    None
+}
+
+/// The branch named by the `HEAD` of a repository directory. A detached HEAD
+/// holds a hash instead, and is reported as its first seven characters —
+/// which is what the user is looking at when they wonder why nothing they
+/// commit is on a branch.
+fn head_of(git_dir: &Path) -> Option<String> {
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref:") {
+        Some(reference) => {
+            let reference = reference.trim();
+            let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+            (!name.is_empty()).then(|| name.to_string())
+        }
+        // Detached: a hash, and nothing else on the line.
+        None => (head.len() >= 7 && head.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| head[..7].to_string()),
+    }
 }
 
 /// One directory, everything in it. A plain `read_dir`, deliberately: the
@@ -968,6 +1047,48 @@ mod tests {
         assert!(read_file(&root.join("image.png"), true)
             .unwrap()
             .is_some_and(|t| t.contains("PNG")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The branch is read out of the repository, from wherever in it the file
+    /// happens to be: up the path to the `.git` above it, and the file a
+    /// worktree leaves there instead of a directory is followed.
+    #[test]
+    fn the_branch_is_read_from_whatever_repository_is_above_the_file() {
+        let root = std::env::temp_dir().join(format!("te-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let deep = root.join("repo/src/ui");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(root.join("repo/.git")).unwrap();
+        std::fs::write(root.join("repo/.git/HEAD"), "ref: refs/heads/master\n").unwrap();
+        assert_eq!(git_branch(&deep).as_deref(), Some("master"));
+        // A branch name with slashes in it keeps all of them.
+        std::fs::write(root.join("repo/.git/HEAD"), "ref: refs/heads/fix/tabs\n").unwrap();
+        assert_eq!(git_branch(&deep).as_deref(), Some("fix/tabs"));
+        // Detached: a hash, shown the way git shows it.
+        std::fs::write(
+            root.join("repo/.git/HEAD"),
+            "9fceb02d0ae598e95dc970b74767f19372d61af8\n",
+        )
+        .unwrap();
+        assert_eq!(git_branch(&deep).as_deref(), Some("9fceb02"));
+
+        // A worktree keeps a file naming the real directory, and its own HEAD
+        // is the branch that worktree is on.
+        let tree = root.join("work");
+        std::fs::create_dir_all(tree.join("src")).unwrap();
+        let real = root.join("repo/.git/worktrees/work");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+        std::fs::write(
+            tree.join(".git"),
+            format!("gitdir: {}\n", real.display()),
+        )
+        .unwrap();
+        assert_eq!(git_branch(&tree.join("src")).as_deref(), Some("feature"));
+
+        // Most of the filesystem is not a repository, and that is not news.
+        assert_eq!(git_branch(&root.join("nowhere")), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

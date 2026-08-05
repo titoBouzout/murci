@@ -199,6 +199,11 @@ pub struct AppState {
     /// and two windows asking at once both get a view instead of the second
     /// silently taking the first one's.
     opening: HashMap<PathBuf, Vec<WindowId>>,
+    /// Folders a branch has been asked about and not yet answered for. One
+    /// question per folder in flight, however many files in it opened at once
+    /// — and the answer clears it, so saving or moving asks again rather than
+    /// leaving the status line reporting a branch that has been left since.
+    git_asks: HashSet<PathBuf>,
     /// A jump requested before its file finished loading: path, line, column
     /// and whether that column counts UTF-16 units rather than characters.
     pending_goto: Option<(PathBuf, usize, usize, bool)>,
@@ -326,6 +331,7 @@ impl Default for AppState {
             should_fullscreen: None,
             places: crate::user::places::Places::default(),
             opening: HashMap::new(),
+            git_asks: HashSet::new(),
             pending_goto: None,
             saving: HashMap::new(),
             restoring: HashMap::new(),
@@ -2386,11 +2392,23 @@ impl AppState {
                 // An open file follows disk whether or not the sidebar shows
                 // its folder, so its directory joins the watch set.
                 self.sync_doc_watches(w);
+                self.ask_git(&path, w);
                 if peeking {
                     self.resolve_pending_peek(w);
                     return;
                 }
                 self.resolve_pending_goto();
+            }
+            Action::GitBranch { dir, branch } => {
+                self.git_asks.remove(&dir);
+                // Every document in that folder, because the question was
+                // about the folder: opening ten files out of one directory is
+                // one read and ten answers. Bounded by what is open.
+                for doc in self.docs.values_mut() {
+                    if doc.path.as_deref().and_then(Path::parent) == Some(dir.as_path()) {
+                        doc.git_branch = branch.clone();
+                    }
+                }
             }
             Action::FileReloaded { path, text } => {
                 let Some(id) = self.doc_by_path(&path) else { return };
@@ -2468,6 +2486,10 @@ impl AppState {
                 // A Save As moved the document; its new folder is what to
                 // watch, and its old one may no longer be wanted.
                 self.sync_doc_watches(w);
+                // A commit, a checkout or a rebase may have happened while the
+                // file sat here; a save is the moment the editor next has
+                // reason to look.
+                self.ask_git(&path, w);
                 // Editing your shortcuts should take effect when you save them
                 // — that file, and only that file.
                 if let Some(kind) = crate::user::user_file(&path) {
@@ -3496,6 +3518,21 @@ impl AppState {
     pub fn open_blank(&mut self) {
         let doc = self.docs.insert(Document::new(None, Rope::new()));
         self.open_doc_tab(doc);
+    }
+
+    /// Ask which branch a file's repository is on.
+    ///
+    /// Asked when a file arrives, when it is written, and when it moves —
+    /// which is when the answer can have changed for a reason the editor knows
+    /// about. A branch switched from outside while the file sits open is not
+    /// news that reaches here, and the next save picks it up.
+    fn ask_git(&mut self, path: &Path, w: &Workers) {
+        let Some(dir) = path.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        if self.git_asks.insert(dir.clone()) {
+            w.fs.git_head(dir);
+        }
     }
 
     /// A view onto a document, wearing the preferences a new view starts with.
@@ -5072,6 +5109,7 @@ impl AppState {
                 w.ipc.claim(path.clone());
                 self.request_highlight(doc, w);
                 self.notify_lsp_open(doc, w);
+                self.ask_git(&path, w);
             }
         }
         if let Some(document) = self.docs.get_mut(doc) {
@@ -5250,6 +5288,19 @@ impl AppState {
                     }
                 }
             }
+        }
+
+        // A file moved out of one project and into another is in another
+        // repository, on another branch. Coalesced by folder, so a directory
+        // of thirty files renamed above them is one question.
+        for (id, _, new) in &moved {
+            if let Some(doc) = self.docs.get_mut(*id) {
+                // Not left saying the old branch while the answer is in
+                // flight: what was true of where it was is not a fact about
+                // where it is.
+                doc.git_branch = None;
+            }
+            self.ask_git(new, w);
         }
 
         // The folders being watched for the open files' sake are different
@@ -8478,6 +8529,57 @@ mod tests {
         // The tab is still the tab, showing the new name.
         assert_eq!(state.win().tabs.len(), 1);
         assert_eq!(state.docs.get(doc).unwrap().title(), "new.rs");
+    }
+
+    /// The branch is a fact about the folder a file is in: asked once however
+    /// many files in it are open, answered for all of them, and asked again
+    /// when one of them moves somewhere else.
+    #[test]
+    fn the_branch_is_asked_once_per_folder_and_answers_every_file_in_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        for name in ["a.rs", "b.rs"] {
+            state.apply(
+                Action::FileLoaded {
+                    path: PathBuf::from(format!("/p/src/{name}")),
+                    text: "x\n".into(),
+                },
+                &w,
+            );
+        }
+        assert_eq!(
+            state.git_asks.len(),
+            1,
+            "two files in one folder is one question"
+        );
+
+        state.apply(
+            Action::GitBranch {
+                dir: PathBuf::from("/p/src"),
+                branch: Some("master".into()),
+            },
+            &w,
+        );
+        assert!(state.git_asks.is_empty());
+        for doc in state.docs.values() {
+            assert_eq!(doc.git_branch.as_deref(), Some("master"));
+        }
+
+        // Moved into somewhere else: what was true of where it was is not a
+        // fact about where it is, so it says nothing until the answer lands.
+        state.apply(
+            Action::PathMoved {
+                from: PathBuf::from("/p/src/a.rs"),
+                to: PathBuf::from("/other/a.rs"),
+            },
+            &w,
+        );
+        let moved = state.doc_by_path(Path::new("/other/a.rs")).unwrap();
+        assert_eq!(state.docs[moved].git_branch, None);
+        assert!(state.git_asks.contains(Path::new("/other")));
+        // The file that did not move is not touched.
+        let stayed = state.doc_by_path(Path::new("/p/src/b.rs")).unwrap();
+        assert_eq!(state.docs[stayed].git_branch.as_deref(), Some("master"));
     }
 
     /// Renaming a folder retargets everything under it — buffers, the roots the

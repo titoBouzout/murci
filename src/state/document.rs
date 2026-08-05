@@ -447,6 +447,15 @@ pub struct Document {
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,
+    /// The branch of the repository this file lives in, as the status line
+    /// reports it. `None` until the answer lands, and for a file under no
+    /// repository at all — which is most files.
+    ///
+    /// Held here rather than in a cache keyed by folder because it belongs to
+    /// the document exactly as the language does: the document moves, and the
+    /// answer moves with it or is asked for again. Nothing walks a repository
+    /// to fill it in.
+    pub git_branch: Option<String>,
 }
 
 impl Document {
@@ -487,6 +496,7 @@ impl Document {
             indent_tabs,
             open_group: None,
             read_only: false,
+            git_branch: None,
         }
     }
 

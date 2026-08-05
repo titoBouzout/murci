@@ -484,6 +484,11 @@ pub enum Action {
     FileIsBinary { path: PathBuf },
     /// A file re-read from disk for a document that is already open.
     FileReloaded { path: PathBuf, text: String },
+    /// What branch the repository holding `dir` is on — `None` when there is
+    /// no repository above it. Answered by folder rather than by document,
+    /// because the question is about where the file *is*: every open document
+    /// in that folder gets the same answer, and one folder is one read.
+    GitBranch { dir: PathBuf, branch: Option<String> },
     FileSaved { path: PathBuf },
     /// A write that did not land. Named, like a failed read, because things
     /// wait on a save by path — a tab closing after it, in particular, which

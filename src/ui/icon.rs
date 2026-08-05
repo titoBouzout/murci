@@ -113,6 +113,9 @@ pub const CHEVRON_RIGHT: &str = "\u{e5cc}";
 /// nothing at all.
 pub const CHECK_BOX: &str = "\u{e834}";
 pub const CHECK_BOX_BLANK: &str = "\u{e835}";
+/// The branch the file's repository is on: one line splitting into two, which
+/// is what a branch is.
+pub const BRANCH: &str = "\u{e0b6}";
 /// The same for one of a set, where turning this on turns the others off.
 pub const RADIO_ON: &str = "\u{e837}";
 pub const RADIO_OFF: &str = "\u{e836}";
