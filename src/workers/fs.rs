@@ -434,7 +434,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     }
                 }
             }
-            FsRequest::Rename { from, to } => match std::fs::rename(&from, &to) {
+            FsRequest::Rename { from, to } => match move_path(&from, &to) {
                 Ok(()) => {
                     // Before the listings: a tab still pointing at the old name
                     // is a tab whose next save writes the file back into
@@ -604,6 +604,28 @@ const BINARY_SNIFF: usize = 8192;
 
 /// Copy a file, or a directory and everything under it. A recursive walk, but
 /// on a worker and only because the user asked for exactly this.
+/// Move a path, including the two cases a plain rename refuses: another
+/// filesystem — a cut pasted from a different disk, which is most of what a
+/// file manager does — and a destination directory that already exists, which
+/// is a merge. Both are a copy followed by removing the source, and the source
+/// only goes once the copy is there.
+fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(rename_failed) => {
+            if !from.exists() {
+                return Err(rename_failed);
+            }
+            copy_path(from, to)?;
+            if from.is_dir() {
+                std::fs::remove_dir_all(from)
+            } else {
+                std::fs::remove_file(from)
+            }
+        }
+    }
+}
+
 fn copy_path(from: &Path, to: &Path) -> std::io::Result<()> {
     if !from.is_dir() {
         if let Some(parent) = to.parent() {

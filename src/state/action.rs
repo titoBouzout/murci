@@ -31,6 +31,16 @@ pub struct Resolved {
     pub col: Option<usize>,
 }
 
+/// Where one pasted file wants to go, and where it could go instead: `to` is
+/// the name it came with, `free` the first name beside it that nothing is
+/// using. Answering the question is picking one of the two.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Landing {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    pub free: PathBuf,
+}
+
 /// A clipboard operation to ask the backend for.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum ClipOp {
@@ -390,6 +400,14 @@ pub enum Action {
     MovePath { from: PathBuf, to: PathBuf },
     CopyPathTo { from: PathBuf, to: PathBuf },
     RemovePath(PathBuf),
+    /// A paste that has nothing to ask about: every landing is free, so move or
+    /// copy the lot. Resolved by the desktop worker, which is where the
+    /// filesystem may be looked at.
+    PastePaths { cut: bool, items: Vec<(PathBuf, PathBuf)> },
+    /// The rest of that paste: names already taken at the destination. The
+    /// user says whether they are replaced or kept beside what is there —
+    /// never silently, since either answer loses a file if it is the wrong one.
+    PasteConflict { cut: bool, items: Vec<Landing> },
 
     // ---- search ----------------------------------------------------------
     SetSearchQuery(String),

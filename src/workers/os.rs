@@ -14,7 +14,7 @@ use std::sync::Mutex;
 
 use crossbeam_channel::Sender;
 
-use crate::state::action::{Action, ClipOp};
+use crate::state::action::{Action, ClipOp, Landing};
 
 /// What a file cut/copy put on the clipboard, remembered in case the desktop
 /// has no clipboard tool we can drive (or we cannot read back what we wrote).
@@ -200,13 +200,23 @@ pub fn open_url(actions: &Sender<Action>, url: String) {
 // ---------------------------------------------------------------------------
 // The file clipboard.
 //
-// A path on the clipboard is not text: file managers exchange it as
-// `x-special/gnome-copied-files`, whose payload is an operation word followed
-// by URIs. Writing that format is what makes a copy here paste in Files or
-// Dolphin, and reading it is what makes a copy *there* paste in here.
+// A path on the clipboard is not text, and no single format says "these files":
+// GNOME reads `x-special/gnome-copied-files` (an operation word, then URIs),
+// KDE reads `text/uri-list` and asks a separate `application/x-kde-cutselection`
+// whether it was a cut, and a terminal wants the plain path. A selection is
+// therefore *offered under all of them at once* — one payload per type, from one
+// owner — which is what makes a copy here paste in Dolphin or Files, and a copy
+// there paste in here.
+//
+// Offering several types is the reason the Wayland clipboard is driven in
+// process (`wl-copy` can only ever offer one type per invocation): the owner has
+// to stay alive to answer paste requests, so it lives on a thread of its own
+// until another program takes the selection away.
 // ---------------------------------------------------------------------------
 
 const MIME: &str = "x-special/gnome-copied-files";
+const URI_LIST: &str = "text/uri-list";
+const KDE_CUT: &str = "application/x-kde-cutselection";
 
 pub fn clipboard(actions: &Sender<Action>, op: ClipOp, paths: Vec<PathBuf>) {
     let actions = actions.clone();
@@ -225,15 +235,20 @@ pub fn clipboard(actions: &Sender<Action>, op: ClipOp, paths: Vec<PathBuf>) {
 
 fn put(actions: &Sender<Action>, cut: bool, paths: Vec<PathBuf>) {
     let verb = if cut { "cut" } else { "copy" };
-    let mut payload = String::from(verb);
-    for path in &paths {
-        payload.push_str(&format!("\nfile://{}", path.display()));
-    }
+    let uris: Vec<String> = paths.iter().map(|p| path_to_uri(p)).collect();
+    let gnome = format!("{verb}\n{}", uris.join("\n"));
+    // The uri-list spec is CRLF-separated, and Dolphin is written to it.
+    let uri_list = uris.join("\r\n");
+    let plain = paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
     // Remembered first: the fallback has to work even when no tool does.
     if let Ok(mut slot) = FALLBACK.lock() {
         *slot = Some((cut, paths.clone()));
     }
-    let wrote = write_clipboard(&payload);
+    let wrote = offer(cut, &gnome, &uri_list, &plain) || write_clipboard(&gnome);
     let what = match paths.as_slice() {
         [one] => one
             .file_name()
@@ -246,6 +261,95 @@ fn put(actions: &Sender<Action>, cut: bool, paths: Vec<PathBuf>) {
     } else {
         format!("{verb} {what} (editor only: no clipboard tool)")
     }));
+}
+
+/// Own the Wayland selection ourselves, offering every type a file manager
+/// might ask for. Returns whether we got it; the thread that serves the pastes
+/// lives until another program takes the selection, and no more than one of
+/// ours is ever wanted, which is exactly what taking it again does to the last.
+#[cfg(target_os = "linux")]
+fn offer(cut: bool, gnome: &str, uri_list: &str, plain: &str) -> bool {
+    use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, ServeRequests, Source};
+
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return false;
+    }
+    let source = |mime: &str, text: &str| MimeSource {
+        source: Source::Bytes(text.as_bytes().into()),
+        mime_type: MimeType::Specific(mime.to_string()),
+    };
+    let sources = vec![
+        source(MIME, gnome),
+        source(URI_LIST, uri_list),
+        source(KDE_CUT, if cut { "1" } else { "0" }),
+        // A file on the clipboard is its path to anything that wanted text —
+        // a terminal, another editor — as it is in every file manager.
+        source("text/plain;charset=utf-8", plain),
+        source("text/plain", plain),
+    ];
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        let mut options = Options::new();
+        options
+            .foreground(true)
+            .serve_requests(ServeRequests::Unlimited)
+            // We name every type we offer; the extra text aliases would only
+            // duplicate the two above.
+            .omit_additional_text_mime_types(true);
+        match options.prepare_copy_multi(sources) {
+            Ok(prepared) => {
+                let _ = tx.send(true);
+                let _ = prepared.serve();
+            }
+            Err(_) => {
+                let _ = tx.send(false);
+            }
+        }
+    });
+    rx.recv().unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn offer(_cut: bool, _gnome: &str, _uri_list: &str, _plain: &str) -> bool {
+    false
+}
+
+/// What is on the Wayland selection, if it is files: the GNOME format when it
+/// is offered, otherwise a uri-list plus KDE's separate word on whether it was
+/// a cut.
+#[cfg(target_os = "linux")]
+fn wayland_read() -> Option<(bool, Vec<PathBuf>)> {
+    use std::io::Read;
+    use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
+
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return None;
+    }
+    let read = |mime: &str| -> Option<String> {
+        let (mut pipe, _) = get_contents(
+            ClipboardType::Regular,
+            Seat::Unspecified,
+            MimeType::Specific(mime),
+        )
+        .ok()?;
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    if let Some(parsed) = read(MIME).as_deref().and_then(parse_copied_files) {
+        return Some(parsed);
+    }
+    let paths = parse_uri_list(&read(URI_LIST)?);
+    if paths.is_empty() {
+        return None;
+    }
+    let cut = read(KDE_CUT).is_some_and(|flag| flag.trim().starts_with('1'));
+    Some((cut, paths))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn wayland_read() -> Option<(bool, Vec<PathBuf>)> {
+    None
 }
 
 fn write_clipboard(payload: &str) -> bool {
@@ -281,12 +385,23 @@ fn write_clipboard(payload: &str) -> bool {
 }
 
 fn read_clipboard() -> Option<(bool, Vec<PathBuf>)> {
-    let attempts: Vec<(&str, Vec<&str>)> = vec![
-        ("wl-paste", vec!["--no-newline", "--type", MIME]),
-        ("xclip", vec!["-selection", "clipboard", "-t", MIME, "-o"]),
-        ("xsel", vec!["--clipboard", "--output"]),
+    if let Some(files) = wayland_read() {
+        return Some(files);
+    }
+    // X11, or a Wayland compositor that will not hand out the selection: the
+    // same two formats, through whichever tool is installed.
+    let attempts: Vec<(&str, Vec<&str>, bool)> = vec![
+        ("wl-paste", vec!["--no-newline", "--type", MIME], true),
+        ("wl-paste", vec!["--no-newline", "--type", URI_LIST], false),
+        ("xclip", vec!["-selection", "clipboard", "-t", MIME, "-o"], true),
+        (
+            "xclip",
+            vec!["-selection", "clipboard", "-t", URI_LIST, "-o"],
+            false,
+        ),
+        ("xsel", vec!["--clipboard", "--output"], true),
     ];
-    for (program, args) in attempts {
+    for (program, args, gnome) in attempts {
         let Ok(output) = Command::new(program)
             .args(&args)
             .stdin(Stdio::null())
@@ -298,11 +413,45 @@ fn read_clipboard() -> Option<(bool, Vec<PathBuf>)> {
         if !output.status.success() {
             continue;
         }
-        if let Some(parsed) = parse_copied_files(&String::from_utf8_lossy(&output.stdout)) {
-            return Some(parsed);
+        let text = String::from_utf8_lossy(&output.stdout);
+        if gnome {
+            if let Some(parsed) = parse_copied_files(&text) {
+                return Some(parsed);
+            }
+            continue;
+        }
+        let paths = parse_uri_list(&text);
+        if !paths.is_empty() {
+            // A bare uri-list says nothing about cut or copy, and guessing
+            // "cut" is guessing that the user's file should be moved.
+            return Some((false, paths));
         }
     }
     FALLBACK.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// A `text/uri-list`: one URI per line, `#` comments, CRLF or LF.
+fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(uri_to_path)
+        .collect()
+}
+
+/// A path as a `file://` URI, percent-encoded: file managers decode what they
+/// are given, so a name with a space or an accent has to arrive encoded.
+fn path_to_uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for &byte in path.display().to_string().as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                uri.push(byte as char)
+            }
+            _ => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
 }
 
 /// `"copy\nfile:///a\nfile:///b"` -> the operation and the paths.
@@ -347,33 +496,85 @@ fn uri_to_path(uri: &str) -> Option<PathBuf> {
 
 /// Paste into a folder: the clipboard says copy or move, we ask the fs worker
 /// to perform it so file IO stays in the one place that does file IO.
+///
+/// Landing on a name that is taken is a question, not a decision: this thread
+/// is allowed to look at the filesystem, so it sorts the paste into the part
+/// that can just happen and the part the user has to answer for.
 fn paste(actions: &Sender<Action>, target: PathBuf) {
     let dir = container(&target);
     let Some((cut, paths)) = read_clipboard() else {
         let _ = actions.send(Action::Status("clipboard has no files".into()));
         return;
     };
-    let mut pasted = 0;
+    let mut ready: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut conflicts: Vec<Landing> = Vec::new();
     for from in paths {
         let Some(name) = from.file_name() else { continue };
         let to = dir.join(name);
-        if to == from {
+        // A folder cannot be pasted into itself, and would copy forever trying.
+        if from.is_dir() && dir.starts_with(&from) {
+            let _ = actions.send(Action::Error(format!(
+                "cannot paste {} into itself",
+                from.display()
+            )));
             continue;
         }
-        let _ = actions.send(if cut {
-            Action::MovePath { from, to }
+        if to == from {
+            // Pasting where it already is. Moving it there is nothing at all;
+            // copying it there is the duplicate the user asked for.
+            if !cut {
+                ready.push((from.clone(), free_name(&from)));
+            }
+            continue;
+        }
+        if to.exists() {
+            let free = free_name(&to);
+            conflicts.push(Landing { from, to, free });
         } else {
-            Action::CopyPathTo { from, to }
-        });
-        pasted += 1;
+            ready.push((from, to));
+        }
     }
-    if cut && pasted > 0 {
+    let pasted = ready.len();
+    let asked = conflicts.len();
+    if !ready.is_empty() {
+        let _ = actions.send(Action::PastePaths { cut, items: ready });
+    }
+    if !conflicts.is_empty() {
+        let _ = actions.send(Action::PasteConflict {
+            cut,
+            items: conflicts,
+        });
+    }
+    if cut && pasted + asked > 0 {
         // A cut is spent once it is pasted, exactly as in a file manager.
         if let Ok(mut slot) = FALLBACK.lock() {
             *slot = None;
         }
     }
-    let _ = actions.send(Action::Status(format!("pasted {pasted} into {}", dir.display())));
+    // What is being asked about speaks for itself, in a dialog; this reports
+    // only what happened without asking.
+    if pasted > 0 || asked == 0 {
+        let _ = actions.send(Action::Status(format!("pasted {pasted} into {}", dir.display())));
+    }
+}
+
+/// The first name beside `path` that nothing is using: `notes.txt` ->
+/// `notes copy.txt` -> `notes copy copy.txt`, so a paste that keeps both keeps
+/// the extension and never lands on a third file.
+fn free_name(path: &Path) -> PathBuf {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for _ in 0..1000 {
+        name = crate::state::suggest_copy_name(&name);
+        let candidate = dir.join(&name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(name)
 }
 
 #[cfg(test)]
@@ -397,5 +598,70 @@ mod tests {
         // Plain text on the clipboard is not a file selection.
         assert!(parse_copied_files("hello\nworld").is_none());
         assert!(parse_copied_files("copy\n").is_none());
+    }
+
+    #[test]
+    fn reads_the_uri_list_kde_writes() {
+        let paths = parse_uri_list("# comment\r\nfile:///tmp/a%20b.txt\r\nfile:///tmp/c\r\n");
+        assert_eq!(
+            paths,
+            [PathBuf::from("/tmp/a b.txt"), PathBuf::from("/tmp/c")]
+        );
+        assert!(parse_uri_list("").is_empty());
+    }
+
+    #[test]
+    fn writes_uris_a_file_manager_can_decode() {
+        assert_eq!(path_to_uri(Path::new("/tmp/a b.txt")), "file:///tmp/a%20b.txt");
+        assert_eq!(path_to_uri(Path::new("/tmp/é")), "file:///tmp/%C3%A9");
+        // What we write is what we read.
+        let path = PathBuf::from("/tmp/a b/#odd&name.txt");
+        assert_eq!(uri_to_path(&path_to_uri(&path)), Some(path));
+    }
+
+    /// Needs a running Wayland compositor, so it is asked for by name
+    /// (`cargo test -- --ignored offers`) rather than run by default: a copy
+    /// here has to look to Dolphin and Files exactly like a copy of theirs.
+    #[test]
+    #[ignore]
+    fn offers_every_type_a_file_manager_asks_for() {
+        assert!(offer(true, "cut\nfile:///tmp/x", "file:///tmp/x", "/tmp/x"));
+        let types = Command::new("wl-paste")
+            .arg("--list-types")
+            .output()
+            .expect("wl-paste");
+        let types = String::from_utf8_lossy(&types.stdout);
+        for mime in [MIME, URI_LIST, KDE_CUT, "text/plain"] {
+            assert!(types.lines().any(|l| l.trim() == mime), "no {mime} in {types}");
+        }
+        assert_eq!(read_clipboard(), Some((true, vec![PathBuf::from("/tmp/x")])));
+    }
+
+    /// The other direction, and the format that has no operation word in it:
+    /// a bare `text/uri-list`, which is all some file managers put up.
+    #[test]
+    #[ignore]
+    fn reads_a_bare_uri_list() {
+        use std::io::Write;
+        let mut child = Command::new("wl-copy")
+            .args(["--type", URI_LIST])
+            .stdin(Stdio::piped())
+            // wl-copy outlives this process to hold the selection; leaving it
+            // our stdout means whatever is reading it never sees the end.
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("wl-copy");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"file:///tmp/a%20b.txt\r\n")
+            .unwrap();
+        let _ = child.wait();
+        assert_eq!(
+            read_clipboard(),
+            Some((false, vec![PathBuf::from("/tmp/a b.txt")]))
+        );
     }
 }

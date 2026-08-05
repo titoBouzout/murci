@@ -2015,6 +2015,67 @@ impl AppState {
             Action::MovePath { from, to } => w.fs.rename(from, to),
             Action::CopyPathTo { from, to } => w.fs.copy(from, to),
             Action::RemovePath(path) => w.fs.remove(path),
+            Action::PastePaths { cut, items } => {
+                for (from, to) in items {
+                    if cut {
+                        w.fs.rename(from, to);
+                    } else {
+                        w.fs.copy(from, to);
+                    }
+                }
+            }
+            Action::PasteConflict { cut, items } => {
+                // Asked once for the whole paste, naming what is in the way:
+                // one dialog per file would be a stack of modals about the same
+                // decision, and only the last of them would be seen.
+                let what = match items.as_slice() {
+                    [one] => format!(
+                        "{} already exists.\n\nReplace it, or keep both and \
+                         paste it as {}?",
+                        one.to.display(),
+                        one.free
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                    ),
+                    many => format!(
+                        "These {} already exist:\n\n{}\n\nReplace them, or \
+                         keep both and paste beside them?",
+                        many.len(),
+                        many.iter()
+                            .map(|item| item.to.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                };
+                let replace = items
+                    .iter()
+                    .map(|item| (item.from.clone(), item.to.clone()))
+                    .collect();
+                let beside = items
+                    .into_iter()
+                    .map(|item| (item.from, item.free))
+                    .collect();
+                self.ask(dialog::Dialog {
+                    title: "Already there".into(),
+                    message: what,
+                    buttons: vec![
+                        dialog::Button::new(
+                            "Replace",
+                            Action::PastePaths { cut, items: replace },
+                        ),
+                        dialog::Button::new(
+                            "Keep Both",
+                            Action::PastePaths { cut, items: beside },
+                        ),
+                        dialog::Button::cancel("Skip"),
+                    ],
+                    // Keeping both is the answer that cannot lose a file, so it
+                    // is what Enter offers; Escape leaves everything alone.
+                    default: 1,
+                    cancel: 2,
+                });
+            }
             Action::RefreshTree => {
                 for dir in self.tree_mut().visible_dirs() {
                     w.fs.list_dir(dir);
@@ -5536,7 +5597,7 @@ fn pane_of(action: &Action) -> Option<Pane> {
 
 /// `"notes.txt"` -> `"notes copy.txt"`. The suffix is kept because a copy of a
 /// `.rs` file is still a `.rs` file.
-fn suggest_copy_name(name: &str) -> String {
+pub(crate) fn suggest_copy_name(name: &str) -> String {
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => format!("{stem} copy.{ext}"),
         _ => format!("{name} copy"),
