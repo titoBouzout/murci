@@ -307,6 +307,10 @@ pub enum Action {
     AddCaretVertical { tab: TabId, down: bool },
     /// Back to a single caret.
     CollapseCarets { tab: TabId },
+    /// One caret at the end of every line the selection touches, and the
+    /// selection gone: the way a column of carets is made out of a block of
+    /// text that was selected with the mouse.
+    SplitIntoLines { tab: TabId },
     /// Walk the caret's history: `back` towards where it came from, forward
     /// again otherwise. `global` walks the trail across every view — what the
     /// mouse's side buttons do with a modifier — instead of this view's own.

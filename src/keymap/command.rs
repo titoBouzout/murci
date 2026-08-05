@@ -213,6 +213,8 @@ pub enum Command {
     AddCaretVertical { down: bool },
     /// Back to a single caret.
     CollapseCarets,
+    /// A caret at the end of every line the selection covers.
+    SplitIntoLines,
     /// Go back to where the caret was before it jumped, or forward again.
     /// `global` walks the trail across every view rather than this view's own,
     /// so the same pair of buttons means "back in this file" and "back to the
@@ -390,6 +392,7 @@ impl Command {
                 Command::AddCaretVertical { down: true },
             ),
             ("Collapse Carets".into(), Command::CollapseCarets),
+            ("Split Selection into Lines".into(), Command::SplitIntoLines),
             (
                 "Go Back".into(),
                 Command::Navigate { back: true, global: false },
@@ -718,6 +721,7 @@ impl Command {
             "add_caret_above" | "add_cursor_above" => Command::AddCaretVertical { down: false },
             "add_caret_below" | "add_cursor_below" => Command::AddCaretVertical { down: true },
             "collapse_carets" | "single_caret" | "single_cursor" => Command::CollapseCarets,
+            "split_into_lines" | "split_selection_into_lines" => Command::SplitIntoLines,
             "navigate_back" | "go_back" | "jump_back" => Command::Navigate {
                 back: true,
                 global: flag("global")?,
@@ -1125,6 +1129,15 @@ impl Command {
                     return None;
                 }
                 Action::CollapseCarets { tab }
+            }
+            Command::SplitIntoLines => {
+                let tab = view?;
+                // Nothing selected is nothing to split, and a chord with
+                // nothing to do leaves the key for whoever else wants it.
+                if !state.view(tab).is_some_and(|v| v.has_selection()) {
+                    return None;
+                }
+                Action::SplitIntoLines { tab }
             }
             // No view needed: the global trail names the view to go to, and
             // the local one is the focused view's own, which `navigate` reads.

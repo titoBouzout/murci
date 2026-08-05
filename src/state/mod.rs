@@ -1575,6 +1575,7 @@ impl AppState {
             }
             Action::AddCaretVertical { tab, down } => self.add_caret_vertical(tab, down),
             Action::Navigate { back, global } => self.navigate(back, global),
+            Action::SplitIntoLines { tab } => self.split_into_lines(tab),
             Action::CollapseCarets { tab } => {
                 if let Some(view) = self.views.get_mut(&tab) {
                     view.collapse();
@@ -5711,6 +5712,50 @@ impl AppState {
 
     /// Put another caret one line above or below the outermost one, at the
     /// column it holds — the keyboard way to build a column of carets.
+    /// A caret at the end of every line the selection covers.
+    ///
+    /// Per caret, like everything else here: a view holding three selections
+    /// comes out with a caret on every line of all three. A caret with nothing
+    /// selected has no lines to split and stays exactly as it is — the gesture
+    /// is about a block of text, and a bare caret is not one.
+    ///
+    /// Bounded by the lines selected, which is what the user dragged over.
+    fn split_into_lines(&mut self, tab: TabId) {
+        let Some(view) = self.views.get(&tab) else {
+            return;
+        };
+        let Some(doc) = self.docs.get(view.doc) else {
+            return;
+        };
+        let len = doc.len_chars();
+        let mut out: Vec<Caret> = Vec::new();
+        for caret in view.carets() {
+            let (start, end) = caret.range();
+            let (start, end) = (start.min(len), end.min(len));
+            if start == end {
+                out.push(*caret);
+                continue;
+            }
+            let first = doc.text.char_to_line(start);
+            let last = doc.text.char_to_line(end);
+            for line in first..=last {
+                // The end of the line, or the end of the selection on the last
+                // one: a drag that stopped mid-line was a drag to *there*.
+                let (_, line_end) = doc.line_range(line);
+                let pos = line_end.min(end).max(start);
+                out.push(Caret {
+                    cursor: pos,
+                    anchor: pos,
+                    goal_col: None,
+                    primary: caret.primary && line == last,
+                });
+            }
+        }
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.set_carets(out);
+        }
+    }
+
     fn add_caret_vertical(&mut self, tab: TabId, down: bool) {
         let Some(view) = self.views.get(&tab) else {
             return;
@@ -7357,6 +7402,37 @@ mod tests {
         assert_eq!(
             apply("a\r\nb\r\n", 3..3, EditOp::MoveLines { down: false }).unwrap(),
             "b\r\na\r\n"
+        );
+    }
+
+    /// A selection becomes one caret per line it covers, at the end of each —
+    /// and it is per caret, so two selections give the lines of both.
+    #[test]
+    fn a_selection_splits_into_a_caret_on_every_line() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded {
+                path: std::env::temp_dir().canonicalize().unwrap().join("split-lines.rs"),
+                text: "one\ntwo\nthree\nfour\n".into(),
+            },
+            &w,
+        );
+        let tab = state.win().tabs[0].id;
+        // From the middle of "one" to the middle of "three".
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret {
+            anchor: 1,
+            cursor: 10,
+            goal_col: None,
+            primary: true,
+        }]);
+        state.apply(Action::SplitIntoLines { tab }, &w);
+        let ends: Vec<usize> = state.views[&tab].carets().iter().map(|c| c.cursor).collect();
+        // End of "one", end of "two", and where the selection stopped.
+        assert_eq!(ends, [3, 7, 10]);
+        assert!(
+            state.views[&tab].carets().iter().all(|c| !c.has_selection()),
+            "the selection is spent on making the carets"
         );
     }
 

@@ -47,6 +47,7 @@
 
   { "keys": "ctrl+alt+up", "command": "add_caret_above" },
   { "keys": "ctrl+alt+down", "command": "add_caret_below" },
+  { "keys": "ctrl+shift+l", "command": "split_into_lines" },
   { "keys": "escape", "command": "collapse_carets" },
 
   { "keys": "alt+left", "command": "navigate_back" },
