@@ -19,6 +19,7 @@ use crate::state::tab::{Case, EditOp, Occurrence, TabId};
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
+use crate::user::settings::CaretStyle;
 use crate::workers::lsp::Ask;
 
 /// What a command was invoked *on*. A keyboard chord has no target and acts on
@@ -166,6 +167,14 @@ pub enum Command {
     ToggleWhitespace,
     /// Rule a hairline down each level of indentation, or stop.
     ToggleIndentGuides,
+    /// Show or hide the strip down the left edge of the editor.
+    ToggleGutter,
+    /// Show or hide the numbers in it, leaving the strip.
+    ToggleLineNumbers,
+    /// Slide into place on a notch of the wheel, or land there.
+    ToggleSmoothScrolling,
+    /// What shape the caret is: a line, a block, or a bar underneath.
+    CaretStyle(CaretStyle),
     ToggleWordWrap,
     ShowPanel(PanelId),
     SidebarSide(Side),
@@ -527,6 +536,15 @@ impl Command {
             ("Toggle Current Line".into(), Command::ToggleCurrentLine),
             ("Toggle Whitespace".into(), Command::ToggleWhitespace),
             ("Toggle Indentation Guides".into(), Command::ToggleIndentGuides),
+            ("Toggle Gutter".into(), Command::ToggleGutter),
+            ("Toggle Line Numbers".into(), Command::ToggleLineNumbers),
+            ("Toggle Smooth Scrolling".into(), Command::ToggleSmoothScrolling),
+            ("Caret Line".into(), Command::CaretStyle(CaretStyle::Line)),
+            ("Caret Block".into(), Command::CaretStyle(CaretStyle::Block)),
+            (
+                "Caret Underline".into(),
+                Command::CaretStyle(CaretStyle::Underline),
+            ),
             ("Toggle Word Wrap".into(), Command::ToggleWordWrap),
             ("Sidebar Left".into(), Command::SidebarSide(Side::Left)),
             ("Sidebar Right".into(), Command::SidebarSide(Side::Right)),
@@ -596,6 +614,10 @@ impl Command {
             Command::ToggleCurrentLine => view.and_then(|v| state.views.get(&v))?.current_line,
             Command::ToggleWhitespace => state.settings().show_whitespace,
             Command::ToggleIndentGuides => state.settings().indent_guides,
+            Command::ToggleGutter => state.settings().show_gutter,
+            Command::ToggleLineNumbers => state.settings().show_line_numbers,
+            Command::ToggleSmoothScrolling => state.settings().smooth_scrolling,
+            Command::CaretStyle(style) => state.settings().caret_style == *style,
             Command::ToggleWordWrap => view.and_then(|v| state.views.get(&v))?.word_wrap,
             _ => return None,
         })
@@ -713,6 +735,15 @@ impl Command {
             "toggle_current_line" | "current_line" => Command::ToggleCurrentLine,
             "toggle_whitespace" | "show_whitespace" => Command::ToggleWhitespace,
             "toggle_indent_guides" | "indent_guides" => Command::ToggleIndentGuides,
+            "toggle_gutter" | "gutter" => Command::ToggleGutter,
+            "toggle_line_numbers" | "line_numbers" => Command::ToggleLineNumbers,
+            "toggle_smooth_scrolling" | "smooth_scrolling" => Command::ToggleSmoothScrolling,
+            "caret_style" => Command::CaretStyle(match string("style")?.as_str() {
+                "line" | "bar" | "beam" => CaretStyle::Line,
+                "block" => CaretStyle::Block,
+                "underline" | "underscore" => CaretStyle::Underline,
+                other => return Err(format!("unknown caret style `{other}`")),
+            }),
             "toggle_word_wrap" | "word_wrap" => Command::ToggleWordWrap,
             "find" | "find_and_replace" | "find_replace" => Command::Find { names: false },
             "find_files_named" | "find_files" => Command::Find { names: true },
@@ -1110,6 +1141,10 @@ impl Command {
             Command::ToggleCurrentLine => Action::ToggleCurrentLine,
             Command::ToggleWhitespace => Action::ToggleWhitespace,
             Command::ToggleIndentGuides => Action::ToggleIndentGuides,
+            Command::ToggleGutter => Action::ToggleGutter,
+            Command::ToggleLineNumbers => Action::ToggleLineNumbers,
+            Command::ToggleSmoothScrolling => Action::ToggleSmoothScrolling,
+            Command::CaretStyle(style) => Action::SetCaretStyle(*style),
             Command::ToggleWordWrap => Action::ToggleWordWrap,
             Command::ShowPanel(id) => Action::ActivatePanel(*id),
             Command::SidebarSide(side) => Action::SetSidebarSide(*side),

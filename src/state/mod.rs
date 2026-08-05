@@ -381,6 +381,20 @@ impl AppState {
         }
     }
 
+    /// How a scroll position is rounded before it is kept.
+    ///
+    /// A text editor scrolls by rows: parked on a fraction of one, every row
+    /// on screen is half a pixel off the grid the glyphs were hinted for.
+    /// Smooth scrolling is the exception that has to land between rows — that
+    /// is what the glide *is* — so it is the one case where the fraction is
+    /// kept.
+    fn whole_rows(&self) -> fn(f32) -> f32 {
+        match self.settings().smooth_scrolling {
+            true => |v: f32| v,
+            false => f32::round,
+        }
+    }
+
     /// What belongs in `settings.json`: the first window's preferences.
     ///
     /// The window the platform gave us is the one the file follows — it is
@@ -777,6 +791,37 @@ impl AppState {
                     "indentation guides {}",
                     if on { "shown" } else { "hidden" }
                 ));
+            }
+            Action::ToggleGutter => {
+                self.settings_mut().show_gutter = !self.settings().show_gutter;
+                let on = self.settings().show_gutter;
+                self.set_status(format!("gutter {}", if on { "shown" } else { "hidden" }));
+            }
+            Action::ToggleLineNumbers => {
+                self.settings_mut().show_line_numbers = !self.settings().show_line_numbers;
+                let on = self.settings().show_line_numbers;
+                self.set_status(format!("line numbers {}", if on { "shown" } else { "hidden" }));
+            }
+            Action::ToggleSmoothScrolling => {
+                self.settings_mut().smooth_scrolling = !self.settings().smooth_scrolling;
+                let on = self.settings().smooth_scrolling;
+                self.set_status(format!(
+                    "smooth scrolling {}",
+                    if on { "on" } else { "off" }
+                ));
+                // Off, a view parked between two rows by the last glide would
+                // stay there: every scroll from here rounds, so the one it is
+                // sitting at has to be rounded too.
+                if !on {
+                    for view in self.views.values_mut() {
+                        view.scroll_y = view.scroll_y.round();
+                        view.scroll_x = view.scroll_x.round();
+                    }
+                }
+            }
+            Action::SetCaretStyle(style) => {
+                self.settings_mut().caret_style = style;
+                self.set_status(format!("caret {style:?}").to_lowercase());
             }
             Action::SetSidebarSide(side) => {
                 self.settings_mut().sidebar_side = side;
@@ -1881,10 +1926,11 @@ impl AppState {
             // caret ends up a line off from where the pointer is.
             Action::Scroll { tab, dx, dy } => {
                 let max = self.max_scroll_line(tab);
+                let whole = self.whole_rows();
                 let mut moved = false;
                 if let Some(view) = self.views.get_mut(&tab) {
-                    let y = (view.scroll_y + dy).round().clamp(0.0, max);
-                    let x = (view.scroll_x + dx).round().max(0.0);
+                    let y = whole(view.scroll_y + dy).clamp(0.0, max);
+                    let x = whole(view.scroll_x + dx).max(0.0);
                     moved = y != view.scroll_y || x != view.scroll_x;
                     view.scroll_y = y;
                     view.scroll_x = x;
@@ -1895,10 +1941,11 @@ impl AppState {
             }
             Action::ScrollTo { tab, y, x } => {
                 let max = self.max_scroll_line(tab);
+                let whole = self.whole_rows();
                 let mut moved = false;
                 if let Some(view) = self.views.get_mut(&tab) {
-                    let y = y.round().clamp(0.0, max);
-                    let x = x.round().max(0.0);
+                    let y = whole(y).clamp(0.0, max);
+                    let x = whole(x).max(0.0);
                     moved = y != view.scroll_y || x != view.scroll_x;
                     view.scroll_y = y;
                     view.scroll_x = x;
@@ -9207,6 +9254,39 @@ mod tests {
         state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
         assert!(state.win().report.is_none());
         assert!(state.language_tool.ignores_word("main"));
+    }
+
+    /// The scroll position is a whole row — a view parked on a fraction of one
+    /// draws every glyph half a pixel off the grid it was hinted for. Smooth
+    /// scrolling is the one thing that has to land between rows, so it is the
+    /// one case where the fraction is kept, and turning it back off puts the
+    /// view back on a row rather than leaving it stranded between two.
+    #[test]
+    fn only_a_glide_may_park_between_two_rows() {
+        let (workers, _rx) = Workers::new();
+        let w = workers;
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Rope::from_str(&"x\n".repeat(200)),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::ScrollTo { tab, y: 3.4, x: 0.0 }, &w);
+        assert_eq!(state.views[&tab].scroll_y, 3.0, "a scroll lands on a row");
+
+        state.apply(Action::ToggleSmoothScrolling, &w);
+        state.apply(Action::ScrollTo { tab, y: 3.4, x: 0.0 }, &w);
+        assert_eq!(
+            state.views[&tab].scroll_y, 3.4,
+            "a glide is the walk to a row, and every frame of it is between two"
+        );
+
+        state.apply(Action::ToggleSmoothScrolling, &w);
+        assert_eq!(
+            state.views[&tab].scroll_y, 3.0,
+            "and turning it off is not a view left stranded on a fraction"
+        );
     }
 
     /// A scroll that does not scroll leaves the report alone.

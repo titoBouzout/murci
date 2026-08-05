@@ -64,6 +64,18 @@ pub enum Action {
     ToggleWhitespace,
     /// Rule a hairline down each level of indentation, or stop.
     ToggleIndentGuides,
+    /// Show or hide the strip down the left edge of every editor in this
+    /// window: the line numbers and the band that says which lines the carets
+    /// are on. Like the whitespace, this is about how a file is read rather
+    /// than about one view of it.
+    ToggleGutter,
+    /// Show or hide the numbers in that strip, leaving the strip itself.
+    ToggleLineNumbers,
+    /// Slide into place on a notch of the wheel, or land there — in the
+    /// editor and in every list, menu and panel alike.
+    ToggleSmoothScrolling,
+    /// What shape the caret is drawn as.
+    SetCaretStyle(crate::user::settings::CaretStyle),
     /// The width the minimap strip was dragged to, in points.
     SetMinimapWidth(f32),
     SetSidebarSide(Side),

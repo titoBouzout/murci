@@ -46,6 +46,15 @@ pub struct Settings {
     pub show_whitespace: bool,
     /// Rule a hairline down each level of indentation.
     pub indent_guides: bool,
+    /// Whether the editor draws the strip down its left edge at all — the line
+    /// numbers, the band each caret's line carries across it, and the rule
+    /// between it and the code. Off, the text starts at the window's edge.
+    pub show_gutter: bool,
+    /// Whether that strip carries line numbers. Off with the gutter still on,
+    /// what is left is the band saying which lines the carets are on, in a
+    /// strip a few points wide — which is the answer for someone who wants to
+    /// know where they are without counting.
+    pub show_line_numbers: bool,
     /// Which colour scheme the editor draws with: the name of a file in
     /// `color-schemes/`, or of one of the schemes compiled in. A name nothing
     /// answers to leaves the built-in default in force rather than being an
@@ -77,12 +86,39 @@ pub struct Settings {
     /// file above the bottom of the window. Off means the last line stops at
     /// the bottom, which is where scrolling ends.
     pub scroll_past_end: bool,
+    /// Whether a notch of the wheel slides into place or lands there.
+    ///
+    /// One answer for everything that scrolls: the editor, the sidebar, the
+    /// palette, a menu, a popup. They were not consistent before this existed
+    /// — the editor moved by whole rows at once while every list egui draws
+    /// eased over several frames — and "why does that one glide and this one
+    /// jump" is not a question an editor should make anyone ask.
+    ///
+    /// Off by default. A jump is where the text *is*, immediately; a glide is
+    /// a few frames during which the screen says something that is on its way
+    /// to being true.
+    pub smooth_scrolling: bool,
     /// How long one whole blink of the caret takes, in milliseconds — on,
     /// faded out, off, faded back. `0` leaves the caret solid, which is what a
     /// blink that distracts more than it locates is worth. It fades rather than
     /// snaps either way: an edge appearing and vanishing in one frame is what
     /// the eye is built to notice, and the caret is not the thing being read.
     pub caret_blink_ms: u64,
+    /// Whether that blink fades or snaps. Fading is the default and the reason
+    /// the blink is bearable: an edge that appears and vanishes between two
+    /// frames is exactly the event peripheral vision is built to catch, and
+    /// the caret is not the thing being read. Snapping is what a terminal
+    /// does, and some people read the fade as the caret being out of focus.
+    pub caret_blink_smooth: bool,
+    /// What shape the caret is: a line between two characters, a block over
+    /// the character it is on, or a bar under it.
+    ///
+    /// A line is where text *goes*, which is why it is the default and why it
+    /// sits between the characters rather than on one. A block says which
+    /// character you are on, which is what a modal editor and a terminal mean
+    /// by a cursor; the character under it is redrawn in the background colour
+    /// so it can still be read.
+    pub caret_style: CaretStyle,
     /// Air between a popup's frame and the text inside it, in points.
     pub popup_padding: f32,
     /// Whether a popup bands the line its caret is on, the way `current_line`
@@ -206,6 +242,8 @@ impl Default for Settings {
             current_line: true,
             show_whitespace: false,
             indent_guides: true,
+            show_gutter: true,
+            show_line_numbers: true,
             color_scheme: super::schemes::DEFAULT_SCHEME.to_string(),
             font: String::new(),
             sidebar_side: Side::Left,
@@ -214,7 +252,10 @@ impl Default for Settings {
             panel: PanelId::Files,
             hover_delay_ms: 450,
             scroll_past_end: false,
+            smooth_scrolling: false,
             caret_blink_ms: 1600,
+            caret_blink_smooth: true,
+            caret_style: CaretStyle::Line,
             popup_padding: 6.0,
             popup_current_line: false,
             format_code: true,
@@ -233,6 +274,23 @@ impl Default for Settings {
             display_server: None,
         }
     }
+}
+
+/// What shape the caret is drawn as.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaretStyle {
+    /// A thin bar between two characters — where text goes, which is what a
+    /// caret in an editor is for.
+    #[default]
+    Line,
+    /// A block over the character the caret is on, with that character redrawn
+    /// in the background colour so it stays readable. What a terminal and a
+    /// modal editor mean by a cursor.
+    Block,
+    /// A bar under the character the caret is on: it says which character
+    /// without covering the line above it.
+    Underline,
 }
 
 /// What to do with a file that is not text.
@@ -406,6 +464,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("current_line", "Band the line each caret is on, and every line a selection reaches into."),
     ("show_whitespace", "Draw a dot where a space is and an arrow where a tab is. Characters with no glyph at all — a zero-width space, a non-breaking space, a bidi override — are named on screen whatever this says."),
     ("indent_guides", "Rule a hairline down each level of indentation."),
+    ("show_gutter", "Draw the strip down the left edge: the line numbers, the band each caret's line carries across it, and the rule between it and the code."),
+    ("show_line_numbers", "Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on."),
     ("color_scheme", "Which colour scheme to draw with: a name from color-schemes/, or a built-in one."),
     ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
     ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),
@@ -414,7 +474,10 @@ pub const DOCS: &[(&str, &str)] = &[
     ("panel", "Which sidebar panel a new window opens on: \"files\", \"search\" or \"diagnostics\"."),
     ("hover_delay_ms", "How long the pointer rests on a word before it is asked about: the language server, for what the word is, and the prose checker's report, where the word carries a mark. 0 turns both off; the chords still work."),
     ("scroll_past_end", "Let a view scroll past the last line, leaving the end of the file above the bottom."),
+    ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),
+    ("caret_blink_smooth", "Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does."),
+    ("caret_style", "What shape the caret is: \"line\" between two characters, \"block\" over the character it is on, or \"underline\" under it."),
     ("popup_padding", "Air between a popup's frame and the text inside it, in points."),
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
     ("format_code", "Run code in a hover through that language's own formatter, so a signature written as one huge line arrives wrapped."),

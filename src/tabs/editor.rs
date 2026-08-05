@@ -11,6 +11,7 @@ use crate::state::document::{DocId, Document};
 use crate::state::tab::{Caret, EditOp, EditorView, Motion, TabId};
 use crate::syntax::Style;
 use crate::ui::theme::Theme;
+use crate::user::settings::CaretStyle;
 use crate::ui::Ctx;
 
 use super::TabContent;
@@ -304,10 +305,16 @@ fn draw(
     // The gutter's fill, its rule and its numbers stop at `gutter_edge`;
     // everything about the *text* — hit testing included — follows from
     // `gutter_w`.
-    let gutter_edge = if chrome.gutter {
-        digits(line_count) as f32 * char_w + metrics.gutter_padding.horizontal() + 2.0
-    } else {
-        0.0
+    // A view without a gutter is either one the preference turned off or one
+    // that never had a chrome to begin with — a hover popup. Numbers can go
+    // while the strip stays: what is left is the band that says which lines
+    // the carets are on, which is the smallest thing the gutter is for.
+    let has_gutter = chrome.gutter && state.settings().show_gutter;
+    let numbers = has_gutter && state.settings().show_line_numbers;
+    let gutter_edge = match (has_gutter, numbers) {
+        (false, _) => 0.0,
+        (true, true) => digits(line_count) as f32 * char_w + metrics.gutter_padding.horizontal() + 2.0,
+        (true, false) => metrics.gutter_padding.horizontal(),
     };
     let gutter_w = gutter_edge + metrics.editor_padding.left;
 
@@ -909,7 +916,7 @@ fn draw(
     }
 
     // Gutter, painted last so text scrolled horizontally slides under it.
-    if chrome.gutter {
+    if has_gutter {
         painter.rect_filled(
             Rect::from_min_size(rect.left_top(), Vec2::new(gutter_edge, rect.height())),
             0.0,
@@ -938,7 +945,7 @@ fn draw(
             }
             // A wrapped line is numbered once: continuation rows carry no
             // number, exactly as they carry no new line.
-            if row.range.0 != 0 {
+            if !numbers || row.range.0 != 0 {
                 continue;
             }
             let line = entry.line;
@@ -1004,7 +1011,11 @@ fn draw(
                 t
             }
         };
-        let alpha = caret_alpha(t - started, state.settings().caret_blink_ms);
+        let alpha = caret_alpha(
+            t - started,
+            state.settings().caret_blink_ms,
+            state.settings().caret_blink_smooth,
+        );
         let span = layout.span();
         let mut any = false;
         for caret in carets_touching(carets, span.0, span.1) {
@@ -1014,11 +1025,53 @@ fn draw(
             };
             let y = top + index as f32 * row_h - frac * row_h;
             if x >= rect.left() + gutter_w - 1.0 && alpha > 0.0 {
-                painter.rect_filled(
-                    Rect::from_min_size(Pos2::new(x, y), Vec2::new(2.0, row_h)),
-                    0.0,
-                    theme.cursor.gamma_multiply(alpha),
-                );
+                let colour = theme.cursor.gamma_multiply(alpha);
+                match state.settings().caret_style {
+                    CaretStyle::Line => {
+                        painter.rect_filled(
+                            Rect::from_min_size(Pos2::new(x, y), Vec2::new(2.0, row_h)),
+                            0.0,
+                            colour,
+                        );
+                    }
+                    // A block covers the character it is on, so that character
+                    // is drawn again on top of it in the background colour —
+                    // otherwise the caret is a hole in the text. One character,
+                    // read straight out of the rope at a caret that is already
+                    // on screen: it costs what the carets on screen cost.
+                    CaretStyle::Block => {
+                        painter.rect_filled(
+                            Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, row_h)),
+                            0.0,
+                            colour,
+                        );
+                        let at = caret.cursor.min(doc.len_chars());
+                        let under = (at < doc.len_chars()).then(|| doc.text.char(at));
+                        if let Some(ch) = under.filter(|c| !c.is_whitespace()) {
+                            painter.text(
+                                Pos2::new(x, y + lead),
+                                Align2::LEFT_TOP,
+                                ch,
+                                font.clone(),
+                                theme.bg.gamma_multiply(alpha),
+                            );
+                        }
+                    }
+                    // Thick enough to read as a caret rather than as the
+                    // underline a link wears, and inside the row: a bar drawn
+                    // on the boundary belongs to the line below as much as to
+                    // this one.
+                    CaretStyle::Underline => {
+                        painter.rect_filled(
+                            Rect::from_min_size(
+                                Pos2::new(x, y + row_h - lead * 0.5 - 2.0),
+                                Vec2::new(char_w, 2.0),
+                            ),
+                            0.0,
+                            colour,
+                        );
+                    }
+                }
             }
         }
         if any && state.settings().caret_blink_ms > 0 {
@@ -1026,7 +1079,13 @@ fn draw(
             // during a fade is that difference worth a frame each. On the
             // plateaus the caret is the same caret, so the editor idles there
             // instead of repainting sixty times a second to draw it unchanged.
-            let next = if alpha > 0.0 && alpha < 1.0 { 16 } else { 80 };
+            // A blink that snaps has no fade at all, so it is asked for one
+            // frame per half-cycle and none in between.
+            let next = match state.settings().caret_blink_smooth {
+                true if alpha > 0.0 && alpha < 1.0 => 16,
+                true => 80,
+                false => (state.settings().caret_blink_ms / 2).max(16),
+            };
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(next));
         }
@@ -1112,7 +1171,10 @@ fn draw(
         // Round away from zero: the smallest flick still moves one row rather
         // than being quantized into nothing.
         let whole = |v: f32| if v > 0.0 { v.ceil() } else { v.floor() };
-        if dx != 0.0 || dy != 0.0 {
+        if state.settings().smooth_scrolling {
+            let max_x = hrail.as_ref().map(|h| h.max_scroll).unwrap_or(0.0);
+            actions.extend(glide(ui, tab, view, (dx, dy), (max_x, max_scroll)));
+        } else if dx != 0.0 || dy != 0.0 {
             actions.push(Action::Scroll {
                 tab,
                 dx: whole(dx),
@@ -2012,11 +2074,17 @@ struct Layout {
 /// The raised cosine gives the ramp; stretching it and clipping gives the
 /// plateaus, so most of a cycle is spent fully drawn or fully gone and only the
 /// short passage between them costs frames.
-fn caret_alpha(time: f64, period_ms: u64) -> f32 {
+fn caret_alpha(time: f64, period_ms: u64, smooth: bool) -> f32 {
     if period_ms == 0 {
         return 1.0;
     }
     let phase = (time * 1000.0 / period_ms as f64).rem_euclid(1.0);
+    // Snapping is the same cycle without the ramp: on for the first half of
+    // it, gone for the second. What a terminal does, for people who read a
+    // fading caret as one that is out of focus.
+    if !smooth {
+        return if phase < 0.5 { 1.0 } else { 0.0 };
+    }
     let wave = (std::f64::consts::TAU * phase).cos() * 0.5 + 0.5;
     ((wave as f32) * 1.8 - 0.4).clamp(0.0, 1.0)
 }
@@ -2664,6 +2732,75 @@ fn draw_minimap(
     painter.rect_filled(rail.thumb, 0.0, theme.text_dim.gamma_multiply(0.18));
 }
 
+/// Where the wheel is taking this view, while it is still on its way there.
+///
+/// Smooth scrolling is a *target* and a frame-by-frame walk toward it, and the
+/// target lives in egui's transient memory rather than in the view — like the
+/// rail's grab offset, it is a property of the gesture and not of the
+/// document. `scroll_y` stays exactly what is on screen at every frame, so
+/// nothing derived from it can be a frame out of date.
+///
+/// It ends by itself whenever anything else moves the view — a caret to
+/// follow, the rail, a jump — because the position it left behind is no longer
+/// the one on screen and a target that no longer describes this view is
+/// dropped rather than fought with.
+#[derive(Clone, Copy)]
+struct Glide {
+    to: Vec2,
+    /// What we asked for last frame: the view still being there is what says
+    /// this glide is still the thing moving it.
+    at: Vec2,
+}
+
+/// How long the glide takes to cover most of the distance, in seconds. Short
+/// enough that it reads as the wheel moving the text rather than as the text
+/// deciding when to arrive.
+const GLIDE_TAU: f32 = 0.06;
+
+fn glide(
+    ui: &egui::Ui,
+    tab: TabId,
+    view: &EditorView,
+    (dx, dy): (f32, f32),
+    (max_x, max_y): (f32, f32),
+) -> Option<Action> {
+    let id = ui.id().with(("scroll_glide", tab));
+    let here = Vec2::new(view.scroll_x, view.scroll_y);
+    let mut glide = ui
+        .data(|d| d.get_temp::<Glide>(id))
+        .filter(|g| (g.at - here).length() < 0.001);
+    if dx != 0.0 || dy != 0.0 {
+        let from = glide.map(|g| g.to).unwrap_or(here);
+        glide = Some(Glide {
+            to: Vec2::new(
+                (from.x + dx).clamp(0.0, max_x.max(0.0)),
+                (from.y + dy).clamp(0.0, max_y.max(0.0)),
+            ),
+            at: here,
+        });
+    }
+    let glide = glide?;
+    // Exponential, so the step is proportional to what is left: it starts at
+    // the speed of the notch and settles rather than stopping dead. Framerate
+    // independent, because the wall clock is what the eye is watching.
+    let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
+    let step = 1.0 - (-dt / GLIDE_TAU).exp();
+    let mut next = here + (glide.to - here) * step;
+    // Inside a hundredth of a row is arrived: the remainder would be frames
+    // spent redrawing the same pixels.
+    if (glide.to - next).length() < 0.01 {
+        next = glide.to;
+    }
+    if next == here {
+        ui.data_mut(|d| d.remove::<Glide>(id));
+        return None;
+    }
+    ui.data_mut(|d| d.insert_temp(id, Glide { to: glide.to, at: next }));
+    // The text is still on its way, so there is another frame to draw.
+    ui.ctx().request_repaint();
+    Some(Action::ScrollTo { tab, y: next.y, x: next.x })
+}
+
 /// Dragging the rail. The grab offset — where inside the thumb the pointer
 /// went down — is remembered in egui's own transient memory, never in
 /// `AppState`: it is a property of the gesture, not of the document.
@@ -2946,28 +3083,42 @@ mod tests {
     /// the middle, and never stuck at some permanent half-drawn grey.
     #[test]
     fn the_caret_holds_at_both_ends_of_a_blink() {
-        assert_eq!(caret_alpha(0.0, 1000), 1.0);
-        assert_eq!(caret_alpha(0.5, 1000), 0.0);
+        assert_eq!(caret_alpha(0.0, 1000, true), 1.0);
+        assert_eq!(caret_alpha(0.5, 1000, true), 0.0);
         // A whole cycle later is the same caret.
-        assert_eq!(caret_alpha(3.0, 1000), 1.0);
+        assert_eq!(caret_alpha(3.0, 1000, true), 1.0);
         // The ramp between them is a ramp.
-        let mid = caret_alpha(0.25, 1000);
+        let mid = caret_alpha(0.25, 1000, true);
         assert!(mid > 0.0 && mid < 1.0, "{mid}");
         // Most of a cycle is spent at one end or the other.
         let held = (0..100)
             .filter(|i| {
-                let a = caret_alpha(*i as f64 / 100.0, 1000);
+                let a = caret_alpha(*i as f64 / 100.0, 1000, true);
                 a == 0.0 || a == 1.0
             })
             .count();
         assert!(held > 55, "only {held} of 100 samples were fully on or off");
     }
 
+    /// And a blink that snaps has no ramp at all: on for half the cycle, gone
+    /// for the other half, and never anything in between.
+    #[test]
+    fn a_blink_that_snaps_is_only_ever_on_or_off() {
+        for i in 0..100 {
+            let t = i as f64 / 100.0;
+            let a = caret_alpha(t, 1000, false);
+            assert!(a == 0.0 || a == 1.0, "{t}: {a}");
+            assert_eq!(a, if t % 1.0 < 0.5 { 1.0 } else { 0.0 }, "{t}");
+        }
+        // Solid is still solid, however it was asked to blink.
+        assert_eq!(caret_alpha(0.7, 0, false), 1.0);
+    }
+
     /// Zero is a caret that stays put.
     #[test]
     fn a_blink_of_zero_never_blinks() {
         for i in 0..20 {
-            assert_eq!(caret_alpha(i as f64 * 0.13, 0), 1.0);
+            assert_eq!(caret_alpha(i as f64 * 0.13, 0, true), 1.0);
         }
     }
 

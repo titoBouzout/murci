@@ -244,6 +244,52 @@ fn dress(ctx: &egui::Context, state: &AppState, applied: &mut (String, u64)) {
 
 /// Push it only when it changes: setting a title is a round trip to the window
 /// manager, and it is the same string on all but a handful of frames.
+/// Make every list, menu and panel scroll the way this window's editors do.
+///
+/// egui smooths a mouse wheel by design: one notch is spread over the next
+/// several frames, which is why the palette and the menus glided while the
+/// editor moved by whole rows the instant the notch arrived. There is no
+/// option for it, but the delta the scroll areas read is a public field, so
+/// with smooth scrolling off it is overwritten with what the events of this
+/// frame actually carried — the whole notch, at once, and egui's leftovers
+/// dropped on the frames after it.
+///
+/// Bounded by the wheel events of one frame, which is at most a handful.
+fn scrolling(ctx: &egui::Context, state: &AppState) {
+    if state.settings().smooth_scrolling {
+        return;
+    }
+    let per_line = ctx.options(|o| o.input_options.line_scroll_speed);
+    let page = ctx.input(|i| i.viewport_rect().height());
+    ctx.input_mut(|i| {
+        let mut delta = egui::Vec2::ZERO;
+        for event in &i.events {
+            let egui::Event::MouseWheel { unit, delta: d, modifiers, .. } = event else {
+                continue;
+            };
+            // With the zoom modifier down this is not a scroll at all, and
+            // egui hands it to the zoom instead. Leave it there.
+            if modifiers.command {
+                continue;
+            }
+            let mut d = match unit {
+                egui::MouseWheelUnit::Point => *d,
+                egui::MouseWheelUnit::Line => *d * per_line,
+                egui::MouseWheelUnit::Page => *d * page,
+            };
+            // The same two modifiers egui reads: shift is sideways, alt is
+            // downwards, whatever the wheel itself reported.
+            if modifiers.shift {
+                d = egui::vec2(d.x + d.y, 0.0);
+            } else if modifiers.alt {
+                d = egui::vec2(0.0, d.x + d.y);
+            }
+            delta += d;
+        }
+        i.smooth_scroll_delta = delta;
+    });
+}
+
 fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: WindowId) {
     let title = window_title(state, id);
     let key = egui::Id::new(("window-title", id.0));
@@ -291,6 +337,7 @@ impl eframe::App for App {
 
         state.apply(Action::FocusWindow(windows[0]), workers);
         dress(&ctx, state, applied_scheme);
+        scrolling(&ctx, state);
         let actions = ui::render(state, ui);
         dirty |= !actions.is_empty();
         for action in actions {
@@ -322,6 +369,7 @@ impl eframe::App for App {
             ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
                 state.apply(Action::FocusWindow(id), workers);
                 dress(ctx, state, applied_scheme);
+                scrolling(ctx, state);
                 let mut actions = Vec::new();
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(state.theme().bg))
