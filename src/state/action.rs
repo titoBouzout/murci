@@ -166,6 +166,10 @@ pub enum Action {
     /// has no frame to drag either, so the outermost points of the shell are
     /// the frame, and this is what they say.
     ResizeWindow(crate::state::window::WindowId, egui::ResizeDirection),
+    /// Fill the screen with this window, or give it its shape back. The window
+    /// manager owns the answer, so the state carries what was asked for and
+    /// the frame loop is what tells it.
+    ToggleFullscreen(crate::state::window::WindowId),
     /// Close every tab but this one. `force` closes tabs with unsaved changes
     /// too; without it a modified tab stays open.
     CloseOtherTabs { keep: usize, force: bool },

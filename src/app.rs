@@ -392,6 +392,15 @@ impl eframe::App for App {
             );
         }
 
+        // Filling the screen is the window manager's to do; all the editor
+        // can do is ask, and only from here.
+        if let Some((id, on)) = state.should_fullscreen.take() {
+            ctx.send_viewport_cmd_to(
+                viewport_of(&windows, id),
+                egui::ViewportCommand::Fullscreen(on),
+            );
+        }
+
         // Another process sent us a file one of our windows already holds.
         // Showing it is not enough if the user is looking somewhere else.
         if let Some(id) = state.should_raise.take() {

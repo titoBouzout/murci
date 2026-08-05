@@ -271,6 +271,9 @@ pub struct AppState {
     /// is how an undecorated window is resized, there being no frame around it
     /// to grab.
     pub should_resize: Option<(WindowId, egui::ResizeDirection)>,
+    /// A window whose fullscreen state has been asked to change, and what it
+    /// was asked for. Only the frame loop can tell the window manager.
+    pub should_fullscreen: Option<(WindowId, bool)>,
 
     /// Recently closed tabs, newest last — what `undo_close_tab` reopens, each
     /// with the scroll, carets and per-view preferences it had when it went.
@@ -401,6 +404,7 @@ impl Default for AppState {
             should_raise: None,
             should_drag: None,
             should_resize: None,
+            should_fullscreen: None,
             closed: Vec::new(),
             places: crate::user::places::Places::default(),
             opening: HashMap::new(),
@@ -1290,6 +1294,13 @@ impl AppState {
             // left for it to pick up, exactly as `should_raise` is.
             Action::DragWindow(id) => self.should_drag = Some(id),
             Action::ResizeWindow(id, direction) => self.should_resize = Some((id, direction)),
+            Action::ToggleFullscreen(id) => {
+                if let Some(win) = self.win_by_mut(id) {
+                    win.fullscreen = !win.fullscreen;
+                    let now = win.fullscreen;
+                    self.should_fullscreen = Some((id, now));
+                }
+            }
             Action::ReopenClosedTab => match self.closed.pop() {
                 Some((path, view)) => {
                     // The view goes in first: the read is asynchronous, and by

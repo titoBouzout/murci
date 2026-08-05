@@ -54,6 +54,10 @@ pub struct Window {
     /// one's servers under it.
     pub workspace: Option<std::path::PathBuf>,
     pub status: String,
+    /// Whether this window has been asked to fill the screen. Ours to
+    /// remember, because the window manager will not be asked twice for the
+    /// same answer and F11 has to know which way it is toggling.
+    pub fullscreen: bool,
     /// Which tab a restored session wants showing, applied as its files arrive.
     pub pending_active: Option<usize>,
     /// The command palette, while one is up over this window. There is no menu
@@ -92,6 +96,7 @@ impl Window {
             tree: FileTree::default(),
             workspace: None,
             status: String::new(),
+            fullscreen: false,
             pending_active: None,
             palette: None,
             dialog: None,
