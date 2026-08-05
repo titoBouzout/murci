@@ -61,7 +61,12 @@ pub fn show(
     let metrics = &theme.metrics;
     let (view, at) = (report.view, report.at);
 
-    let width = metrics.report_width;
+    // As wide as the theme asks for, or as wide as the row of buttons needs —
+    // whichever is more. Everything else in the box wraps to it; the buttons
+    // are the one thing that cannot.
+    let width = metrics
+        .report_width
+        .max(buttons_width(ui, state) + metrics.report_padding.horizontal());
     let screen = ui.ctx().content_rect();
     let pointer = report.pointer.map(|(x, y)| Pos2::new(x, y));
     // Where the first suggestion sat inside the box last time this very mark
@@ -235,20 +240,28 @@ fn rows(
     ui.separator();
     ui.add_space(gap);
 
-    // The three ways to never be asked this again, narrowest scope first: this
-    // word, this rule, this kind of text. Each writes `language-tool.json`.
-    ui.horizontal_wrapped(|ui| {
-        if button(ui, "Ignore", state).clicked() {
+    // The four ways to never be asked this again, narrowest scope first: this
+    // word, this rule, this kind of text, this file. Each writes
+    // `language-tool.json`.
+    //
+    // One row, never two. They are one answer to one question — "stop telling
+    // me about this", at four widths — and wrapping the last of them onto a
+    // line of its own said it was a different kind of thing. The box is made
+    // wide enough for them (`buttons_width`) rather than the row being allowed
+    // to wrap, so the widths of the four captions are what decides it and not
+    // the font the reader happens to be using.
+    ui.horizontal(|ui| {
+        if button(ui, CAPTIONS[0], state).clicked() {
             actions.push(Action::IgnoreWord { view, at });
         }
-        if button(ui, "Disable Rule", state).clicked() {
+        if button(ui, CAPTIONS[1], state).clicked() {
             actions.push(Action::IgnoreRule { view, at });
         }
         // Named, because "scope" is the one of the three that does not say
         // what it is about: the word and the rule are on screen above, the
         // scope is not, and it is the widest of the three — a button that
         // silences every comment in every file has to say so before the click.
-        let scope = button(ui, "Disable Scope", state);
+        let scope = button(ui, CAPTIONS[2], state);
         crate::ui::tooltip::on(
             state,
             &scope,
@@ -260,7 +273,7 @@ fn rows(
         // And the widest of all: not this file, ever. Beside the others
         // because it is the same question — "stop telling me about this" —
         // asked about the thing the user is actually looking at.
-        let file = button(ui, "Skip File", state);
+        let file = button(ui, CAPTIONS[3], state);
         crate::ui::tooltip::on(state, &file, "never check the prose in this file");
         if file.clicked() {
             actions.push(Action::ToggleFileChecked { view });
@@ -304,6 +317,28 @@ fn rows(
         });
     }
     first
+}
+
+/// The four "never again" buttons, in the order they are drawn: this word,
+/// this rule, this kind of text, this file. Named once, because the row is
+/// measured from the same strings it is drawn from — a caption changed in one
+/// place and not the other is a row that wraps again.
+pub const CAPTIONS: [&str; 4] = ["Ignore", "Disable Rule", "Disable Scope", "Disable File"];
+
+/// How wide that row wants to be: the four captions, the padding a button puts
+/// around one, and the gaps between them. Four strings and a font — it is not
+/// proportional to anything, and it runs only while a report is open.
+fn buttons_width(ui: &egui::Ui, state: &AppState) -> f32 {
+    let font = egui::FontId::proportional(state.font_size - 2.0);
+    let padding = ui.spacing().button_padding.x * 2.0;
+    let gaps = ui.spacing().item_spacing.x * (CAPTIONS.len() - 1) as f32;
+    let text: f32 = ui.ctx().fonts_mut(|f| {
+        CAPTIONS
+            .iter()
+            .map(|caption| caption.chars().map(|c| f.glyph_width(&font, c)).sum::<f32>())
+            .sum()
+    });
+    text + padding * CAPTIONS.len() as f32 + gaps
 }
 
 /// One of the "never again" buttons: quiet, because they are the answers you

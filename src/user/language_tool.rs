@@ -132,7 +132,7 @@ pub struct LanguageTool {
     pub skip_scopes: String,
     /// Words the checker is to accept. "Ignore Word" adds to it.
     pub ignored_words: Vec<String>,
-    /// Files never to check, by path. "Don't Check This File" adds to it —
+    /// Files never to check, by path. "Disable File" in a report adds to it —
     /// there is always a file that is prose to a syntax and noise to a person.
     pub skipped_files: Vec<String>,
     /// Rules never to hear from again, by id (`MORFOLOGIK_RULE_EN_US`,
@@ -275,7 +275,7 @@ impl LanguageTool {
     }
 
     /// Is this term already one of the ones being skipped? Compared as it was
-    /// written, because that is what "Stop Checking This" put there.
+    /// written, because that is what "Disable Scope" put there.
     pub fn skips_scope(&self, scope: &str) -> bool {
         self.skip_scopes
             .split([',', '|'])
@@ -306,9 +306,9 @@ pub const DOCS: &[(&str, &str)] = &[
     ("mother_tongue", "Your first language, so the server can look for the mistakes its speakers make in the language you are writing: \"es\", \"de\", \"fr\", \"pt\", \"it\", \"nl\", \"pl\", \"ru\", \"uk\", \"ca\", \"zh\", \"ja\"… Empty for nobody in particular."),
     ("picky", "Ask for the rules that are off by default because they are opinionated: style, typography, a comma on this side of a clause. More suggestions, more of them arguable."),
     ("scopes", "Where prose lives, as one scope selector — the same thing a colour scheme writes, terms divided by commas and \" - \" to exclude: \"comment\" is every language's comments, \"string.quoted\" their string literals, \"text.html.markdown\" a markdown file. Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. Empty checks nothing, and then the colourer does not even look."),
-    ("skip_scopes", "What is not prose even when the selector above covers it, written the same way: a fenced code block is inside the markdown that says the file is prose, and a URL is not a sentence. This one wins, and \"Stop Checking This\" in a report adds to it."),
+    ("skip_scopes", "What is not prose even when the selector above covers it, written the same way: a fenced code block is inside the markdown that says the file is prose, and a URL is not a sentence. This one wins, and \"Disable Scope\" in a report adds to it."),
     ("ignored_words", "Words the checker accepts. \"Ignore Word\" in the editor's menu adds to it. Matched without regard to case, so a word ignored mid-sentence is ignored at the start of one."),
-    ("skipped_files", "Files never checked, by path. \"Don't Check This File\" in the editor's prose popup adds one and takes it away again — there is always a file a syntax calls prose and a person calls noise."),
+    ("skipped_files", "Files never checked, by path. \"Disable File\" in a report adds one, and the editor's menu takes it away again — there is always a file a syntax calls prose and a person calls noise."),
     ("disabled_rules", "Rules never to hear from again, by id. What ships here is the set that is about prose on a page and wrong about a file of code: a comment does not start with a capital or end with a full stop, \"->\" is an operator and not an arrow, \"3x4\" is a size, \"id\" is a field name, two spaces are a column somebody aligned, and an unpaired bracket in a comment is code being talked about. Delete a line to hear from that rule again; \"Disable Rule\" in a report adds one. Spelling is \"MORFOLOGIK_RULE_EN_US\", if you ever want it off."),
     ("enabled_rules", "Rules to switch on that the server leaves off, by the same ids."),
     ("disabled_categories", "Whole categories to silence: \"TYPOS\", \"CASING\", \"PUNCTUATION\", \"TYPOGRAPHY\", \"REDUNDANCY\", \"STYLE\", \"COLLOQUIALISMS\", \"CONFUSED_WORDS\", \"SEMANTICS\", \"MISC\"."),
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(config.scopes, "comment, text.html.markdown");
     }
 
-    /// "Stop Checking This" appends a term rather than pushing to a list, and
+    /// "Disable Scope" appends a term rather than pushing to a list, and
     /// never appends one that is already there.
     #[test]
     fn skipping_a_scope_appends_one_term() {
