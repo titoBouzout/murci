@@ -6521,7 +6521,8 @@ fn line_scoped(op: &EditOp, doc: &Document, caret: &Caret) -> bool {
         | EditOp::ToggleComment
         | EditOp::DuplicateLines
         | EditOp::DeleteLines
-        | EditOp::MoveLines { .. } => true,
+        | EditOp::MoveLines { .. }
+        | EditOp::SortLines => true,
         EditOp::Indent => {
             let len = doc.len_chars();
             let (start, end) = caret.range();
@@ -6968,6 +6969,52 @@ fn build_edits(
             }
         }
 
+        EditOp::SortLines => {
+            // Nothing selected sorts the file. Everything else here acts where
+            // the caret is; this one is the exception, and it is the whole
+            // point of the gesture — F9 on a file of names sorts the names.
+            let (first, last) = if has_sel {
+                (text.char_to_line(sel_start), text.char_to_line(sel_end))
+            } else {
+                (0, text.len_lines().saturating_sub(1))
+            };
+            if last <= first {
+                return None;
+            }
+            let start = text.line_to_char(first);
+            let end = if last + 1 < text.len_lines() {
+                text.line_to_char(last + 1)
+            } else {
+                len
+            };
+            let body = slice(start, end);
+            let (core, term) = split_terminator(&body);
+            // What the file uses, so a sorted block does not arrive with the
+            // terminators of a different platform in the middle of it.
+            let nl = doc.line_ending.as_str();
+            let mut lines: Vec<&str> = core
+                .split('\n')
+                .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                .collect();
+            lines.sort_unstable();
+            // Sorted, so the repeats are neighbours and one pass finds them.
+            lines.dedup();
+            let mut inserted = lines.join(nl);
+            inserted.push_str(&term);
+            let removed = slice(start, end);
+            if removed == inserted {
+                return None;
+            }
+            (
+                vec![Edit {
+                    start,
+                    removed,
+                    inserted,
+                }],
+                start,
+            )
+        }
+
         EditOp::ToggleComment => {
             let prefix = doc.language.line_comment()?;
             let first = text.char_to_line(sel_start);
@@ -7378,6 +7425,27 @@ mod tests {
         // Deleting the final line takes the newline before it, not after.
         assert_eq!(apply("a\nb", 2..2, EditOp::DeleteLines).unwrap(), "a");
         assert_eq!(apply("only", 0..0, EditOp::DeleteLines).unwrap(), "");
+    }
+
+    /// F9: the selected lines sorted, with the repeats gone — and with
+    /// nothing selected, the file.
+    #[test]
+    fn sorting_lines_sorts_and_uniques() {
+        assert_eq!(
+            apply("b\na\nb\nc\n", 0..8, EditOp::SortLines).unwrap(),
+            "a\nb\nc\n"
+        );
+        // Nothing selected is the whole document, caret or no caret.
+        assert_eq!(
+            apply("b\na\nb\n", 2..2, EditOp::SortLines).unwrap(),
+            "a\nb\n"
+        );
+        // A file that ends without a terminator still does.
+        assert_eq!(apply("b\na", 0..0, EditOp::SortLines).unwrap(), "a\nb");
+        // Already sorted and already unique is nothing to do.
+        assert!(apply("a\nb\n", 0..0, EditOp::SortLines).is_none());
+        // One line is nothing to sort.
+        assert!(apply("only\n", 0..0, EditOp::SortLines).is_none());
     }
 
     #[test]

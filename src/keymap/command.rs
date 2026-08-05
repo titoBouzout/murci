@@ -184,6 +184,9 @@ pub enum Command {
     Paste,
     /// Recase the selection, or the word under the caret.
     Recase(Case),
+    /// Sort the selected lines and drop the repeats; the whole file when
+    /// nothing is selected.
+    SortLines,
     /// Copy the caret's line — or every line the selection touches — below.
     DuplicateLine,
     /// Delete those lines outright.
@@ -378,6 +381,7 @@ impl Command {
             ("Outdent".into(), Command::Outdent),
             ("Duplicate Line".into(), Command::DuplicateLine),
             ("Delete Line".into(), Command::DeleteLine),
+            ("Sort Lines".into(), Command::SortLines),
             ("Move Line Up".into(), Command::MoveLines { down: false }),
             ("Move Line Down".into(), Command::MoveLines { down: true }),
             ("Title Case".into(), Command::Recase(Case::Title)),
@@ -701,6 +705,7 @@ impl Command {
             "paste" => Command::Paste,
             "duplicate_line" | "duplicate_lines" => Command::DuplicateLine,
             "delete_line" | "delete_lines" => Command::DeleteLine,
+            "sort_lines" => Command::SortLines,
             "move_line_up" | "move_lines_up" => Command::MoveLines { down: false },
             "move_line_down" | "move_lines_down" => Command::MoveLines { down: true },
             "select_line" | "select_lines" => Command::SelectLine { add: flag("add")? },
@@ -1085,6 +1090,7 @@ impl Command {
             Command::Recase(case) => edit(EditOp::Case(*case))?,
             Command::DuplicateLine => edit(EditOp::DuplicateLines)?,
             Command::DeleteLine => edit(EditOp::DeleteLines)?,
+            Command::SortLines => edit(EditOp::SortLines)?,
             Command::MoveLines { down } => edit(EditOp::MoveLines { down: *down })?,
             Command::SelectLine { add } => Action::SelectLine {
                 tab: view?,

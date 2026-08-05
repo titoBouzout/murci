@@ -349,6 +349,10 @@ pub enum EditOp {
     DuplicateLines,
     DeleteLines,
     MoveLines { down: bool },
+    /// Sort the selected lines and drop the repeats. With nothing selected it
+    /// is the whole document, which is the only whole-document edit there is:
+    /// "sort this file" is a sentence about a file, not about a caret.
+    SortLines,
 }
 
 /// Which way to ask for another place the selection appears.
