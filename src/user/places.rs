@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use super::session::ViewSession;
 
-pub const PLACES: &str = "places.bin";
+pub const PLACES: &str = "session/places.bin";
 
 /// Magic and version in one: the last byte is the format, so a file written by
 /// a build that laid the fields out differently reads as "not ours" and is

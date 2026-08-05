@@ -200,20 +200,23 @@ assets/
 
 The editor is **portable**: everything it keeps lives beside the binary, in
 `<install>/user/` (`$TEXTEDITOR_USER_DIR` overrides; the platform's config
-directory only when the install folder cannot be written to). It holds
-`settings.json`, `theme.json`, `folders.json`, `session.json`, `places.bin` —
-the one file here the editor writes for itself, a bounded binary cache of where
-it was in each file it has been in lately — and four folders: `shortcuts/` (`keymap.json`, `mousemap.json`), `menus/` (`tab.json`,
-`editor.json`, `tree.json`), `color-schemes/` and `syntaxes/`. The last two are
-files the user drops in — a `.json` scheme, a `.sublime-syntax` — and both are
-listed with a `user: ` prefix wherever they are named.
+directory only when the install folder cannot be written to). Nothing sits at
+its top level: it is one folder per question, `settings/` (`settings.json`,
+`language-tool.json`) for how the editor behaves, `theme/` (`theme.json` and
+`color-schemes/`) for how it looks, `shortcuts/` (`keymap.json`,
+`mousemap.json`) and `menus/` (`tab.json`, `editor.json`, `tree.json`) for what
+an input means, `session/` (`session.json`, `folders.json`, `places.bin` — the
+one file here the editor writes for itself, a bounded binary cache of where it
+was in each file it has been in lately) for where you were, and `syntaxes/` and
+`fonts/` for files the user drops in. A scheme or a syntax of theirs is listed
+with a `user: ` prefix wherever it is named.
 
 Preferences (zoom, font size, word wrap, the sidebar's shape, which scheme)
 live in `settings.json`; geometry — every padding and margin — in `theme.json`;
 colours in a scheme; `session.json` holds only what was open. It is created on
 demand from the compiled-in templates in `assets/`, existing files are never
-rewritten, and a folder laid out the old way is migrated on the next start
-(`user::MOVED`).
+rewritten, and a folder laid out an older way is migrated on the next start
+(`user::MOVED`, `user::MOVED_DIRS`).
 
 **Every file here is JSON with comments**, read through `user::jsonc` — `//`,
 `/* … */` and a trailing comma. `settings.json` and `theme.json` are *written*

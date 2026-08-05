@@ -1,6 +1,7 @@
 //! The user folder: one directory holding everything the editor reads that the
-//! user owns — `settings.json`, `keymap.json`, `mousemap.json`, the context
-//! menus, `folders.json` and `session.json`.
+//! user owns, sorted into one folder per question it answers — `settings/` how
+//! the editor behaves, `theme/` how it looks and the colours it is drawn in,
+//! `shortcuts/` and `menus/` what an input means, `session/` where you were.
 //!
 //! It is created on demand, and created *from the built-in templates*, so the
 //! defaults are the documentation: the first time you open it you are looking
@@ -34,19 +35,28 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_KEYMAP: &str = include_str!("../../assets/shortcuts/keymap.json");
 pub const DEFAULT_MOUSEMAP: &str = include_str!("../../assets/shortcuts/mousemap.json");
 
-pub const SETTINGS: &str = "settings.json";
-pub const THEME: &str = "theme.json";
+/// What the editor does, as opposed to what it looks like: `settings/` holds
+/// the preferences and the prose checker's configuration, both of them answers
+/// to "how should it behave".
+pub const SETTINGS: &str = "settings/settings.json";
+/// What it looks like: the geometry, and beside it the colours it is drawn in.
+/// One folder, because a look is the two of them together — you tune
+/// `theme.json` and swap a scheme, and both questions are asked here.
+pub const THEME: &str = "theme/theme.json";
 /// The two maps live together, because they are one question — what an input
 /// means — asked of two devices.
 pub const KEYMAP: &str = "shortcuts/keymap.json";
 pub const MOUSEMAP: &str = "shortcuts/mousemap.json";
-pub const SESSION: &str = "session.json";
+/// Where you were, rather than what you chose: `session/` holds what was open,
+/// where you were in files that no longer are, and the folders you work in.
+/// None of it is a default of ours — it is what the editor accumulated.
+pub const SESSION: &str = "session/session.json";
 /// Where the user drops `.sublime-syntax` files of their own. A folder rather
 /// than a file, so adding a language is copying something in.
 pub const SYNTAXES_README: &str = "syntaxes/README.md";
 /// Same idea for colours: a folder of `.json` files, one scheme each, and
 /// adding one is copying it in.
-pub const SCHEMES_DIR: &str = "color-schemes";
+pub const SCHEMES_DIR: &str = "theme/color-schemes";
 /// Fonts the user drops in, the way they drop in schemes and syntaxes. Named
 /// by `settings.json`; a name nothing answers to leaves the built-in font in
 /// force rather than being an error, because the editor still has to be
@@ -89,8 +99,9 @@ const TEMPLATES: &[(&str, &str)] = &[
 
 /// Where a file used to live, and where it lives now.
 ///
-/// The user folder grew flat — `keymap.json`, `menu-tab.json` — and is now
-/// sorted into `shortcuts/` and `menus/`. A folder that predates that is
+/// The user folder grew flat — `keymap.json`, `settings.json`, `theme.json`
+/// all at the top level — and is now sorted into one folder per question:
+/// `settings/`, `theme/`, `session/`, `shortcuts/`, `menus/`. A folder that predates any of that is
 /// carried across rather than left behind: `ensure` only ever *adds* missing
 /// templates, so without this a user who had customised their keymap would
 /// quietly be handed a fresh default one and never be told where theirs went.
@@ -100,11 +111,24 @@ const MOVED: &[(&str, &str)] = &[
     // The prose checker's file, named for what it configures rather than for
     // the word "language", which in an editor means the language of the code.
     ("language.json", language_tool::LANGUAGE_TOOL),
+    ("language-tool.json", language_tool::LANGUAGE_TOOL),
     ("mousemap.json", MOUSEMAP),
     ("menu-tab.json", "menus/tab.json"),
     ("menu-editor.json", "menus/editor.json"),
     ("menu-tree.json", "menus/tree.json"),
+    // The rest of the flat folder, sorted by the question each file answers:
+    // how it behaves, how it looks, and where you were.
+    ("settings.json", SETTINGS),
+    ("theme.json", THEME),
+    ("session.json", SESSION),
+    ("places.bin", places::PLACES),
+    ("folders.json", folders::FOLDERS),
 ];
+
+/// The same, for a folder: `color-schemes/` is now `theme/color-schemes/`,
+/// and the user's own schemes are in it. Separate from [`MOVED`] because a
+/// directory moves by rename or by copying its contents, never by `fs::copy`.
+const MOVED_DIRS: &[(&str, &str)] = &[("color-schemes", SCHEMES_DIR)];
 
 /// Files the folder is created *with* but that are not defaults of ours to put
 /// back: they hold what the user has accumulated, not what the editor does.
@@ -400,8 +424,9 @@ const MAX_DEPTH: usize = 32;
 /// is only removed on a true, so a half-copy leaves the user's files where
 /// they are and the editor reading its defaults.
 ///
-/// Recursion is bounded by the user folder, which is one level of `shortcuts`,
-/// `menus`, `color-schemes` and `syntaxes` — and by an install's `servers`,
+/// Recursion is bounded by the user folder, which is `settings`, `theme` (and
+/// the schemes inside it), `session`, `shortcuts`, `menus` and `syntaxes` — and
+/// by an install's `servers`,
 /// which is a package tree. Neither is walked per frame or ever again: this
 /// runs once in the life of an install.
 fn copy_tree(from: &Path, to: &Path, depth: usize) -> bool {
@@ -471,6 +496,11 @@ fn migrate_in(dir: &Path) {
         if std::fs::rename(&from, &to).is_err() && std::fs::copy(&from, &to).is_ok() {
             let _ = std::fs::remove_file(&from);
         }
+    }
+    for (old, new) in MOVED_DIRS {
+        // `move_tree` already answers "not there", "already arrived" and
+        // "across a mount point" the way this wants them answered.
+        move_tree(&dir.join(old), &dir.join(new));
     }
 }
 
@@ -542,6 +572,55 @@ mod tests {
         std::fs::write(dir.join(KEYMAP), "[]").unwrap();
         ensure_in(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join(KEYMAP)).unwrap(), "[]");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A flat folder is sorted into the folders it is now, edits and all —
+    /// the file the user customised is the one they had, in its new place,
+    /// and `ensure` does not hand them a fresh default beside it.
+    #[test]
+    fn a_flat_folder_is_sorted_into_folders() {
+        let dir = std::env::temp_dir().join(format!("text-editor-sort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("color-schemes")).unwrap();
+        for (name, text) in [
+            ("settings.json", "{ \"font_size\": 30 }"),
+            ("theme.json", "{ \"tabbar_height\": 12 }"),
+            ("language-tool.json", "{ \"enabled\": false }"),
+            ("session.json", "{}"),
+            ("folders.json", "[\"/tmp\"]"),
+            ("places.bin", "not really"),
+            ("color-schemes/mine.json", "{}"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+
+        ensure_in(&dir).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dir.join(SETTINGS)).unwrap(),
+            "{ \"font_size\": 30 }"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(THEME)).unwrap(),
+            "{ \"tabbar_height\": 12 }"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(language_tool::LANGUAGE_TOOL)).unwrap(),
+            "{ \"enabled\": false }"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join(SESSION)).unwrap(), "{}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(folders::FOLDERS)).unwrap(),
+            "[\"/tmp\"]"
+        );
+        assert!(dir.join(places::PLACES).is_file());
+        assert!(dir.join(SCHEMES_DIR).join("mine.json").is_file());
+        // And nothing is left at the top level pretending to still be read.
+        for stale in ["settings.json", "theme.json", "session.json", "color-schemes"] {
+            assert!(!dir.join(stale).exists(), "{stale} is still there");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

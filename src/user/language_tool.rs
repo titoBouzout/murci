@@ -87,7 +87,7 @@ const DISABLED_RULES: &[&str] = &[
     "FILE_EXTENSIONS_CASE",
 ];
 
-pub const LANGUAGE_TOOL: &str = "language-tool.json";
+pub const LANGUAGE_TOOL: &str = "settings/language-tool.json";
 pub const DEFAULT_LANGUAGE_TOOL: &str = include_str!("../../assets/language-tool.json");
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

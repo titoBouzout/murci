@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub const FOLDERS: &str = "folders.json";
+pub const FOLDERS: &str = "session/folders.json";
 
 pub fn path() -> Option<PathBuf> {
     super::dir().map(|d| d.join(FOLDERS))

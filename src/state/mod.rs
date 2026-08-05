@@ -650,15 +650,21 @@ impl AppState {
     /// it is what makes a keymap or a folder list edited from anywhere — this
     /// editor, another one, a script — take effect without a restart.
     fn sync_user_watches(&mut self, w: &Workers) {
-        // The folder and the folders inside it, named one by one: the maps are
-        // in `shortcuts/`, the context menus in `menus/` and the schemes in
-        // `color-schemes/`, and watches here are never recursive. A handful of
-        // known directories is a handful of watches, not a walk.
+        // The folder and the folders inside it, named one by one: the
+        // preferences are in `settings/`, the geometry and the schemes in
+        // `theme/`, the maps in `shortcuts/`, the context menus in `menus/`,
+        // and watches here are never recursive. A handful of known directories
+        // is a handful of watches, not a walk. `session/` is here for
+        // `folders.json`: the list of projects is edited like any other file
+        // of the user's, and it takes effect without a restart.
         let dirs: Vec<PathBuf> = crate::user::dir()
             .into_iter()
             .flat_map(|dir| {
                 [
                     dir.clone(),
+                    dir.join("settings"),
+                    dir.join("theme"),
+                    dir.join("session"),
                     dir.join("shortcuts"),
                     dir.join("menus"),
                     dir.join(crate::user::SCHEMES_DIR),

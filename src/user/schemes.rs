@@ -25,7 +25,7 @@ use crate::ui::theme::Theme;
 /// with, everywhere one is named.
 pub const USER_PREFIX: &str = "user: ";
 
-pub const README: &str = "color-schemes/README.md";
+pub const README: &str = "theme/color-schemes/README.md";
 
 /// The scheme the editor comes up in when nothing says otherwise.
 pub const DEFAULT_SCHEME: &str = "dark";
