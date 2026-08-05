@@ -346,7 +346,14 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
         // A word the user said to leave alone is left alone here rather than
         // by the server: the free API has no per-request dictionary, and this
         // is one string comparison per match on a list the user typed.
-        if misspelling && check.config.ignores_word(matched.trim()) {
+        //
+        // Whatever the rule was. "Ignore" is an answer about the *word*, not
+        // about the one rule that happened to complain first — a name added to
+        // the list because the spell checker did not know it would come straight
+        // back as `PROPER_NOUNS` wanting it capitalised, and the button the user
+        // pressed would read as broken. So the match's own source text is what
+        // decides, spelling or grammar alike.
+        if check.config.ignores_word(matched.trim()) {
             continue;
         }
         // An identifier is not a word. `hello_there`, `MAX_CHARS`, `__init__`
@@ -499,6 +506,25 @@ mod tests {
             "matches": [{ "offset": 0, "length": 3,
                           "rule": { "id": "M", "issueType": "misspelling",
                                     "category": { "id": "TYPOS" } } }]
+        });
+        assert!(convert(&check, &text, &body).is_empty());
+    }
+
+    /// And whatever rule complains about it. An ignored word that comes back
+    /// as a grammar match — `PROPER_NOUNS` asking for a capital on a name the
+    /// user just accepted — is the same word being asked about twice, and the
+    /// second time the button that answered it looks broken.
+    #[test]
+    fn an_ignored_word_is_ignored_whatever_the_rule_was() {
+        let mut config = LanguageTool::default();
+        config.ignored_words.push("egui".to_string());
+        let mut check = check(vec![prose("egui draws it")]);
+        check.config = std::sync::Arc::new(config);
+        let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
+        let body = json!({
+            "matches": [{ "offset": 0, "length": 4,
+                          "rule": { "id": "PROPER_NOUNS", "issueType": "grammar",
+                                    "category": { "id": "CASING" } } }]
         });
         assert!(convert(&check, &text, &body).is_empty());
     }

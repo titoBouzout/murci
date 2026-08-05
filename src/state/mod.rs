@@ -4189,20 +4189,66 @@ impl AppState {
 
     /// `language-tool.json` changed: the checker, its scopes, its ignore lists.
     ///
-    /// Everything derived from it is dropped rather than kept and hoped for —
-    /// a squiggle produced under the old rules is exactly the stale answer the
-    /// derived layer exists to prevent — and the next window that is coloured
-    /// asks again.
+    /// Nothing produced under the old rules may survive it — that is the stale
+    /// answer the derived layer exists to prevent — but "drop it all" and "drop
+    /// what the new rules would not say" are different amounts of screen, and
+    /// this is a file the *buttons in the report* write. Pressing Ignore used to
+    /// blank every squiggle in the file and every colour under them, and the
+    /// user watched the window come back a second later out of a round trip they
+    /// did not ask for. What they asked for was one word to stop being wrong.
+    ///
+    /// So the answers already in hand are put through the new rules instead of
+    /// being thrown away: a word now ignored, a rule now off, a file now
+    /// skipped — those complaints go this frame, and every other mark stays
+    /// exactly where it was. Only a change to the *scopes* — what counts as
+    /// prose at all — needs the colourer, because the prose runs are part of the
+    /// map it produces; and then the map is marked stale rather than cleared, so
+    /// the colours on screen stay up while the new ones are computed.
     fn set_language_tool(&mut self, config: crate::user::language_tool::LanguageTool) {
+        let was = self.language_tool.clone();
         self.language_tool = std::sync::Arc::new(config.clamped());
+        let now = self.language_tool.clone();
+        // What the colourer was told to look for. Everything else in this file
+        // is read after the map, on the answers, and costs it nothing.
+        let recolour = was.enabled != now.enabled
+            || was.scopes != now.scopes
+            || was.skip_scopes != now.skip_scopes;
         // Bounded by what is open, which is bounded by the tabs there are.
         for doc in self.docs.values_mut() {
-            doc.corrections.clear();
+            let silenced = !now.enabled
+                || recolour
+                || doc.path.as_deref().is_some_and(|p| now.skips_file(p));
+            let version = doc.version;
+            match silenced {
+                // Nothing that is up can be trusted: either the checker is off,
+                // this file is off, or the runs the marks were made from are
+                // about to be different runs.
+                true => {
+                    doc.corrections.accept(version, Vec::new());
+                }
+                // The same answers, minus the ones the user has just said they
+                // do not want to hear.
+                false => {
+                    if let Some(items) = doc.corrections.get_mut() {
+                        items.retain(|c| {
+                            !now.ignores_word(c.text.trim())
+                                && !now.disabled_rules.iter().any(|r| *r == c.rule)
+                        });
+                    }
+                }
+            }
+            // Whatever was sent last is no longer what would be sent, so the
+            // guard against sending the same window twice has to let one more
+            // through.
             doc.prose_sent = None;
-            // The scopes the colourer looks for come from this file, so the
-            // map in hand was built without them (or with the old ones).
-            doc.dirty_from = doc.dirty_from.min(doc.highlight_window.0);
-            doc.highlights.clear();
+            if recolour {
+                // The scopes the colourer looks for come from this file, so the
+                // map in hand was built without them (or with the old ones).
+                // Stale, not cleared: the colours are mostly still right, and
+                // dropping them flashes the whole document white.
+                doc.dirty_from = doc.dirty_from.min(doc.highlight_window.0);
+                doc.highlights.stale();
+            }
         }
     }
 
@@ -4248,6 +4294,14 @@ impl AppState {
         let Some(map) = document.highlights.get() else {
             return;
         };
+        // A map that is only being *shown* while its replacement is computed
+        // describes text that has moved on. Its prose runs are offsets into
+        // that text, so a check built from them would come back with marks in
+        // the wrong places — and unlike a colour, a mark in the wrong place is
+        // a complaint about a word nobody wrote.
+        if document.highlights.is_stale(document.version) {
+            return;
+        }
         if map.prose.is_empty() {
             // Nothing to check here. Say so, so the squiggles from the window
             // before this one do not linger over code they were never about.
@@ -5592,6 +5646,13 @@ impl AppState {
         // What identifies it once the borrow is over: where it starts, which
         // no two corrections share.
         let answered = (correction.line, correction.start_u16);
+        // What the run being replaced was worth in the coordinates the marks
+        // are written in, and what is going in its place, so the marks after it
+        // can be moved by the difference.
+        let was_u16 = correction.end_u16.saturating_sub(correction.start_u16);
+        let now_u16 = replacement.encode_utf16().count();
+        let after_u16 = correction.end_u16;
+        let same_line = correction.end_line == correction.line;
         if let Some(view) = self.views.get_mut(&view) {
             view.set_carets(vec![Caret {
                 anchor: start,
@@ -5603,9 +5664,30 @@ impl AppState {
         self.edit(view, EditOp::Insert(replacement), w);
         // The complaint is answered: the squiggle goes now rather than when
         // the next check comes back, which is a second away over a network.
+        //
+        // And the marks *after* it on that line move by what the replacement
+        // was worth. They are written as line and UTF-16 column, so a word one
+        // letter shorter than the one it replaced leaves every squiggle to its
+        // right one letter wide of the word it is about — for the second or so
+        // until the next answer arrives, which is exactly long enough to see
+        // them slide back. Only that one line: a suggestion is a word, and a
+        // word has no newline in it, so nothing below has moved.
         if let Some(document) = self.docs.get_mut(doc_id) {
             if let Some(items) = document.corrections.get_mut() {
                 items.retain(|c| (c.line, c.start_u16) != answered);
+                if same_line && now_u16 != was_u16 {
+                    let (line, shift) = (answered.0, now_u16 as isize - was_u16 as isize);
+                    let moved = |column: usize| (column as isize + shift).max(0) as usize;
+                    for item in items.iter_mut().filter(|c| c.line == line) {
+                        if item.start_u16 < after_u16 {
+                            continue;
+                        }
+                        item.start_u16 = moved(item.start_u16);
+                        if item.end_line == line {
+                            item.end_u16 = moved(item.end_u16);
+                        }
+                    }
+                }
             }
         }
     }
@@ -9038,6 +9120,60 @@ mod tests {
         state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
         assert!(state.win().report.is_none());
         assert!(state.language_tool.ignores_word("main"));
+    }
+
+    /// Ignoring one word takes one mark off the screen and leaves the rest of
+    /// them, and the colours under them, exactly where they were.
+    ///
+    /// The button used to drop every answer in every open document and every
+    /// colour with them, so a click meant to silence one word blanked the
+    /// window and filled it in again a round trip later.
+    #[test]
+    fn ignoring_a_word_takes_its_own_mark_and_no_others() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let version = state.docs[doc].version;
+        let mark = |start: usize, end: usize, text: &str, rule: &str| {
+            crate::state::document::Correction {
+                line: 0,
+                start_u16: start,
+                end_line: 0,
+                end_u16: end,
+                message: String::new(),
+                short: String::new(),
+                replacements: vec!["main".into()],
+                rule: rule.into(),
+                category: "TYPOS".into(),
+                misspelling: true,
+                scope: std::sync::Arc::from("comment"),
+                text: text.into(),
+                language: "en-US".into(),
+            }
+        };
+        state.docs[doc].corrections.accept(
+            version,
+            vec![
+                mark(3, 7, "main", "MORFOLOGIK_RULE_EN_US"),
+                mark(8, 10, "fn", "MORFOLOGIK_RULE_EN_US"),
+                mark(11, 12, "x", "PROPER_NOUNS"),
+            ],
+        );
+
+        state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
+        let left = state.docs[doc].corrections.get().expect("still marks to draw");
+        assert_eq!(
+            left.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+            ["fn", "x"],
+            "the word that was ignored, and only it",
+        );
+
+        // A rule is the same question about a different column of the answer.
+        state.apply(Action::IgnoreRule { view: tab, at: 11 }, &w);
+        let left = state.docs[doc].corrections.get().expect("still marks to draw");
+        assert_eq!(
+            left.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+            ["fn"],
+        );
     }
 
     /// A jump within a file can be undone, and a short move cannot: back would

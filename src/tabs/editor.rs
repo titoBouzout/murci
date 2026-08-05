@@ -973,6 +973,16 @@ fn draw(
         }
     }
 
+    // A click that landed on one of the prose checker's marks, which asks about
+    // the mark — the same question resting on it asks, answered without the
+    // wait, because a click is someone who has already decided to ask.
+    //
+    // Kept here rather than pushed where it is noticed: the report on screen
+    // answers a press outside itself with `CloseReport`, and that press is this
+    // one. Both actions are drained in the order they were pushed, so this has
+    // to go in after the box has had its say or the box would close on the very
+    // click that opened it.
+    let mut clicked_mark: Option<Action> = None;
     if let Some(pos) = response.interact_pointer_pos().filter(|_| !on_rail) {
         let on_text = pos.x >= rect.left() + gutter_w;
         {
@@ -1129,6 +1139,23 @@ fn draw(
                     resolve(button, 3);
                 }
             }
+            // On a mark, and it was the left button that landed there: the box
+            // opens now rather than after the rest a hover would need. Not
+            // transient — a click is deliberate, so the answer stays until it
+            // is dismissed, the way the one a right click opens does.
+            if on_text
+                && !opened
+                && response.clicked_by(egui::PointerButton::Primary)
+                && doc.correction_at(target).is_some()
+            {
+                clicked_mark = Some(Action::ShowReport {
+                    view: tab,
+                    at: target,
+                    pointer: Some((pos.x, pos.y)),
+                    transient: false,
+                });
+            }
+
             // Cleared by the button coming up, whatever came of the press —
             // a drag that ends far from where it began reports no click at
             // all, and a flag left set would swallow the next one.
@@ -1301,6 +1328,7 @@ fn draw(
             actions.extend(crate::ui::report::show(state, ui, &report, correction, anchor));
         }
     }
+    actions.extend(clicked_mark);
 
     // Follow the caret. The editor cannot mutate scroll, so it asks.
     if view.scroll_to_cursor {
