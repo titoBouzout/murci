@@ -304,9 +304,11 @@ its top level: it is one folder per question, `settings/` (`settings.json`,
 `language-tool.json`) for how the editor behaves, `theme/` (`theme.json` and
 `color-schemes/`) for how it looks, `shortcuts/` (`keymap.json`,
 `mousemap.json`) and `menus/` (`tab.json`, `editor.json`, `tree.json`) for what
-an input means, `session/` (`session.json`, `folders.json`, `places.bin` — the
-one file here the editor writes for itself, a bounded binary cache of where it
-was in each file it has been in lately) for where you were, and `syntaxes/` and
+an input means, `session/` (`session.json`, `folders.json`, and the two files
+here the editor writes for itself: `places.bin`, a bounded binary cache of
+where it was in each file it has been in lately, and `undo.bin`, the undo and
+redo stacks of the files that were open, read only when somebody presses
+Ctrl+Z) for where you were, and `syntaxes/` and
 `fonts/` for files the user drops in. A scheme or a syntax of theirs is listed
 with a `user: ` prefix wherever it is named.
 

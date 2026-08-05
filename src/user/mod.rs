@@ -28,6 +28,7 @@ pub mod schemes;
 pub mod session;
 pub mod settings;
 pub mod theme;
+pub mod undo;
 
 use std::path::{Path, PathBuf};
 
@@ -346,6 +347,13 @@ pub fn session_path() -> Option<PathBuf> {
 /// an empty one and a missing one mean the same thing.
 pub fn places_path() -> Option<PathBuf> {
     dir().map(|d| d.join(places::PLACES))
+}
+
+/// And its memory of how the files that *are* open got that way. A cache like
+/// the places, created by the editor and never by `ensure`, and read only when
+/// somebody presses undo.
+pub fn undo_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(undo::UNDO))
 }
 
 /// Which of the editor's own files a path is, when it is one of them.

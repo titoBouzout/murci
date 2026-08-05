@@ -139,6 +139,10 @@ pub enum Action {
     /// The editor's memory of where it was in files that are *not* open. Read
     /// once, at start; boxed for the same reason.
     RestorePlaces(Box<crate::user::places::Places>),
+    /// And its memory of how the files that *are* open got that way, from the
+    /// fs worker — asked for by the first undo that finds an empty stack, and
+    /// boxed for the same reason as the other two.
+    UndoHistoryLoaded(Box<crate::user::undo::Store>),
     Status(String),
     Quit,
 

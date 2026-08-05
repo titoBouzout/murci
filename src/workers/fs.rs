@@ -101,6 +101,10 @@ pub enum FsRequest {
     /// path and one small read — never a `git` subprocess, and never anything
     /// proportional to the repository.
     GitHead(PathBuf),
+    /// The undo histories kept from last time. One bounded read, one decode
+    /// and one `stat` per entry, asked for by the first undo in a tab whose
+    /// stack is empty — never at startup, and never twice.
+    UndoHistory,
 }
 
 /// Two threads, because they answer to different clocks. Listing a directory
@@ -206,6 +210,12 @@ impl FsHandle {
     /// Ask what branch the repository holding this folder is on. On the tree
     /// thread with the listings: it is a handful of `metadata` calls and a
     /// two-line file, and the status line is waiting for it.
+    /// Down `io`: it is a read of a file that may be megabytes, and the user
+    /// pressing Ctrl+Z can wait for it far more happily than an expanding
+    /// folder can wait behind it.
+    pub fn undo_history(&self) {
+        let _ = self.io.send(FsRequest::UndoHistory);
+    }
     pub fn git_head(&self, dir: PathBuf) {
         let _ = self.tree.send(FsRequest::GitHead(dir));
     }
@@ -484,6 +494,15 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         let _ = actions.send(Action::SaveFailed { path, error });
                     }
                 }
+            }
+            FsRequest::UndoHistory => {
+                let mut store = crate::user::undo::Store::load();
+                // The `stat` per entry happens here rather than on the UI
+                // thread: what arrives is a store already stripped of every
+                // history whose file has been written by something else since,
+                // so adopting one costs a map lookup and no syscall at all.
+                store.verify();
+                let _ = actions.send(Action::UndoHistoryLoaded(Box::new(store)));
             }
             // Listings and watches belong to the tree thread.
             FsRequest::ListDir(_)

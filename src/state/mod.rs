@@ -262,6 +262,20 @@ pub struct AppState {
     /// What each watch scope last asked the fs worker for, so a resync that
     /// changes nothing costs one comparison instead of a message and a diff.
     watching: HashMap<WatchScope, Vec<PathBuf>>,
+    /// The undo histories kept from last time, once somebody has asked for
+    /// them. `None` is "not read yet", which is the ordinary state of a
+    /// session where nobody pressed Ctrl+Z — the file is never opened.
+    ///
+    /// Entries leave it as they are claimed, so it empties as the tabs that
+    /// came back are worked in, and a history is never handed to two buffers.
+    undo_store: Option<crate::user::undo::Store>,
+    /// Whether the read has been asked for. One in-flight job for the whole
+    /// program, and one for the whole run: there is one file.
+    undo_asked: bool,
+    /// The undo that is waiting on that read, so the keystroke that asked is
+    /// the keystroke that happens when it lands. Coalesced to one — an
+    /// impatient second press is the same request, not a queue.
+    undo_pending: Option<(TabId, bool)>,
     /// How deep `apply` currently is in itself. An action that resolves into
     /// others must record one jump, not one per step, so only the outermost
     /// call compares where the caret was against where it ended up.
@@ -339,6 +353,9 @@ impl Default for AppState {
             settings_touched: None,
             conflicts: HashSet::new(),
             watching: HashMap::new(),
+            undo_store: None,
+            undo_asked: false,
+            undo_pending: None,
             applying: 0,
             link_probe: None,
         }
@@ -1131,6 +1148,14 @@ impl AppState {
             }
             Action::RestoreSession(session) => self.restore_session(*session, w),
             Action::RestorePlaces(places) => self.places = *places,
+            Action::UndoHistoryLoaded(store) => {
+                self.undo_store = Some(*store);
+                // And the keystroke that asked for it, now that there is
+                // something for it to walk back through.
+                if let Some((tab, undo)) = self.undo_pending.take() {
+                    self.undo_redo(tab, undo, w);
+                }
+            }
             Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op)),
             Action::CopyText(text) => {
                 self.set_status(format!("copied {text}"));
@@ -2525,6 +2550,16 @@ impl AppState {
                     // Our own save coming back round is not news.
                     if self.was_written_here(path) || !path.is_file() {
                         continue;
+                    }
+                    // Whatever this file was when its history was stored, it
+                    // is not that now. The worker checked the file when it
+                    // read the store, but that may have been hours ago, and a
+                    // history is a list of splices at absolute offsets: an
+                    // entry that has outlived the text it describes is the one
+                    // thing here that could corrupt a buffer, so it goes the
+                    // moment the file is known to have moved on.
+                    if let Some(store) = self.undo_store.as_mut() {
+                        store.take(path);
                     }
                     if !dirty {
                         // Open, untouched: it follows what is on disk. Lazy,
@@ -5264,6 +5299,12 @@ impl AppState {
         // not anything under the moved path happens to be open — which is why
         // this is above the early return below.
         self.places.retarget(from, to);
+        // And the histories kept for the files that were open last time, when
+        // they have been read: an entry left under the old name would be
+        // offered to whatever appears there next.
+        if let Some(store) = self.undo_store.as_mut() {
+            store.retarget(from, to);
+        }
         // Which open buffers the move covers, and where each one lands. The
         // path itself, and — when it is a folder — everything below it.
         let moved: Vec<(DocId, PathBuf, PathBuf)> = self
@@ -6004,6 +6045,23 @@ impl AppState {
         let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
             return;
         };
+        // An empty stack in a tab that was just restored may only *look*
+        // empty: the steps that got this file into this shape are in a file of
+        // their own, and this is the keystroke that asks for it. Once — the
+        // reply carries every document's, and the read never happens again.
+        if self.wants_history(doc_id) {
+            match self.undo_store.is_some() {
+                true => self.adopt_history(doc_id),
+                false => {
+                    self.undo_pending = Some((tab, undo));
+                    if !self.undo_asked {
+                        self.undo_asked = true;
+                        w.fs.undo_history();
+                    }
+                    return;
+                }
+            }
+        }
         let carets = {
             let Some(doc) = self.docs.get_mut(doc_id) else {
                 return;
@@ -6024,6 +6082,101 @@ impl AppState {
         self.follow_edits(tab, doc_id, &edits);
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
+    }
+
+    /// Whether this document might have a history on disk worth asking for.
+    ///
+    /// Both stacks empty is the whole test, and it is exact: a transaction is
+    /// pushed by every edit and never dropped except by undo, which pushes to
+    /// the other stack. So a document with neither has not been edited since
+    /// it was opened, which is precisely the state a restored tab is in — and
+    /// precisely the state in which its text is still the text the stored
+    /// history was recorded against.
+    fn wants_history(&self, doc: DocId) -> bool {
+        self.docs
+            .get(doc)
+            .is_some_and(|d| d.path.is_some() && d.undo.is_empty() && d.redo.is_empty())
+    }
+
+    /// Give a document the history that was kept for it, if it is still that
+    /// document's history.
+    ///
+    /// Two map lookups and a move. The file half of the guard — whether
+    /// anything else has written the file since — was answered on the worker
+    /// before this store arrived; what is left is what only the buffer can
+    /// say. Claimed by taking, so no second buffer can be handed the same
+    /// absolute offsets.
+    fn adopt_history(&mut self, doc: DocId) {
+        let Some(store) = self.undo_store.as_mut() else { return };
+        let Some(document) = self.docs.get_mut(doc) else { return };
+        let Some(path) = document.path.clone() else { return };
+        let Some(entry) = store.take(&path) else { return };
+        if !entry.stamp.fits(document.len_chars(), document.is_dirty()) {
+            return;
+        }
+        document.undo = entry.undo;
+        document.redo = entry.redo;
+    }
+
+    /// What to write on the way out, or `None` when the file on disk is
+    /// already right.
+    ///
+    /// Only the documents still open: a history dies with its last view during
+    /// a session anyway, so a file no tab holds has nothing to carry. What is
+    /// written for each is its live stack — or, for a tab nobody edited or
+    /// undid in, whatever was kept for it last time, passed through untouched
+    /// so that two quiet restarts in a row do not quietly lose it.
+    ///
+    /// Bounded by the open tabs, on the way out, where there is no frame left
+    /// to miss. The one syscall per document is [`Stamp::of`]'s.
+    pub fn undo_histories(&self) -> Option<crate::user::undo::Store> {
+        use crate::user::undo::{self, Entry, Stamp, Store};
+        let edited = self
+            .docs
+            .values()
+            .any(|doc| !doc.undo.is_empty() || !doc.redo.is_empty());
+        // Nobody edited anything and nobody asked for the file: whatever is in
+        // it is what we would write, so it is not opened at all.
+        if !edited && self.undo_store.is_none() {
+            return None;
+        }
+        // Only now, and only if it was never read this session — the entries
+        // for tabs that came back and were never touched are in it.
+        let kept = match &self.undo_store {
+            Some(store) => store.clone(),
+            None => Store::load(),
+        };
+        let mut out = Store::default();
+        for doc in self.docs.values() {
+            // Composed text a server sent is not a file and cannot be undone
+            // back into one.
+            if doc.read_only {
+                continue;
+            }
+            let Some(path) = doc.path.clone() else { continue };
+            if doc.undo.is_empty() && doc.redo.is_empty() {
+                // Untouched this session, so what was kept for it still
+                // describes it — including the stamp, which is why it is
+                // carried whole rather than re-stamped.
+                if let Some(entry) = kept.get(&path) {
+                    out.insert(path, entry.clone());
+                }
+                continue;
+            }
+            // Trimmed as it is copied, not after: a day of editing leaves a
+            // stack far bigger than what will be written, and cloning the
+            // whole of it to encode the last half-megabyte would be a copy the
+            // size of the session, on the way out, for nothing.
+            out.insert(
+                path.clone(),
+                Entry {
+                    stamp: Stamp::of(Some(&path), doc.len_chars(), doc.is_dirty()),
+                    undo: undo::tail(&doc.undo, undo::MAX_DOC_BYTES).to_vec(),
+                    redo: undo::tail(&doc.redo, undo::MAX_DOC_BYTES).to_vec(),
+                },
+            );
+        }
+        Some(out)
     }
 
     /// Run one operation at every caret, as one undoable transaction.
@@ -8821,6 +8974,111 @@ mod tests {
         assert_eq!(text(&state), "hello");
         state.apply(Action::Undo { tab }, &w);
         assert_eq!(text(&state), "");
+    }
+
+    /// A restart is not a reason to lose what you could have taken back. The
+    /// first Ctrl+Z in a tab whose stack is empty asks the worker for the file
+    /// of histories, and *is* the undo that happens when it lands.
+    #[test]
+    fn undo_survives_a_restart() {
+        let (w, _rx) = Workers::new();
+        let dir = std::env::temp_dir().join("text-editor-undo-restart");
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.canonicalize().unwrap();
+        let path = dir.join("a.rs");
+        std::fs::write(&path, "hello\n").unwrap();
+
+        let mut state = AppState::default();
+        state.apply(Action::FileLoaded { path: path.clone(), text: "hello\n".into() }, &w);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste(" world".into()) }, &w);
+        let doc = state.view(tab).unwrap().doc;
+        assert_eq!(state.docs[doc].text.to_string(), " worldhello\n");
+
+        // What the editor would write on the way out, through its own file.
+        let store = state.undo_histories().expect("something was edited");
+        let mut store = crate::user::undo::decode(&store.encode());
+        // The worker's half of the guard: an unsaved buffer's history needs no
+        // file to agree with it, so it survives.
+        store.verify();
+        assert!(store.get(&path).is_some());
+
+        // A new run, the tab back with the text the session file carried —
+        // which is unsaved from the first frame, the way `RestoreBuffer`
+        // leaves it.
+        let mut back = AppState::default();
+        back.apply(Action::FileLoaded { path: path.clone(), text: " worldhello\n".into() }, &w);
+        let tab = back.active_tab_id().unwrap();
+        let doc = back.view(tab).unwrap().doc;
+        back.docs[doc].saved_version = 0;
+        assert!(back.docs[doc].undo.is_empty(), "nothing has been typed in it yet");
+
+        // The keystroke asks, and does nothing until the answer comes.
+        back.apply(Action::Undo { tab }, &w);
+        assert!(back.undo_asked);
+        assert_eq!(back.docs[doc].text.to_string(), " worldhello\n");
+
+        back.apply(Action::UndoHistoryLoaded(Box::new(store)), &w);
+        assert_eq!(
+            back.docs[doc].text.to_string(),
+            "hello\n",
+            "the keystroke that asked is the one that happened"
+        );
+        // And forward again, because the redo stack came back with it.
+        back.apply(Action::Redo { tab }, &w);
+        assert_eq!(back.docs[doc].text.to_string(), " worldhello\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The history is only ever replayed into the text it was recorded
+    /// against. A buffer that is not that text keeps its empty stack rather
+    /// than having splices at absolute offsets run into it.
+    #[test]
+    fn a_history_is_not_replayed_into_different_text() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-mismatch.rs");
+
+        let mut state = AppState::default();
+        state.apply(Action::FileLoaded { path: path.clone(), text: "hello\n".into() }, &w);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste(" world".into()) }, &w);
+        let store = state.undo_histories().unwrap();
+
+        // The same file, but somebody else's text in it: a different length is
+        // enough to know this is not the buffer those offsets describe.
+        let mut back = AppState::default();
+        back.apply(
+            Action::FileLoaded { path: path.clone(), text: "something else entirely\n".into() },
+            &w,
+        );
+        let tab = back.active_tab_id().unwrap();
+        let doc = back.view(tab).unwrap().doc;
+        back.docs[doc].saved_version = 0;
+        back.apply(Action::Undo { tab }, &w);
+        back.apply(Action::UndoHistoryLoaded(Box::new(store)), &w);
+        assert!(back.docs[doc].undo.is_empty(), "not this buffer's history");
+        assert_eq!(back.docs[doc].text.to_string(), "something else entirely\n");
+    }
+
+    /// A session that edited nothing and asked for nothing does not rewrite
+    /// the file: there is nothing in it we would not put back.
+    #[test]
+    fn a_session_that_changed_nothing_writes_nothing() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded {
+                path: std::env::temp_dir().join("text-editor-undo-quiet.rs"),
+                text: "hello\n".into(),
+            },
+            &w,
+        );
+        assert!(state.undo_histories().is_none());
+
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+        assert!(state.undo_histories().is_some(), "and one that did, does");
     }
 
     /// Backspace is its own run, and does not join the typing it is undoing by
