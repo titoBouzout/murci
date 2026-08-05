@@ -5,9 +5,9 @@ a command palette, tab bar, flippable sidebar with pluggable panels, a lazy file
 and a custom viewport-virtualized editor widget with Sublime-syntax highlighting
 and an LSP client.
 
-`IMPLEMENTATION.md` is the design document — architecture, rationale, status,
-and known limitations. Read it before making structural changes, and keep it in
-sync when a change invalidates something it says.
+There is no design document: the rationale lives in the comments at the code it
+explains, where it cannot drift out of step with it. Read the file you are
+changing, and leave the reasoning there.
 
 ## The hard rule: fast, lazy, never stale
 
