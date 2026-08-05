@@ -61,13 +61,16 @@ pub fn show(
     let metrics = &theme.metrics;
     let (view, at) = (report.view, report.at);
 
-    // As wide as the theme asks for, or as wide as the row of buttons needs —
-    // whichever is more. Everything else in the box wraps to it; the buttons
-    // are the one thing that cannot.
+    // As wide as the theme asks for, or as wide as the widest row of buttons
+    // needs — whichever is more, and never wider than the screen, since a
+    // suggestion long enough to want that is still a box that has to be looked
+    // at. Everything else in the box wraps to it; the buttons are the one thing
+    // that cannot.
+    let screen = ui.ctx().content_rect();
     let width = metrics
         .report_width
-        .max(buttons_width(ui, state) + metrics.report_padding.horizontal());
-    let screen = ui.ctx().content_rect();
+        .max(buttons_width(ui, state, correction) + metrics.report_padding.horizontal())
+        .min(screen.width() - 8.0);
     let pointer = report.pointer.map(|(x, y)| Pos2::new(x, y));
     // Where the first suggestion sat inside the box last time this very mark
     // was drawn. One slot rather than one per mark: only one report is up at a
@@ -291,53 +294,65 @@ fn rows(
     };
     ui.label(egui::RichText::new(message).size(size).color(theme.text_dim));
 
-    // And what to put there instead. Not always words — "remove the duplicate
-    // space" arrives as a replacement of two spaces by one — so a suggestion
-    // that has nothing to show is named by what it does rather than drawn as
-    // an empty button.
-    // And what to put there instead, with "Ignore" pushed to the right end of
-    // the same row: leave the word alone is the last of the answers about this
-    // word, so it belongs beside them rather than among the three that are
-    // about a rule, a scope or a file. Right-aligned and quiet, so the row
-    // still reads as "here is what to put there" first.
+    // And what to put there instead, with "Ignore" straight after the last of
+    // them: leaving the word alone is the last of the answers about this word,
+    // so it stands at the end of them rather than across the box at the right
+    // edge, where it read as a fourth thing of some other kind. They are one
+    // run of answers, read left to right, and the run stops where it stops.
     let offered = correction.replacements.len().min(SUGGESTIONS);
     let mut first: Option<Rect> = None;
     ui.add_space(gap);
-    ui.horizontal(|ui| {
-        ui.with_layout(
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                if button(ui, IGNORE, state).clicked() {
-                    actions.push(Action::IgnoreWord { view, at });
+    ui.scope(|ui| {
+        // One height for the whole row, told to the layout as well as to the
+        // buttons. Every one of them is an answer about this word, so they are
+        // one row of one kind of thing — and egui centres a widget inside the
+        // height it believes a row to be (`interact_size.y`), each nested
+        // layout deciding that for itself. A row built of two sizes of button
+        // in nested layouts is a row where the sizes differ *and* nothing sits
+        // on the same line as anything. With one font, one minimum size and
+        // that size given to the layout, centring is the identity and the row
+        // cannot come out crooked.
+        let height = ui.ctx().fonts_mut(|f| f.row_height(&egui::FontId::proportional(size)))
+            + ui.spacing().button_padding.y * 2.0;
+        ui.spacing_mut().interact_size.y = height;
+        // And it never wraps, like the row of three above it: the box is made
+        // wide enough for these captions (`buttons_width` measures them, from
+        // the same strings they are drawn from), so a suggestion that is a
+        // phrase widens the box instead of dropping "Ignore" onto a line of its
+        // own — where it would look like an answer to some other question.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.horizontal(|ui| {
+            for index in 0..offered {
+                // Only the first is filled: they arrive ranked, and the top one
+                // is the answer — a row of identically loud buttons makes the
+                // reader choose between four things instead of taking the one
+                // that is right.
+                let button = answer(ui, &caption(correction, index), state, index == 0, height);
+                if index == 0 {
+                    first = Some(button.rect);
                 }
-                // The suggestions themselves read left to right in what is
-                // left of the row, and wrap within it when a replacement is a
-                // whole phrase rather than a word.
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for index in 0..offered {
-                            let caption = match correction.replacements[index].trim().is_empty() {
-                                false => correction.replacements[index].clone(),
-                                true => "remove".to_string(),
-                            };
-                            // Only the first is filled: they arrive ranked, and
-                            // the top one is the answer — a row of identically
-                            // loud buttons makes the reader choose between four
-                            // things instead of taking the one that is right.
-                            let button = suggestion(ui, &caption, state, index == 0);
-                            if index == 0 {
-                                first = Some(button.rect);
-                            }
-                            if button.clicked() {
-                                actions.push(Action::ApplyCorrection { view, at, index });
-                            }
-                        }
-                    });
-                });
-            },
-        );
+                if button.clicked() {
+                    actions.push(Action::ApplyCorrection { view, at, index });
+                }
+            }
+            if answer(ui, IGNORE, state, false, height).clicked() {
+                actions.push(Action::IgnoreWord { view, at });
+            }
+        });
     });
     first
+}
+
+/// What one suggestion's button says. Not always words — "remove the duplicate
+/// space" arrives as a replacement of two spaces by one — so a suggestion with
+/// nothing to show is named by what it does rather than drawn as an empty
+/// button. Written once because the row is measured from the same strings it is
+/// drawn from: a caption computed two ways is a row that overflows the box.
+fn caption(correction: &Correction, index: usize) -> String {
+    match correction.replacements[index].trim().is_empty() {
+        false => correction.replacements[index].clone(),
+        true => "remove".to_string(),
+    }
 }
 
 /// The three "never again" buttons, in the order they are drawn: this rule,
@@ -350,22 +365,34 @@ pub const DISABLE: [&str; 3] = ["Disable Rule", "Disable Scope", "Disable File"]
 /// suggestions instead.
 pub const IGNORE: &str = "Ignore";
 
-/// How wide that row wants to be: the captions, the padding a button puts
-/// around one, and the gaps between them. A few strings and a font — it is not
-/// proportional to anything, and it runs only while a report is open. The
-/// suggestion row is measured with them because "Ignore" sits at its right
-/// end, and a box too narrow for both would put it under the suggestions.
-fn buttons_width(ui: &egui::Ui, state: &AppState) -> f32 {
-    let font = egui::FontId::proportional(state.settings().font_size - 2.0);
+/// How wide the widest row of buttons wants to be: the captions, the padding a
+/// button puts around one, and the gaps between them. A few strings and a font
+/// — it is not proportional to anything, and it runs only while a report is
+/// open.
+///
+/// Both rows, because neither of them wraps: the three "never again" buttons at
+/// their quieter size, and the suggestions with "Ignore" at the end of them at
+/// the reading size. Whichever wants more room is what the box opens at, so a
+/// long replacement makes a wider box rather than a broken row.
+fn buttons_width(ui: &egui::Ui, state: &AppState, correction: &Correction) -> f32 {
+    let quiet = egui::FontId::proportional(state.settings().font_size - 2.0);
+    let reading = egui::FontId::proportional(state.settings().font_size);
     let padding = ui.spacing().button_padding.x * 2.0;
-    let gaps = ui.spacing().item_spacing.x * (DISABLE.len() - 1) as f32;
-    let text: f32 = ui.ctx().fonts_mut(|f| {
-        DISABLE
-            .iter()
-            .map(|caption| caption.chars().map(|c| f.glyph_width(&font, c)).sum::<f32>())
-            .sum()
-    });
-    text + padding * DISABLE.len() as f32 + gaps
+    let gap = ui.spacing().item_spacing.x;
+    let offered = correction.replacements.len().min(SUGGESTIONS);
+    ui.ctx().fonts_mut(|f| {
+        let mut button = |font: &egui::FontId, caption: &str| {
+            caption.chars().map(|c| f.glyph_width(font, c)).sum::<f32>() + padding + gap
+        };
+        let never: f32 = DISABLE.iter().map(|c| button(&quiet, c)).sum();
+        let answers: f32 = (0..offered)
+            .map(|index| button(&reading, &caption(correction, index)))
+            .sum::<f32>()
+            + button(&reading, IGNORE);
+        // One gap too many was counted in each — there is none after the last
+        // button — and the wider row is the one the box has to hold.
+        never.max(answers) - gap
+    })
 }
 
 /// One of the "never again" buttons: quiet, because they are the answers you
@@ -378,16 +405,31 @@ fn button(ui: &mut egui::Ui, caption: &str, state: &AppState) -> egui::Response 
     ))
 }
 
-/// One of the suggestions: what the box is mostly for, so it is the thing that
-/// looks pressable. Only the top-ranked one is filled — the rest are the same
-/// button without the colour, so the row has one answer in it and two
-/// alternatives rather than three equal claims.
-fn suggestion(ui: &mut egui::Ui, caption: &str, state: &AppState, primary: bool) -> egui::Response {
+/// One answer about this word: a suggestion, or "Ignore" at the end of them.
+/// What the box is mostly for, so these are the things that look pressable.
+/// Only the top-ranked suggestion is filled — the rest are the same button
+/// without the colour, so the row has one answer in it and two alternatives
+/// rather than three equal claims.
+///
+/// The same reading size and the same minimum height for every one of them,
+/// "Ignore" included: they are a row of one kind of thing, and a row of buttons
+/// that are not the same size is read as a row of buttons that do not do the
+/// same kind of thing. `min_size` rather than trust in the captions being set
+/// in the same font — a suggestion is the server's text and may be in another
+/// script, whose glyphs are taller.
+fn answer(
+    ui: &mut egui::Ui,
+    caption: &str,
+    state: &AppState,
+    primary: bool,
+    height: f32,
+) -> egui::Response {
     let button = egui::Button::new(
         egui::RichText::new(caption)
             .size(state.settings().font_size)
             .color(state.theme().text),
-    );
+    )
+    .min_size(egui::vec2(0.0, height));
     ui.add(match primary {
         true => button.fill(state.theme().accent.gamma_multiply(0.55)),
         false => button,
