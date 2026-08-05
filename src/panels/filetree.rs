@@ -397,8 +397,11 @@ impl Panel for FileTreePanel {
                 egui::Stroke::new(metrics.border * 2.0, theme.accent),
             );
 
+            // Carried, not covering: the row is drawn faintly enough to read
+            // the list through it, so you can see the rows it is passing over
+            // and the line waiting for it underneath.
             let rounding = crate::user::theme::rounding(metrics.row_rounding);
-            painter.rect_filled(ghost, rounding, theme.chrome_active.gamma_multiply(0.9));
+            painter.rect_filled(ghost, rounding, theme.chrome_active.gamma_multiply(0.35));
             let row = &rows[root_rows[from]];
             let indent = metrics.row_padding.left;
             let offset = name_offset(metrics);
@@ -407,14 +410,14 @@ impl Panel for FileTreePanel {
                 egui::Align2::CENTER_CENTER,
                 glyph(&row.entry, row.expanded),
                 egui::FontId::proportional(metrics.icon_size),
-                theme.text_dim,
+                theme.text_dim.gamma_multiply(0.6),
             );
             painter.text(
                 ghost.left_center() + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
                 egui::Align2::LEFT_CENTER,
                 &row.entry.name,
                 egui::FontId::proportional(13.0),
-                theme.text,
+                theme.text.gamma_multiply(0.6),
             );
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
 
