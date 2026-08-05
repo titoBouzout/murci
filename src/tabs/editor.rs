@@ -1501,7 +1501,38 @@ fn draw(
     }
 
     if cx.is_active_tab {
-        actions.extend(handle_keys(cx, ui, tab, view, doc, &m));
+        // The text area is a focusable widget like any other, and while it is
+        // the view being typed into it holds egui's keyboard focus: without
+        // that, egui has nowhere to send Tab and hands it to its own focus
+        // navigation, so a Tab in the code jumped the keyboard onto the first
+        // button in the window instead of indenting. Taken only when nothing
+        // else has asked for it — a search box that has the keyboard keeps it.
+        let id = response.id;
+        if ui.memory(|mem| mem.focused()).is_none() {
+            ui.memory_mut(|mem| mem.request_focus(id));
+        }
+        // And these keys are the editor's, not navigation: Tab indents, the
+        // arrows move carets, Escape collapses them. The filter only binds
+        // from the second frame of focus, which is why it is set every frame
+        // rather than once when focus is taken.
+        ui.memory_mut(|mem| {
+            mem.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
+        actions.extend(handle_keys(cx, ui, id, tab, view, doc, &m));
+    } else {
+        // A view that is no longer the one being typed into gives the keyboard
+        // back the moment it stops being it — a popup that opens over this one,
+        // or a dialog whose buttons are the thing to Tab between, would
+        // otherwise be talking to a text area that still held the focus.
+        ui.memory_mut(|mem| mem.surrender_focus(response.id));
     }
 
     actions.extend(hover_watch(cx, ui, &response, tab, doc, &layout, &m, gutter_w));
@@ -3181,13 +3212,15 @@ mod tests {
 fn handle_keys(
     cx: &Ctx<'_>,
     ui: &mut egui::Ui,
+    id: egui::Id,
     tab: TabId,
     view: &EditorView,
     doc: &Document,
     m: &Metrics,
 ) -> Vec<Action> {
-    // Let real egui widgets (the search box, a menu) keep the keyboard.
-    if ui.memory(|mem| mem.focused().is_some()) {
+    // Let real egui widgets (the search box, a menu) keep the keyboard: the
+    // keys are ours only while the text area is what holds the focus.
+    if ui.memory(|mem| mem.focused()) != Some(id) {
         return Vec::new();
     }
 

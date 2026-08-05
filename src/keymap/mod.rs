@@ -184,7 +184,10 @@ impl Keymap {
         // Set when a fired chord is one the platform also spells as a character.
         let mut also_text = false;
         // A focused text field owns bare keys; chorded ones still belong to us.
-        let typing = ctx.egui_wants_keyboard_input();
+        // A *text field* — not merely something focused: the editor itself
+        // holds egui's focus while it is the view being typed into, and a bare
+        // F5 or Escape has to keep working there.
+        let typing = ctx.text_edit_focused();
 
         ctx.input_mut(|input| {
             for binding in self.bindings.iter().rev() {
