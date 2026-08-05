@@ -472,6 +472,9 @@ pub enum Action {
     /// How wide a tab stop is, everywhere. A preference, so it is written back
     /// to `settings.json` like the rest.
     SetTabWidth(usize),
+    /// Stop checking the prose in this view's file — or start again. Written
+    /// to `language-tool.json`, so it outlives the tab.
+    ToggleFileChecked { view: TabId },
     /// Rewrite a document's line terminators, as one undoable change.
     SetLineEnding {
         view: TabId,

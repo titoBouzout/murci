@@ -257,6 +257,14 @@ fn rows(
         if scope.clicked() {
             actions.push(Action::SkipScope { view, at });
         }
+        // And the widest of all: not this file, ever. Beside the others
+        // because it is the same question — "stop telling me about this" —
+        // asked about the thing the user is actually looking at.
+        let file = button(ui, "Skip File", state);
+        crate::ui::tooltip::on(state, &file, "never check the prose in this file");
+        if file.clicked() {
+            actions.push(Action::ToggleFileChecked { view });
+        }
     });
 
     ui.add_space(gap);

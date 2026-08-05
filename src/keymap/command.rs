@@ -263,6 +263,8 @@ pub enum Command {
     IgnoreWord,
     /// Never run the rule that produced this complaint again.
     IgnoreRule,
+    /// Stop checking the prose in this file, or start again.
+    ToggleFileChecked,
     /// Stop checking the kind of text this was found in — the scope, added to
     /// `skip_scopes` in `language-tool.json`.
     SkipScope,
@@ -446,6 +448,7 @@ impl Command {
             ),
             ("Ignore Word".into(), Command::IgnoreWord),
             ("Ignore Rule".into(), Command::IgnoreRule),
+            ("Check This File".into(), Command::ToggleFileChecked),
             ("Stop Checking This Scope".into(), Command::SkipScope),
             ("Show Type".into(), Command::Hover),
             (
@@ -563,6 +566,15 @@ impl Command {
         let view = state.focus();
         Some(match self {
             Command::ToggleLanguageTool => state.language_tool.enabled,
+            // Shown the way round the caption reads: ticked means this file is
+            // being checked, which is the default and the common case.
+            Command::ToggleFileChecked => {
+                let path = view
+                    .and_then(|v| state.views.get(&v))
+                    .and_then(|v| state.docs.get(v.doc))
+                    .and_then(|d| d.path.as_deref())?;
+                !state.language_tool.skips_file(path)
+            }
             Command::ToggleSidebar => state.win().sidebar.visible,
             Command::ToggleMinimap => view.and_then(|v| state.views.get(&v))?.minimap,
             Command::ToggleCurrentLine => view.and_then(|v| state.views.get(&v))?.current_line,
@@ -760,6 +772,7 @@ impl Command {
             },
             "ignore_word" => Command::IgnoreWord,
             "ignore_rule" => Command::IgnoreRule,
+            "toggle_file_checked" | "skip_file" => Command::ToggleFileChecked,
             "skip_scope" | "stop_checking_scope" => Command::SkipScope,
             "indent_using_tabs" => Command::SetIndent { tabs: true },
             "indent_using_spaces" => Command::SetIndent { tabs: false },
@@ -1259,6 +1272,7 @@ impl Command {
                 state.correction(view, at).filter(|c| !c.rule.is_empty())?;
                 Action::IgnoreRule { view, at }
             }
+            Command::ToggleFileChecked => Action::ToggleFileChecked { view: view? },
             Command::SkipScope => {
                 let view = view?;
                 let at = at_or_caret(view)?;

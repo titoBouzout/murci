@@ -132,6 +132,9 @@ pub struct LanguageTool {
     pub skip_scopes: String,
     /// Words the checker is to accept. "Ignore Word" adds to it.
     pub ignored_words: Vec<String>,
+    /// Files never to check, by path. "Don't Check This File" adds to it —
+    /// there is always a file that is prose to a syntax and noise to a person.
+    pub skipped_files: Vec<String>,
     /// Rules never to hear from again, by id (`MORFOLOGIK_RULE_EN_US`,
     /// `WHITESPACE_RULE`…). "Ignore Rule" adds to it.
     pub disabled_rules: Vec<String>,
@@ -179,6 +182,7 @@ impl Default for LanguageTool {
             scopes: SCOPES.to_string(),
             skip_scopes: SKIP_SCOPES.to_string(),
             ignored_words: Vec::new(),
+            skipped_files: Vec::new(),
             disabled_rules: DISABLED_RULES.iter().map(|r| r.to_string()).collect(),
             enabled_rules: Vec::new(),
             disabled_categories: Vec::new(),
@@ -246,6 +250,25 @@ impl LanguageTool {
             .any(|w| w.eq_ignore_ascii_case(word))
     }
 
+    /// Is this file one the user said to leave alone? Compared as the path it
+    /// was added as, which is the canonical one every document carries.
+    pub fn skips_file(&self, path: &std::path::Path) -> bool {
+        let path = path.to_string_lossy();
+        self.skipped_files.iter().any(|p| *p == path)
+    }
+
+    /// Stop checking this file, or start again: the one entry toggles, because
+    /// the one button does.
+    pub fn toggle_file(&mut self, path: &std::path::Path) {
+        let path = path.to_string_lossy().into_owned();
+        match self.skipped_files.iter().position(|p| *p == path) {
+            Some(at) => {
+                self.skipped_files.remove(at);
+            }
+            None => self.skipped_files.push(path),
+        }
+    }
+
     /// Nothing to check for: no selector, so the colourer never even looks.
     pub fn checks_nothing(&self) -> bool {
         self.scopes.trim().is_empty()
@@ -285,6 +308,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("scopes", "Where prose lives, as one scope selector — the same thing a colour scheme writes, terms divided by commas and \" - \" to exclude: \"comment\" is every language's comments, \"string.quoted\" their string literals, \"text.html.markdown\" a markdown file. Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. Empty checks nothing, and then the colourer does not even look."),
     ("skip_scopes", "What is not prose even when the selector above covers it, written the same way: a fenced code block is inside the markdown that says the file is prose, and a URL is not a sentence. This one wins, and \"Stop Checking This\" in a report adds to it."),
     ("ignored_words", "Words the checker accepts. \"Ignore Word\" in the editor's menu adds to it. Matched without regard to case, so a word ignored mid-sentence is ignored at the start of one."),
+    ("skipped_files", "Files never checked, by path. \"Don't Check This File\" in the editor's prose popup adds one and takes it away again — there is always a file a syntax calls prose and a person calls noise."),
     ("disabled_rules", "Rules never to hear from again, by id. What ships here is the set that is about prose on a page and wrong about a file of code: a comment does not start with a capital or end with a full stop, \"->\" is an operator and not an arrow, \"3x4\" is a size, \"id\" is a field name, two spaces are a column somebody aligned, and an unpaired bracket in a comment is code being talked about. Delete a line to hear from that rule again; \"Disable Rule\" in a report adds one. Spelling is \"MORFOLOGIK_RULE_EN_US\", if you ever want it off."),
     ("enabled_rules", "Rules to switch on that the server leaves off, by the same ids."),
     ("disabled_categories", "Whole categories to silence: \"TYPOS\", \"CASING\", \"PUNCTUATION\", \"TYPOGRAPHY\", \"REDUNDANCY\", \"STYLE\", \"COLLOQUIALISMS\", \"CONFUSED_WORDS\", \"SEMANTICS\", \"MISC\"."),

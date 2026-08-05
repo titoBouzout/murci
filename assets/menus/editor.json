@@ -14,6 +14,7 @@
   { "caption": "Open Link", "command": "open_link" },
   { "caption": "-" },
   { "caption": "Language Tool", "command": "toggle_language_tool" },
+  { "caption": "Check This File", "command": "toggle_file_checked" },
   { "caption": "-" },
   { "caption": "Undo", "command": "undo" },
   { "caption": "-" },

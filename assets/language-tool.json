@@ -26,6 +26,9 @@
   // Words the checker accepts. "Ignore Word" in the editor's menu adds to it. Matched without regard to case, so a word ignored mid-sentence is ignored at the start of one.
   "ignored_words": [],
 
+  // Files never checked, by path. "Don't Check This File" in the editor's prose popup adds one and takes it away again — there is always a file a syntax calls prose and a person calls noise.
+  "skipped_files": [],
+
   // Rules never to hear from again, by id. What ships here is the set that is about prose on a page and wrong about a file of code: a comment does not start with a capital or end with a full stop, "->" is an operator and not an arrow, "3x4" is a size, "id" is a field name, two spaces are a column somebody aligned, and an unpaired bracket in a comment is code being talked about. Delete a line to hear from that rule again; "Disable Rule" in a report adds one. Spelling is "MORFOLOGIK_RULE_EN_US", if you ever want it off.
   "disabled_rules": ["UPPERCASE_SENTENCE_START","PUNCTUATION_PARAGRAPH_END","SENTENCE_WHITESPACE","WHITESPACE_RULE","CONSECUTIVE_SPACES","COMMA_PARENTHESIS_WHITESPACE","EN_QUOTES","EN_UNPAIRED_QUOTES","EN_UNPAIRED_BRACKETS","DASH_RULE","ELLIPSIS","ARROWS","MULTIPLICATION_SIGN","ID_CASING","FILE_EXTENSIONS_CASE"],
 

@@ -2615,6 +2615,29 @@ impl AppState {
                     self.set_status(format!("ignoring {word:?}"));
                 }
             }
+            Action::ToggleFileChecked { view } => {
+                self.win_mut().report = None;
+                let path = self
+                    .views
+                    .get(&view)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .and_then(|d| d.path.clone());
+                // A buffer with no file has no name to write down; there is
+                // nothing to remember it by and nothing to put in the file.
+                let Some(path) = path else {
+                    self.set_status("this buffer has no file to skip");
+                    return;
+                };
+                let mut config = (*self.language_tool).clone();
+                config.toggle_file(&path);
+                let skipped = config.skips_file(&path);
+                self.set_language_tool(config);
+                self.save_language_tool(w);
+                self.set_status(match skipped {
+                    true => format!("not checking {}", path.display()),
+                    false => format!("checking {}", path.display()),
+                });
+            }
             Action::IgnoreRule { view, at } => {
                 self.win_mut().report = None;
                 let rule = self
@@ -4211,6 +4234,14 @@ impl AppState {
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
+        // A file the user has switched off. Nothing is sent, and whatever the
+        // last check left behind goes with it — a squiggle from before the
+        // switch is exactly the stale answer this editor does not keep.
+        if document.path.as_deref().is_some_and(|p| config.skips_file(p)) {
+            document.corrections.accept(document.version, Vec::new());
+            document.prose_sent = None;
+            return;
+        }
         let Some(map) = document.highlights.get() else {
             return;
         };
