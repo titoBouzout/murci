@@ -615,6 +615,13 @@ fn draw(
             if col % tab_stop != 0 {
                 col += tab_stop - col % tab_stop;
             }
+            // Column zero is not a level of indentation, it is the edge of the
+            // text: a hairline there says nothing about the block this line is
+            // in and runs down every line of the file. The first guide worth
+            // drawing is the one at the first tab stop.
+            if col == 0 {
+                col = tab_stop;
+            }
             while col < indent {
                 let x = (m.text_x0 + (col as f32 - base) * char_w).round() + 0.5;
                 painter.line_segment(
