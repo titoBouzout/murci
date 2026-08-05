@@ -2964,9 +2964,10 @@ impl AppState {
     /// Returns how long until a pending write is due, for the frame loop to
     /// come back on.
     pub fn sync_settings(&mut self, w: &Workers) -> Option<std::time::Duration> {
-        let now = self.file_settings().clone();
-        if now != self.defaults {
-            self.defaults = now;
+        // Compared before it is copied: this runs every frame, and every frame
+        // the answer is "nothing moved".
+        if *self.file_settings() != self.defaults {
+            self.defaults = self.file_settings().clone();
             self.settings_touched = Some(std::time::Instant::now());
         }
         let at = self.settings_touched?;

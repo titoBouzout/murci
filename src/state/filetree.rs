@@ -97,8 +97,15 @@ pub struct FileTree {
 
 /// One flattened, visible row. Built each frame from `expanded`, so it costs
 /// only what the user has actually opened.
-pub struct Row {
-    pub entry: FsEntry,
+///
+/// The entry is *borrowed* from the listing it came from: a row is a place in a
+/// list, not a copy of a file, and copying the path and the name of everything
+/// expanded was two allocations a row on every frame of every window — a
+/// quarter of a millisecond at a couple of thousand rows, spent to arrive back
+/// at what the cache already held. Only a root's own row is synthesised, and
+/// only roots pay for one.
+pub struct Row<'a> {
+    pub entry: std::borrow::Cow<'a, FsEntry>,
     pub depth: usize,
     pub expanded: bool,
     pub loading: bool,
@@ -316,7 +323,7 @@ impl FileTree {
 
     /// Flatten the open subtree into display order, reading the shared cache
     /// for what each open directory contains.
-    pub fn rows(&self, cache: &TreeCache) -> Vec<Row> {
+    pub fn rows<'a>(&'a self, cache: &'a TreeCache) -> Vec<Row<'a>> {
         let mut out = Vec::new();
         // Every root carries a row of its own — the workspace included. It is a
         // folder like any other: it can be collapsed, selected, right-clicked
@@ -324,7 +331,7 @@ impl FileTree {
         for root in &self.roots {
             let expanded = self.expanded.contains(root);
             out.push(Row {
-                entry: FsEntry {
+                entry: std::borrow::Cow::Owned(FsEntry {
                     path: root.clone(),
                     name: display_name(root),
                     is_dir: true,
@@ -333,7 +340,7 @@ impl FileTree {
                     // root per frame on the UI thread. Its children carry the
                     // mark; the root itself is where you pointed the editor.
                     is_link: false,
-                },
+                }),
                 depth: 0,
                 expanded,
                 loading: cache.loading.contains(root),
@@ -345,14 +352,20 @@ impl FileTree {
         out
     }
 
-    fn push_rows(&self, dir: &Path, depth: usize, cache: &TreeCache, out: &mut Vec<Row>) {
+    fn push_rows<'a>(
+        &'a self,
+        dir: &Path,
+        depth: usize,
+        cache: &'a TreeCache,
+        out: &mut Vec<Row<'a>>,
+    ) {
         let Some(listing) = cache.listings.get(dir) else {
             return;
         };
         for entry in &listing.entries {
             let expanded = entry.is_dir && self.expanded.contains(&entry.path);
             out.push(Row {
-                entry: entry.clone(),
+                entry: std::borrow::Cow::Borrowed(entry),
                 depth,
                 expanded,
                 loading: cache.loading.contains(&entry.path),
