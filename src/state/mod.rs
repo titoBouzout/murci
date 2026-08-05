@@ -2528,6 +2528,16 @@ impl AppState {
                     self.request_corrections(doc, w);
                 }
             }
+            Action::SetIndentTabs { view, tabs } => {
+                // The document's, not the view's: two tabs onto one file are
+                // one file, and a file indents one way.
+                if let Some(doc) = self.views.get(&view).map(|v| v.doc) {
+                    if let Some(doc) = self.docs.get_mut(doc) {
+                        doc.indent_tabs = tabs;
+                    }
+                }
+            }
+            Action::SetTabWidth(width) => self.tab_width = width.clamp(1, 16),
             Action::SetLineEnding { view, ending } => self.set_line_ending(view, ending, w),
             Action::ShowScope { view, at } => self.ask_scope(view, at, w),
             Action::ScopeAt {
@@ -4066,12 +4076,6 @@ impl AppState {
         if let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(after.clone());
         }
-        // Carets moved and the text did not: nothing to record, nothing to
-        // recolour, and nothing for the other views of this document to
-        // follow. An undo step here would be one that undoes nothing.
-        if edits.is_empty() {
-            return;
-        }
         self.follow_edits(tab, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
             doc.record(Transaction { edits, before, after });
@@ -5599,6 +5603,21 @@ impl AppState {
         if let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(after.clone());
         }
+        // Carets moved and the text did not — a line slid past an identical
+        // one. Nothing to record, nothing to recolour, and nothing for the
+        // other views of this document to follow: an undo step here would be
+        // one that undoes nothing.
+        if edits.is_empty() {
+            return;
+        }
+        // Converting a file's indentation *is* saying what that file indents
+        // with: the next Tab typed into it has to agree with every line above
+        // the caret.
+        if let EditOp::ConvertIndent { tabs } = op {
+            if let Some(doc) = self.docs.get_mut(doc_id) {
+                doc.indent_tabs = tabs;
+            }
+        }
         self.follow_edits(tab, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
             doc.record_as(
@@ -6877,11 +6896,16 @@ fn build_edits(
             let first = text.char_to_line(sel_start);
             let last = text.char_to_line(sel_end);
             if !has_sel || first == last {
-                // Tab to the next tab stop.
+                // Tab to the next tab stop — or one tab, in a file that
+                // indents with tabs.
                 let line_start = text.line_to_char(first);
                 let col = sel_start - line_start;
-                let n = tab_width - (col % tab_width);
-                let inserted = " ".repeat(n);
+                let inserted = if doc.indent_tabs {
+                    "\t".to_string()
+                } else {
+                    " ".repeat(tab_width - (col % tab_width))
+                };
+                let n = inserted.chars().count();
                 (
                     vec![Edit {
                         start: sel_start,
@@ -6891,7 +6915,11 @@ fn build_edits(
                     sel_start + n,
                 )
             } else {
-                let pad = " ".repeat(tab_width);
+                let pad = if doc.indent_tabs {
+                    "\t".to_string()
+                } else {
+                    " ".repeat(tab_width)
+                };
                 let mut edits = Vec::new();
                 for line in (first..=last).rev() {
                     let (start, end) = doc.line_range(line);
@@ -6918,12 +6946,18 @@ fn build_edits(
             let mut removed_at_cursor = 0;
             for line in (first..=last).rev() {
                 let (start, end) = doc.line_range(line);
-                let n = text
-                    .slice(start..end)
-                    .chars()
-                    .take(tab_width)
-                    .take_while(|c| *c == ' ' || *c == '\t')
-                    .count();
+                // One tab is one level; spaces are a tab stop's worth. Taking
+                // `tab_width` characters off a tab-indented line would strip
+                // four levels at once.
+                let n = if text.slice(start..end).chars().next() == Some('\t') {
+                    1
+                } else {
+                    text.slice(start..end)
+                        .chars()
+                        .take(tab_width)
+                        .take_while(|c| *c == ' ')
+                        .count()
+                };
                 if n == 0 {
                     continue;
                 }
@@ -7081,6 +7115,56 @@ fn build_edits(
 
                 _ => unreachable!(),
             }
+        }
+
+        EditOp::ConvertIndent { tabs } => {
+            // The whole file, because indentation is the file's. One edit per
+            // line that actually changes, so a file already written the asked
+            // for way is no edit at all — and the lines that are already right
+            // are not rewritten just to be rewritten.
+            let mut edits = Vec::new();
+            for line in 0..text.len_lines() {
+                let (start, end) = doc.line_range(line);
+                let lead = text
+                    .slice(start..end)
+                    .chars()
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .count();
+                if lead == 0 {
+                    continue;
+                }
+                let removed = slice(start, start + lead);
+                // What the indentation *is*, in columns, whichever mix of
+                // tabs and spaces wrote it.
+                let mut columns = 0usize;
+                for ch in removed.chars() {
+                    columns = if ch == '\t' {
+                        columns + (tab_width - columns % tab_width)
+                    } else {
+                        columns + 1
+                    };
+                }
+                let inserted = if *tabs {
+                    let levels = columns / tab_width;
+                    "\t".repeat(levels) + &" ".repeat(columns % tab_width)
+                } else {
+                    " ".repeat(columns)
+                };
+                if inserted == removed {
+                    continue;
+                }
+                edits.push(Edit {
+                    start,
+                    removed,
+                    inserted,
+                });
+            }
+            if edits.is_empty() {
+                return None;
+            }
+            // Bottom-up, so the offsets ahead of each edit are still good.
+            edits.reverse();
+            (edits, cursor_before)
         }
 
         EditOp::SortLines => {
@@ -7569,6 +7653,28 @@ mod tests {
         assert_eq!(recase("    fooBar", Case::Snake), "    foo_bar");
         // A selection over several lines is several identifiers.
         assert_eq!(recase("fooBar\nbazQux", Case::Snake), "foo_bar\nbaz_qux");
+    }
+
+    /// Indentation is the file's own answer: converting it rewrites every
+    /// line's leading whitespace and nothing else, whichever mix of tabs and
+    /// spaces was there.
+    #[test]
+    fn indentation_converts_both_ways() {
+        assert_eq!(
+            apply("a\n    b\n        c\n", 0..0, EditOp::ConvertIndent { tabs: true }).unwrap(),
+            "a\n\tb\n\t\tc\n"
+        );
+        assert_eq!(
+            apply("a\n\tb\n\t\tc\n", 0..0, EditOp::ConvertIndent { tabs: false }).unwrap(),
+            "a\n    b\n        c\n"
+        );
+        // A tab counts as the columns it covers, not as one character.
+        assert_eq!(
+            apply("\t  x\n", 0..0, EditOp::ConvertIndent { tabs: false }).unwrap(),
+            "      x\n"
+        );
+        // Text that is already written that way is not rewritten.
+        assert!(apply("    a\n", 0..0, EditOp::ConvertIndent { tabs: false }).is_none());
     }
 
     #[test]

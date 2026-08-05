@@ -174,6 +174,22 @@ impl LineEnding {
     }
 }
 
+/// Does this file indent with tabs?
+///
+/// The first indented line answers it, and the search is capped: a file is
+/// consistent about this or it is a file nobody can read anyway, and scanning
+/// a whole document to find out is exactly the cost this editor does not pay.
+pub fn detect_indent_tabs(text: &Rope) -> bool {
+    for line in text.lines().take(200) {
+        match line.chars().next() {
+            Some('\t') => return true,
+            Some(' ') => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// What kind of continuous action an edit is part of, for undo.
 ///
 /// Undo that steps one character at a time is undo nobody uses: a sentence
@@ -411,6 +427,10 @@ pub struct Document {
     /// What this file ends its lines with — detected when it is read, changed
     /// from the status bar, and what a newline typed into it inserts.
     pub line_ending: LineEnding,
+    /// Whether this file indents with tabs. A property of the file, like its
+    /// terminators: detected when it is read, so a file written with tabs goes
+    /// on being written with tabs whatever the editor's own preference is.
+    pub indent_tabs: bool,
     /// The run of keystrokes the last edit belonged to, and when it landed. An
     /// edit of the same kind, from where the last one left the carets, soon
     /// enough after it, joins that transaction instead of starting another.
@@ -423,6 +443,7 @@ pub struct Document {
 impl Document {
     pub fn new(path: Option<PathBuf>, text: Rope) -> Self {
         let line_ending = LineEnding::detect(&text);
+        let indent_tabs = detect_indent_tabs(&text);
         let language = path
             .as_deref()
             .map(Language::from_path)
@@ -454,6 +475,7 @@ impl Document {
             bands: Vec::new(),
             touched: Touched::All,
             line_ending,
+            indent_tabs,
             open_group: None,
             read_only: false,
         }

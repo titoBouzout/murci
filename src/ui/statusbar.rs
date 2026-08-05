@@ -76,6 +76,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             ui.separator();
             actions.extend(line_ending_button(state, ui, doc));
             ui.separator();
+            actions.extend(indent_button(state, ui, doc));
+            ui.separator();
             actions.extend(lsp(state, ui, doc, small));
         });
     });
@@ -116,6 +118,61 @@ fn line_ending_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Ve
                     );
                 }
             }
+        });
+    actions
+}
+
+/// What this file indents with, and the menu that changes it.
+///
+/// Beside the line endings because it is the same kind of fact: a property of
+/// the file rather than of the caret, glanced at when something looks wrong.
+/// Every row resolves a command, so all of it is bindable and none of it is a
+/// code path only this button can reach.
+fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let tabs = doc.indent_tabs;
+    let width = state.tab_width;
+    let caption = if tabs {
+        format!("Tab Width: {width}")
+    } else {
+        format!("Spaces: {width}")
+    };
+    let response = ui.selectable_label(
+        false,
+        egui::RichText::new(caption)
+            .size(11.0)
+            .color(state.theme.text_dim),
+    );
+    super::tooltip::on(state, &response, "what this file indents with");
+    egui::Popup::menu(&response)
+        .align(egui::RectAlign::TOP_END)
+        .show(|ui| {
+            let mut run = |ui: &mut egui::Ui, on: bool, label: String, command: Command| {
+                let mark = if on { "• " } else { "  " };
+                if ui.add(egui::Button::new(format!("{mark}{label}"))).clicked() {
+                    ui.close();
+                    actions.extend(command.to_action_for(state, &Target::None));
+                }
+            };
+            run(ui, tabs, "Indent Using Tabs".into(), Command::SetIndent { tabs: true });
+            run(ui, !tabs, "Indent Using Spaces".into(), Command::SetIndent { tabs: false });
+            ui.separator();
+            for n in [2usize, 3, 4, 8] {
+                run(ui, n == width, format!("Tab Width: {n}"), Command::SetTabWidth(n));
+            }
+            ui.separator();
+            run(
+                ui,
+                false,
+                "Convert Indentation to Tabs".into(),
+                Command::ConvertIndent { tabs: true },
+            );
+            run(
+                ui,
+                false,
+                "Convert Indentation to Spaces".into(),
+                Command::ConvertIndent { tabs: false },
+            );
         });
     actions
 }

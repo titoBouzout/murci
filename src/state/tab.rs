@@ -355,6 +355,10 @@ pub enum EditOp {
     DuplicateLines,
     DeleteLines,
     MoveLines { down: bool },
+    /// Rewrite the indentation of every line: tabs into spaces, or spaces
+    /// into tabs. A whole-document edit like `SortLines` — indentation is a
+    /// property of the file, so converting it is about the file.
+    ConvertIndent { tabs: bool },
     /// Sort the selected lines and drop the repeats. With nothing selected it
     /// is the whole document, which is the only whole-document edit there is:
     /// "sort this file" is a sentence about a file, not about a caret.

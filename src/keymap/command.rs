@@ -151,6 +151,12 @@ pub enum Command {
     /// Rewrite this file's line terminators. What the status bar's line-ending
     /// menu resolves to, and one undoable change to the buffer like any other.
     SetLineEnding(crate::state::document::LineEnding),
+    /// What this file indents with from here on, leaving the text as it is.
+    SetIndent { tabs: bool },
+    /// Rewrite every line's indentation to tabs, or to spaces.
+    ConvertIndent { tabs: bool },
+    /// How wide a tab stop is, everywhere.
+    SetTabWidth(usize),
 
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
@@ -755,6 +761,11 @@ impl Command {
             "ignore_word" => Command::IgnoreWord,
             "ignore_rule" => Command::IgnoreRule,
             "skip_scope" | "stop_checking_scope" => Command::SkipScope,
+            "indent_using_tabs" => Command::SetIndent { tabs: true },
+            "indent_using_spaces" => Command::SetIndent { tabs: false },
+            "convert_indent_to_tabs" => Command::ConvertIndent { tabs: true },
+            "convert_indent_to_spaces" => Command::ConvertIndent { tabs: false },
+            "set_tab_width" => Command::SetTabWidth(integer("width", 4)?.clamp(1, 16) as usize),
             "set_line_ending" | "line_endings" => Command::SetLineEnding(
                 match string("ending")?.to_ascii_lowercase().as_str() {
                     "crlf" | "windows" | "dos" => crate::state::document::LineEnding::Crlf,
@@ -1187,6 +1198,12 @@ impl Command {
 
             // Same rule as the queries below: pointed at a character it is
             // about that character, and from a chord it is about the caret.
+            Command::SetIndent { tabs } => Action::SetIndentTabs {
+                view: view?,
+                tabs: *tabs,
+            },
+            Command::ConvertIndent { tabs } => edit(EditOp::ConvertIndent { tabs: *tabs })?,
+            Command::SetTabWidth(width) => Action::SetTabWidth(*width),
             Command::SetLineEnding(ending) => Action::SetLineEnding {
                 view: view?,
                 ending: *ending,

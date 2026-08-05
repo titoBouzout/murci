@@ -465,6 +465,13 @@ pub enum Action {
         syntax: Option<std::sync::Arc<str>>,
         map: HighlightMap,
     },
+    /// What this file indents with, from here on. The file's own answer, like
+    /// its terminators — not a preference, which is what a *new* file starts
+    /// as.
+    SetIndentTabs { view: TabId, tabs: bool },
+    /// How wide a tab stop is, everywhere. A preference, so it is written back
+    /// to `settings.json` like the rest.
+    SetTabWidth(usize),
     /// Rewrite a document's line terminators, as one undoable change.
     SetLineEnding {
         view: TabId,
