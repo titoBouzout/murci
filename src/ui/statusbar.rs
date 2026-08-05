@@ -324,16 +324,17 @@ fn list(
     // `menu::scrolled`, because it is the one menu long enough to need its rows
     // virtualised — so the width rule it would have inherited is set here.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-    // What one row costs from the top of one to the top of the next, worked out
-    // the way a `Button` is: its caption plus the padding around it, never less
-    // than the height a click is given, plus the gap the layout puts under it.
-    // `show_rows` reserves `rows × this` and draws the rows at their real size,
-    // so a guess that is too big leaves a strip of nothing under the last row
-    // and one that is too small hides it — the number has to be the real one.
+    // One row, *without* the gap under it: `show_rows` reserves
+    // `rows × (row + item_spacing.y)` and adds that gap itself, so counting it
+    // here counts it twice and reserves a spacing's worth of nothing per
+    // row — two hundred of them, all of it under the last entry. And the row
+    // is measured the way a `Button` measures itself, caption plus the padding
+    // around it and never less than the height a click is given, because the
+    // rows are drawn at their real size inside the height reserved for them:
+    // too big leaves a gap, too small hides the last of them.
     let row = (ui.text_style_height(&egui::TextStyle::Button)
         + ui.spacing().button_padding.y * 2.0)
-        .max(ui.spacing().interact_size.y)
-        + ui.spacing().item_spacing.y;
+        .max(ui.spacing().interact_size.y);
     // Whatever room is left where this list sits: the caller has already capped
     // the menu at the window, and the rows above this one have had their share.
     let room = ui.available_height();
