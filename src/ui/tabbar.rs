@@ -58,13 +58,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let (natural_min, natural_max) = (metrics.tab_min_width, metrics.tab_max_width);
     let gap = metrics.tab_spacing;
 
-    // The bar reads left to right: the tabs, the `+` that follows them, the
-    // grip that follows *it*, then blank to the far corner where the window's
-    // close cross is. The `+` travels with the last tab rather than sitting at
-    // the end of the bar — it is the end of the row of tabs, not a corner
-    // control — and the grip stays beside it, so the thing you take hold of to
-    // move the window is always the same distance from the thing you click to
-    // add to it.
+    // The bar reads left to right: the tabs, the `+` that follows them, blank
+    // bar, then the grip in the far corner beside the window's close cross. The
+    // `+` travels with the last tab rather than sitting at the end of the bar —
+    // it is the end of the row of tabs, not a corner control — while the grip
+    // is a corner control and stays in the corner, where the title bar of a
+    // window with a title bar would put it. So the gap between them is the part
+    // that grows: what separates the row of tabs from the window's own buttons
+    // is blank bar, and it is blank bar you can drag the window by as well.
     //
     // The buttons are centred on the *bar*, not on the padded rect the tabs
     // are laid out in. A tab is grown from the top down — its bottom edge has
@@ -148,14 +149,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             max: max_scroll,
         });
     }
-    // Now that the tabs have a width and a scroll, the two controls that follow
-    // them have a place: hard against the last tab while there is room, and
-    // against the end of the strip once the tabs have filled it.
+    // Now that the tabs have a width and a scroll, the `+` has a place: hard
+    // against the last tab while there is room, and against the end of the
+    // strip once the tabs have filled it. The grip does not move with it — it
+    // is measured back from the corner, so it is where it was last frame
+    // however many tabs opened or closed.
     let after_tabs = (strip.left() + total - scroll).clamp(strip.left(), strip.right());
     let new_rect = button(after_tabs);
     let grip_rect = Rect::from_min_max(
-        Pos2::new(new_rect.right(), full.top()),
-        Pos2::new((new_rect.right() + metrics.tabbar_grip).min(tail), full.top() + h),
+        Pos2::new((tail - metrics.tabbar_grip).max(new_rect.right()), full.top()),
+        Pos2::new(tail, full.top() + h),
     );
 
     if max_scroll > 0.0 {
@@ -382,15 +385,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
     }
 
-    // Whatever is left of the strip, and the grip beside the buttons, are this
-    // window's title bar: there is no other one, so dragging blank tab bar
-    // drags the window, the way dragging blank title bar does in every program
-    // that has a title bar. The grip is *always* there, however many tabs are
-    // open, because a window with nowhere left to grab is a window that cannot
-    // be moved.
+    // Whatever is left of the strip between the `+` and the grip, and the grip
+    // itself, are this window's title bar: there is no other one, so dragging
+    // blank tab bar drags the window, the way dragging blank title bar does in
+    // every program that has a title bar. This is the separator that grows —
+    // the room the tabs did not take — and the grip past it is *always* there,
+    // however many tabs are open, because a window with nowhere left to grab is
+    // a window that cannot be moved.
     let blank = Rect::from_min_max(
-        Pos2::new(grip_rect.right(), full.top()),
-        Pos2::new(tail, full.top() + h),
+        Pos2::new(new_rect.right(), full.top()),
+        Pos2::new(grip_rect.left(), full.top() + h),
     );
     let mut grip_hovered = false;
     for (rect, id) in [(blank, "tabbar_blank"), (grip_rect, "tabbar_grip")] {

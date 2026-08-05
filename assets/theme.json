@@ -29,7 +29,7 @@
   // Corner radius of a tab's two top corners.
   "tab_rounding": 3.0,
 
-  // Blank strip between the last tab and the buttons, kept there to drag the window by.
+  // Width of the grip in the tab bar's far corner, kept there to drag the window by.
   "tabbar_grip": 30.0,
 
   // The square one icon button occupies, wherever one is drawn in the chrome.
