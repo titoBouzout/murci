@@ -58,8 +58,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let (natural_min, natural_max) = (metrics.tab_min_width, metrics.tab_max_width);
     let gap = metrics.tab_spacing;
 
-    // The right-hand end belongs to the buttons; then the grip, which is blank
-    // on purpose; the tabs get what is left.
+    // The bar reads left to right: the tabs, the `+` that follows them, the
+    // grip that follows *it*, then blank to the far corner where the window's
+    // close cross is. The `+` travels with the last tab rather than sitting at
+    // the end of the bar — it is the end of the row of tabs, not a corner
+    // control — and the grip stays beside it, so the thing you take hold of to
+    // move the window is always the same distance from the thing you click to
+    // add to it.
     //
     // The buttons are centred on the *bar*, not on the padded rect the tabs
     // are laid out in. A tab is grown from the top down — its bottom edge has
@@ -68,21 +73,32 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // in the bar has a middle to disagree with, so it is the one that shows.
     let pad = metrics.tabbar_padding;
     let buttons_y = full.center().y - (pad.top - pad.bottom) * 0.5;
-    let button = |right: f32| {
+    let button = |left: f32| {
         Rect::from_center_size(
-            Pos2::new(right - BUTTON_W * 0.5, buttons_y),
+            Pos2::new(left + BUTTON_W * 0.5, buttons_y),
             Vec2::new(BUTTON_W, h),
         )
     };
-    let close_rect = button(full.right());
-    let new_rect = button(close_rect.left());
-    let grip_rect = Rect::from_min_max(
-        Pos2::new((new_rect.left() - metrics.tabbar_grip).max(full.left()), full.top()),
-        Pos2::new(new_rect.left(), full.top() + h),
-    );
+    // The cross is the window's, so it belongs in the window's top-right
+    // corner — and that corner is only this bar's when the sidebar is not
+    // standing in it. With the sidebar on the right it draws the cross, in the
+    // same place on screen, and this bar draws none: one window, one close, and
+    // it does not move about as the sidebar is flipped.
+    let close_rect = (!super::sidebar::owns_window_close(state)).then(|| {
+        Rect::from_center_size(
+            Pos2::new(full.right() - BUTTON_W * 0.5, buttons_y),
+            Vec2::new(BUTTON_W, h),
+        )
+    });
+    // Where the bar's own controls have to stop. The tabs never claim the room
+    // the `+` and the grip need, so a bar full of tabs still has both of them.
+    let tail = close_rect.map_or(full.right(), |r| r.left());
     let strip = Rect::from_min_max(
         full.left_top(),
-        Pos2::new(grip_rect.left().max(full.left()), full.top() + h),
+        Pos2::new(
+            (tail - BUTTON_W - metrics.tabbar_grip).max(full.left()),
+            full.top() + h,
+        ),
     );
 
     // What each tab would like to be, then what it gets. Shrinking is
@@ -132,6 +148,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             max: max_scroll,
         });
     }
+    // Now that the tabs have a width and a scroll, the two controls that follow
+    // them have a place: hard against the last tab while there is room, and
+    // against the end of the strip once the tabs have filled it.
+    let after_tabs = (strip.left() + total - scroll).clamp(strip.left(), strip.right());
+    let new_rect = button(after_tabs);
+    let grip_rect = Rect::from_min_max(
+        Pos2::new(new_rect.right(), full.top()),
+        Pos2::new((new_rect.right() + metrics.tabbar_grip).min(tail), full.top() + h),
+    );
+
     if max_scroll > 0.0 {
         let over = ui
             .ctx()
@@ -363,8 +389,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // open, because a window with nowhere left to grab is a window that cannot
     // be moved.
     let blank = Rect::from_min_max(
-        Pos2::new((strip.left() + total - scroll).max(strip.left()), strip.top()),
-        strip.right_bottom(),
+        Pos2::new(grip_rect.right(), full.top()),
+        Pos2::new(tail, full.top() + h),
     );
     let mut grip_hovered = false;
     for (rect, id) in [(blank, "tabbar_blank"), (grip_rect, "tabbar_grip")] {
@@ -434,20 +460,22 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     {
         actions.push(Action::NewFile);
     }
-    // The window's close cross. A window with no title bar of its own has to
-    // put one somewhere, and the end of the tab strip is where the thing it
-    // closes is.
-    if super::button::icon_at(
-        state,
-        ui,
-        close_rect,
-        ui.id().with("tabbar_close"),
-        super::icon::CLOSE,
-        "Close window",
-    )
-    .clicked()
-    {
-        actions.push(Action::CloseWindow(state.win().id));
+    // The window's close cross, when this bar is the one holding the corner.
+    // A window with no title bar of its own has to put one somewhere, and it is
+    // the top-right of the window wherever the sidebar happens to be.
+    if let Some(close_rect) = close_rect {
+        if super::button::icon_at(
+            state,
+            ui,
+            close_rect,
+            ui.id().with("tabbar_close"),
+            super::icon::CLOSE,
+            "Close window",
+        )
+        .clicked()
+        {
+            actions.push(Action::CloseWindow(state.win().id));
+        }
     }
 
     actions

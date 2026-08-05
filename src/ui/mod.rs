@@ -108,12 +108,12 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.extend(statusbar::ui(state, ui));
         });
 
-    // Before the sidebar, which is what gives it the whole width of the window.
-    // Panels claim their edge in the order they are shown, so a side panel
-    // declared first would take the full height and leave the bar the strip
-    // beside it — and this bar is the window's title bar as well as its tabs:
-    // the blank of it drags the window, and a title bar that starts a third of
-    // the way across is not one.
+    actions.extend(sidebar::ui(state, ui));
+
+    // After the sidebar, which is what keeps the bar over the document rather
+    // than over the whole window: panels claim their edge in the order they are
+    // shown, so the sidebar takes the full height and the tabs begin where the
+    // text under them does. The tabs belong to the document, not to the window.
     egui::Panel::top(egui::Id::new(("tabbar", win)))
         .exact_size(metrics.tabbar_height)
         .frame(
@@ -127,8 +127,6 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .show(ui, |ui| {
             actions.extend(tabbar::ui(state, ui));
         });
-
-    actions.extend(sidebar::ui(state, ui));
 
     egui::CentralPanel::no_frame()
         .frame(egui::Frame::NONE.fill(theme.bg))

@@ -7,6 +7,17 @@ use super::Ctx;
 /// width is clamped to, so a fit and a drag cannot disagree about the limits.
 const WIDTH_RANGE: egui::Rangef = egui::Rangef { min: 140.0, max: 800.0 };
 
+/// Whether the sidebar is the one that draws the window's close cross.
+///
+/// With no title bar, the cross belongs in the window's top-right corner — and
+/// the sidebar takes the full height of the window, so when it is showing on
+/// the right that corner is the sidebar's row of icons, not the tab bar's end.
+/// The tab bar asks this and leaves the cross out when the answer is yes, so
+/// there is exactly one of them and it does not move when the sidebar flips.
+pub fn owns_window_close(state: &AppState) -> bool {
+    state.win().sidebar.visible && state.win().sidebar.side == Side::Right
+}
+
 /// The sidebar host. Flipping sides is a state read, not a rebuild: the panel
 /// list and the active panel are identical either way.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
@@ -86,6 +97,21 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
+                    // First in a right-to-left row is the rightmost: the
+                    // window's corner, which is where the cross lives whenever
+                    // this sidebar is the thing standing in it.
+                    if owns_window_close(state)
+                        && super::button::icon(
+                            state,
+                            ui,
+                            super::icon::CLOSE,
+                            "Close window",
+                            false,
+                        )
+                        .clicked()
+                    {
+                        actions.push(Action::CloseWindow(state.win().id));
+                    }
                     super::button::icon_menu(state, ui, super::icon::FOLDERS, "Folders", |ui| {
                         actions.extend(folders_menu(state, ui));
                     });
