@@ -44,7 +44,7 @@ use crate::workers::Workers;
 use action::Action;
 use document::{Band, DocId, Document, Edit, Severity, Transaction};
 use filetree::{FileTree, SearchState, SelectMode};
-use jumps::{History, Jump, JUMP_LINES};
+use jumps::{Jump, JUMP_LINES};
 use popup::{Job, Popup, PopupKind};
 use window::{Pane, Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Tab, TabId};
@@ -262,9 +262,6 @@ pub struct AppState {
     /// What each watch scope last asked the fs worker for, so a resync that
     /// changes nothing costs one comparison instead of a message and a diff.
     watching: HashMap<WatchScope, Vec<PathBuf>>,
-    /// Where the caret has been across every view — what the modified back and
-    /// forward chords walk. The per-view trail lives in `EditorView::jumps`.
-    jumps: History<Jump>,
     /// How deep `apply` currently is in itself. An action that resolves into
     /// others must record one jump, not one per step, so only the outermost
     /// call compares where the caret was against where it ended up.
@@ -342,7 +339,6 @@ impl Default for AppState {
             settings_touched: None,
             conflicts: HashSet::new(),
             watching: HashMap::new(),
-            jumps: History::default(),
             applying: 0,
             link_probe: None,
         }
@@ -3136,6 +3132,9 @@ impl AppState {
             expanded: first.expanded,
             closed: first.closed,
             last_command: first.last_command,
+            last_dir: first.last_dir,
+            selected: first.selected,
+            tab_scroll: first.tab_scroll,
         }
     }
 
@@ -3264,6 +3263,15 @@ impl AppState {
             // entry therefore comes out empty, and it is restored from the
             // file like any window that never disagreed with it.
             settings: crate::user::settings::overrides(&win.settings, &self.defaults),
+            // Where its dialogs were opening, so the first Save As back is
+            // offered the folder you were working in rather than wherever the
+            // process happened to start.
+            last_dir: win.last_dir.clone(),
+            // And what its sidebar had picked. Already sorted and unique
+            // where it is kept, and capped here because a rubber band can
+            // select a folder's worth of rows in one drag.
+            selected: win.tree.selected.iter().take(session::MAX_SELECTED).cloned().collect(),
+            tab_scroll: win.tab_scroll,
         }
     }
 
@@ -3369,6 +3377,9 @@ impl AppState {
                 expanded: session.expanded,
                 closed: session.closed,
                 last_command: session.last_command,
+                last_dir: session.last_dir,
+                selected: session.selected,
+                tab_scroll: session.tab_scroll,
                 // The first window is `settings.json`, which has already been
                 // read: it never carries any of its own.
                 settings: Default::default(),
@@ -3425,6 +3436,31 @@ impl AppState {
                 self.apply(Action::SetWorkspace(root), w);
             }
             self.restore_tree(&window, w);
+            // Where its dialogs open. One stat for the whole window: a folder
+            // that has since gone would put the first dialog somewhere
+            // arbitrary anyway, which is the thing this is here to stop.
+            self.win_mut().last_dir = window.last_dir.clone().filter(|dir| dir.is_dir());
+            // What its sidebar had picked, after the roots are back — only the
+            // rows something in the tree still leads to, since a selection no
+            // row can reach is a selection the user can neither see nor clear.
+            // Not checked against the disk: a path that has gone is dropped by
+            // `prune` when its folder is listed, like any other stale row.
+            let selected: Vec<PathBuf> = window
+                .selected
+                .iter()
+                .take(session::MAX_SELECTED)
+                .filter(|path| self.tree().covered(path.as_path()))
+                .cloned()
+                .collect();
+            if !selected.is_empty() {
+                // Where a shift-click would measure from: the last row picked
+                // is the closest thing left to the one that was clicked last.
+                self.tree_mut().anchor = selected.last().cloned();
+                self.tree_mut().selected = selected;
+            }
+            // Only meaningful once the strip has overflowed, which it cannot
+            // do before the tabs are back — so it waits with `pending_active`.
+            self.win_mut().pending_tab_scroll = (window.tab_scroll > 0.0).then_some(window.tab_scroll);
             // `tabs` is the whole list and `files` is what is left of it for
             // an older build; a file written by one of those has only `files`,
             // so it stands in when there are no tabs to read.
@@ -3500,7 +3536,7 @@ impl AppState {
         let ids: Vec<WindowId> = self
             .windows
             .iter()
-            .filter(|win| win.pending_active.is_some())
+            .filter(|win| win.pending_active.is_some() || win.pending_tab_scroll.is_some())
             .map(|win| win.id)
             .collect();
         for id in ids {
@@ -3513,6 +3549,12 @@ impl AppState {
             let index = win.pending_active.take();
             if let Some(index) = index.filter(|i| *i < win.tabs.len()) {
                 win.active_tab = Some(index);
+            }
+            // The strip has its tabs now, so an offset means something again.
+            // Whether it is more than they take up is the tab bar's to say,
+            // and it clamps it on the frame it draws them.
+            if let Some(scroll) = win.pending_tab_scroll.take() {
+                win.tab_scroll = scroll;
             }
         }
     }
@@ -3806,7 +3848,16 @@ impl AppState {
             // Left this view for another one: one entry on the trail across
             // views, and nothing on either view's own — the caret did not move
             // inside the file we were reading, we stopped reading it.
-            self.jumps.record(before);
+            //
+            // On the trail of the window that *holds* the view we left, which
+            // is not always the one focused now: an action can move the caret
+            // and change window in one step, and the place we came from is a
+            // place in the window it was in.
+            if let Some(id) = self.window_of_view(before.view) {
+                if let Some(win) = self.win_by_mut(id) {
+                    win.jumps.record(before);
+                }
+            }
             return;
         }
         // Two line lookups on one document — `O(log n)` each, once per action,
@@ -3857,28 +3908,34 @@ impl AppState {
     }
 
     fn navigate_global(&mut self, back: bool) {
-        // A view whose tab was closed is not a place to go back to. Dropping
-        // them here rather than on close keeps closing a tab `O(1)`.
-        let live: HashSet<TabId> = self.views.keys().copied().collect();
-        self.jumps.retain(|jump| live.contains(&jump.view));
+        // A view this window no longer holds is not a place to go back to —
+        // its tab was closed, or a popup was dismissed, or it was dragged into
+        // the window next door, where going back to it is that window's to do.
+        // Dropping them here rather than on close keeps closing a tab `O(1)`,
+        // and costs one pass over what this window is showing.
+        let live: HashSet<TabId> = self
+            .win()
+            .tabs
+            .iter()
+            .map(|t| t.id)
+            .chain(self.win().popups.iter().map(|p| p.id))
+            .collect();
+        self.win_mut().jumps.retain(|jump| live.contains(&jump.view));
         let now = self.here();
         let target = match (back, now) {
-            (true, Some(now)) => self.jumps.back(now),
+            (true, Some(now)) => self.win_mut().jumps.back(now),
             (true, None) => None,
-            (false, _) => self.jumps.forward(),
+            (false, _) => self.win_mut().jumps.forward(),
         };
         let Some(jump) = target else {
             self.set_status(if back { "no earlier position" } else { "no later position" });
             return;
         };
-        // The view may be in another window — and it is a *view*, so it may be
-        // a popup rather than a tab. Show whatever holds it before moving the
-        // caret, or the caret would move somewhere nobody is looking.
-        if let Some(window) = self.window_of_view(jump.view) {
-            self.window = window;
-            if let Some(index) = self.win().tabs.iter().position(|t| t.id == jump.view) {
-                self.win_mut().active_tab = Some(index);
-            }
+        // It is a *view*, so it may be a popup of this window rather than a
+        // tab. Show whatever holds it before moving the caret, or the caret
+        // would move somewhere nobody is looking. A popup is already on top.
+        if let Some(index) = self.win().tabs.iter().position(|t| t.id == jump.view) {
+            self.win_mut().active_tab = Some(index);
         }
         let len = self
             .views
@@ -6116,11 +6173,16 @@ impl AppState {
             .filter(|(_, v)| v.doc == doc)
             .map(|(id, _)| *id)
             .collect();
-        self.jumps.remap(|jump| {
-            if of_doc.contains(&jump.view) {
-                jump.pos = document::map_position(jump.pos, edits).min(len);
-            }
-        });
+        // Every window's trail, not just this one's: the other window may have
+        // its own tab on this document, and its history of offsets goes stale
+        // the moment ours moves.
+        for win in self.windows.iter_mut() {
+            win.jumps.remap(|jump| {
+                if of_doc.contains(&jump.view) {
+                    jump.pos = document::map_position(jump.pos, edits).min(len);
+                }
+            });
+        }
         for id in &of_doc {
             if let Some(view) = self.views.get_mut(id) {
                 view.jumps.remap(|pos| *pos = document::map_position(*pos, edits).min(len));
@@ -9739,6 +9801,42 @@ mod tests {
         assert_eq!(state.views[&second].cursor(), was + 5);
     }
 
+    /// The trail across views belongs to the window it was walked in. One list
+    /// for the program meant going back in the window you were reading in
+    /// could raise the *other* window and move a caret nobody was looking at.
+    #[test]
+    fn the_global_trail_is_this_windows() {
+        let (mut state, w, first) = with_a_file();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/other.rs")),
+            Rope::from_str(&"line\n".repeat(50)),
+        ));
+        state.open_doc_tab(doc);
+        let second = state.active_tab_id().unwrap();
+        // A trail in the first window: two tabs, and a step between them.
+        state.apply(Action::SelectTab(0), &w);
+        state.apply(Action::SelectTab(1), &w);
+        let one = state.win().id;
+
+        state.apply(Action::NewWindow, &w);
+        let two = state.win().id;
+        assert_ne!(one, two);
+        // Nothing has been walked here, so there is nowhere to go back to —
+        // and going back must not reach into the window next door.
+        state.apply(Action::Navigate { back: true, global: true }, &w);
+        assert_eq!(state.win().id, two, "still in the window that asked");
+        assert_eq!(
+            state.win_by(one).unwrap().active_tab_id(),
+            Some(second),
+            "and the other window is showing what it was showing"
+        );
+
+        // Back in the window that has the trail, it still walks.
+        state.window = one;
+        state.apply(Action::Navigate { back: true, global: true }, &w);
+        assert_eq!(state.active_tab_id(), Some(first));
+    }
+
     /// The wheel stops with the last line at the bottom of the window, not at
     /// the top of it — and says so again when the window changes shape.
     #[test]
@@ -10642,6 +10740,60 @@ mod tests {
         let mut again = AppState::default();
         again.apply(Action::RestoreSession(Box::new(session)), &w);
         assert!(again.win().tree.expanded.contains(&here));
+    }
+
+    /// The rest of what a window was doing comes back too: the folder its
+    /// dialogs open on, what its sidebar had picked, and how far its tab strip
+    /// was pushed along. Without them a restored window is one where the first
+    /// Save As lands somewhere unrelated and nothing is selected.
+    #[test]
+    fn a_window_comes_back_where_it_was_looking() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let here = std::env::temp_dir();
+        let inside = here.join("a-file-that-need-not-exist.rs");
+        state.apply(Action::AddTreeRoot(here.clone()), &w);
+        state.win_mut().last_dir = Some(here.clone());
+        state.win_mut().tree.selected = vec![inside.clone()];
+        state.win_mut().tab_scroll = 120.0;
+
+        // Through the file, comments and all, rather than the struct alone.
+        let text = serde_json::to_string(&state.session()).unwrap();
+        let session: Session = crate::user::jsonc::from_str(&text).unwrap();
+        assert_eq!(session.selected, vec![inside.clone()]);
+
+        let mut back = AppState::default();
+        back.apply(Action::RestoreSession(Box::new(session)), &w);
+        assert_eq!(back.win().last_dir, Some(here));
+        assert_eq!(back.win().tree.selected, vec![inside.clone()]);
+        assert_eq!(
+            back.win().tree.anchor,
+            Some(inside),
+            "and a shift-click has somewhere to measure from"
+        );
+        // The strip has no width in a test, so the offset waits rather than
+        // being clamped to nothing by a bar that has not drawn a tab yet.
+        assert_eq!(back.win().tab_scroll, 120.0);
+    }
+
+    /// A selection nothing in the sidebar leads to is not restored: the user
+    /// could neither see it nor clear it, and every command that acts on the
+    /// selection would be acting on a row that is not there.
+    #[test]
+    fn a_selection_outside_the_roots_is_dropped() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let here = std::env::temp_dir();
+        state.apply(Action::AddTreeRoot(here.clone()), &w);
+        state.win_mut().tree.selected = vec![PathBuf::from("/somewhere/else.rs")];
+
+        let mut back = AppState::default();
+        back.apply(Action::RestoreSession(Box::new(state.session())), &w);
+        assert_eq!(
+            back.win().tree.selected,
+            vec![here],
+            "what is left is the root the restore picked as it added it"
+        );
     }
 
     /// A preference belongs to the window it was changed in. A second window

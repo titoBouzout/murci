@@ -14,6 +14,7 @@
 
 use crate::state::dialog::Dialog;
 use crate::state::filetree::FileTree;
+use crate::state::jumps::{History, Jump};
 use crate::state::palette::Palette;
 use crate::state::popup::{Popup, Report};
 use crate::state::tab::Tab;
@@ -78,6 +79,12 @@ pub struct Window {
     pub fullscreen: bool,
     /// Which tab a restored session wants showing, applied as its files arrive.
     pub pending_active: Option<usize>,
+    /// And how far its strip was scrolled. It cannot simply be assigned: the
+    /// tab bar clamps the offset to what the tabs it has actually take up, and
+    /// a restored window has none of them yet — the first frame would clamp
+    /// the remembered offset to zero. So it waits with `pending_active`, for
+    /// the same reason and until the same moment.
+    pub pending_tab_scroll: Option<f32>,
     /// The command palette, while one is up over this window. There is no menu
     /// bar, so this is where commands are looked up by name.
     pub palette: Option<Palette>,
@@ -119,6 +126,19 @@ pub struct Window {
     /// The same reason `closed` is per window — repeating what you last did is
     /// no use if "you" means whichever window you happened to type in.
     pub last_command: Option<crate::keymap::Command>,
+    /// Where the caret has been across this window's views — what the modified
+    /// back and forward chords walk. The per-view trail lives in
+    /// `EditorView::jumps`.
+    ///
+    /// Per window because every entry names a view, and a view is in a window:
+    /// one list for the program meant Alt+Left in the window you were reading
+    /// in could throw you into the *other* window's tab, raising it and moving
+    /// a caret nobody was looking at. Going back is going back where you were
+    /// here.
+    ///
+    /// Not carried across a restart: the views it names are gone by then, so
+    /// there would be nothing left to walk back to.
+    pub jumps: History<Jump>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -143,6 +163,7 @@ impl Window {
             status: String::new(),
             fullscreen: false,
             pending_active: None,
+            pending_tab_scroll: None,
             palette: None,
             dialog: None,
             report: None,
@@ -151,6 +172,7 @@ impl Window {
             last_dir: None,
             closed: Vec::new(),
             last_command: None,
+            jumps: History::default(),
             tab_scroll: 0.0,
         }
     }

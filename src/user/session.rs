@@ -58,6 +58,12 @@ pub struct Session {
     /// listed under. Here for the same reason as the other first-window
     /// fields; every window's is in its own entry.
     pub last_command: Option<String>,
+    /// The first window's last folder, tree selection and tab scroll. Beside
+    /// the rest of the first window's shape, which is what this level of the
+    /// file is; every other window's are in its own entry.
+    pub last_dir: Option<PathBuf>,
+    pub selected: Vec<PathBuf>,
+    pub tab_scroll: f32,
 }
 
 /// What one window had said for itself: the preferences where it disagreed
@@ -100,6 +106,20 @@ pub struct WindowSession {
     /// scheme, word wrap off. Without it a second window comes back wearing
     /// the file's answers, which is the arrangement you had, undone.
     pub settings: Overrides,
+    /// The folder of the last file on disk this window showed — where its file
+    /// dialogs open. Without it the first Save As after a restart drops you
+    /// somewhere unrelated, usually the process's working directory, rather
+    /// than where you had been working all along.
+    pub last_dir: Option<PathBuf>,
+    /// What was picked in this window's sidebar. The roots and the open
+    /// folders come back already; without this the tree comes back with
+    /// nothing selected, so the keyboard has no row to move from and every
+    /// command that acts on the selection has nothing to act on.
+    pub selected: Vec<PathBuf>,
+    /// How far this window's tab strip was scrolled, in points. Only ever
+    /// non-zero once the tabs no longer fit, and clamped to what fits on the
+    /// first frame back — a strip that fits comes back at zero either way.
+    pub tab_scroll: f32,
 }
 
 /// One tab, and what it takes to bring it back.
@@ -166,6 +186,10 @@ pub const MAX_EXPANDED: usize = 256;
 /// Roots are one listing and one watch each, and a sidebar of them is a
 /// sidebar nobody can read anyway.
 pub const MAX_TREE_ROOTS: usize = 32;
+/// How much of a selection is carried. A rubber-banded thousand rows is a
+/// selection nobody is coming back to, and restoring one is a row of the
+/// session file per file in a folder.
+pub const MAX_SELECTED: usize = 256;
 /// How far back "reopen closed tab" reaches. A stack, not a history: past a
 /// couple of dozen nobody is undoing a mistake any more, and a day's work must
 /// not turn the session file into a list of every file that was ever shut.
