@@ -240,28 +240,27 @@ fn rows(
     ui.separator();
     ui.add_space(gap);
 
-    // The four ways to never be asked this again, narrowest scope first: this
-    // word, this rule, this kind of text, this file. Each writes
-    // `language-tool.json`.
+    // The three ways to never be asked this again, narrowest scope first: this
+    // rule, this kind of text, this file. Each writes `language-tool.json`.
+    // "Ignore" — the fourth, and the narrowest of all — is not here: it is the
+    // answer you give about *this word*, so it sits with the suggestions
+    // below, which are the other answers about this word.
     //
     // One row, never two. They are one answer to one question — "stop telling
-    // me about this", at four widths — and wrapping the last of them onto a
+    // me about this", at three widths — and wrapping the last of them onto a
     // line of its own said it was a different kind of thing. The box is made
     // wide enough for them (`buttons_width`) rather than the row being allowed
-    // to wrap, so the widths of the four captions are what decides it and not
-    // the font the reader happens to be using.
+    // to wrap, so the widths of the captions are what decides it and not the
+    // font the reader happens to be using.
     ui.horizontal(|ui| {
-        if button(ui, CAPTIONS[0], state).clicked() {
-            actions.push(Action::IgnoreWord { view, at });
-        }
-        if button(ui, CAPTIONS[1], state).clicked() {
+        if button(ui, DISABLE[0], state).clicked() {
             actions.push(Action::IgnoreRule { view, at });
         }
         // Named, because "scope" is the one of the three that does not say
         // what it is about: the word and the rule are on screen above, the
         // scope is not, and it is the widest of the three — a button that
         // silences every comment in every file has to say so before the click.
-        let scope = button(ui, CAPTIONS[2], state);
+        let scope = button(ui, DISABLE[1], state);
         crate::ui::tooltip::on(
             state,
             &scope,
@@ -273,7 +272,7 @@ fn rows(
         // And the widest of all: not this file, ever. Beside the others
         // because it is the same question — "stop telling me about this" —
         // asked about the thing the user is actually looking at.
-        let file = button(ui, CAPTIONS[3], state);
+        let file = button(ui, DISABLE[2], state);
         crate::ui::tooltip::on(state, &file, "never check the prose in this file");
         if file.clicked() {
             actions.push(Action::ToggleFileChecked { view });
@@ -296,49 +295,77 @@ fn rows(
     // space" arrives as a replacement of two spaces by one — so a suggestion
     // that has nothing to show is named by what it does rather than drawn as
     // an empty button.
+    // And what to put there instead, with "Ignore" pushed to the right end of
+    // the same row: leave the word alone is the last of the answers about this
+    // word, so it belongs beside them rather than among the three that are
+    // about a rule, a scope or a file. Right-aligned and quiet, so the row
+    // still reads as "here is what to put there" first.
     let offered = correction.replacements.len().min(SUGGESTIONS);
     let mut first: Option<Rect> = None;
-    if offered > 0 {
-        ui.add_space(gap);
-        ui.horizontal_wrapped(|ui| {
-            for index in 0..offered {
-                let caption = match correction.replacements[index].trim().is_empty() {
-                    false => correction.replacements[index].clone(),
-                    true => "remove".to_string(),
-                };
-                let button = suggestion(ui, &caption, state);
-                if index == 0 {
-                    first = Some(button.rect);
+    ui.add_space(gap);
+    ui.horizontal(|ui| {
+        ui.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                if button(ui, IGNORE, state).clicked() {
+                    actions.push(Action::IgnoreWord { view, at });
                 }
-                if button.clicked() {
-                    actions.push(Action::ApplyCorrection { view, at, index });
-                }
-            }
-        });
-    }
+                // The suggestions themselves read left to right in what is
+                // left of the row, and wrap within it when a replacement is a
+                // whole phrase rather than a word.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for index in 0..offered {
+                            let caption = match correction.replacements[index].trim().is_empty() {
+                                false => correction.replacements[index].clone(),
+                                true => "remove".to_string(),
+                            };
+                            // Only the first is filled: they arrive ranked, and
+                            // the top one is the answer — a row of identically
+                            // loud buttons makes the reader choose between four
+                            // things instead of taking the one that is right.
+                            let button = suggestion(ui, &caption, state, index == 0);
+                            if index == 0 {
+                                first = Some(button.rect);
+                            }
+                            if button.clicked() {
+                                actions.push(Action::ApplyCorrection { view, at, index });
+                            }
+                        }
+                    });
+                });
+            },
+        );
+    });
     first
 }
 
-/// The four "never again" buttons, in the order they are drawn: this word,
-/// this rule, this kind of text, this file. Named once, because the row is
-/// measured from the same strings it is drawn from — a caption changed in one
-/// place and not the other is a row that wraps again.
-pub const CAPTIONS: [&str; 4] = ["Ignore", "Disable Rule", "Disable Scope", "Disable File"];
+/// The three "never again" buttons, in the order they are drawn: this rule,
+/// this kind of text, this file. Named once, because the row is measured from
+/// the same strings it is drawn from — a caption changed in one place and not
+/// the other is a row that wraps again.
+pub const DISABLE: [&str; 3] = ["Disable Rule", "Disable Scope", "Disable File"];
 
-/// How wide that row wants to be: the four captions, the padding a button puts
-/// around one, and the gaps between them. Four strings and a font — it is not
-/// proportional to anything, and it runs only while a report is open.
+/// The fourth answer, which is about the word and so rides with the
+/// suggestions instead.
+pub const IGNORE: &str = "Ignore";
+
+/// How wide that row wants to be: the captions, the padding a button puts
+/// around one, and the gaps between them. A few strings and a font — it is not
+/// proportional to anything, and it runs only while a report is open. The
+/// suggestion row is measured with them because "Ignore" sits at its right
+/// end, and a box too narrow for both would put it under the suggestions.
 fn buttons_width(ui: &egui::Ui, state: &AppState) -> f32 {
     let font = egui::FontId::proportional(state.settings().font_size - 2.0);
     let padding = ui.spacing().button_padding.x * 2.0;
-    let gaps = ui.spacing().item_spacing.x * (CAPTIONS.len() - 1) as f32;
+    let gaps = ui.spacing().item_spacing.x * (DISABLE.len() - 1) as f32;
     let text: f32 = ui.ctx().fonts_mut(|f| {
-        CAPTIONS
+        DISABLE
             .iter()
             .map(|caption| caption.chars().map(|c| f.glyph_width(&font, c)).sum::<f32>())
             .sum()
     });
-    text + padding * CAPTIONS.len() as f32 + gaps
+    text + padding * DISABLE.len() as f32 + gaps
 }
 
 /// One of the "never again" buttons: quiet, because they are the answers you
@@ -352,14 +379,17 @@ fn button(ui: &mut egui::Ui, caption: &str, state: &AppState) -> egui::Response 
 }
 
 /// One of the suggestions: what the box is mostly for, so it is the thing that
-/// looks pressable.
-fn suggestion(ui: &mut egui::Ui, caption: &str, state: &AppState) -> egui::Response {
-    ui.add(
-        egui::Button::new(
-            egui::RichText::new(caption)
-                .size(state.settings().font_size)
-                .color(state.theme().text),
-        )
-        .fill(state.theme().accent.gamma_multiply(0.55)),
-    )
+/// looks pressable. Only the top-ranked one is filled — the rest are the same
+/// button without the colour, so the row has one answer in it and two
+/// alternatives rather than three equal claims.
+fn suggestion(ui: &mut egui::Ui, caption: &str, state: &AppState, primary: bool) -> egui::Response {
+    let button = egui::Button::new(
+        egui::RichText::new(caption)
+            .size(state.settings().font_size)
+            .color(state.theme().text),
+    );
+    ui.add(match primary {
+        true => button.fill(state.theme().accent.gamma_multiply(0.55)),
+        false => button,
+    })
 }
