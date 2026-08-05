@@ -28,7 +28,7 @@ CARGO       ?= cargo
 BIN         := text-editor
 TARGET      := target/release/$(BIN)
 
-.PHONY: all build run check clean install install-bin install-desktop uninstall
+.PHONY: all build run check clean install install-bin install-desktop uninstall icons
 
 all: build
 
@@ -43,6 +43,24 @@ check:
 
 clean:
 	$(CARGO) clean
+
+# The icon font, from the set it comes from. Compiled into the binary, so
+# refreshing it is a build-time job and not something the editor can do to
+# itself: it says whether the file moved, and a change is a commit like any
+# other. Google's classic Material Icons — the actively developed set is now
+# Material Symbols, which renumbers every codepoint, so moving to it would be
+# a change to `src/ui/icon.rs` and not to this file.
+ICON_FONT_URL ?= https://raw.githubusercontent.com/google/material-design-icons/master/font/MaterialIcons-Regular.ttf
+
+icons:
+	@curl -fsSL -o assets/MaterialIcons-Regular.ttf.new $(ICON_FONT_URL)
+	@if cmp -s assets/MaterialIcons-Regular.ttf.new assets/MaterialIcons-Regular.ttf; then \
+	  rm -f assets/MaterialIcons-Regular.ttf.new; \
+	  echo "icon font: already up to date"; \
+	else \
+	  mv assets/MaterialIcons-Regular.ttf.new assets/MaterialIcons-Regular.ttf; \
+	  echo "icon font: updated — rebuild and commit assets/MaterialIcons-Regular.ttf"; \
+	fi
 
 install: install-bin install-desktop
 	@echo "installed $(BIN) to $(INSTALL_DIR)"

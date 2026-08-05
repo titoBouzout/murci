@@ -14,6 +14,13 @@
 
 /// Material Icons, ~350 KB, compiled in. Apache-2.0, like the rest of the
 /// Material set — the licence travels with the file in the repository.
+///
+/// `make icons` refreshes it from the set it came from
+/// (`google/material-design-icons`) and says whether anything moved; it is
+/// compiled in, so an update is a rebuild and a commit rather than anything
+/// the editor can do to itself. The codepoints below are that set's, and the
+/// actively developed set — Material Symbols — renumbers all of them, so
+/// moving to it would be a change to this file and not just to the font.
 const FONT: &[u8] = include_bytes!("../../assets/MaterialIcons-Regular.ttf");
 
 const NAME: &str = "material-icons";
