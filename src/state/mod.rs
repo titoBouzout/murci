@@ -702,6 +702,9 @@ impl AppState {
         if self.pending_goto.as_ref().is_some_and(|g| g.0 == path) {
             self.pending_goto = None;
         }
+        // A file that will never land is one fewer read a restoring window is
+        // waiting on, and it may have been the last.
+        self.settle_pending_active();
     }
 
     fn doc_by_path(&self, path: &Path) -> Option<DocId> {
@@ -2252,13 +2255,8 @@ impl AppState {
                     }
                     // A restored session says which tab was showing; it lands
                     // once that window has the tabs to count.
-                    if let Some(index) = self.win().pending_active {
-                        if index < self.win().tabs.len() {
-                            self.win_mut().active_tab = Some(index);
-                            self.win_mut().pending_active = None;
-                        }
-                    }
                 }
+                self.settle_pending_active();
                 if let Some(window) = peek_window {
                     self.window = window;
                 }
@@ -3085,6 +3083,42 @@ impl AppState {
             }
         }
         self.window = first;
+        // Nothing may be left over from a restore: a window whose tabs all
+        // arrived synchronously has no read to land, so this is its only
+        // chance to be pointed at the tab it was showing.
+        self.settle_pending_active();
+    }
+
+    /// Point each window at the tab the session says it was showing — once,
+    /// and only while it is still restoring.
+    ///
+    /// A restored window's tabs arrive over time, so "which one was active"
+    /// cannot be answered until the last read lands. It also must not outlive
+    /// the restore: a `pending_active` still sitting there an hour later would
+    /// yank the user back to tab 0 the next time they opened a file, which is
+    /// exactly what it did before this was consumed here.
+    ///
+    /// Bounded by the windows open and the reads in flight, neither of which
+    /// is a function of the project's size.
+    fn settle_pending_active(&mut self) {
+        let ids: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|win| win.pending_active.is_some())
+            .map(|win| win.id)
+            .collect();
+        for id in ids {
+            // Another file is still on its way into this window; the tab it
+            // becomes may be the one that was active, so the answer waits.
+            if self.opening.values().any(|waiting| waiting.contains(&id)) {
+                continue;
+            }
+            let Some(win) = self.win_by_mut(id) else { continue };
+            let index = win.pending_active.take();
+            if let Some(index) = index.filter(|i| *i < win.tabs.len()) {
+                win.active_tab = Some(index);
+            }
+        }
     }
 
     /// What an editor with nothing to show shows: an empty buffer, ready to be
@@ -9246,6 +9280,38 @@ mod tests {
         let doc = back.doc_of(tab).unwrap();
         assert_eq!(doc.text.to_string(), "asd");
         assert!(doc.is_dirty(), "it was never saved, and still is not");
+    }
+
+    /// The session's "this tab was showing" is spent on the restore and never
+    /// again. It used to sit there unconsumed when every restored tab was
+    /// synchronous, and then fire on the *next* file the user opened — which
+    /// looked like double-clicking a file in the tree and having the tab open
+    /// without the keyboard, because the blank tab had taken it back.
+    #[test]
+    fn the_restored_active_tab_does_not_steal_a_later_open() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let session = state.session();
+        assert_eq!(session.active, Some(0));
+
+        let mut back = AppState::default();
+        back.apply(Action::RestoreSession(Box::new(session)), &w);
+        assert_eq!(back.win().active_tab, Some(0));
+        assert_eq!(back.win().pending_active, None, "spent on the restore");
+
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join("pending-active-test.rs");
+        back.apply(Action::OpenPath(path.clone()), &w);
+        back.apply(Action::FileLoaded { path, text: "hello\n".into() }, &w);
+        assert_eq!(back.win().tabs.len(), 2);
+        assert_eq!(
+            back.win().active_tab,
+            Some(1),
+            "the file the user just opened is the one that has the keyboard"
+        );
     }
 
     /// The same for a file with unsaved changes in it: the tab comes back as
