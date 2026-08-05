@@ -120,6 +120,33 @@ spots — all of them are a *retarget*: the buffer stays, the path changes.
   the user's work across two files, and is the exact failure this rule exists to
   make impossible. When in doubt, retarget.
 
+## The sixth hard rule: a file never lands on top of the user
+
+The editor keeps its own files — `settings.json`, `theme.json`, the maps, the
+menus, `language-tool.json` — and it *writes* some of them. Re-reading one of
+them must never undo something the user did. Nothing the user changed at
+runtime may be reverted by the editor reading a file back, and no file the
+user wrote by hand may be rewritten because the editor read it.
+
+- **Reload exactly the file that changed.** A watcher event or a save names a
+  path; `user::user_file` says which of our files it is, and
+  `reload_user_file` re-reads that one. "Reload everything, it is cheap" is
+  the bug: ignoring a word rewrites `language-tool.json`, and re-reading
+  `settings.json` because of it reset the user's zoom.
+- **State and file agree, always.** A preference changed by a chord or a menu
+  is written back (`sync_settings`, once a frame, coalesced) rather than held
+  in memory until exit. If they may disagree, then *any* read is a chance to
+  lose what the user did — and the read will happen, from a watcher, a save,
+  or another window.
+- **Our own write is not news.** Anything the editor writes is marked in
+  `self_writes`, and the notification it causes is dropped: re-reading it
+  throws away everything derived from it — colours, prose corrections — to
+  arrive back where we already were, and the user sees the screen flash.
+- **A read is not a write.** After reading a file, the baseline moves to what
+  was read (`settings_known`), so the round trip stops there. Otherwise the
+  editor would rewrite a hand-edited file in its own format, comments and
+  order and all, a moment after the user saved it.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a

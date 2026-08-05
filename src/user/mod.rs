@@ -348,21 +348,59 @@ pub fn places_path() -> Option<PathBuf> {
     dir().map(|d| d.join(places::PLACES))
 }
 
-/// True for a file whose contents change how input is interpreted, so saving
-/// or externally editing one can reload the map.
-pub fn is_settings_file(path: &Path) -> bool {
-    let menu_files = menus::MenuId::ALL
+/// Which of the editor's own files a path is, when it is one of them.
+///
+/// The point of naming them one by one is that a change to one of these is a
+/// reason to re-read *that* file and nothing else. Re-reading the lot means
+/// `settings.json` — the file the editor only writes on the way out — coming
+/// back over preferences the user changed with a chord this session, so
+/// ignoring a word would quietly undo their zoom.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UserFile {
+    /// `settings.json`: how the editor behaves.
+    Settings,
+    /// `theme.json` or a scheme under `color-schemes/`: how it looks.
+    Theme,
+    /// `keymap.json` or `mousemap.json`: what an input means.
+    Keymap,
+    /// One of `menus/`.
+    Menus,
+    /// `language-tool.json`, which the editor writes too — "ignore this word"
+    /// is a line in it.
+    LanguageTool,
+    /// `folders.json`: the workspaces on offer.
+    Folders,
+}
+
+/// The file this path is, if the editor holds its contents in memory and would
+/// have to re-read it to stay in step.
+pub fn user_file(path: &Path) -> Option<UserFile> {
+    let is = |p: Option<PathBuf>| p.is_some_and(|p| p == path);
+    if is(settings_path()) {
+        return Some(UserFile::Settings);
+    }
+    if is(theme_path()) {
+        return Some(UserFile::Theme);
+    }
+    // A scheme is only reread when it is picked, but the one in force is in
+    // the theme the editor is drawing with right now, so saving it has to
+    // reach the screen the way editing `theme.json` does.
+    if schemes_dir().is_some_and(|d| path.parent() == Some(d.as_path())) {
+        return Some(UserFile::Theme);
+    }
+    if is(keymap_path()) || is(mousemap_path()) {
+        return Some(UserFile::Keymap);
+    }
+    if is(language_tool_path()) {
+        return Some(UserFile::LanguageTool);
+    }
+    if folders::is_folders_file(path) {
+        return Some(UserFile::Folders);
+    }
+    let menu = menus::MenuId::ALL
         .iter()
-        .map(|id| dir().map(|d| d.join(id.file_name())));
-    [settings_path(), theme_path(), keymap_path(), mousemap_path(), language_tool_path()]
-        .into_iter()
-        .chain(menu_files)
-        .flatten()
-        .any(|p| p == path)
-        // A scheme is only reread when it is picked, but the one in force is
-        // in the theme the editor is drawing with right now, so saving it has
-        // to reach the screen the way editing `theme.json` does.
-        || schemes_dir().is_some_and(|d| path.parent() == Some(d.as_path()))
+        .any(|id| is(dir().map(|d| d.join(id.file_name()))));
+    menu.then_some(UserFile::Menus)
 }
 
 /// Carry a folder from before the editor was portable into the install.

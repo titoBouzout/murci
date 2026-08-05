@@ -18,7 +18,7 @@ use crate::state::action::Side;
 
 pub const DEFAULT_SETTINGS: &str = include_str!("../../assets/settings.json");
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Editor text size, in points.

@@ -92,6 +92,10 @@ struct PendingDrop {
 /// like it opened a window straight away.
 const DROP_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
+/// How long the preferences have to stay still before they are written back to
+/// `settings.json`. Long enough that a zoom held down is one write.
+const SETTINGS_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// A peek whose file is still being read.
 struct PendingPeek {
     path: PathBuf,
@@ -320,6 +324,11 @@ pub struct AppState {
     /// like anyone else's, and reloading a file we just wrote would throw away
     /// its undo history for nothing.
     self_writes: HashMap<PathBuf, std::time::Instant>,
+    /// The preferences as the file last had them — what was read from
+    /// `settings.json`, or last written to it. See `sync_settings`.
+    settings_known: Option<Settings>,
+    /// When the preferences last moved away from that, if they have.
+    settings_touched: Option<std::time::Instant>,
     /// Files that changed on disk while the buffer held unsaved work, and
     /// which the user has already been asked about. A watcher reports a save
     /// by another program as a burst of events, and asking the same question
@@ -405,6 +414,8 @@ impl Default for AppState {
             next_ask: 1,
             pending_peek: None,
             self_writes: HashMap::new(),
+            settings_known: None,
+            settings_touched: None,
             conflicts: HashSet::new(),
             watching: HashMap::new(),
             jumps: History::default(),
@@ -2347,9 +2358,10 @@ impl AppState {
                 // A Save As moved the document; its new folder is what to
                 // watch, and its old one may no longer be wanted.
                 self.sync_doc_watches(w);
-                // Editing your shortcuts should take effect when you save them.
-                if crate::user::is_settings_file(&path) {
-                    self.reload_settings();
+                // Editing your shortcuts should take effect when you save them
+                // — that file, and only that file.
+                if let Some(kind) = crate::user::user_file(&path) {
+                    self.reload_user_file(kind);
                 }
                 // Tabs that were waiting on this write to go.
                 for view in self.close_after_save.remove(&path).unwrap_or_default() {
@@ -2366,14 +2378,27 @@ impl AppState {
             }
             Action::FsChanged(paths) => {
                 let mut dirs: HashSet<PathBuf> = HashSet::new();
-                // A map edited outside the editor still takes effect.
-                if paths.iter().any(|p| crate::user::is_settings_file(p)) {
-                    self.reload_settings();
-                }
-                // So does the folder list, which is the point of it being a
-                // file: edit it in a tab, and the menu is the file.
-                if paths.iter().any(|p| crate::user::folders::is_folders_file(p)) {
-                    self.folders = crate::user::folders::load();
+                // A map edited outside the editor still takes effect — and so
+                // does the folder list, which is the point of it being a file:
+                // edit it in a tab, and the menu is the file. Each is re-read
+                // on its own: the editor writes some of these itself, and a
+                // change to one must never pull the others back off disk over
+                // state the user has changed since.
+                let mut reloaded: Vec<crate::user::UserFile> = Vec::new();
+                for path in &paths {
+                    // Our own write coming back round is not news here either,
+                    // and re-reading it would throw away everything derived
+                    // from it — the prose checker's answers, the colours — to
+                    // arrive at exactly the state already in hand.
+                    if self.written_here(path) {
+                        continue;
+                    }
+                    if let Some(kind) = crate::user::user_file(path) {
+                        if !reloaded.contains(&kind) {
+                            reloaded.push(kind);
+                            self.reload_user_file(kind);
+                        }
+                    }
                 }
                 for path in &paths {
                     let Some(dirty) = self
@@ -2616,23 +2641,68 @@ impl AppState {
 
     /// A handful of small reads, at startup or when the user asks: never
     /// proportional to anything, so they can stay on this thread.
+    ///
+    /// The whole set, because that is what was asked for. A *file* changing
+    /// reloads that file alone — see `reload_user_file`.
     fn reload_settings(&mut self) {
         self.keymap = Keymap::load();
         self.menus = Menus::load();
         self.set_language_tool(crate::user::language_tool::LanguageTool::load());
         self.folders = crate::user::folders::load();
         self.apply_settings(Settings::load());
-        let first_error = self
-            .keymap
-            .errors
-            .first()
-            .or_else(|| self.menus.errors.first())
-            .or_else(|| self.theme_errors.first());
-        let message = match first_error {
+        let message = match self.first_settings_error() {
             Some(first) => format!("settings: {first}"),
             None => format!("settings: {} bindings", self.keymap.bindings().len()),
         };
         self.set_status(message);
+    }
+
+    /// Re-read one of the editor's own files, because that file changed.
+    ///
+    /// Narrow on purpose. Some of these the editor writes itself — ignoring a
+    /// word rewrites `language-tool.json` — and some of what is in memory has
+    /// been changed since the file it came from was last written: the zoom is
+    /// a chord, and `settings.json` only learns about it on the way out. A
+    /// reload that re-read everything therefore *undid* the user's zoom every
+    /// time they ignored a word. Read back exactly what changed.
+    fn reload_user_file(&mut self, kind: crate::user::UserFile) {
+        use crate::user::UserFile;
+        match kind {
+            UserFile::Settings => self.apply_settings(Settings::load()),
+            UserFile::Theme => self.reload_theme(),
+            UserFile::Keymap => self.keymap = Keymap::load(),
+            UserFile::Menus => self.menus = Menus::load(),
+            UserFile::LanguageTool => {
+                self.set_language_tool(crate::user::language_tool::LanguageTool::load())
+            }
+            UserFile::Folders => self.folders = crate::user::folders::load(),
+        }
+        // Only a complaint is worth the status line here: this runs on a file
+        // being saved, and "settings: 214 bindings" over the top of what the
+        // user was told a moment ago is noise.
+        if let Some(first) = self.first_settings_error() {
+            self.set_status(format!("settings: {first}"));
+        }
+    }
+
+    fn first_settings_error(&self) -> Option<String> {
+        self.keymap
+            .errors
+            .first()
+            .or_else(|| self.menus.errors.first())
+            .or_else(|| self.theme_errors.first())
+            .cloned()
+    }
+
+    /// Colours and geometry: a scheme in `color-schemes/` and `theme.json`.
+    /// Both are watched, and both have to reach the screen without a restart.
+    fn reload_theme(&mut self) {
+        let (mut theme, mut errors) = crate::user::schemes::theme(&self.color_scheme);
+        let (metrics, metric_errors) = crate::user::theme::Metrics::load();
+        theme.metrics = metrics;
+        errors.extend(metric_errors);
+        self.theme = theme;
+        self.theme_errors = errors;
     }
 
     fn apply_settings(&mut self, settings: Settings) {
@@ -2665,15 +2735,10 @@ impl AppState {
         self.minimap_width = settings.minimap_width;
         self.current_line = settings.current_line;
         // Colours and geometry come from two files of their own: a scheme in
-        // `color-schemes/` and `theme.json`. Both are read here, because both
-        // are watched, and both have to reach the screen without a restart.
-        let (mut theme, mut errors) = crate::user::schemes::theme(&settings.color_scheme);
-        let (metrics, metric_errors) = crate::user::theme::Metrics::load();
-        theme.metrics = metrics;
-        errors.extend(metric_errors);
-        self.theme = theme;
+        // `color-schemes/` and `theme.json`. Which scheme is a preference, so
+        // reading this file is also the moment to read those.
         self.color_scheme = settings.color_scheme;
-        self.theme_errors = errors;
+        self.reload_theme();
         // Views normally answer for themselves, but the file having just been
         // read *is* the user saying what they want to see: a reload that left
         // every open view wearing the old answer would look like it had failed.
@@ -2686,6 +2751,65 @@ impl AppState {
         self.win_mut().sidebar.width = settings.sidebar_width;
         self.win_mut().sidebar.visible = settings.sidebar_visible;
         self.win_mut().sidebar.active = settings.panel;
+        // The file has just spoken, so this is what it says: a read must never
+        // come back round as a write, or hand-editing `settings.json` would
+        // have the editor rewrite it — comments, order and all — a moment
+        // later.
+        self.settings_known = Some(self.settings());
+        self.settings_touched = None;
+    }
+
+    /// Keep `settings.json` saying what the editor is actually doing.
+    ///
+    /// Preferences change from chords and menus as well as from the file — a
+    /// zoom step, a scheme picked in the palette — and until this existed the
+    /// file only learned about it on the way out. Anything that re-read the
+    /// file in between (saving it, a watcher event, another of the editor's
+    /// own files changing) put the file's stale answer back over the user's
+    /// live one, which is how ignoring a word used to reset the zoom.
+    ///
+    /// Called once a frame with a fixed-size comparison — nothing here scales
+    /// with the document, the project or the tabs — so *every* way a
+    /// preference can change is covered, including the ones added later.
+    /// Returns how long until a pending write is due, for the frame loop to
+    /// come back on.
+    pub fn sync_settings(&mut self, w: &Workers) -> Option<std::time::Duration> {
+        let now = self.settings();
+        match &self.settings_known {
+            // The first frame, or straight after a read: this *is* the file.
+            None => self.settings_known = Some(now),
+            Some(known) if *known != now => {
+                self.settings_known = Some(now);
+                self.settings_touched = Some(std::time::Instant::now());
+            }
+            Some(_) => {}
+        }
+        let at = self.settings_touched?;
+        // A zoom is a stream of steps and a drag on the sidebar is a stream of
+        // widths; one write each would be the file rewritten every frame.
+        match SETTINGS_SETTLE.checked_sub(at.elapsed()) {
+            Some(left) => Some(left),
+            None => {
+                self.settings_touched = None;
+                self.save_settings(w);
+                None
+            }
+        }
+    }
+
+    /// Write `settings.json` back, off the UI thread, marked as ours so the
+    /// watcher does not read it straight back in.
+    fn save_settings(&mut self, w: &Workers) {
+        let settings = self.settings();
+        let tx = w.actions.clone();
+        if let Some(path) = crate::user::settings_path() {
+            self.self_writes.insert(path, std::time::Instant::now());
+        }
+        std::thread::spawn(move || {
+            if let Err(err) = settings.save() {
+                let _ = tx.send(Action::Error(format!("settings.json: {err}")));
+            }
+        });
     }
 
     /// What to write back to `settings.json`: preferences only, nothing about
@@ -2797,11 +2921,17 @@ impl AppState {
     /// save. Self-healing: the mark expires, so a real outside change a moment
     /// later is still seen.
     fn was_written_here(&mut self, path: &Path) -> bool {
-        let Some(at) = self.self_writes.get(path).copied() else {
-            return false;
-        };
+        let written = self.written_here(path);
         self.self_writes.remove(path);
-        at.elapsed() < std::time::Duration::from_secs(2)
+        written
+    }
+
+    /// The same question asked without spending the mark: for the places that
+    /// only want to know whether a notification is the echo of our own write.
+    fn written_here(&self, path: &Path) -> bool {
+        self.self_writes
+            .get(path)
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))
     }
 
     /// Re-read one tab's file from disk. What both `revert` and `reload` do:
@@ -4031,9 +4161,14 @@ impl AppState {
     /// Write `language-tool.json` back. Off the UI thread — it is a file — and the
     /// state layer has already been updated, so the write is the slow half of
     /// something that has visibly happened already.
-    fn save_language_tool(&self, w: &Workers) {
+    fn save_language_tool(&mut self, w: &Workers) {
         let config = (*self.language_tool).clone();
         let tx = w.actions.clone();
+        // Ours, so the watcher's report of it is the echo of this write and
+        // not a reason to read the file back.
+        if let Some(path) = crate::user::language_tool_path() {
+            self.self_writes.insert(path, std::time::Instant::now());
+        }
         std::thread::spawn(move || {
             if let Err(err) = config.save() {
                 let _ = tx.send(Action::Error(format!("language-tool.json: {err}")));
@@ -9280,6 +9415,29 @@ mod tests {
         let doc = back.doc_of(tab).unwrap();
         assert_eq!(doc.text.to_string(), "asd");
         assert!(doc.is_dirty(), "it was never saved, and still is not");
+    }
+
+    /// One of the editor's own files changing re-reads *that* file. It used to
+    /// re-read the lot, so ignoring a word — which rewrites
+    /// `language-tool.json` — pulled `settings.json` back off disk over
+    /// preferences the user had changed with a chord, and their zoom silently
+    /// went back to what it was when the editor started.
+    #[test]
+    fn re_reading_one_of_our_files_leaves_the_others_alone() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::SetZoom(1.6), &w);
+        state.apply(Action::ToggleWordWrap, &w);
+        let wrapped = state.word_wrap;
+
+        state.reload_user_file(crate::user::UserFile::LanguageTool);
+        state.reload_user_file(crate::user::UserFile::Keymap);
+        state.reload_user_file(crate::user::UserFile::Menus);
+        state.reload_user_file(crate::user::UserFile::Folders);
+        state.reload_user_file(crate::user::UserFile::Theme);
+
+        assert_eq!(state.zoom, 1.6, "none of those files is where the zoom lives");
+        assert_eq!(state.word_wrap, wrapped);
     }
 
     /// The session's "this tab was showing" is spent on the restore and never

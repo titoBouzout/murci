@@ -350,6 +350,18 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
+        // Preferences changed at runtime — a zoom chord, a word wrap toggle,
+        // a scheme picked from the palette — belong in the file they came
+        // from, and belong there *now*. Waiting for exit meant the state and
+        // the file disagreed for the whole session, so anything that re-read
+        // `settings.json` in between put the file's answer back over the
+        // user's. See "never read a file back over the user" in CLAUDE.md.
+        // Still moving? Come back when the write would be due, or a zoom that
+        // ends the frame it started in is never written at all.
+        if let Some(left) = state.sync_settings(workers) {
+            ctx.request_repaint_after(left);
+        }
+
         // Zoom is the one piece of state egui owns rather than us; push it
         // across only when it actually moved (it rebuilds the font atlas).
         if state.zoom != *applied_zoom {
