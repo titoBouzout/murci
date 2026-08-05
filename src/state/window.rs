@@ -77,6 +77,11 @@ pub struct Window {
     /// time, like the dialog: it is opened by pointing at a mark, and pointing
     /// at another one is asking about that one instead.
     pub report: Option<Report>,
+    /// The symbol picked out of the list of what this file declares, marked in
+    /// the text where it was found. One at a time, and per window rather than
+    /// per view: it is the answer to a question this window asked, and asking
+    /// again is asking about something else.
+    pub marked_symbol: Option<crate::state::popup::SymbolMark>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -101,6 +106,7 @@ impl Window {
             palette: None,
             dialog: None,
             report: None,
+            marked_symbol: None,
             pane: Pane::default(),
             last_dir: None,
             tab_scroll: 0.0,

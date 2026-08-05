@@ -28,6 +28,14 @@ pub enum Kind {
     Command,
     ColorScheme,
     Folder,
+    /// Go to a line. The one kind with nothing to list: the answer is the
+    /// number the user types, so there is no row to pick and the query *is*
+    /// the pick. It is still the palette rather than a box of its own, because
+    /// "a field over the middle of the window that Escape puts away" is a thing
+    /// this editor already has exactly one of.
+    Line,
+    /// The symbols of the file being read, as the language server names them.
+    Symbol,
 }
 
 impl Kind {
@@ -37,6 +45,32 @@ impl Kind {
             Kind::Command => "run a command",
             Kind::ColorScheme => "pick a colour scheme",
             Kind::Folder => "open a folder you have worked in",
+            Kind::Line => "go to line",
+            Kind::Symbol => "go to a symbol in this file",
+        }
+    }
+
+    /// Whether what was typed is the answer rather than a way of narrowing a
+    /// list of answers. Enter means something different in the two cases, and
+    /// so does an empty list — one is "nothing by that name", the other is a
+    /// field waiting to be filled in.
+    pub fn takes_the_query(self) -> bool {
+        matches!(self, Kind::Line)
+    }
+
+    /// What Enter does with the query, for the kinds where the query is the
+    /// answer. `None` when what is typed is not one yet — an empty field, or
+    /// something that is not a number — and then Enter does nothing at all
+    /// rather than closing the palette on a half-typed line number.
+    pub fn submit(self, query: &str) -> Option<Action> {
+        match self {
+            // Through the command, so Go To Line from the field, from a chord
+            // with a number baked into it, and from a menu are one code path —
+            // including the negative line that counts back from the end.
+            Kind::Line => Some(Action::RunCommand(Command::GotoLine(
+                query.trim().parse::<isize>().ok()?,
+            ))),
+            _ => None,
         }
     }
 }
@@ -45,6 +79,29 @@ impl Kind {
 pub struct Row {
     pub caption: String,
     pub value: Value,
+    /// The protocol's `SymbolKind`, for the rows that are symbols: what to
+    /// draw beside the name and what colour to draw it in. `None` for every
+    /// other kind of row, which is most of them — a command has no icon,
+    /// because a list of forty identical icons is forty pixels of nothing.
+    ///
+    /// The number rather than a glyph: which mark stands for a function is a
+    /// question for the layer that owns the icon font, and this is not it.
+    pub symbol: Option<u32>,
+    /// How deeply nested the symbol was — a method inside a class is one in.
+    /// Zero for everything else.
+    pub depth: usize,
+}
+
+impl Row {
+    /// A row that is just a name and what picking it does.
+    fn plain(caption: String, value: Value) -> Row {
+        Row {
+            caption,
+            value,
+            symbol: None,
+            depth: 0,
+        }
+    }
 }
 
 pub enum Value {
@@ -56,6 +113,15 @@ pub enum Value {
     /// pointed at. Picking one shows it beside the roots already there rather
     /// than replacing them, which is what *Promote* means everywhere else.
     Folder(std::path::PathBuf),
+    /// A place in a file, as a language server named it. Picking one goes
+    /// there and marks the name it landed on.
+    Place {
+        path: std::path::PathBuf,
+        line: usize,
+        character: usize,
+        end_line: usize,
+        end_character: usize,
+    },
 }
 
 impl Row {
@@ -64,6 +130,19 @@ impl Row {
             Value::Command(command) => Action::RunCommand(command.clone()),
             Value::Scheme(name) => Action::SetColorScheme(name.clone()),
             Value::Folder(path) => Action::AddTreeRoot(path.clone()),
+            Value::Place {
+                path,
+                line,
+                character,
+                end_line,
+                end_character,
+            } => Action::GotoSymbol {
+                path: path.clone(),
+                line: *line,
+                character: *character,
+                end_line: *end_line,
+                end_character: *end_character,
+            },
         }
     }
 }
@@ -88,10 +167,7 @@ impl Palette {
     pub fn commands(last: Option<&Command>) -> Palette {
         let rows: Vec<Row> = Command::catalogue()
             .into_iter()
-            .map(|(caption, command)| Row {
-                caption,
-                value: Value::Command(command),
-            })
+            .map(|(caption, command)| Row::plain(caption, Value::Command(command)))
             .collect();
         let selected = last
             .and_then(|last| {
@@ -114,10 +190,7 @@ impl Palette {
     pub fn color_schemes(current: &str) -> Palette {
         let rows: Vec<Row> = crate::user::schemes::list()
             .into_iter()
-            .map(|entry| Row {
-                caption: entry.caption,
-                value: Value::Scheme(entry.name),
-            })
+            .map(|entry| Row::plain(entry.caption, Value::Scheme(entry.name)))
             .collect();
         let selected = rows
             .iter()
@@ -131,6 +204,81 @@ impl Palette {
         }
     }
 
+    /// What a file declares, as the server listed it.
+    ///
+    /// The rows are in the server's order, which is the file's order, and that
+    /// matters: with an empty query the palette is a table of contents you can
+    /// read down, and a fuzzy query turns it into a search. `selected` opens on
+    /// the symbol the caret is *inside* — the innermost one that starts at or
+    /// before it — so the chord and Enter is "where am I", and the list opens
+    /// showing you.
+    ///
+    /// Cost is one pass over the symbols of one file, once, when the answer
+    /// arrives. Nothing here is per frame and nothing is per project.
+    pub fn symbols(
+        path: std::path::PathBuf,
+        symbols: &[crate::workers::lsp::Symbol],
+        caret: (usize, usize),
+    ) -> Palette {
+        let mut selected = 0;
+        let rows: Vec<Row> = symbols
+            .iter()
+            .enumerate()
+            .map(|(index, symbol)| {
+                // The last one that begins at or before the caret is the one
+                // the caret is in — the list is in document order, and a child
+                // always follows its parent, so the innermost wins by arriving
+                // last.
+                if (symbol.line, symbol.character) <= caret {
+                    selected = index;
+                }
+                // The gloss the server offers goes after the name, where a
+                // fuzzy query still reaches it: searching for a type and
+                // finding what returns it is worth the room. The nesting is
+                // `depth` and is drawn as an indent rather than written into
+                // the caption — leading spaces in the text being searched are
+                // spaces the query has to match past.
+                let mut caption = symbol.name.clone();
+                if !symbol.detail.trim().is_empty() {
+                    caption.push_str("  ");
+                    caption.push_str(symbol.detail.trim());
+                }
+                Row {
+                    caption,
+                    value: Value::Place {
+                        path: path.clone(),
+                        line: symbol.line,
+                        character: symbol.character,
+                        end_line: symbol.end_line,
+                        end_character: symbol.end_character,
+                    },
+                    symbol: Some(symbol.kind),
+                    depth: symbol.depth,
+                }
+            })
+            .collect();
+        Palette {
+            kind: Kind::Symbol,
+            rows,
+            query: String::new(),
+            selected,
+        }
+    }
+
+    /// The line-number field: a palette with nothing in it to list.
+    ///
+    /// Tested rather than obvious: the query is the answer here, and "Enter on
+    /// an empty field does nothing" is the part that would otherwise be found
+    /// by pressing it.
+    pub fn line() -> Palette {
+        Palette {
+            kind: Kind::Line,
+            rows: Vec::new(),
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
     /// Every folder this editor has ever been opened on, from `folders.json`.
     ///
     /// The list the sidebar used to hang off a button of its own; it is a list
@@ -139,10 +287,7 @@ impl Palette {
     pub fn folders(folders: &[std::path::PathBuf]) -> Palette {
         let rows: Vec<Row> = folders
             .iter()
-            .map(|path| Row {
-                caption: path.display().to_string(),
-                value: Value::Folder(path.clone()),
-            })
+            .map(|path| Row::plain(path.display().to_string(), Value::Folder(path.clone())))
             .collect();
         Palette {
             kind: Kind::Folder,
@@ -153,3 +298,73 @@ impl Palette {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workers::lsp::Symbol;
+
+    fn symbol(name: &str, kind: u32, line: usize, depth: usize) -> Symbol {
+        Symbol {
+            name: name.to_string(),
+            detail: String::new(),
+            kind,
+            line,
+            character: 4,
+            end_line: line,
+            end_character: 4 + name.len(),
+            depth,
+        }
+    }
+
+    /// The field where what you type is the answer. An empty one, or one with
+    /// something that is not a number in it, is not an answer yet — and Enter
+    /// on it does nothing rather than closing the palette.
+    #[test]
+    fn the_line_field_answers_only_when_it_holds_a_number() {
+        assert!(Kind::Line.takes_the_query());
+        assert!(!Kind::Command.takes_the_query());
+        assert!(Kind::Line.submit("").is_none());
+        assert!(Kind::Line.submit("  ").is_none());
+        assert!(Kind::Line.submit("fn main").is_none());
+        assert!(matches!(
+            Kind::Line.submit(" 42 "),
+            Some(Action::RunCommand(Command::GotoLine(42)))
+        ));
+        // Negative counts back from the end, because `goto_line` does — the
+        // field resolves the command rather than reimplementing it.
+        assert!(matches!(
+            Kind::Line.submit("-1"),
+            Some(Action::RunCommand(Command::GotoLine(-1)))
+        ));
+    }
+
+    /// The symbol list opens on the symbol the caret is inside: the innermost
+    /// one that begins at or before it, which in a list written in document
+    /// order is simply the last one that does.
+    #[test]
+    fn the_symbol_list_opens_where_the_caret_is() {
+        let path = std::path::PathBuf::from("/tmp/x.rs");
+        let symbols = vec![
+            symbol("Shape", 5, 0, 0),
+            symbol("area", 6, 2, 1),
+            symbol("perimeter", 6, 8, 1),
+            symbol("main", 12, 20, 0),
+        ];
+        let at = |line: usize, col: usize| {
+            Palette::symbols(path.clone(), &symbols, (line, col)).selected
+        };
+        assert_eq!(at(0, 0), 0, "on the class itself");
+        assert_eq!(at(4, 0), 1, "inside the first method");
+        assert_eq!(at(9, 0), 2, "inside the second");
+        assert_eq!(at(25, 0), 3, "well into the function below");
+
+        // The rows carry what they are, so the list can be drawn with the
+        // right mark in the right colour, and the nesting is a number rather
+        // than spaces in the caption a query would have to match past.
+        let palette = Palette::symbols(path, &symbols, (0, 0));
+        assert_eq!(palette.rows[1].caption, "area");
+        assert_eq!(palette.rows[1].depth, 1);
+        assert_eq!(palette.rows[1].symbol, Some(6));
+    }
+}

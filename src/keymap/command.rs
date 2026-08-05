@@ -231,6 +231,14 @@ pub enum Command {
     Navigate { back: bool, global: bool },
     /// Put the caret at a line number, 1-based; negative counts from the end.
     GotoLine(isize),
+    /// Ask for one. The palette with nothing to list: the number typed into it
+    /// is the answer, and it resolves to `GotoLine`, so the field and a chord
+    /// with a number baked into it are one code path.
+    GotoLinePrompt,
+    /// Everything this file declares, listed to pick from — the language
+    /// server's answer, in the palette, in the file's own order. Picking one
+    /// goes there and marks the name it landed on.
+    GotoSymbol,
     /// Open whatever every caret is standing on: the file name, folder or URL
     /// written in the text there. Multi-caret, so a list of names selected
     /// down a column opens all of them.
@@ -450,6 +458,8 @@ impl Command {
             ("Ignore Rule".into(), Command::IgnoreRule),
             ("Check This File".into(), Command::ToggleFileChecked),
             ("Stop Checking This Scope".into(), Command::SkipScope),
+            ("Go To Line…".into(), Command::GotoLinePrompt),
+            ("Go To Symbol…".into(), Command::GotoSymbol),
             ("Show Type".into(), Command::Hover),
             (
                 "Go to Definition".into(),
@@ -757,6 +767,8 @@ impl Command {
                 global: flag("global")?,
             },
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
+            "goto_line_prompt" | "go_to_line_prompt" | "ask_line" => Command::GotoLinePrompt,
+            "goto_symbol" | "go_to_symbol" | "symbols" => Command::GotoSymbol,
             "open_link" | "open_url" => Command::OpenLink,
             "open_under_cursor" | "open_path_under_cursor" | "open_file_under_cursor" => {
                 Command::OpenUnderCursor
@@ -1195,6 +1207,27 @@ impl Command {
                 },
             },
 
+            // Pressed again while it is up, it puts it away, like every other
+            // thing that appears over the text.
+            Command::GotoLinePrompt => match state.win().palette.is_some() {
+                true => Action::ClosePalette,
+                false => Action::OpenPalette(crate::state::palette::Kind::Line),
+            },
+            // The chord asks the question; the reply opens the list. There is
+            // nothing to show until a server has answered, and a palette that
+            // opened empty and filled in a moment later is a list that moves
+            // under the hand already picking from it.
+            Command::GotoSymbol => match state.win().palette.is_some() {
+                true => Action::ClosePalette,
+                false => Action::LspQuery {
+                    view: view?,
+                    kind: Ask::Symbols,
+                    at: None,
+                    peek: false,
+                    auto: false,
+                },
+            },
+
             // Every caret, not the primary one: the names are pulled out of
             // the text in `apply`, which is the only place that holds the rope.
             Command::OpenUnderCursor => Action::OpenUnderCursors(view?),
@@ -1307,6 +1340,12 @@ impl Command {
                     return Some(Action::CloseReport);
                 }
                 if state.win().popups.is_empty() {
+                    // Nothing is up, but something may still be *marked*: the
+                    // symbol a jump landed on is the last thing Escape has to
+                    // answer before it belongs to the carets.
+                    if state.win().marked_symbol.is_some() {
+                        return Some(Action::ClearSymbolMark);
+                    }
                     return None;
                 }
                 if *all {

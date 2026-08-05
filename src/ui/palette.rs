@@ -17,6 +17,11 @@ use egui::{Align, Id, Key, Layout, Order, Pos2, Stroke, Vec2};
 use crate::state::AppState;
 use crate::state::action::Action;
 
+/// The column a symbol's icon occupies, left of its name. Wide enough for the
+/// widest glyph in the set and the same on every row, so the names line up
+/// whatever they are marked with.
+const ICON_W: f32 = 16.0;
+
 /// Draw the palette over this window, if it has one up.
 pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     let Some(palette) = state.win().palette.as_ref() else {
@@ -62,8 +67,16 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         actions.push(Action::ClosePalette);
     }
     if enter {
-        if let Some((_, index)) = matches.get(selected) {
-            actions.push(palette.rows[*index].action());
+        match palette.kind.takes_the_query() {
+            // The field *is* the answer — a line number — so there is no row
+            // to run. Nothing typed yet means Enter does nothing, rather than
+            // closing on a half-typed number.
+            true => actions.extend(palette.kind.submit(&palette.query)),
+            false => {
+                if let Some((_, index)) = matches.get(selected) {
+                    actions.push(palette.rows[*index].action());
+                }
+            }
         }
     }
 
@@ -119,7 +132,9 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     }
 
                     ui.add_space(4.0);
-                    if matches.is_empty() {
+                    // "Nothing by that name" is an answer about a list. A field
+                    // that has no list has nothing to say when it is empty.
+                    if matches.is_empty() && !palette.kind.takes_the_query() {
                         ui.label(
                             egui::RichText::new("nothing by that name")
                                 .size(11.0)
@@ -139,10 +154,34 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                         } else if response.hovered() {
                             ui.painter().rect_filled(rect, rounding, theme.chrome_active);
                         }
+                        // A symbol row wears the mark of what it is, in the
+                        // colour that kind of thing is drawn in the file it
+                        // came from. Every other kind of row is a name and
+                        // nothing else — a column of forty identical icons is
+                        // a column of nothing.
+                        let row = &palette.rows[*index];
+                        let mut left = rect.left_center()
+                            + Vec2::new(
+                                metrics.row_padding.left
+                                    + 2.0
+                                    + row.depth.min(8) as f32 * metrics.row_indent,
+                                0.0,
+                            );
+                        if let Some(kind) = row.symbol {
+                            let (glyph, style) = crate::ui::icon::symbol(kind);
+                            ui.painter().text(
+                                left + Vec2::new(ICON_W * 0.5, 0.0),
+                                egui::Align2::CENTER_CENTER,
+                                glyph,
+                                egui::FontId::proportional(metrics.icon_size),
+                                theme.style(style),
+                            );
+                            left.x += ICON_W + 4.0;
+                        }
                         ui.painter().text(
-                            rect.left_center() + Vec2::new(metrics.row_padding.left + 2.0, 0.0),
+                            left,
                             egui::Align2::LEFT_CENTER,
-                            &palette.rows[*index].caption,
+                            &row.caption,
                             egui::FontId::proportional(13.0),
                             if picked { theme.text } else { theme.text_dim },
                         );

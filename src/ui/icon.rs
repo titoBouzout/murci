@@ -109,6 +109,51 @@ pub const ERROR: &str = "\u{e000}";
 pub const CHEVRON_LEFT: &str = "\u{e5cb}";
 pub const CHEVRON_RIGHT: &str = "\u{e5cc}";
 
+/// What to draw beside a symbol in the list of what a file declares, and what
+/// colour to draw it in.
+///
+/// The number is the protocol's `SymbolKind`, and the colour is the one the
+/// *text* of that kind is drawn in — a function's icon is the colour functions
+/// are in the file it came from, a string's the colour of strings. So the list
+/// reads as the file does, and switching colour scheme moves both together
+/// rather than leaving a palette of colours from the scheme before last.
+///
+/// Kinds nothing sensible maps to get the label glyph and the default colour,
+/// which is a mark that says "something is here" without claiming to know
+/// what. A server that invents a kind number is one of those.
+pub fn symbol(kind: u32) -> (&'static str, crate::syntax::Style) {
+    use crate::syntax::Style;
+    match kind {
+        1 => (FILE, Style::Default),                    // File
+        2 => ("\u{e8f0}", Style::Namespace),            // Module      view_module
+        3 => ("\u{e97a}", Style::Namespace),            // Namespace   account_tree
+        4 => (FOLDER, Style::Namespace),                // Package
+        5 => ("\u{e574}", Style::Type),                 // Class       category
+        6 => ("\u{e24e}", Style::Function),             // Method      functions
+        7 => ("\u{e892}", Style::Property),             // Property    label
+        8 => ("\u{e892}", Style::Property),             // Field
+        9 => ("\u{e24e}", Style::Constructor),          // Constructor
+        10 => ("\u{e896}", Style::Type),                // Enum        list
+        11 => ("\u{e87b}", Style::Type),                // Interface   extension
+        12 => ("\u{e24e}", Style::Function),            // Function
+        13 => ("\u{e86f}", Style::Variable),            // Variable    code
+        14 => ("\u{e897}", Style::Constant),            // Constant    lock
+        15 => ("\u{e262}", Style::String),              // String      text_fields
+        16 => ("\u{e3fc}", Style::Number),              // Number      looks_one
+        17 => ("\u{e836}", Style::Keyword),             // Boolean     radio_button
+        18 => ("\u{e896}", Style::Type),                // Array
+        19 => ("\u{e1bd}", Style::Type),                // Object      widgets
+        20 => ("\u{e892}", Style::Property),            // Key
+        21 => ("\u{e836}", Style::Keyword),             // Null
+        22 => ("\u{e892}", Style::Constant),            // EnumMember
+        23 => ("\u{e574}", Style::Type),                // Struct
+        24 => ("\u{e87b}", Style::Function),            // Event
+        25 => ("\u{e8b8}", Style::Operator),            // Operator    settings
+        26 => ("\u{e86f}", Style::Type),                // TypeParameter
+        _ => ("\u{e892}", Style::Default),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The application icon, for the windows themselves.
 // ---------------------------------------------------------------------------

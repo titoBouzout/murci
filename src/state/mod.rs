@@ -921,6 +921,14 @@ impl AppState {
                         palette::Palette::color_schemes(&self.color_scheme)
                     }
                     palette::Kind::Folder => palette::Palette::folders(&self.folders),
+                    palette::Kind::Line => palette::Palette::line(),
+                    // The symbols are a server's answer, so this palette is
+                    // opened by the reply and not by a chord — the chord asks
+                    // the question. Opening it directly is opening it before
+                    // there is anything in it, which is an empty list.
+                    palette::Kind::Symbol => {
+                        palette::Palette::symbols(std::path::PathBuf::new(), &[], (0, 0))
+                    }
                 };
                 self.win_mut().palette = Some(palette);
             }
@@ -1438,6 +1446,47 @@ impl AppState {
             Action::OsOpen(paths) => crate::workers::os::open(&w.actions, paths),
             Action::OsOpenUrl(url) => crate::workers::os::open_url(&w.actions, url),
             Action::RevealInFileManager(paths) => crate::workers::os::reveal(&w.actions, paths),
+            // A symbol out of the list: go there, then mark the name that was
+            // landed on. The jump is `RevealLocation` — the one way a place in
+            // a file is reached — and the mark is what is left behind once the
+            // list has gone, so the answer to "where is it" is still on screen
+            // when the thing that asked has closed.
+            Action::GotoSymbol {
+                path,
+                line,
+                character,
+                end_line,
+                end_character,
+            } => {
+                self.apply(
+                    Action::RevealLocation {
+                        path: path.clone(),
+                        line,
+                        col: character,
+                        utf16: true,
+                    },
+                    w,
+                );
+                let path = path.canonicalize().unwrap_or(path);
+                let found = self
+                    .doc_by_path(&path)
+                    .and_then(|doc| Some((doc, self.tab_of_doc(doc)?)))
+                    .and_then(|(doc, index)| Some((doc, self.win().tabs.get(index)?.id)));
+                if let Some((doc, view)) = found {
+                    if let Some(document) = self.docs.get(doc) {
+                        let start = document.char_of_lsp(line, character);
+                        let end = document.char_of_lsp(end_line, end_character).max(start);
+                        let version = document.version;
+                        self.win_mut().marked_symbol = Some(crate::state::popup::SymbolMark {
+                            view,
+                            start,
+                            end,
+                            version,
+                        });
+                    }
+                }
+            }
+            Action::ClearSymbolMark => self.win_mut().marked_symbol = None,
             Action::RevealLocation { path, line, col, utf16 } => {
                 // The same spelling `open_path` will use, or the jump would
                 // look for a document filed under the canonical name and find
@@ -1874,6 +1923,7 @@ impl AppState {
                     view.scroll_y = (view.scroll_y + dy).round().clamp(0.0, max);
                     view.scroll_x = (view.scroll_x + dx).round().max(0.0);
                     view.scroll_to_cursor = false;
+                    view.center_cursor = false;
                 }
             }
             Action::ScrollTo { tab, y, x } => {
@@ -1883,6 +1933,7 @@ impl AppState {
                     view.scroll_y = y.round().clamp(0.0, max);
                     view.scroll_x = x.round().max(0.0);
                     view.scroll_to_cursor = false;
+                    view.center_cursor = false;
                 }
             }
             // The window changed shape: the end of the file may now be closer
@@ -1908,6 +1959,12 @@ impl AppState {
                     .map(|d| d.line_range(line).0);
                 if let (Some(pos), Some(view)) = (pos, self.views.get_mut(&tab)) {
                     view.set_cursor(pos, false);
+                    // Arriving somewhere, rather than walking there: the line
+                    // asked for goes in the middle of the view, so what is
+                    // around it is on screen with it. Only where there is room
+                    // — the top and the bottom of a file cannot be centred, and
+                    // the clamp in `ScrollTo` sees to that.
+                    view.center_cursor = true;
                 }
             }
 
@@ -3675,6 +3732,11 @@ impl AppState {
         });
         if let (Some(pos), Some(view)) = (pos, self.views.get_mut(&tab)) {
             view.set_cursor(pos, false);
+            // Arriving, not walking: a definition, a diagnostic, a symbol out
+            // of a list. The line goes in the middle of the view with what is
+            // around it on screen, rather than one row inside whichever edge it
+            // happened to come in through.
+            view.center_cursor = true;
         }
         self.pending_goto = None;
     }
@@ -4604,6 +4666,21 @@ impl AppState {
                 ),
                 _ => self.open_locations(&ask, locations, w),
             },
+            // The list of what this file declares, which is a list to pick from
+            // and therefore the palette — never a second widget that looks like
+            // it. It opens on the symbol the caret is inside, so the chord
+            // alone already says where you are.
+            LspReply::Symbols(symbols) => {
+                let path = self.docs.get(ask.doc).and_then(|d| d.path.clone());
+                let caret = self
+                    .docs
+                    .get(ask.doc)
+                    .map(|d| d.lsp_position(ask.anchor.min(d.len_chars())));
+                if let (Some(path), Some(caret)) = (path, caret) {
+                    let palette = palette::Palette::symbols(path, &symbols, caret);
+                    self.win_mut().palette = Some(palette);
+                }
+            }
             LspReply::Empty => self.set_status(format!("no {} found", ask.kind.label())),
             LspReply::Failed(err) => self.set_status(format!("{}: {err}", ask.kind.label())),
         }
@@ -5153,6 +5230,7 @@ impl AppState {
         // scroll on the first frame — the popup is already looking at it.
         view.scroll_y = loc.line.saturating_sub(2) as f32;
         view.scroll_to_cursor = false;
+        view.center_cursor = false;
         let title = format!("{name}:{}", loc.line + 1);
         self.open_popup(origin, anchor, title, PopupKind::Peek(path), view, false, w);
     }
@@ -5800,6 +5878,7 @@ impl AppState {
             // Following an edit is not a reason to scroll a tab the user is
             // not looking at.
             view.scroll_to_cursor = false;
+            view.center_cursor = false;
         }
     }
 

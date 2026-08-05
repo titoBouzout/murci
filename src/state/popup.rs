@@ -76,6 +76,27 @@ pub struct Report {
     pub pointer: Option<(f32, f32)>,
 }
 
+/// The symbol picked out of the list of what a file declares, marked where it
+/// was found.
+///
+/// Character offsets rather than the protocol's line and column, because the
+/// mark is drawn against a rope: it is resolved once, when the jump lands, and
+/// then it is a range like a selection is a range.
+///
+/// It carries the buffer version it was resolved from, and it is drawn only
+/// while that is still the version. This is not derived data — nobody computed
+/// it, the user pointed at it — but it is *about* text, and text that has been
+/// edited underneath it is text this range no longer describes. Dropping it is
+/// right: the mark says "this is the thing you asked for", and after an edit
+/// nobody can promise that.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct SymbolMark {
+    pub view: TabId,
+    pub start: usize,
+    pub end: usize,
+    pub version: u64,
+}
+
 /// What a long-running job that reports into a popup is *about*.
 ///
 /// One vocabulary so there is one streaming path: `install.rs` and

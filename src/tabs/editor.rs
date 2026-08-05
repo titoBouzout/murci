@@ -349,6 +349,15 @@ fn draw(
     // about — in its own colour, because a misspelling is not a compile error
     // and should not read as one.
     let corrections = doc.corrections.get();
+    // The symbol a jump out of the symbol list landed on, while it is still
+    // about this text: a range in this view, resolved when the jump landed, and
+    // only drawn while the buffer is the one it was resolved against. An edit
+    // takes it away rather than leaving it under whatever is there now.
+    let symbol_mark = state
+        .win()
+        .marked_symbol
+        .filter(|m| m.view == tab && m.version == doc.version)
+        .map(|m| (m.start, m.end));
     // A popup answers what its own preference says, because what it shows is
     // read rather than edited: a band across a hover is a caret nobody put
     // there.
@@ -608,6 +617,27 @@ fn draw(
                         hover_message = Some((band, text));
                     }
                 }
+            }
+        }
+
+        // The symbol picked out of the list of what this file declares, under
+        // the name it landed on. A quiet underline in the text's own colour
+        // rather than a band or a selection: the caret is already there, and
+        // this only has to say "this is the one you asked for" while you read
+        // what is around it. One range, so it costs one clamp per row.
+        if let Some(mark) = symbol_mark {
+            let s = mark.0.saturating_sub(line.start);
+            let e = mark.1.saturating_sub(line.start);
+            let s = s.min(n).clamp(row_start, row_end);
+            let e = e.min(n).clamp(row_start, row_end);
+            if e > s && mark.1 > line.start && mark.0 < line.end {
+                painter.line_segment(
+                    [
+                        Pos2::new(x_of(s), y + row_h - lead - 1.0),
+                        Pos2::new(x_of(e), y + row_h - lead - 1.0),
+                    ],
+                    Stroke::new(1.0, theme.text_dim.gamma_multiply(0.8)),
+                );
             }
         }
 
@@ -1336,7 +1366,14 @@ fn draw(
         let rows = (rect.height() / row_h).floor().max(1.0) as usize;
         let mut y = view.scroll_y;
         let top = view.scroll_y as usize;
-        if cursor_line < top + margin {
+        if view.center_cursor {
+            // Somebody arrived here — a line number, a symbol out of a list —
+            // so the line goes in the middle with its neighbours around it,
+            // rather than one row inside whichever edge it came in through.
+            // `ScrollTo` clamps, so the top and the bottom of a file simply do
+            // not centre, which is the only sensible thing they can do.
+            y = cursor_line.saturating_sub(rows / 2) as f32;
+        } else if cursor_line < top + margin {
             y = cursor_line.saturating_sub(margin) as f32;
         } else if cursor_line + margin >= top + rows {
             y = (cursor_line + margin + 1).saturating_sub(rows) as f32;

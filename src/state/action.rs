@@ -383,6 +383,19 @@ pub enum Action {
     Scroll { tab: TabId, dx: f32, dy: f32 },
     ScrollTo { tab: TabId, y: f32, x: f32 },
     GotoLine { tab: TabId, line: usize },
+    /// Go to a symbol picked out of the list of what a file declares, and mark
+    /// the name it lands on so the answer is visible once the list has gone.
+    /// The protocol's coordinates, resolved against the document once it is
+    /// open — the file may not have been.
+    GotoSymbol {
+        path: PathBuf,
+        line: usize,
+        character: usize,
+        end_line: usize,
+        end_character: usize,
+    },
+    /// Take that mark off again. What Escape means once nothing else wants it.
+    ClearSymbolMark,
 
     // ---- file tree -------------------------------------------------------
     ToggleDir(PathBuf),

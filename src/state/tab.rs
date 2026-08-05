@@ -93,6 +93,17 @@ pub struct EditorView {
     pub tail: f32,
     /// Set when a caret moved; the next frame scrolls it into view.
     pub scroll_to_cursor: bool,
+    /// And whether that scroll should put the caret in the *middle* of the
+    /// view rather than merely inside it.
+    ///
+    /// Following a caret normally moves as little as it can: typing off the
+    /// bottom of the screen scrolls one line, because a page that jumped half
+    /// its height every time you pressed Down would be unreadable. Arriving
+    /// somewhere is the other case — Go To Line, a symbol picked out of a list,
+    /// a definition jumped to — and there the line asked for should be where
+    /// the eye already is, with its neighbours above and below it for context.
+    /// Cleared with `scroll_to_cursor` by the scroll that answers it.
+    pub center_cursor: bool,
     /// How *this* view draws, not how the editor draws.
     ///
     /// Word wrap, the minimap and the current-line band are properties of the
@@ -120,6 +131,7 @@ impl EditorView {
             rows: 0,
             tail: -1.0,
             scroll_to_cursor: false,
+            center_cursor: false,
             word_wrap: false,
             minimap: true,
             current_line: true,
@@ -180,6 +192,7 @@ impl EditorView {
         // The scroll is what was written, not wherever the caret would put it:
         // a view is restored to what it was showing.
         self.scroll_to_cursor = false;
+        self.center_cursor = false;
     }
 
     /// The caret the view follows. The invariants guarantee it exists.
@@ -284,6 +297,7 @@ impl EditorView {
         let carets = self.carets.iter().map(|c| c.clamped(len)).collect();
         self.set_carets(carets);
         self.scroll_to_cursor = false;
+        self.center_cursor = false;
     }
 }
 

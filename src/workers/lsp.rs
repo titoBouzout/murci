@@ -396,6 +396,10 @@ pub enum Ask {
     Implementation,
     Declaration,
     References,
+    /// Everything this file *declares*, as the server names it. The one query
+    /// here that is not about a position: it asks about the whole document, so
+    /// there is nothing to point at and the position sent with it is ignored.
+    Symbols,
 }
 
 impl Ask {
@@ -407,6 +411,7 @@ impl Ask {
             Ask::Implementation => "textDocument/implementation",
             Ask::Declaration => "textDocument/declaration",
             Ask::References => "textDocument/references",
+            Ask::Symbols => "textDocument/documentSymbol",
         }
     }
 
@@ -419,6 +424,7 @@ impl Ask {
             Ask::Implementation => "implementation",
             Ask::Declaration => "declaration",
             Ask::References => "references",
+            Ask::Symbols => "symbols",
         }
     }
 }
@@ -432,6 +438,36 @@ pub struct Loc {
     pub character: usize,
 }
 
+/// One thing a file declares, as `textDocument/documentSymbol` reports it.
+///
+/// LSP-native coordinates, like [`Loc`], and for the same reason: the document
+/// is what turns a line and a UTF-16 column into an offset, and the document is
+/// not here. `range` is the whole declaration and `selection` is its *name* —
+/// the run that is the symbol itself, which is what a jump lands on and what
+/// gets marked once it has.
+///
+/// `depth` is how deeply nested it was in a server that answers with a tree; a
+/// server that answers with a flat list gives everything a depth of zero. It is
+/// carried rather than the children, because what this becomes is a list of
+/// rows, and a row that has to be flattened at draw time is a row that pays for
+/// its shape on every frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Symbol {
+    pub name: String,
+    /// The server's one-line gloss — a signature, a type. Empty when it offers
+    /// none.
+    pub detail: String,
+    /// `SymbolKind` from the protocol: 1 is a file, 12 a function, 13 a
+    /// variable. Kept as the number, because what it means to the screen is an
+    /// icon and a colour and that mapping belongs where the icons are.
+    pub kind: u32,
+    pub line: usize,
+    pub character: usize,
+    pub end_line: usize,
+    pub end_character: usize,
+    pub depth: usize,
+}
+
 /// What came back. Versioned by the request id, not by content: the state that
 /// asked knows which document and which buffer version the answer belongs to,
 /// and drops it when that has moved on.
@@ -440,6 +476,9 @@ pub enum LspReply {
     /// Markdown, as the server wrote it.
     Hover(String),
     Locations(Vec<Loc>),
+    /// What a file declares, in the order the server listed it — which is the
+    /// order they appear in the file for every server worth using.
+    Symbols(Vec<Symbol>),
     /// The server answered, and the answer was nothing.
     Empty,
     Failed(String),
@@ -668,10 +707,18 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         if let Ok(mut map) = server.pending.lock() {
                             map.insert(id, (request, kind));
                         }
-                        let mut params = json!({
-                            "textDocument": { "uri": file_uri(&path) },
-                            "position": { "line": line, "character": character },
-                        });
+                        // Every query but one is about a position. The one
+                        // that is not is about the file, and a `position` in it
+                        // would be a field the protocol does not define there.
+                        let mut params = match kind {
+                            Ask::Symbols => json!({
+                                "textDocument": { "uri": file_uri(&path) },
+                            }),
+                            _ => json!({
+                                "textDocument": { "uri": file_uri(&path) },
+                                "position": { "line": line, "character": character },
+                            }),
+                        };
                         if kind == Ask::References {
                             params["context"] = json!({ "includeDeclaration": true });
                         }
@@ -1096,6 +1143,13 @@ fn read_loop(
                                 Some(text) => LspReply::Hover(text),
                                 None => LspReply::Empty,
                             },
+                            Ask::Symbols => {
+                                let symbols = parse_symbols(result);
+                                match symbols.is_empty() {
+                                    true => LspReply::Empty,
+                                    false => LspReply::Symbols(symbols),
+                                }
+                            }
                             _ => {
                                 let locations = parse_locations(result);
                                 if locations.is_empty() {
@@ -1178,6 +1232,76 @@ fn parse_hover(result: &Value) -> Option<String> {
         other => one(other, &mut out),
     }
     (!out.trim().is_empty()).then_some(out)
+}
+
+/// `DocumentSymbol[]` or `SymbolInformation[]` — one flat list either way.
+///
+/// The protocol has two answers to the same question and servers pick either.
+/// The modern one is a tree, each node carrying a `range` (the whole
+/// declaration) and a `selectionRange` (its name); the older one is a flat list
+/// of `SymbolInformation`, whose place is a `location` and whose nesting, if
+/// any, is a `containerName` string. Both become the same list of [`Symbol`]s
+/// here, so nothing downstream has to know which kind of server it is talking
+/// to.
+///
+/// The tree is flattened in document order, parents before children, with the
+/// depth recorded — which is what a list of rows can show and a tree cannot.
+/// Recursion is bounded by the nesting of the file's own declarations, not by
+/// its length: a file of ten thousand functions is ten thousand siblings at
+/// depth zero.
+fn parse_symbols(result: &Value) -> Vec<Symbol> {
+    fn point(value: Option<&Value>) -> (usize, usize) {
+        let line = value
+            .and_then(|p| p.get("line"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        let character = value
+            .and_then(|p| p.get("character"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize;
+        (line, character)
+    }
+
+    fn walk(items: &[Value], depth: usize, out: &mut Vec<Symbol>) {
+        for item in items {
+            let Some(name) = item.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            // The name's own range where the server gives one, the whole
+            // declaration where it does not, and a `SymbolInformation`'s
+            // `location.range` when it is one of those. What this is for is
+            // landing the caret on the name, so the narrowest range wins.
+            let range = item
+                .get("selectionRange")
+                .or_else(|| item.get("range"))
+                .or_else(|| item.get("location").and_then(|l| l.get("range")));
+            let (line, character) = point(range.and_then(|r| r.get("start")));
+            let (end_line, end_character) = point(range.and_then(|r| r.get("end")));
+            out.push(Symbol {
+                name: name.to_string(),
+                detail: item
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                kind: item.get("kind").and_then(Value::as_u64).unwrap_or(0) as u32,
+                line,
+                character,
+                end_line,
+                end_character,
+                depth,
+            });
+            if let Some(children) = item.get("children").and_then(Value::as_array) {
+                walk(children, depth + 1, out);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    if let Some(items) = result.as_array() {
+        walk(items, 0, &mut out);
+    }
+    out
 }
 
 /// `Location`, `Location[]` or `LocationLink[]` — one list of places either way.
@@ -1267,6 +1391,55 @@ fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two shapes of the same answer, one flat list out.
+    ///
+    /// `documentSymbol` may come back as a tree of `DocumentSymbol` or as a
+    /// flat list of the older `SymbolInformation`, and servers in the wild send
+    /// both. The tree is flattened in document order with the nesting recorded,
+    /// and either way the range taken is the *name* — that is what a jump lands
+    /// on and what gets marked once it has.
+    #[test]
+    fn document_symbols_flatten_whichever_shape_they_arrive_in() {
+        let range = |line: usize, from: usize, to: usize| {
+            json!({
+                "start": { "line": line, "character": from },
+                "end": { "line": line, "character": to },
+            })
+        };
+        let tree = json!([{
+            "name": "Shape", "kind": 5,
+            "range": range(0, 0, 40),
+            "selectionRange": range(0, 6, 11),
+            "children": [{
+                "name": "area", "kind": 6, "detail": "() -> f32",
+                "range": range(2, 4, 30),
+                "selectionRange": range(2, 7, 11),
+            }],
+        }]);
+        let out = parse_symbols(&tree);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].name, "Shape");
+        assert_eq!((out[0].depth, out[0].line, out[0].character), (0, 0, 6));
+        assert_eq!(out[1].name, "area");
+        assert_eq!(out[1].detail, "() -> f32");
+        // The child follows its parent, and the range is the name's, not the
+        // whole declaration's.
+        assert_eq!((out[1].depth, out[1].line, out[1].character), (1, 2, 7));
+        assert_eq!(out[1].end_character, 11);
+
+        // The older shape: no children, and the place is inside a `location`.
+        let flat = json!([{
+            "name": "main", "kind": 12,
+            "location": { "uri": "file:///x.rs", "range": range(9, 3, 7) },
+        }]);
+        let out = parse_symbols(&flat);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].name.as_str(), out[0].line, out[0].depth), ("main", 9, 0));
+
+        // Anything else is no symbols rather than a panic.
+        assert!(parse_symbols(&Value::Null).is_empty());
+    }
 
     /// Three shapes of `Hover.contents`, one markdown string out. Servers in
     /// the wild send all three, and the popup parses one thing.

@@ -1,6 +1,8 @@
 [
   { "keys": "ctrl+shift+p", "command": "command_palette" },
   { "keys": "ctrl+p", "command": "command_palette" },
+  { "keys": "ctrl+g", "command": "goto_line_prompt" },
+  { "keys": "ctrl+r", "command": "goto_symbol" },
 
   { "keys": "ctrl+n", "command": "new_file" },
   { "keys": "ctrl+o", "command": "open_file" },
