@@ -17,7 +17,7 @@
   // How wide that miniature is, in points. Dragged by its left edge.
   "minimap_width": 120.0,
 
-  // Band the line each caret is on, selection or not.
+  // Band the line each caret is on, and every line a selection reaches into.
   "current_line": true,
 
   // Which colour scheme to draw with: a name from color-schemes/, or a built-in one.

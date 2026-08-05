@@ -335,7 +335,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways."),
     ("minimap", "Draw the miniature of the document instead of a plain scrollbar."),
     ("minimap_width", "How wide that miniature is, in points. Dragged by its left edge."),
-    ("current_line", "Band the line each caret is on, selection or not."),
+    ("current_line", "Band the line each caret is on, and every line a selection reaches into."),
     ("color_scheme", "Which colour scheme to draw with: a name from color-schemes/, or a built-in one."),
     ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
     ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),

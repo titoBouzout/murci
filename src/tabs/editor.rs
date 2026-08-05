@@ -415,10 +415,7 @@ fn draw(
         // under a selection — the selection paints over it, so a caret's line
         // never goes dark. Bounded by the carets that reach this line, found
         // by binary search, so a caret per line costs one band per row.
-        let on_current_line = || {
-            carets_touching(carets, line.start, line.end)
-                .any(|c| c.cursor >= line.start && c.cursor <= line.end)
-        };
+        let on_current_line = || in_play(carets, line.start, line.end);
         // A severity wash, under everything else on the row: what a complaint
         // at the top of a hover is coloured by, so an error and a hint are told
         // apart by the colour of the block rather than by reading the word at
@@ -719,10 +716,7 @@ fn draw(
             // that stops at the line number is a band that stops halfway. Every
             // row of a wrapped line, like the text side, which is what keeps
             // one line reading as one line.
-            if banding
-                && carets_touching(carets, entry.start, entry.end)
-                    .any(|c| c.cursor >= entry.start && c.cursor <= entry.end)
-            {
+            if banding && in_play(carets, entry.start, entry.end) {
                 let band =
                     Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(gutter_edge, row_h));
                 // The editor's own background under it first: `current_line` is
@@ -1031,6 +1025,7 @@ fn draw(
             // layer would care about.
             let last_click = response.id.with("last_click");
             let word_drag = response.id.with("word_drag");
+            let line_drag = response.id.with("line_drag");
             let handled = response.id.with("press_handled");
             let now = ui.input(|i| i.time);
             let pressed = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
@@ -1055,8 +1050,14 @@ fn draw(
                 };
                 // And what a drag out of this press will mean: out of a double
                 // click the selection grows by whole words, which is what that
-                // press selected.
+                // press selected, and out of a press on the line numbers by
+                // whole lines, which is what *that* press selected. Decided
+                // here, at the press, because it is a property of the gesture
+                // and not of wherever the pointer has got to since: a selection
+                // dragged out in the text that strays over the gutter on its way
+                // down is still a selection of characters.
                 ui.data_mut(|d| d.insert_temp(word_drag, count >= 2 && on_text));
+                ui.data_mut(|d| d.insert_temp(line_drag, !on_text));
                 count
             });
             // A repeat click is resolved on the way down and not again on the
@@ -1141,16 +1142,37 @@ fn draw(
 
             // A drag continues whatever its press started — it is not a chord
             // of its own, so it stretches the caret that press left primary.
-            // Down the gutter it stretches by whole lines, which is what the
-            // press there selected in the first place, and out of a double
-            // click by whole words, which is what *that* press selected.
+            // Out of a press on the gutter it stretches by whole lines, which
+            // is what that press selected in the first place, and out of a
+            // double click by whole words, which is what *that* press selected.
+            //
+            // Both are read from the press, never from where the pointer is
+            // now: crossing into the gutter mid-drag would otherwise turn a
+            // selection of characters into a selection of whole lines under the
+            // user's hand, and crossing out of it would turn it back. So the
+            // target is resolved in the gesture's own terms as well — the line
+            // the pointer is on for a line drag, the character for the others.
             if response.dragged() && !response.drag_started() {
                 let by_word = ui.data(|d| d.get_temp::<bool>(word_drag)) == Some(true);
-                actions.push(match (on_text, by_word) {
-                    (true, true) => Action::ExtendCursorWords { tab, pos: target },
-                    (true, false) => Action::ExtendCursor { tab, pos: target },
-                    (false, _) => Action::ExtendCursorLines { tab, pos: target },
-                });
+                let by_line = ui.data(|d| d.get_temp::<bool>(line_drag)) == Some(true);
+                if by_line {
+                    let pos = doc.line_range(layout.line_at(&m, pos)).0;
+                    actions.push(Action::ExtendCursorLines { tab, pos });
+                } else {
+                    // Clamped back into the text, so a drag that wanders out
+                    // over the gutter or the rail keeps selecting rather than
+                    // stopping at the edge.
+                    let pos = Pos2::new(
+                        pos.x.clamp(rect.left() + gutter_w, text_right - 1.0),
+                        pos.y,
+                    );
+                    let pos = layout.char_at(&m, pos);
+                    actions.push(if by_word {
+                        Action::ExtendCursorWords { tab, pos }
+                    } else {
+                        Action::ExtendCursor { tab, pos }
+                    });
+                }
             }
         }
     }
@@ -1784,6 +1806,25 @@ fn carets_touching(
 ) -> impl Iterator<Item = &Caret> + '_ {
     let lo = carets.partition_point(|c| c.range().1 < start);
     carets[lo..].iter().take_while(move |c| c.range().0 <= end)
+}
+
+/// Whether the line spanning `start..end` is one of the lines in play: a caret
+/// stands on it, or a selection reaches into it.
+///
+/// What the current-line band asks, in the text and in the gutter, so the two
+/// can never disagree about which lines are lit. A selection is where the work
+/// is about to happen just as much as a bare caret is, so three lines selected
+/// is three lines banded rather than only the one the cursor ended on — and a
+/// selection that merely *ends* at this line's first character has taken
+/// nothing from it, so `to > start` and not `>=`.
+///
+/// Bounded by the carets that reach this line, found by binary search: a caret
+/// on every line still costs one lookup per row on screen.
+fn in_play(carets: &[Caret], start: usize, end: usize) -> bool {
+    carets_touching(carets, start, end).any(|c| {
+        let (from, to) = c.range();
+        (c.cursor >= start && c.cursor <= end) || (from <= end && to > start)
+    })
 }
 
 impl Layout {
