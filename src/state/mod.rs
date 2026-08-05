@@ -1113,19 +1113,7 @@ impl AppState {
                     }
                 });
             }
-            Action::AddTreeRoot(path) => {
-                let path = path.canonicalize().unwrap_or(path);
-                self.apply(Action::RememberFolder(path.clone()), w);
-                if self.tree_mut().add_root(path.clone()) {
-                    self.set_status(format!("showing {}", path.display()));
-                }
-                self.select_path(path.clone(), SelectMode::Replace);
-                if self.tree_mut().expanded.insert(path.clone()) {
-                    self.tree_cache.loading.insert(path.clone());
-                }
-                w.fs.list_dir(path);
-                self.sync_tree_watches(w);
-            }
+            Action::AddTreeRoot(path) => self.add_tree_root(path, true, w),
             Action::RemoveTreeRoot(path) => {
                 if !self.tree_mut().remove_root(&path) {
                     return;
@@ -3218,13 +3206,27 @@ impl AppState {
         let files = tabs.iter().filter_map(|t| t.path.clone()).collect();
 
         // This window's sidebar: which folders it shows and which are open.
+        //
+        // The roots go in first. The list is capped, and which of them are open
+        // is the one thing here that cannot be worked out again on the way back
+        // in: a root missing from it comes back shut, so it must not be a
+        // truncation that decides that. There are at most `MAX_TREE_ROOTS` of
+        // them, well inside the cap.
         let mut expanded: Vec<PathBuf> = win
             .tree
-            .expanded
+            .roots
             .iter()
-            .take(session::MAX_EXPANDED)
+            .filter(|root| win.tree.expanded.contains(*root))
             .cloned()
             .collect();
+        expanded.extend(
+            win.tree
+                .expanded
+                .iter()
+                .filter(|dir| !win.tree.is_root(dir))
+                .cloned(),
+        );
+        expanded.truncate(session::MAX_EXPANDED);
         expanded.sort();
 
         session::WindowSession {
@@ -3242,6 +3244,34 @@ impl AppState {
         }
     }
 
+    /// Show a folder at the top level of this window's sidebar.
+    ///
+    /// `expand` is whether it opens as it arrives. A root the user asks for is
+    /// opened — they asked to see what is in it — but a root a session brings
+    /// back opens only if that is how it was left: a folder the user shut is a
+    /// folder they said they were done with, and it must not be sitting open
+    /// again next start. Shut, it costs one row and no listing at all.
+    fn add_tree_root(&mut self, path: PathBuf, expand: bool, w: &Workers) {
+        let path = path.canonicalize().unwrap_or(path);
+        self.apply(Action::RememberFolder(path.clone()), w);
+        if self.tree_mut().add_root(path.clone()) {
+            self.set_status(format!("showing {}", path.display()));
+        }
+        self.select_path(path.clone(), SelectMode::Replace);
+        if expand {
+            if self.tree_mut().expanded.insert(path.clone()) {
+                self.tree_cache.loading.insert(path.clone());
+            }
+            w.fs.list_dir(path);
+        } else {
+            // Removed rather than merely left out: the workspace is expanded by
+            // `FileTree::reset` on its way to being a root, and a session that
+            // says it was shut has to be able to say so.
+            self.tree_mut().expanded.remove(&path);
+        }
+        self.sync_tree_watches(w);
+    }
+
     /// Put one window's sidebar back: the folders it showed and which of them
     /// were open. Per window, because the tree is per window — coming back to
     /// two windows both showing the first one's folders is one of them lost.
@@ -3255,8 +3285,14 @@ impl AppState {
             .take(session::MAX_TREE_ROOTS)
             .cloned()
             .collect();
+        // Which folders were open is answered for the roots here rather than in
+        // the loop below it, because a root arrives *expanded* unless it is
+        // told otherwise — and a root that was shut when the editor closed must
+        // come back shut.
+        let open: HashSet<&Path> = window.expanded.iter().map(|p| p.as_path()).collect();
         for root in roots.iter().filter(|root| root.is_dir()) {
-            self.apply(Action::AddTreeRoot(root.clone()), w);
+            let expand = open.contains(root.as_path());
+            self.add_tree_root(root.clone(), expand, w);
         }
         // The workspace comes back as a root because `SetWorkspace` says so.
         // If the session says it was closed, close it again — a row the user
@@ -10286,6 +10322,41 @@ mod tests {
         let session = state.session();
         assert_eq!(session.tree_roots, vec![here]);
         assert!(session.windows[0].tree_roots.is_empty());
+    }
+
+    /// A root the user shut comes back shut. Roots arrive expanded — asking to
+    /// see a folder is asking to see what is in it — so the session saying
+    /// nothing about one has to mean "closed", not "however it happens to
+    /// arrive".
+    #[test]
+    fn a_root_that_was_collapsed_stays_collapsed_across_a_restart() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let here = std::env::temp_dir();
+        state.apply(Action::AddTreeRoot(here.clone()), &w);
+        assert!(state.win().tree.expanded.contains(&here));
+        state.apply(Action::ToggleDir(here.clone()), &w);
+        assert!(!state.win().tree.expanded.contains(&here));
+
+        let session = state.session();
+        assert_eq!(session.tree_roots, vec![here.clone()]);
+        assert!(!session.expanded.contains(&here));
+
+        let mut back = AppState::default();
+        back.apply(Action::RestoreSession(Box::new(session)), &w);
+        assert_eq!(back.win().tree.roots, vec![here.clone()]);
+        assert!(
+            !back.win().tree.expanded.contains(&here),
+            "the root was closed, so it opens closed"
+        );
+
+        // And the other way round: one left open comes back open.
+        back.apply(Action::ToggleDir(here.clone()), &w);
+        let session = back.session();
+        assert!(session.expanded.contains(&here));
+        let mut again = AppState::default();
+        again.apply(Action::RestoreSession(Box::new(session)), &w);
+        assert!(again.win().tree.expanded.contains(&here));
     }
 
     /// A preference belongs to the window it was changed in. A second window
