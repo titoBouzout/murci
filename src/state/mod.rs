@@ -4054,6 +4054,12 @@ impl AppState {
         if let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(after.clone());
         }
+        // Carets moved and the text did not: nothing to record, nothing to
+        // recolour, and nothing for the other views of this document to
+        // follow. An undo step here would be one that undoes nothing.
+        if edits.is_empty() {
+            return;
+        }
         self.follow_edits(tab, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
             doc.record(Transaction { edits, before, after });
@@ -6423,7 +6429,10 @@ fn apply_at_carets(
         after.push(next);
     }
 
-    if edits.is_empty() {
+    // No text changed. The carets may still have moved — sliding a line past
+    // an identical one is a move with nothing to splice — so the answer is
+    // "nothing happened" only when they did not.
+    if edits.is_empty() && after == targets {
         return None;
     }
     let len = doc.len_chars();
@@ -6880,8 +6889,14 @@ fn build_edits(
                         (prev_start, end, inserted, shift)
                     };
                     let removed = slice(region_start, region_end);
+                    // The neighbour reads the same as the block — two
+                    // identical lines, or a run of blank ones. The text does
+                    // not change, but the caret still moved a line, and
+                    // stopping here is what left it stuck: every further press
+                    // asked to swap the same two identical lines again. No
+                    // edit, and the caret goes where the move put it.
                     if removed == inserted {
-                        return None;
+                        return Some((Vec::new(), cursor_before.saturating_add_signed(shift)));
                     }
                     (
                         vec![Edit {
@@ -7332,6 +7347,54 @@ mod tests {
             apply("a\r\nb\r\n", 3..3, EditOp::MoveLines { down: false }).unwrap(),
             "b\r\na\r\n"
         );
+    }
+
+    /// A line moved past one that reads the same still moves. The swap has no
+    /// text to splice — the two lines are identical — and the caret used to
+    /// stop dead there: every further press asked for the same no-op, so it
+    /// could not be walked out of a run of blank or repeated lines.
+    #[test]
+    fn a_line_moved_past_its_twin_still_moves() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join("move-lines-twins.rs");
+        state.apply(
+            Action::FileLoaded {
+                path,
+                text: "a\nx\nx\nx\nb\n".into(),
+            },
+            &w,
+        );
+        let tab = state.win().tabs[0].id;
+        // On the last of the three identical lines.
+        let at = state.docs[state.views[&tab].doc].text.line_to_char(3);
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret {
+            anchor: at,
+            cursor: at,
+            goal_col: None,
+            primary: true,
+        }]);
+
+        let line_of = |state: &AppState, tab: TabId| {
+            let view = &state.views[&tab];
+            state.docs[view.doc].text.char_to_line(view.cursor())
+        };
+        for expected in [2, 1, 0] {
+            state.apply(
+                Action::Edit {
+                    tab,
+                    op: EditOp::MoveLines { down: false },
+                },
+                &w,
+            );
+            assert_eq!(line_of(&state, tab), expected, "the caret kept going up");
+        }
+        // The text is what it was until the line actually passes a different
+        // one, and then it is the swap and nothing else.
+        assert_eq!(state.docs[state.views[&tab].doc].text.to_string(), "x\na\nx\nx\nb\n");
     }
 
     /// The rule the editor is built on: a path has one buffer, however many
