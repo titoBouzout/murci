@@ -61,16 +61,18 @@ pub fn show(
     let metrics = &theme.metrics;
     let (view, at) = (report.view, report.at);
 
-    // As wide as the theme asks for, or as wide as the widest row of buttons
-    // needs — whichever is more, and never wider than the screen, since a
-    // suggestion long enough to want that is still a box that has to be looked
-    // at. Everything else in the box wraps to it; the buttons are the one thing
-    // that cannot.
+    // As wide as what is in it, and no wider: `report_width` is the ceiling the
+    // server's sentence wraps at rather than the width the box always opens at,
+    // because a two-word complaint set across a fixed 320 points is two words
+    // and a hand's breadth of empty chrome. The rows that cannot wrap — the
+    // buttons — may push past that ceiling, and nothing may push past the
+    // screen.
     let screen = ui.ctx().content_rect();
-    let width = metrics
-        .report_width
-        .max(buttons_width(ui, state, correction) + metrics.report_padding.horizontal())
-        .min(screen.width() - 8.0);
+    let padding = metrics.report_padding.horizontal();
+    let width = content_width(ui, state, correction, metrics.report_width - padding)
+        .min(screen.width() - 8.0 - padding);
+    // What the box occupies, which is what it is placed by.
+    let outer = width + padding;
     let pointer = report.pointer.map(|(x, y)| Pos2::new(x, y));
     // Where the first suggestion sat inside the box last time this very mark
     // was drawn. One slot rather than one per mark: only one report is up at a
@@ -96,11 +98,11 @@ pub fn show(
             }
         }
         // Laid out to be measured, not to be looked at.
-        (Some(p), None) => Pos2::new(p.x - width * 0.5, p.y),
+        (Some(p), None) => Pos2::new(p.x - outer * 0.5, p.y),
         (None, _) => anchor,
     };
     let measuring = pointer.is_some() && aim.is_none();
-    pos.x = pos.x.min(screen.right() - width - 4.0).max(screen.left());
+    pos.x = pos.x.min(screen.right() - outer - 4.0).max(screen.left());
     // Below the word, or above it when there is more room up there — the same
     // flip a popup does, decided against a guess at the height, because the
     // real one is not known until the rows have been laid out. Only for the
@@ -197,19 +199,8 @@ fn rows(
     // brackets after it. Worth the room: the language is detected sentence by
     // sentence, and a complaint that reads as nonsense is usually one made in
     // the wrong language about a word that is not in it.
-    let title = match correction.short.trim().is_empty() {
-        false => correction.short.clone(),
-        true => match correction.misspelling {
-            true => "Spelling".to_string(),
-            false => "Grammar".to_string(),
-        },
-    };
-    let title = match correction.language.trim().is_empty() {
-        false => format!("{title} ({})", correction.language),
-        true => title,
-    };
     ui.label(
-        egui::RichText::new(title)
+        egui::RichText::new(title(correction))
             .strong()
             .size(size)
             .color(theme.text),
@@ -219,19 +210,8 @@ fn rows(
     // colour, so the row says the same thing the squiggle does. The rule id is
     // there because "Disable Rule" below is about *that* id, and a button that
     // silences something unnamed is a button nobody presses twice.
-    let kind = match correction.misspelling {
-        true => "spelling",
-        false => "grammar",
-    };
-    let mut what = kind.to_string();
-    for part in [&correction.category, &correction.rule] {
-        if !part.trim().is_empty() {
-            what.push_str(" · ");
-            what.push_str(part);
-        }
-    }
     ui.label(
-        egui::RichText::new(what).size(size - 2.0).color(
+        egui::RichText::new(what(correction)).size(size - 2.0).color(
             match correction.misspelling {
                 true => theme.spelling,
                 false => theme.grammar,
@@ -252,7 +232,7 @@ fn rows(
     // One row, never two. They are one answer to one question — "stop telling
     // me about this", at three widths — and wrapping the last of them onto a
     // line of its own said it was a different kind of thing. The box is made
-    // wide enough for them (`buttons_width`) rather than the row being allowed
+    // wide enough for them (`content_width`) rather than the row being allowed
     // to wrap, so the widths of the captions are what decides it and not the
     // font the reader happens to be using.
     ui.horizontal(|ui| {
@@ -286,13 +266,15 @@ fn rows(
     ui.separator();
     ui.add_space(gap);
 
-    // Why it is being said, in the server's own words — wrapped, because it is
-    // a sentence and a sentence is the one thing a menu could never hold.
-    let message = match correction.message.trim().is_empty() {
-        false => correction.message.clone(),
-        true => format!("{kind}: {}", correction.text.trim()),
-    };
-    ui.label(egui::RichText::new(message).size(size).color(theme.text_dim));
+    // Why it is being said, in the server's own words — the one thing here that
+    // wraps, because it is a sentence and a sentence is what a menu could never
+    // hold. It wraps at `report_width` and the box is only that wide when the
+    // sentence is long enough to reach it.
+    ui.label(
+        egui::RichText::new(message(correction))
+            .size(size)
+            .color(theme.text_dim),
+    );
 
     // And what to put there instead, with "Ignore" straight after the last of
     // them: leaving the word alone is the last of the answers about this word,
@@ -316,7 +298,7 @@ fn rows(
             + ui.spacing().button_padding.y * 2.0;
         ui.spacing_mut().interact_size.y = height;
         // And it never wraps, like the row of three above it: the box is made
-        // wide enough for these captions (`buttons_width` measures them, from
+        // wide enough for these captions (`content_width` measures them, from
         // the same strings they are drawn from), so a suggestion that is a
         // phrase widens the box instead of dropping "Ignore" onto a line of its
         // own — where it would look like an answer to some other question.
@@ -343,6 +325,55 @@ fn rows(
     first
 }
 
+/// The three sentences the box is made of, written where the box is measured
+/// from them as well as drawn from them. A string built one way for the screen
+/// and another way for the measurement is a box that is the wrong size for what
+/// is in it, which is the whole of what `content_width` is for.
+///
+/// What the complaint is called, and what the server was reading it as.
+fn title(correction: &Correction) -> String {
+    let title = match correction.short.trim().is_empty() {
+        false => correction.short.clone(),
+        true => match correction.misspelling {
+            true => "Spelling".to_string(),
+            false => "Grammar".to_string(),
+        },
+    };
+    match correction.language.trim().is_empty() {
+        false => format!("{title} ({})", correction.language),
+        true => title,
+    }
+}
+
+/// Spelling or grammar, in the word the rest of the box uses for it.
+fn kind(correction: &Correction) -> &'static str {
+    match correction.misspelling {
+        true => "spelling",
+        false => "grammar",
+    }
+}
+
+/// What kind of complaint it is, its category and the rule that made it.
+fn what(correction: &Correction) -> String {
+    let mut what = kind(correction).to_string();
+    for part in [&correction.category, &correction.rule] {
+        if !part.trim().is_empty() {
+            what.push_str(" · ");
+            what.push_str(part);
+        }
+    }
+    what
+}
+
+/// Why it is being said, in the server's words, or in ours when it said
+/// nothing.
+fn message(correction: &Correction) -> String {
+    match correction.message.trim().is_empty() {
+        false => correction.message.clone(),
+        true => format!("{}: {}", kind(correction), correction.text.trim()),
+    }
+}
+
 /// What one suggestion's button says. Not always words — "remove the duplicate
 /// space" arrives as a replacement of two spaces by one — so a suggestion with
 /// nothing to show is named by what it does rather than drawn as an empty
@@ -365,33 +396,45 @@ pub const DISABLE: [&str; 3] = ["Disable Rule", "Disable Scope", "Disable File"]
 /// suggestions instead.
 pub const IGNORE: &str = "Ignore";
 
-/// How wide the widest row of buttons wants to be: the captions, the padding a
-/// button puts around one, and the gaps between them. A few strings and a font
-/// — it is not proportional to anything, and it runs only while a report is
-/// open.
+/// How wide the box wants to be inside its frame: the widest row in it.
 ///
-/// Both rows, because neither of them wraps: the three "never again" buttons at
-/// their quieter size, and the suggestions with "Ignore" at the end of them at
-/// the reading size. Whichever wants more room is what the box opens at, so a
-/// long replacement makes a wider box rather than a broken row.
-fn buttons_width(ui: &egui::Ui, state: &AppState, correction: &Correction) -> f32 {
+/// Every row is measured, not just the buttons, because the box is sized to
+/// what is in it — a five-word complaint should not open the same box a
+/// paragraph does, with the difference paid in blank chrome down the right
+/// side. Five rows: the title, the rule, the two rows of buttons and the
+/// server's sentence. A few strings and a font, run only while a report is
+/// open, and proportional to nothing.
+///
+/// The rows of buttons cannot wrap and so are asked for whatever they need. The
+/// sentence can, and is the only thing the `cap` — `report_width`, less the
+/// frame's own padding — applies to: past that it wraps rather than widening
+/// the box, because a line of prose set across half a screen is one nobody
+/// reads to the end of.
+fn content_width(ui: &egui::Ui, state: &AppState, correction: &Correction, cap: f32) -> f32 {
     let quiet = egui::FontId::proportional(state.settings().font_size - 2.0);
     let reading = egui::FontId::proportional(state.settings().font_size);
     let padding = ui.spacing().button_padding.x * 2.0;
     let gap = ui.spacing().item_spacing.x;
     let offered = correction.replacements.len().min(SUGGESTIONS);
     ui.ctx().fonts_mut(|f| {
-        let mut button = |font: &egui::FontId, caption: &str| {
-            caption.chars().map(|c| f.glyph_width(font, c)).sum::<f32>() + padding + gap
+        let mut text = |font: &egui::FontId, s: &str| {
+            s.chars().map(|c| f.glyph_width(font, c)).sum::<f32>()
         };
-        let never: f32 = DISABLE.iter().map(|c| button(&quiet, c)).sum();
+        // A button is its caption, the air a button puts around one, and the
+        // gap to the next: one gap too many per row, taken off below.
+        let never: f32 =
+            DISABLE.iter().map(|c| text(&quiet, c) + padding + gap).sum::<f32>() - gap;
         let answers: f32 = (0..offered)
-            .map(|index| button(&reading, &caption(correction, index)))
+            .map(|index| text(&reading, &caption(correction, index)) + padding + gap)
             .sum::<f32>()
-            + button(&reading, IGNORE);
-        // One gap too many was counted in each — there is none after the last
-        // button — and the wider row is the one the box has to hold.
-        never.max(answers) - gap
+            + text(&reading, IGNORE)
+            + padding;
+        let said = text(&reading, &message(correction)).min(cap.max(0.0));
+        never
+            .max(answers)
+            .max(text(&reading, &title(correction)))
+            .max(text(&quiet, &what(correction)))
+            .max(said)
     })
 }
 

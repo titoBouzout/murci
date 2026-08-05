@@ -122,7 +122,7 @@
   // Corner radius of a dialog's frame.
   "dialog_rounding": 6.0,
 
-  // How wide the spelling and grammar report opens, in points.
+  // How wide the spelling and grammar report may grow before the sentence in it wraps, in points. The box is otherwise as wide as what is in it.
   "report_width": 320.0,
 
   // Air inside the report's frame.

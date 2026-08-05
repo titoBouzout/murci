@@ -190,8 +190,9 @@ pub struct Metrics {
     pub dialog_gap: f32,
     pub dialog_button_width: f32,
     pub dialog_rounding: f32,
-    /// How wide the prose checker's report opens. Wider than a menu and
-    /// narrower than a dialog: it holds a sentence of explanation, and a
+    /// How wide the prose checker's report may grow before the sentence in it
+    /// wraps. Not the width it opens at — the box is as wide as what is in it,
+    /// and a short complaint gets a short box — but the ceiling on it: a
     /// sentence set across half a screen is one nobody reads to the end of.
     pub report_width: f32,
     pub report_padding: Edges,
@@ -413,7 +414,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("dialog_gap", "Gap between a dialog's title, message and buttons."),
     ("dialog_button_width", "How wide each of a dialog's buttons is, at least."),
     ("dialog_rounding", "Corner radius of a dialog's frame."),
-    ("report_width", "How wide the spelling and grammar report opens, in points."),
+    ("report_width", "How wide the spelling and grammar report may grow before the sentence in it wraps, in points. The box is otherwise as wide as what is in it."),
     ("report_padding", "Air inside the report's frame."),
     ("report_gap", "Gap between the report's rows: what it is, what it says, what you can do about it."),
 ];
