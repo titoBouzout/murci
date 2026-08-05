@@ -54,6 +54,11 @@ const DECLARES: [&str; 12] = [
 /// Lines a block may hold and still be read as a fragment per line. More than
 /// this and it is a piece of code, whatever it failed to parse as.
 const MAX_FRAGMENT_LINES: usize = 4;
+/// Lines a block may hold and still be worth taking apart as *one* fragment
+/// written tall. A signature returning an object literal is a handful; past
+/// this it is a program, and every guess about a program is a subprocess spent
+/// finding out that it was one.
+const MAX_TALL_LINES: usize = 24;
 
 /// Format the fenced code in a hover reply and hand it back.
 ///
@@ -238,12 +243,18 @@ fn run(language: Language, code: &str, width: usize) -> Option<String> {
     if lines.len() == 1 {
         return fragment(lines[0], width);
     }
+    // Several lines that are *not* a sentence each: a signature whose return
+    // type is an object literal arrives already broken across lines, and the
+    // break is inside one declaration rather than between two. Blank lines and
+    // indentation are what say so — every line starting at column zero is a
+    // list, anything else is one thing written tall. Taken whole, because
+    // formatting one line of it out of its shape would flatten the rest.
     if lines.len() > MAX_FRAGMENT_LINES
         || lines
             .iter()
             .any(|l| l.trim().is_empty() || l.starts_with(char::is_whitespace))
     {
-        return None;
+        return (lines.len() <= MAX_TALL_LINES).then(|| fragment(code.trim_end(), width))?;
     }
     let mut touched = false;
     let out: Vec<String> = lines
@@ -298,6 +309,20 @@ fn attempt_whole(language: Language, code: &str, width: usize) -> Option<String>
 /// where a server puts everything it knows. So the name keeps its place and
 /// the type is formatted under it.
 fn fragment(code: &str, width: usize) -> Option<String> {
+    // A server's footnote is prose at the *other* end, and no more parseable
+    // than the tag at the front: `(+1 overload)` after a declaration is the
+    // server saying there are others, not part of the declaration. It comes off
+    // and goes back on, exactly as the tag does.
+    let (code, note) = split_note(code);
+    let text = declaration(code, width)?;
+    Some(match note {
+        Some(note) => format!("{text} {note}"),
+        None => text,
+    })
+}
+
+/// The fragment itself, with a server's prose already off both ends.
+fn declaration(code: &str, width: usize) -> Option<String> {
     let (tag, rest) = split_tag(code);
     let rest = rest.trim();
     // The tag was the only thing in the way: `function f(…): void` is a
@@ -408,6 +433,26 @@ fn splits_types(language: Language) -> bool {
         language,
         Language::TypeScript | Language::Tsx | Language::JavaScript
     )
+}
+
+/// `…: void (+1 overload)` -> the declaration, and the note a server put after
+/// it. `None` for anything else that happens to end in a bracket: only a group
+/// opened by `(+` and closed at the very end, with no brackets of its own
+/// inside, is one of these.
+fn split_note(code: &str) -> (&str, Option<&str>) {
+    let trimmed = code.trim_end();
+    let Some(open) = trimmed.rfind("(+") else {
+        return (code, None);
+    };
+    let note = &trimmed[open..];
+    if !note.ends_with(')') || note[1..note.len() - 1].contains(['(', ')']) {
+        return (code, None);
+    }
+    let before = trimmed[..open].trim_end();
+    if before.is_empty() {
+        return (code, None);
+    }
+    (before, Some(note))
 }
 
 /// `(property) Foo.bar: T` -> the tag and what follows it.
@@ -580,6 +625,45 @@ mod tests {
         assert!(out.lines().count() > 1, "{out}");
         // Nothing too wide to fit is nothing to do, and nothing to run.
         assert_eq!(run(Language::TypeScript, "const x: number", 60), None);
+    }
+
+    /// A server's footnote is prose, like its tag: off before the formatter
+    /// sees it, back on afterwards, and never mistaken for a bracket that is
+    /// part of the code.
+    #[test]
+    fn a_servers_footnote_comes_off_the_end() {
+        assert_eq!(
+            split_note("(method) Foo.bar(): void (+1 overload)"),
+            ("(method) Foo.bar(): void", Some("(+1 overload)"))
+        );
+        assert_eq!(
+            split_note("(method) Foo.bar(): void (+12 overloads)"),
+            ("(method) Foo.bar(): void", Some("(+12 overloads)"))
+        );
+        // A call is not a footnote, and neither is a bracket in the middle.
+        let plain = "function f(a: A): void";
+        assert_eq!(split_note(plain), (plain, None));
+        let inner = "const x: (a: (b: B)) => C";
+        assert_eq!(split_note(inner), (inner, None));
+    }
+
+    /// The shape that used to come back untouched: one declaration a server
+    /// already broke across lines, with a footnote after it. It is one
+    /// fragment, not three, and the note is not code.
+    #[test]
+    fn a_signature_written_tall_is_one_fragment() {
+        if attempt(Language::TypeScript, "const x: number", 60).is_none() {
+            eprintln!("no prettier; skipped");
+            return;
+        }
+        let code = "(method) ObjectConstructor.fromEntries<T = any>(entries: Iterable<readonly [PropertyKey, T]>): {\n    [k: string]: T;\n} (+1 overload)";
+        let out = run(Language::TypeScript, code, 60).unwrap();
+        assert!(out.starts_with("(method) ObjectConstructor.fromEntries<T = any>("), "{out}");
+        assert!(out.trim_end().ends_with("} (+1 overload)"), "{out}");
+        // The one line that was too wide is wrapped, and nothing is left over
+        // the width the popup asked for.
+        assert!(out.lines().count() > 3, "{out}");
+        assert!(out.lines().all(|l| l.chars().count() <= 62), "{out}");
     }
 
     /// A language nobody has a formatter for has nothing run for it.
