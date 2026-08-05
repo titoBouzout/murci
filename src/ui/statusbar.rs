@@ -74,8 +74,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             actions.extend(syntax_button(state, ui, doc));
             ui.separator();
-            actions.extend(line_ending_button(state, ui, doc));
-            ui.separator();
             actions.extend(indent_button(state, ui, doc));
             ui.separator();
             actions.extend(lsp(state, ui, doc, small));
@@ -85,46 +83,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     actions
 }
 
-/// What this file ends its lines with, and the menu that changes it.
+/// What this file's whitespace is made of, and the menu that changes it: what
+/// it indents with, and what it ends its lines with.
 ///
-/// Beside the syntax because it belongs to the same subject: both are facts
-/// about the file rather than about the caret, and both are things you glance
-/// at when something looks wrong. Clicking resolves the same command the
-/// palette offers, so it is bindable and there is one code path.
-fn line_ending_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
-    let mut actions = Vec::new();
-    let current = doc.line_ending;
-    let response = ui.selectable_label(
-        false,
-        egui::RichText::new(current.caption())
-            .size(11.0)
-            .color(state.theme.text_dim),
-    );
-    super::tooltip::on(state, &response, "how this file ends its lines");
-    egui::Popup::menu(&response)
-        .align(egui::RectAlign::TOP_END)
-        .show(|ui| {
-            super::menu::scrolled(state, ui, |ui| {
-                for ending in LineEnding::ALL {
-                    // One of a set: picking one puts the others out, so the mark
-                    // is the radio button that means exactly that.
-                    let mark = super::menu::Mark::Radio(ending == current);
-                    if super::menu::item(state, ui, mark, &ending.caption()).clicked() {
-                        ui.close();
-                        actions.extend(
-                            Command::SetLineEnding(ending).to_action_for(state, &Target::None),
-                        );
-                    }
-                }
-            });
-        });
-    actions
-}
-
-/// What this file indents with, and the menu that changes it.
+/// One button rather than two. Both are the same kind of fact — a property of
+/// the file rather than of the caret, glanced at when something looks wrong —
+/// and both are the invisible characters this file is written with, so a menu
+/// that offers tabs or spaces and not LF or CRLF is half an answer to one
+/// question. The caption carries both, the ending in its short form, since the
+/// row it sits on is a line and not a page.
 ///
-/// Beside the line endings because it is the same kind of fact: a property of
-/// the file rather than of the caret, glanced at when something looks wrong.
 /// Every row resolves a command, so all of it is bindable and none of it is a
 /// code path only this button can reach.
 ///
@@ -137,10 +105,10 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
     let mut actions = Vec::new();
     let tabs = doc.indent_tabs;
     let width = state.tab_width;
-    let caption = if tabs {
-        format!("Tab Width: {width}")
-    } else {
-        format!("Spaces: {width}")
+    let ending = doc.line_ending;
+    let caption = match tabs {
+        true => format!("Tab Width: {width} · {}", ending.label()),
+        false => format!("Spaces: {width} · {}", ending.label()),
     };
     let response = ui.selectable_label(
         false,
@@ -148,7 +116,11 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
             .size(11.0)
             .color(state.theme.text_dim),
     );
-    super::tooltip::on(state, &response, "what this file indents with");
+    super::tooltip::on(
+        state,
+        &response,
+        "what this file indents with, and how it ends its lines",
+    );
     egui::Popup::menu(&response)
         .align(egui::RectAlign::TOP_END)
         .show(|ui| {
@@ -185,6 +157,18 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                     "Show Indentation Guides",
                     Command::ToggleIndentGuides,
                 );
+                ui.separator();
+                // The other invisible characters this file is made of. One of
+                // a set, like the widths above: picking one puts the others
+                // out, so they wear radio buttons.
+                for choice in LineEnding::ALL {
+                    run(
+                        ui,
+                        Mark::Radio(choice == ending),
+                        &choice.caption(),
+                        Command::SetLineEnding(choice),
+                    );
+                }
             });
         });
     actions
