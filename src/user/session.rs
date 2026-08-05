@@ -50,6 +50,10 @@ pub struct Session {
     pub tree_roots: Vec<PathBuf>,
     /// Expanded directories, so the tree comes back the shape you left it.
     pub expanded: Vec<PathBuf>,
+    /// The first window's recently closed tabs, oldest first — what
+    /// `undo_close_tab` walks back through. Here for the same reason as the
+    /// other first-window fields.
+    pub closed: Vec<ClosedSession>,
 }
 
 /// What one window had said for itself: the preferences where it disagreed
@@ -81,6 +85,8 @@ pub struct WindowSession {
     pub tabs: Vec<TabSession>,
     pub tree_roots: Vec<PathBuf>,
     pub expanded: Vec<PathBuf>,
+    /// What this window closed lately, oldest first.
+    pub closed: Vec<ClosedSession>,
     /// What this window had said for itself: the sidebar on the right, its own
     /// scheme, word wrap off. Without it a second window comes back wearing
     /// the file's answers, which is the arrangement you had, undone.
@@ -102,6 +108,19 @@ pub struct TabSession {
     /// Where in the file you were, and how you were reading it. A tab that
     /// comes back at the top of the file is a tab you have to find your place
     /// in again — the text is only half of what was open.
+    pub view: ViewSession,
+}
+
+/// One tab that was closed, and where it was when it went.
+///
+/// A file and a look at it, never any text: closing a tab with unsaved work in
+/// it asks about that work first, so what lands here is always something the
+/// file already says. That is what makes this cheap enough to keep a stack of
+/// — and why "reopen" can be a plain read of the path.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClosedSession {
+    pub path: PathBuf,
     pub view: ViewSession,
 }
 
@@ -138,6 +157,10 @@ pub const MAX_EXPANDED: usize = 256;
 /// Roots are one listing and one watch each, and a sidebar of them is a
 /// sidebar nobody can read anyway.
 pub const MAX_TREE_ROOTS: usize = 32;
+/// How far back "reopen closed tab" reaches. A stack, not a history: past a
+/// couple of dozen nobody is undoing a mistake any more, and a day's work must
+/// not turn the session file into a list of every file that was ever shut.
+pub const MAX_CLOSED: usize = 32;
 /// Windows are cheap, but a session that reopens forty of them is a session
 /// nobody meant to save.
 pub const MAX_WINDOWS: usize = 16;

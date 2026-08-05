@@ -187,15 +187,11 @@ pub struct AppState {
     /// was asked for. Only the frame loop can tell the window manager.
     pub should_fullscreen: Option<(WindowId, bool)>,
 
-    /// Recently closed tabs, newest last — what `undo_close_tab` reopens, each
-    /// with the scroll, carets and per-view preferences it had when it went.
-    /// Bounded: a long session must not accumulate a list.
-    closed: Vec<(PathBuf, session::ViewSession)>,
-    /// The same thing for files that closed long ago: where the editor was in
-    /// every file it has been in lately, read once at start and written once
-    /// on the way out. `closed` is a list of *tabs* and answers "undo that";
-    /// this is a map of *files* and answers "put me back where I was", which
-    /// is why it is a cache with a ceiling rather than a stack of thirty-two.
+    /// Where the editor was in every file it has been in lately, read once at
+    /// start and written once on the way out. `Window::closed` is a list of
+    /// *tabs* and answers "undo that"; this is a map of *files* and answers
+    /// "put me back where I was", which is why it is a cache with a ceiling
+    /// rather than a stack of thirty-two.
     places: crate::user::places::Places,
     /// Reads already dispatched, and every window waiting on each — a read is
     /// slow enough that the focus can move while it is in flight, so a file
@@ -328,7 +324,6 @@ impl Default for AppState {
             should_drag: None,
             should_resize: None,
             should_fullscreen: None,
-            closed: Vec::new(),
             places: crate::user::places::Places::default(),
             opening: HashMap::new(),
             pending_goto: None,
@@ -1324,7 +1319,10 @@ impl AppState {
                     self.should_fullscreen = Some((id, now));
                 }
             }
-            Action::ReopenClosedTab => match self.closed.pop() {
+            // This window's stack: a tab closed here comes back here, and a
+            // window with nothing to undo says so rather than reaching into
+            // the one next door.
+            Action::ReopenClosedTab => match self.win_mut().closed.pop() {
                 Some((path, view)) => {
                     // The view goes in first: the read is asynchronous, and by
                     // the time the file lands the only place that remembers
@@ -3127,6 +3125,7 @@ impl AppState {
             // a build that never knew about a second window still finds it.
             tree_roots: first.tree_roots,
             expanded: first.expanded,
+            closed: first.closed,
         }
     }
 
@@ -3236,6 +3235,16 @@ impl AppState {
             tabs,
             tree_roots: win.tree.roots.clone(),
             expanded,
+            // What this window shut lately, so "reopen closed tab" is still
+            // there in the morning. Already bounded where it is kept.
+            closed: win
+                .closed
+                .iter()
+                .map(|(path, view)| session::ClosedSession {
+                    path: path.clone(),
+                    view: view.clone(),
+                })
+                .collect(),
             // What this window said for itself, against what the file says —
             // which is the first window's, always. The first window's own
             // entry therefore comes out empty, and it is restored from the
@@ -3338,6 +3347,7 @@ impl AppState {
                 tabs: session.tabs,
                 tree_roots: session.tree_roots,
                 expanded: session.expanded,
+                closed: session.closed,
                 // The first window is `settings.json`, which has already been
                 // read: it never carries any of its own.
                 settings: Default::default(),
@@ -3368,6 +3378,19 @@ impl AppState {
         for (id, window) in restoring {
             self.window = id;
             self.win_mut().pending_active = window.active;
+            // What it had shut, so the first thing you do in the morning can
+            // be undoing the last thing you did last night. Not checked
+            // against the disk: that would be a stat per entry on the UI
+            // thread at startup, and a file that has since gone opens the way
+            // a missing file opens by any other route.
+            self.win_mut().closed = window
+                .closed
+                .iter()
+                .rev()
+                .take(session::MAX_CLOSED)
+                .rev()
+                .map(|c| (c.path.clone(), c.view.clone()))
+                .collect();
             // Its project first: the tree is rooted at it, so this has to
             // happen before the roots the window also showed are added back.
             if let Some(root) = window.workspace.clone().filter(|root| root.is_dir()) {
@@ -4167,10 +4190,11 @@ impl AppState {
             .filter(|_| !composed)
         {
             self.places.record(path.clone(), view.clone());
-            self.closed.retain(|(p, _)| *p != path);
-            self.closed.push((path, view));
-            if self.closed.len() > 32 {
-                self.closed.remove(0);
+            let closed = &mut self.win_mut().closed;
+            closed.retain(|(p, _)| *p != path);
+            closed.push((path, view));
+            if closed.len() > session::MAX_CLOSED {
+                closed.remove(0);
             }
         }
 
@@ -5216,9 +5240,14 @@ impl AppState {
             if self.conflicts.remove(old) {
                 self.conflicts.insert(new.clone());
             }
-            for (path, _) in self.closed.iter_mut() {
-                if path == old {
-                    *path = new.clone();
+            // Every window's, not this one's: a file that moved is still that
+            // file wherever it was closed, and reopening it by the old name
+            // would write it back into existence at the name it left.
+            for window in self.windows.iter_mut() {
+                for (path, _) in window.closed.iter_mut() {
+                    if path == old {
+                        *path = new.clone();
+                    }
                 }
             }
         }
@@ -10220,6 +10249,53 @@ mod tests {
         );
     }
 
+    /// Closing a tab is something you did *here*. Undoing it brings the file
+    /// back to the window that lost it, the window next door has nothing to
+    /// undo — and both stacks are still there after a restart.
+    #[test]
+    fn a_closed_tab_belongs_to_the_window_that_closed_it() {
+        let (mut state, w, tab) = with_a_file();
+        let path = state.docs[state.views[&tab].doc].path.clone().unwrap();
+        let first = state.win().id;
+        state.views.get_mut(&tab).unwrap().scroll_y = 33.0;
+
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+        state.apply(Action::FocusWindow(first), &w);
+        state.apply(Action::CloseTab(0), &w);
+
+        assert_eq!(state.win_by(first).unwrap().closed.len(), 1);
+        assert!(
+            state.win_by(second).unwrap().closed.is_empty(),
+            "the other window did not close anything"
+        );
+
+        // The window that never closed anything has nothing to reopen, and
+        // does not reach into the one that did.
+        state.apply(Action::FocusWindow(second), &w);
+        state.apply(Action::ReopenClosedTab, &w);
+        assert!(state.reopening.is_empty());
+        assert_eq!(state.win_by(first).unwrap().closed.len(), 1);
+
+        // Written out and read back: the stack comes back where it was, with
+        // the view it was closed at.
+        let written = state.session();
+        assert_eq!(written.closed.len(), 1);
+        assert_eq!(written.closed[0].path, path);
+        assert_eq!(written.closed[0].view.scroll_y, 33.0);
+        assert!(written.windows[0].closed.is_empty());
+
+        let mut back = AppState::default();
+        back.apply(Action::RestoreSession(Box::new(written)), &w);
+        assert_eq!(back.win().closed.len(), 1);
+        back.apply(Action::ReopenClosedTab, &w);
+        assert_eq!(
+            back.reopening.get(&path).map(|v| v.scroll_y),
+            Some(33.0),
+            "reopening it lands where the tab was looking when it went"
+        );
+    }
+
     /// A file opened long after it was closed still comes back where it was:
     /// `closed` holds the last thirty-two tabs, and this holds the file
     /// itself, for as long as the ceiling lets it.
@@ -10248,7 +10324,7 @@ mod tests {
             state.apply(Action::CloseTab(0), &w);
         }
         assert!(
-            !state.closed.iter().any(|(p, _)| *p == path),
+            !state.win().closed.iter().any(|(p, _)| *p == path),
             "the tab itself is long gone from the undo-close list"
         );
 

@@ -100,6 +100,15 @@ pub struct Window {
     /// per view: it is the answer to a question this window asked, and asking
     /// again is asking about something else.
     pub marked_symbol: Option<crate::state::popup::SymbolMark>,
+    /// Tabs closed in this window lately, newest last — what
+    /// `undo_close_tab` reopens, each with the scroll, carets and per-view
+    /// preferences it had when it went.
+    ///
+    /// Per window because closing a tab is something you did *here*: undoing
+    /// it in the window next door would pull a file onto a screen it was never
+    /// on, and leave the window that lost it with nothing to undo. Bounded by
+    /// `session::MAX_CLOSED`, so a long session cannot accumulate a list.
+    pub closed: Vec<(std::path::PathBuf, crate::user::session::ViewSession)>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -130,6 +139,7 @@ impl Window {
             marked_symbol: None,
             pane: Pane::default(),
             last_dir: None,
+            closed: Vec::new(),
             tab_scroll: 0.0,
         }
     }
