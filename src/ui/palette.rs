@@ -12,7 +12,7 @@
 //! drawn. Nothing here grows with the project, the document, or how long the
 //! editor has been open.
 
-use egui::{Align, Id, Key, Layout, Order, Pos2, Stroke, Vec2};
+use egui::{Id, Key, Order, Pos2, Stroke, Vec2};
 
 use crate::state::AppState;
 use crate::state::action::Action;
@@ -80,11 +80,6 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         }
     }
 
-    // The window of rows around the pick — the same rule the editor draws by:
-    // what is on screen, never the whole list.
-    let first = selected
-        .saturating_sub(rows_shown - 1)
-        .min(matches.len().saturating_sub(rows_shown).max(0));
     let shown = matches.len().min(rows_shown);
 
     let screen = ui.ctx().content_rect();
@@ -141,7 +136,42 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                                 .color(theme.text_dim),
                         );
                     }
-                    for (row, (_, index)) in matches.iter().enumerate().skip(first).take(rows_shown)
+                    // The list scrolls, and it is `show_rows` that scrolls it:
+                    // the bar says how much more there is and the wheel reaches
+                    // it, while the rows actually built are the ones inside the
+                    // viewport. A `ScrollArea` that laid out all forty matches
+                    // to show twelve would be a list whose cost is the
+                    // catalogue rather than the screen.
+                    //
+                    // The keyboard still leads. The pick moves with the arrows,
+                    // and a pick that has moved off screen drags the viewport
+                    // the shortest distance that shows it — but only on the
+                    // frame it moved, so the wheel is free to look elsewhere
+                    // without being yanked back.
+                    let row_h = metrics.palette_row_height;
+                    let pitch = row_h + ui.spacing().item_spacing.y;
+                    let view_h = (rows_shown as f32 * pitch - ui.spacing().item_spacing.y).max(0.0);
+                    let (at, drawn_for) =
+                        (ui.id().with("palette_scroll"), ui.id().with("palette_pick"));
+                    let mut area = egui::ScrollArea::vertical()
+                        .max_height(view_h)
+                        .auto_shrink([false, true]);
+                    if ui.data(|d| d.get_temp::<usize>(drawn_for)) != Some(selected) {
+                        let mut offset = ui.data(|d| d.get_temp::<f32>(at)).unwrap_or(0.0);
+                        let top = selected as f32 * pitch;
+                        if top < offset {
+                            offset = top;
+                        } else if top + row_h > offset + view_h {
+                            offset = top + row_h - view_h;
+                        }
+                        area = area.vertical_scroll_offset(offset.max(0.0));
+                    }
+                    let out = area.show_rows(ui, row_h, matches.len(), |ui, rows| {
+                    for (row, (_, index)) in matches
+                        .iter()
+                        .enumerate()
+                        .skip(rows.start)
+                        .take(rows.len())
                     {
                         let (rect, response) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), metrics.palette_row_height),
@@ -189,18 +219,13 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                             actions.push(palette.rows[*index].action());
                         }
                     }
-                    // How much of the list is not on screen, so a query that
-                    // matched forty things says so rather than looking like it
-                    // matched twelve.
-                    if matches.len() > shown {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(format!("{} more", matches.len() - shown))
-                                    .size(10.0)
-                                    .color(theme.text_dim),
-                            );
-                        });
-                    }
+                    });
+                    // Where the list is now, for the next frame to measure a
+                    // moved pick against, and the pick it was drawn for.
+                    ui.data_mut(|d| {
+                        d.insert_temp(at, out.state.offset.y);
+                        d.insert_temp(drawn_for, selected);
+                    });
                 });
         });
 
