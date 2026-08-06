@@ -1058,7 +1058,7 @@ impl AppState {
                 }
             }
             Action::ReloadSettings => {
-                self.reload_settings();
+                self.reload_settings(w);
                 // `syntax_by_extension` is among what was just re-read, and a
                 // pin that changed says a different thing about files already
                 // open. Bounded by the documents, and only on a reload.
@@ -2697,7 +2697,7 @@ impl AppState {
                 // Editing your shortcuts should take effect when you save them
                 // — that file, and only that file.
                 if let Some(kind) = crate::user::user_file(&path) {
-                    self.reload_user_file(kind);
+                    self.reload_user_file(kind, w);
                 }
                 // Tabs that were waiting on this write to go.
                 for view in self.close_after_save.remove(&path).unwrap_or_default() {
@@ -2744,7 +2744,7 @@ impl AppState {
                     if let Some(kind) = crate::user::user_file(path) {
                         if !reloaded.contains(&kind) {
                             reloaded.push(kind);
-                            self.reload_user_file(kind);
+                            self.reload_user_file(kind, w);
                         }
                     }
                 }
@@ -2927,7 +2927,7 @@ impl AppState {
                 let mut config = (*self.language_tool).clone();
                 config.enabled = !config.enabled;
                 let on = config.enabled;
-                self.set_language_tool(config);
+                self.set_language_tool(config, w);
                 self.save_language_tool(w);
                 self.set_status(match on {
                     true => "language tool: on".to_string(),
@@ -2950,7 +2950,7 @@ impl AppState {
                     if !config.ignores_word(&word) {
                         config.ignored_words.push(word.clone());
                     }
-                    self.set_language_tool(config);
+                    self.set_language_tool(config, w);
                     self.save_language_tool(w);
                     self.set_status(format!("ignoring {word:?}"));
                 }
@@ -2971,7 +2971,7 @@ impl AppState {
                 let mut config = (*self.language_tool).clone();
                 config.toggle_file(&path);
                 let skipped = config.skips_file(&path);
-                self.set_language_tool(config);
+                self.set_language_tool(config, w);
                 self.save_language_tool(w);
                 self.set_status(match skipped {
                     true => format!("not checking {}", path.display()),
@@ -2989,7 +2989,7 @@ impl AppState {
                     if !config.disabled_rules.contains(&rule) {
                         config.disabled_rules.push(rule.clone());
                     }
-                    self.set_language_tool(config);
+                    self.set_language_tool(config, w);
                     self.save_language_tool(w);
                     self.set_status(format!("rule {rule} off"));
                 }
@@ -3000,7 +3000,7 @@ impl AppState {
                 if let Some(scope) = scope {
                     let mut config = (*self.language_tool).clone();
                     config.skip_scope(&scope);
-                    self.set_language_tool(config);
+                    self.set_language_tool(config, w);
                     self.save_language_tool(w);
                     self.set_status(format!("not checking {scope}"));
                 }
@@ -3029,10 +3029,10 @@ impl AppState {
     ///
     /// The whole set, because that is what was asked for. A *file* changing
     /// reloads that file alone — see `reload_user_file`.
-    fn reload_settings(&mut self) {
+    fn reload_settings(&mut self, w: &Workers) {
         self.keymap = Keymap::load();
         self.menus = Menus::load();
-        self.set_language_tool(crate::user::language_tool::LanguageTool::load());
+        self.set_language_tool(crate::user::language_tool::LanguageTool::load(), w);
         self.lsp_settings = std::sync::Arc::new(crate::user::lsp::Lsp::load());
         self.folders = crate::user::folders::load();
         self.apply_settings(Settings::load());
@@ -3051,7 +3051,7 @@ impl AppState {
     /// a chord, and `settings.json` only learns about it on the way out. A
     /// reload that re-read everything therefore *undid* the user's zoom every
     /// time they ignored a word. Read back exactly what changed.
-    fn reload_user_file(&mut self, kind: crate::user::UserFile) {
+    fn reload_user_file(&mut self, kind: crate::user::UserFile, w: &Workers) {
         use crate::user::UserFile;
         match kind {
             UserFile::Settings => self.apply_settings(Settings::load()),
@@ -3059,7 +3059,7 @@ impl AppState {
             UserFile::Keymap => self.keymap = Keymap::load(),
             UserFile::Menus => self.menus = Menus::load(),
             UserFile::LanguageTool => {
-                self.set_language_tool(crate::user::language_tool::LanguageTool::load())
+                self.set_language_tool(crate::user::language_tool::LanguageTool::load(), w)
             }
             UserFile::Lsp => {
                 self.lsp_settings = std::sync::Arc::new(crate::user::lsp::Lsp::load())
@@ -5792,7 +5792,7 @@ impl AppState {
     /// prose at all — needs the colourer, because the prose runs are part of the
     /// map it produces; and then the map is marked stale rather than cleared, so
     /// the colours on screen stay up while the new ones are computed.
-    fn set_language_tool(&mut self, config: crate::user::language_tool::LanguageTool) {
+    fn set_language_tool(&mut self, config: crate::user::language_tool::LanguageTool, w: &Workers) {
         let was = self.language_tool.clone();
         self.language_tool = std::sync::Arc::new(config.clamped());
         let now = self.language_tool.clone();
@@ -5802,7 +5802,8 @@ impl AppState {
             || was.scopes != now.scopes
             || was.skip_scopes != now.skip_scopes;
         // Bounded by what is open, which is bounded by the tabs there are.
-        for doc in self.docs.values_mut() {
+        let mut needs_colour: Vec<DocId> = Vec::new();
+        for (id, doc) in self.docs.iter_mut() {
             let silenced = !now.enabled
                 || recolour
                 || doc.path.as_deref().is_some_and(|p| now.skips_file(p));
@@ -5836,7 +5837,19 @@ impl AppState {
                 // dropping them flashes the whole document white.
                 doc.dirty_from = doc.dirty_from.min(doc.highlight_window.0);
                 doc.highlights.stale();
+                // The window it is showing, so the pass that has to happen is
+                // one that can be asked for below.
+                needs_colour.push(id);
             }
+        }
+        // Ask for it here, because nothing else will. The editor sends
+        // `HighlightWindow` only when the map in hand cannot cover the lines it
+        // is about to paint, and a map marked stale still covers them — so
+        // turning the checker back on marked every document dirty and then sat
+        // there: no pass, no prose runs, no reports, until the user scrolled or
+        // typed. Bounded by the open documents, and only when the scopes moved.
+        for doc in needs_colour {
+            self.request_highlight(doc, w);
         }
     }
 
@@ -12611,14 +12624,47 @@ mod tests {
         state.apply(Action::ToggleWordWrap, &w);
         let wrapped = state.settings().word_wrap;
 
-        state.reload_user_file(crate::user::UserFile::LanguageTool);
-        state.reload_user_file(crate::user::UserFile::Keymap);
-        state.reload_user_file(crate::user::UserFile::Menus);
-        state.reload_user_file(crate::user::UserFile::Folders);
-        state.reload_user_file(crate::user::UserFile::Theme);
+        state.reload_user_file(crate::user::UserFile::LanguageTool, &w);
+        state.reload_user_file(crate::user::UserFile::Keymap, &w);
+        state.reload_user_file(crate::user::UserFile::Menus, &w);
+        state.reload_user_file(crate::user::UserFile::Folders, &w);
+        state.reload_user_file(crate::user::UserFile::Theme, &w);
 
         assert_eq!(state.settings().zoom, 1.6, "none of those files is where the zoom lives");
         assert_eq!(state.settings().word_wrap, wrapped);
+    }
+
+    /// Turning the prose checker back on asks for the colours again.
+    ///
+    /// The prose runs are part of the highlight map, so switching the checker
+    /// off and on changes what the colourer is looking for and every map in
+    /// hand is marked stale. Nothing else asks for the pass, though: the editor
+    /// widget sends `HighlightWindow` only when the map cannot cover the lines
+    /// it is about to paint, and a stale map still covers them. So the checker
+    /// came back on and no report ever appeared — not until the user scrolled
+    /// somewhere new or typed. The request has to be made here.
+    #[test]
+    fn turning_the_prose_checker_on_asks_for_the_colours_again() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+
+        let mut config = (*state.language_tool).clone();
+        config.enabled = false;
+        // `set_language_tool` rather than the command, which would also write
+        // the user's `language-tool.json` — the file is not what is under test.
+        state.set_language_tool(config.clone(), &w);
+        // Whatever the new document already asked for is not the answer here.
+        state.docs.get_mut(doc).unwrap().highlights.inflight = false;
+
+        config.enabled = true;
+        state.set_language_tool(config, &w);
+        assert!(
+            state.docs.get(doc).unwrap().highlights.inflight,
+            "a pass is on its way, so the prose runs it carries can be checked"
+        );
     }
 
     /// The session's "this tab was showing" is spent on the restore and never
