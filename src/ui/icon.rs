@@ -4,26 +4,39 @@
 //! for close, `🗀` for the file tree, `⟳` for refresh. Those come from whatever
 //! font on the machine happens to have them, which means different weights,
 //! different sizes, different vertical centres, and on a machine with none of
-//! them a box. Material Icons ships with the binary and covers all of it, so an
-//! icon looks the same on every machine and there is no glyph to be missing.
+//! them a box. Material Symbols ships with the binary and covers all of it, so
+//! an icon looks the same on every machine and there is no glyph to be missing.
 //!
 //! The font is installed as a *fallback*, last in both families: text keeps the
 //! proportional font it already had, and only the private-use codepoints below —
 //! which nothing else defines — reach Material. So an icon is a `&str` constant
 //! and a plain label renders it; no separate font family, no size juggling.
 
-/// Material Icons, ~350 KB, compiled in. Apache-2.0, like the rest of the
-/// Material set — the licence travels with the file in the repository.
+/// Material Symbols Outlined, ~950 KB, compiled in. Apache-2.0, like the rest
+/// of the Material set — the licence travels with the file in the repository.
 ///
-/// `make icons` refreshes it from the set it came from
-/// (`google/material-design-icons`) and says whether anything moved; it is
-/// compiled in, so an update is a rebuild and a commit rather than anything
-/// the editor can do to itself. The codepoints below are that set's, and the
-/// actively developed set — Material Symbols — renumbers all of them, so
-/// moving to it would be a change to this file and not just to the font.
-const FONT: &[u8] = include_bytes!("../../assets/fonts/MaterialIcons-Regular.ttf");
+/// *Symbols*, not the older *Icons*: Symbols is the set Google actually
+/// develops, and it is the set you get when you look an icon up — so a name
+/// chosen from the catalogue and the glyph that appears here are the same
+/// drawing. Under Icons they were not, which is how the tree came to be
+/// showing a folder nobody had picked.
+///
+/// It is the static 24pt instance of the variable font (`wght` 400, `FILL` 0,
+/// `GRAD` 0), because a variable font is rendered at its default master here
+/// anyway and the variable file is fifteen megabytes to say the same thing.
+/// `make icons` refreshes it from Google Fonts, which is where the static
+/// instance is cut; it is compiled in, so an update is a rebuild and a commit
+/// rather than anything the editor can do to itself.
+///
+/// The codepoints below are Symbols'. They are *not* Icons' — a few names kept
+/// their number (`close`, `folder`, `folder_open`) and most did not (`search`
+/// moved from `e8b6` to `ef7a`), which is why moving between the two sets is a
+/// change to this file and not just to the font. A test below checks every one
+/// of them against the font that ships, so a number typed from the wrong table
+/// fails the build rather than drawing an unrelated picture.
+const FONT: &[u8] = include_bytes!("../../assets/fonts/MaterialSymbolsOutlined-Regular.ttf");
 
-const NAME: &str = "material-icons";
+const NAME: &str = "material-symbols";
 
 /// Build the font set: the user's font first when they named one, then the
 /// built-in ones, then the icon font as the last place either family looks.
@@ -86,46 +99,48 @@ fn load(font: &str) -> Option<(String, egui::FontData)> {
     Some((font.to_string(), egui::FontData::from_owned(bytes)))
 }
 
-// The codepoints, from the font's own `.codepoints` table. Private-use area,
-// so none of these can collide with a character a document contains.
-pub const CLOSE: &str = "\u{e5cd}";
+// The codepoints, from the font's own `.codepoints` table, with the name each
+// one is catalogued under beside it — that name is how the glyph is looked up
+// again, and the only way to check a number without drawing it. Private-use
+// area, so none of these can collide with a character a document contains.
+pub const CLOSE: &str = "\u{e5cd}"; // close
 /// The rest of the corner: a bar for minimize, an empty square for maximize,
 /// and the two overlapping squares every desktop draws for "put it back". The
 /// marks are the ones a title bar would have worn, since this is the title bar.
-pub const MINIMIZE: &str = "\u{e931}";
-pub const MAXIMIZE: &str = "\u{e3c6}";
-pub const RESTORE: &str = "\u{e3e0}";
-pub const ADD: &str = "\u{e145}";
-pub const FOLDER: &str = "\u{e2c7}";
+pub const MINIMIZE: &str = "\u{e931}"; // minimize
+pub const MAXIMIZE: &str = "\u{e3c6}"; // crop_square
+pub const RESTORE: &str = "\u{e3e0}"; // filter_none
+pub const ADD: &str = "\u{e145}"; // add
+pub const FOLDER: &str = "\u{e2c7}"; // folder
 /// A folder standing open — a directory the tree has expanded.
-pub const FOLDER_OPEN: &str = "\u{e2c8}";
+pub const FOLDER_OPEN: &str = "\u{e2c8}"; // folder_open
 /// A folder that is a symlink: marked on the folder itself, so a link needs no
 /// second mark beside its name.
-pub const FOLDER_LINK: &str = "\u{e617}";
+pub const FOLDER_LINK: &str = "\u{e617}"; // folder_special
 /// The stack of folders on the button that lists the folders this editor knows.
-pub const FOLDERS: &str = "\u{ebbd}";
+pub const FOLDERS: &str = "\u{ebbd}"; // folder_copy
 /// One file in the tree, and one that is a symlink.
-pub const FILE: &str = "\u{e873}";
-pub const LINK: &str = "\u{e157}";
+pub const FILE: &str = "\u{e873}"; // description
+pub const LINK: &str = "\u{e250}"; // link
 /// The handle you drag something by — the tab bar's grip.
-pub const DRAG: &str = "\u{e945}";
-pub const SEARCH: &str = "\u{e8b6}";
+pub const DRAG: &str = "\u{e945}"; // drag_indicator
+pub const SEARCH: &str = "\u{ef7a}"; // search
 /// An arrow into a tray: the status line's offer to fetch a language server
 /// this machine does not have.
-pub const DOWNLOAD: &str = "\u{e2c4}";
-pub const WARNING: &str = "\u{e002}";
-pub const ERROR: &str = "\u{e000}";
+pub const DOWNLOAD: &str = "\u{f090}"; // download
+pub const WARNING: &str = "\u{f083}"; // warning
+pub const ERROR: &str = "\u{f8b6}"; // error
 /// What a switch in a menu wears: a box, ticked or empty. Both are drawn, never
 /// one and a blank — an empty box says "this can be turned on", and a gap says
 /// nothing at all.
-pub const CHECK_BOX: &str = "\u{e834}";
-pub const CHECK_BOX_BLANK: &str = "\u{e835}";
+pub const CHECK_BOX: &str = "\u{e9de}"; // check_box
+pub const CHECK_BOX_BLANK: &str = "\u{e835}"; // check_box_outline_blank
 /// The branch the file's repository is on: one line splitting into two, which
 /// is what a branch is.
-pub const BRANCH: &str = "\u{e0b6}";
+pub const BRANCH: &str = "\u{e0b6}"; // call_split
 /// The same for one of a set, where turning this on turns the others off.
-pub const RADIO_ON: &str = "\u{e837}";
-pub const RADIO_OFF: &str = "\u{e836}";
+pub const RADIO_ON: &str = "\u{e837}"; // radio_button_checked
+pub const RADIO_OFF: &str = "\u{e836}"; // radio_button_unchecked
 
 /// What to draw beside a symbol in the list of what a file declares, and what
 /// colour to draw it in.
@@ -146,29 +161,29 @@ pub fn symbol(kind: u32) -> (&'static str, crate::syntax::Style) {
         2 => ("\u{e8f0}", Style::Namespace),            // Module      view_module
         3 => ("\u{e97a}", Style::Namespace),            // Namespace   account_tree
         4 => (FOLDER, Style::Namespace),                // Package
-        5 => ("\u{e574}", Style::Type),                 // Class       category
-        6 => ("\u{e24e}", Style::Function),             // Method      functions
-        7 => ("\u{e892}", Style::Property),             // Property    label
-        8 => ("\u{e892}", Style::Property),             // Field
-        9 => ("\u{e24e}", Style::Constructor),          // Constructor
+        5 => ("\u{e72c}", Style::Type),                 // Class       category
+        6 => ("\u{e24a}", Style::Function),             // Method      functions
+        7 => ("\u{e893}", Style::Property),             // Property    label
+        8 => ("\u{e893}", Style::Property),             // Field
+        9 => ("\u{e24a}", Style::Constructor),          // Constructor
         10 => ("\u{e896}", Style::Type),                // Enum        list
         11 => ("\u{e87b}", Style::Type),                // Interface   extension
-        12 => ("\u{e24e}", Style::Function),            // Function
+        12 => ("\u{e24a}", Style::Function),            // Function
         13 => ("\u{e86f}", Style::Variable),            // Variable    code
-        14 => ("\u{e897}", Style::Constant),            // Constant    lock
+        14 => ("\u{e899}", Style::Constant),            // Constant    lock
         15 => ("\u{e262}", Style::String),              // String      text_fields
-        16 => ("\u{e3fc}", Style::Number),              // Number      looks_one
+        16 => ("\u{e400}", Style::Number),              // Number      looks_one
         17 => ("\u{e836}", Style::Keyword),             // Boolean     radio_button
         18 => ("\u{e896}", Style::Type),                // Array
         19 => ("\u{e1bd}", Style::Type),                // Object      widgets
-        20 => ("\u{e892}", Style::Property),            // Key
+        20 => ("\u{e893}", Style::Property),            // Key
         21 => ("\u{e836}", Style::Keyword),             // Null
-        22 => ("\u{e892}", Style::Constant),            // EnumMember
-        23 => ("\u{e574}", Style::Type),                // Struct
+        22 => ("\u{e893}", Style::Constant),            // EnumMember
+        23 => ("\u{e72c}", Style::Type),                // Struct
         24 => ("\u{e87b}", Style::Function),            // Event
         25 => ("\u{e8b8}", Style::Operator),            // Operator    settings
         26 => ("\u{e86f}", Style::Type),                // TypeParameter
-        _ => ("\u{e892}", Style::Default),
+        _ => ("\u{e893}", Style::Default),
     }
 }
 
@@ -345,6 +360,63 @@ fn inside(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> bool 
 
 #[cfg(test)]
 mod tests {
+    /// Every icon the chrome draws is a glyph the font actually has.
+    ///
+    /// The set was renumbered when the editor moved from Material Icons to
+    /// Material Symbols, and a codepoint copied from the wrong table does not
+    /// fail — it draws a different picture, which nobody sees until they open
+    /// the window and wonder why the tree is showing a folder they did not
+    /// pick. The font can be asked instead, and the ninth rule says to ask it.
+    ///
+    /// A missing character maps to glyph 0, the `.notdef` box, so "has a
+    /// glyph" is "did not land on zero".
+    #[test]
+    fn every_icon_is_a_glyph_the_font_has() {
+        use ab_glyph::Font;
+        let font = ab_glyph::FontRef::try_from_slice(super::FONT).expect("the icon font parses");
+        let has = |icon: &str, what: &str| {
+            let mut chars = icon.chars();
+            let ch = chars.next().expect("an icon is one character");
+            assert!(chars.next().is_none(), "{what} is one character");
+            assert_ne!(
+                font.glyph_id(ch).0,
+                0,
+                "{what} ({:04x}) is not in the font",
+                ch as u32
+            );
+        };
+        for (icon, name) in [
+            (super::CLOSE, "CLOSE"),
+            (super::MINIMIZE, "MINIMIZE"),
+            (super::MAXIMIZE, "MAXIMIZE"),
+            (super::RESTORE, "RESTORE"),
+            (super::ADD, "ADD"),
+            (super::FOLDER, "FOLDER"),
+            (super::FOLDER_OPEN, "FOLDER_OPEN"),
+            (super::FOLDER_LINK, "FOLDER_LINK"),
+            (super::FOLDERS, "FOLDERS"),
+            (super::FILE, "FILE"),
+            (super::LINK, "LINK"),
+            (super::DRAG, "DRAG"),
+            (super::SEARCH, "SEARCH"),
+            (super::DOWNLOAD, "DOWNLOAD"),
+            (super::WARNING, "WARNING"),
+            (super::ERROR, "ERROR"),
+            (super::CHECK_BOX, "CHECK_BOX"),
+            (super::CHECK_BOX_BLANK, "CHECK_BOX_BLANK"),
+            (super::BRANCH, "BRANCH"),
+            (super::RADIO_ON, "RADIO_ON"),
+            (super::RADIO_OFF, "RADIO_OFF"),
+        ] {
+            has(icon, name);
+        }
+        // Every symbol kind the protocol defines, and the one past the end
+        // that stands for a server having invented a number.
+        for kind in 0..=27 {
+            has(super::symbol(kind).0, "a symbol kind's icon");
+        }
+    }
+
     /// The icon the windows wear is the icon on disk: every rectangle in the
     /// file is read, and the artwork actually lands in the pixels.
     #[test]

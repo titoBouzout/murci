@@ -47,19 +47,32 @@ clean:
 # The icon font, from the set it comes from. Compiled into the binary, so
 # refreshing it is a build-time job and not something the editor can do to
 # itself: it says whether the file moved, and a change is a commit like any
-# other. Google's classic Material Icons — the actively developed set is now
-# Material Symbols, which renumbers every codepoint, so moving to it would be
-# a change to `src/ui/icon.rs` and not to this file.
-ICON_FONT_URL ?= https://raw.githubusercontent.com/google/material-design-icons/master/font/MaterialIcons-Regular.ttf
+# other. Material Symbols — the set Google develops and the set the catalogue
+# shows, so a name looked up there is the glyph that lands in the window.
+#
+# Fetched from Google Fonts rather than from the icons repository, because the
+# repository ships only the variable font: fifteen megabytes of axes to say
+# what one static instance says, and the renderer here draws the default
+# master anyway. `ICON_FONT_CSS` asks for that instance (24pt, weight 400, no
+# fill, no grade) and the stylesheet names the file, which carries a version
+# in its path and so cannot be hardcoded.
+#
+# The codepoints are Symbols' own and live in `src/ui/icon.rs`; a test there
+# asks this font whether it has each of them, so a number from the wrong table
+# fails `make check` rather than drawing an unrelated picture.
+ICON_FONT ?= assets/fonts/MaterialSymbolsOutlined-Regular.ttf
+ICON_FONT_CSS ?= https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0
 
 icons:
-	@curl -fsSL -o assets/fonts/MaterialIcons-Regular.ttf.new $(ICON_FONT_URL)
-	@if cmp -s assets/fonts/MaterialIcons-Regular.ttf.new assets/fonts/MaterialIcons-Regular.ttf; then \
-	  rm -f assets/fonts/MaterialIcons-Regular.ttf.new; \
+	@url=$$(curl -fsSL -H 'User-Agent: Mozilla/4.0' '$(ICON_FONT_CSS)' | grep -o 'https://[^)]*\.ttf'); \
+	  test -n "$$url" || { echo "icon font: no .ttf in the stylesheet"; exit 1; }; \
+	  curl -fsSL -o $(ICON_FONT).new "$$url"
+	@if cmp -s $(ICON_FONT).new $(ICON_FONT); then \
+	  rm -f $(ICON_FONT).new; \
 	  echo "icon font: already up to date"; \
 	else \
-	  mv assets/fonts/MaterialIcons-Regular.ttf.new assets/fonts/MaterialIcons-Regular.ttf; \
-	  echo "icon font: updated — rebuild and commit assets/fonts/MaterialIcons-Regular.ttf"; \
+	  mv $(ICON_FONT).new $(ICON_FONT); \
+	  echo "icon font: updated — rebuild and commit $(ICON_FONT)"; \
 	fi
 
 install: install-bin install-desktop
