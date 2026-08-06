@@ -20,14 +20,39 @@ use crate::state::action::{Action, ClipOp, Landing};
 /// has no clipboard tool we can drive (or we cannot read back what we wrote).
 static FALLBACK: Mutex<Option<(bool, Vec<PathBuf>)>> = Mutex::new(None);
 
-/// Run a detached command, reporting only failure to *start* it. Whether the
-/// file manager then liked the path is its business, not ours.
-fn spawn(actions: &Sender<Action>, mut command: Command, what: &str) -> bool {
-    let result = command
+/// Everything spawned here is a program the user is about to look at, so it is
+/// detached from our streams and — the part that is not obvious — started with
+/// no *stale* startup notification in its environment.
+///
+/// A desktop launcher hands the program it starts a one-shot token saying
+/// "this launch is what the user just asked for", in `XDG_ACTIVATION_TOKEN` on
+/// Wayland and `DESKTOP_STARTUP_ID` on X11. Ours is still in this process's
+/// environment from the moment the editor itself was launched, and a child
+/// inherits it: the terminal comes up presenting a token that was spent
+/// minutes or days ago, the compositor treats a spent token as a launch that
+/// is *not* what the user just asked for, and refuses to focus the window —
+/// so it opens behind the editor with its taskbar entry blinking instead.
+/// Removing it leaves the child with no claim to make, which is the case
+/// compositors handle by focusing a new window normally.
+///
+/// A *fresh* token would be better still, since it is what the compositor is
+/// actually asking for. It cannot be had from here: it is requested from the
+/// window, through the connection to the compositor, and eframe keeps the
+/// winit window to itself. There is nothing else in this process that could
+/// ask, so this is as close as it gets.
+fn detached(command: &mut Command) -> &mut Command {
+    command
+        .env_remove("XDG_ACTIVATION_TOKEN")
+        .env_remove("DESKTOP_STARTUP_ID")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+}
+
+/// Run a detached command, reporting only failure to *start* it. Whether the
+/// file manager then liked the path is its business, not ours.
+fn spawn(actions: &Sender<Action>, mut command: Command, what: &str) -> bool {
+    let result = detached(&mut command).spawn();
     match result {
         Ok(_) => true,
         Err(err) => {
@@ -41,13 +66,7 @@ fn spawn(actions: &Sender<Action>, mut command: Command, what: &str) -> bool {
 /// terminal, which opener and which clipboard tool exist.
 fn spawn_first(actions: &Sender<Action>, candidates: Vec<Command>, what: &str) {
     for mut command in candidates {
-        if command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
-        {
+        if detached(&mut command).spawn().is_ok() {
             return;
         }
     }
