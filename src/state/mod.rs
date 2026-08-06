@@ -3853,13 +3853,21 @@ impl AppState {
         let run = *run;
         let text = text.trim_end();
 
+        // What went wrong is *output*, and output goes where output goes: a
+        // rejected push and a merge conflict are several lines you want to
+        // scroll, select and copy, and a modal box gives you none of that. So
+        // it opens in a tab like any other answer, the status line says which
+        // operation it was, and the two cases read the same way.
         if !ok {
-            let title = format!("Git: {}", run.op.caption().trim_end_matches('…'));
             let said = match text.is_empty() {
                 true => "it failed, and said nothing about why".to_string(),
                 false => text.to_string(),
             };
-            self.ask(dialog::Dialog::note(title, said));
+            self.git_show(run.clone(), doc, &said, w);
+            self.set_status(format!(
+                "{} failed",
+                run.op.caption().trim_end_matches('…')
+            ));
             return;
         }
 
@@ -4025,7 +4033,14 @@ impl AppState {
             self.window = window;
         }
         if !ok {
-            self.ask(dialog::Dialog::note("Git: branches", detail.to_string()));
+            // One line: git's answer to "what branches are there" fails in a
+            // sentence — no repository, no HEAD — and there is no tab to open
+            // because nothing was being read.
+            let said: String = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+            self.set_status(match said.is_empty() {
+                true => "git could not list the branches".into(),
+                false => said,
+            });
             return;
         }
         if branches.is_empty() {
@@ -12303,6 +12318,42 @@ mod tests {
         let answer = state.win().palette.as_ref().unwrap().kind.submit("Fix it").unwrap();
         state.apply(answer, &w);
         assert!(state.win().palette.is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What went wrong is output, and output goes where output goes: a tab
+    /// you can scroll, select and copy out of — not a box with an OK button.
+    #[test]
+    fn a_failure_is_a_tab_you_can_read() {
+        let Some(root) = a_repository("failure") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Checkout {
+                    to: "no-such-branch".into(),
+                    repo: true,
+                },
+                paths: vec![root.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.win().tabs.len() == 1));
+        assert!(state.win().dialog.is_none(), "a modal, not a tab");
+
+        let doc = state.views[&state.win().tabs[0].id].doc;
+        let text = state.docs[doc].text.to_string();
+        assert!(text.contains("no-such-branch"), "{text}");
+        assert!(text.starts_with("git checkout no-such-branch"), "{text}");
+        assert!(state.win().status.contains("failed"), "{}", state.win().status);
+        // It is what happened, not something to happen again: reloading a
+        // failed write must not re-run it.
+        assert!(state.docs[doc].git.is_none());
 
         let _ = std::fs::remove_dir_all(&root);
     }

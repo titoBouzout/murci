@@ -52,21 +52,6 @@ impl Button {
 }
 
 impl Dialog {
-    /// Something to be told rather than asked: one button, which puts it away.
-    ///
-    /// Used where a worker failed at something the user asked for out loud —
-    /// a `git push` that was refused — and the reason is several lines the
-    /// status line would cut in half.
-    pub fn note(title: impl Into<String>, message: impl Into<String>) -> Dialog {
-        Dialog {
-            title: title.into(),
-            message: message.into(),
-            buttons: vec![Button::cancel("OK")],
-            default: 0,
-            cancel: 0,
-        }
-    }
-
     /// The common shape: an affirmative answer and a Cancel beside it.
     pub fn confirm(
         title: impl Into<String>,
