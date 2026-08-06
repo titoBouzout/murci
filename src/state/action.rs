@@ -560,7 +560,11 @@ pub enum Action {
         syntax: Option<std::sync::Arc<str>>,
         scopes: Vec<String>,
     },
-    Diagnostics { path: PathBuf, items: Vec<Diagnostic> },
+    /// What a server thinks is wrong with a file, and which version of it that
+    /// was about — `None` from a server that does not say. Versioned like
+    /// everything else derived: an opinion about text that has been typed over
+    /// since must not replace one about the text that is there.
+    Diagnostics { path: PathBuf, version: Option<u64>, items: Vec<Diagnostic> },
 
     // ---- spelling and grammar --------------------------------------------
     /// What the prose checker made of the window it was given. Versioned like

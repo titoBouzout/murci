@@ -555,6 +555,11 @@ fn lsp(
         LspStatus::Starting(_) => {
             fact(ui, pad, small("LSP: starting…".into()));
         }
+        // What it is busy with, in its own words. Same reason as starting: it
+        // is why an answer has not come yet, and it will stop being true.
+        LspStatus::Working(what) => {
+            fact(ui, pad, small(format!("LSP: {what}")));
+        }
         LspStatus::Failed(error) => {
             fact(ui, pad, small(format!("LSP: failed: {error}")));
         }

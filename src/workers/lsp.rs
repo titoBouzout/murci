@@ -368,6 +368,10 @@ pub enum LspStatus {
     NotInstalled(String),
     Starting(String),
     Running(String),
+    /// Busy with something it is telling us about (`$/progress`): indexing a
+    /// project, loading a build graph. Says what, because the interesting part
+    /// is that an answer is late for a reason and the reason is temporary.
+    Working(String),
     Failed(String),
 }
 
@@ -528,6 +532,8 @@ pub enum LspMessage {
         /// the splices out.
         changes: Option<Vec<Change>>,
     },
+    /// Paths the filesystem worker saw change, for the servers to hear about.
+    Watched(Vec<PathBuf>),
     /// Stop working on a question whose answer nobody will read: the pointer
     /// has moved on, or the document has. Dropping the reply is not enough —
     /// the server is still doing the work, and for the servers that hurt, the
@@ -560,6 +566,14 @@ pub enum Internal {
     /// are things it has told us rather than things to find out by being
     /// refused.
     Initialized(Key, Value),
+    /// The server said it is working on something (`$/progress`), and what.
+    /// `None` when it says it has finished.
+    ///
+    /// Which is the difference between a server that is thinking and one that
+    /// is wedged — the only difference there is from out here, and without it
+    /// a cold rust-analyzer telling us it is indexing looks exactly like one
+    /// that has stopped answering, and gets killed for saying so.
+    Working(Key, Option<String>),
     Exited(Key, String),
 }
 
@@ -600,6 +614,12 @@ impl LspHandle {
             text,
             changes,
         });
+    }
+    /// What changed on disk under the folders the editor is watching.
+    pub fn watched(&self, paths: Vec<PathBuf>) {
+        if !paths.is_empty() {
+            let _ = self.tx.send(LspMessage::Watched(paths));
+        }
     }
     /// Nobody is waiting for this answer any more.
     pub fn cancel(&self, request: u64) {
@@ -667,6 +687,11 @@ struct Server {
     initialized: bool,
     /// Notifications held back until `initialized` has been sent.
     queued: Vec<Value>,
+    /// Edits held back the same way — as edits, not as the message they would
+    /// become. What a `didChange` may say depends on what the server asked
+    /// for, and it has not said yet: rendering one now would freeze it into
+    /// the whole-file form for a server about to ask for the splices.
+    held: HashMap<PathBuf, Batch>,
     /// Questions held back the same way, with what each of them is, so the one
     /// thing that can only be decided once the server has answered
     /// `initialize` — whether it answers this kind of question at all — is
@@ -822,6 +847,9 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // be given the text itself.
                         pending.remove(&path);
                         let Some(server) = ensure(&mut servers, (language, root), &self_tx, &actions, &tuning) else { continue };
+                        // Including any held back for it: this is the file,
+                        // and edits to the version before it are not.
+                        server.held.remove(&path);
                         server.open.insert(path.clone(), version);
                         let params = json!({
                             "textDocument": {
@@ -966,6 +994,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         pending.remove(&path);
                         if let Some(server) = servers.get_mut(&(language, root)) {
                             server.open.remove(&path);
+                            server.held.remove(&path);
                             send_notification(server, "textDocument/didClose", json!({
                                 "textDocument": { "uri": file_uri(&path) }
                             }));
@@ -985,6 +1014,13 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             }));
                             for msg in std::mem::take(&mut server.queued) {
                                 let _ = server.writer.send(msg);
+                            }
+                            // Then the edits made while it was starting, in
+                            // the form it has just asked for — after the
+                            // `didOpen`s above, which are what they are edits
+                            // to.
+                            for (path, batch) in std::mem::take(&mut server.held) {
+                                send_change(server, &path, batch);
                             }
                             // The questions asked while it was starting, now
                             // that there is an answer to whether it takes them.
@@ -1012,6 +1048,63 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                                 language,
                                 status: LspStatus::Running(server.command.clone()),
                             });
+                        }
+                    }
+
+                    LspMessage::Internal(Internal::Working(key, what)) => {
+                        let language = key.0;
+                        let Some(server) = servers.get_mut(&key) else { continue };
+                        // A server that is talking is not a server that has
+                        // stopped: every question in flight gets its wait back,
+                        // and the tally of unanswered ones is cleared. Without
+                        // this the timeout kills exactly the servers that are
+                        // being honest about taking a while.
+                        if let Some(timeout) = tuning.timeout {
+                            let deadline = Instant::now() + timeout;
+                            for (at, _) in server.waiting.iter_mut() {
+                                *at = deadline;
+                            }
+                        }
+                        server.silent = 0;
+                        let _ = actions.send(Action::LspStatusChanged {
+                            language,
+                            status: match what {
+                                Some(what) => LspStatus::Working(what),
+                                None => LspStatus::Running(server.command.clone()),
+                            },
+                        });
+                    }
+
+                    // What changed on disk, for the servers that care: a branch
+                    // switched under the editor, a dependency installed. Only
+                    // the files the tree is already watching, which is what
+                    // there is — nothing here starts watching anything, and a
+                    // server that wants to know about a whole tree has to watch
+                    // it itself.
+                    LspMessage::Watched(paths) => {
+                        if servers.is_empty() {
+                            continue;
+                        }
+                        let events: Vec<Value> = paths
+                            .iter()
+                            .map(|path| {
+                                // 1 created, 2 changed, 3 deleted. The stat is
+                                // here rather than at the caller because here
+                                // is off the UI thread, and it is one per
+                                // change actually reported.
+                                let kind = if path.exists() { 2 } else { 3 };
+                                json!({ "uri": file_uri(path), "type": kind })
+                            })
+                            .collect();
+                        if events.is_empty() {
+                            continue;
+                        }
+                        for server in servers.values_mut() {
+                            send_notification(
+                                server,
+                                "workspace/didChangeWatchedFiles",
+                                json!({ "changes": events }),
+                            );
                         }
                     }
 
@@ -1052,7 +1145,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         let Some(server) = servers.get_mut(&batch.key) else { continue };
                         if !server.open.contains_key(&path) { continue }
                         server.open.insert(path.clone(), batch.version);
-                        send_change(server, &path, &batch);
+                        send_change(server, &path, batch);
                     }
                 }
             }
@@ -1116,7 +1209,7 @@ fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, 
     if let Some(batch) = pending.remove(path) {
         if let Some(server) = servers.get_mut(&batch.key) {
             server.open.insert(path.to_path_buf(), batch.version);
-            send_change(server, path, &batch);
+            send_change(server, path, batch);
         }
     }
 }
@@ -1126,10 +1219,26 @@ fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, 
 /// The splices when it takes them, and the whole text when it does not — or
 /// when what is in hand does not account for how the file got here, which is
 /// what a reload looks like from this side. A server that has not answered
-/// `initialize` yet has not said, so the batch waits as text: it is the one
-/// form every server understands, and a notification queued before
-/// `initialized` is not a hot path.
-fn send_change(server: &mut Server, path: &Path, batch: &Batch) {
+/// `initialize` yet has not said which it wants, so the batch waits as a
+/// batch: rendering it now would send the whole file to a server that was
+/// about to ask for the splices, which is every server's first edit.
+fn send_change(server: &mut Server, path: &Path, batch: Batch) {
+    if !server.initialized {
+        match server.held.get_mut(path) {
+            Some(held) => {
+                held.version = batch.version;
+                held.text = batch.text;
+                match (held.changes.as_mut(), batch.changes) {
+                    (Some(ours), Some(more)) => ours.extend(more),
+                    _ => held.changes = None,
+                }
+            }
+            None => {
+                server.held.insert(path.to_path_buf(), batch);
+            }
+        }
+        return;
+    }
     let changes = match (server.incremental, &batch.changes) {
         (true, Some(changes)) => changes
             .iter()
@@ -1375,7 +1484,22 @@ fn ensure<'a>(
                     "declaration": { "linkSupport": false },
                     "references": { "dynamicRegistration": false },
                 },
-                "workspace": { "workspaceFolders": true, "configuration": true },
+                "workspace": {
+                    "workspaceFolders": true,
+                    "configuration": true,
+                    // We tell servers what the watcher already saw. Not
+                    // dynamic: what is watched is what is on screen (the
+                    // sidebar's open folders), which is not a thing a server
+                    // gets to ask for — it would be asking for a recursive
+                    // watch on the project, and there is not one to give.
+                    "didChangeWatchedFiles": { "dynamicRegistration": false },
+                },
+                // Every position in every message here — a caret, a splice, a
+                // squiggle — is counted in UTF-16 code units, because that is
+                // what the protocol counted before it offered a choice. Saying
+                // so is the whole point: a 3.17 server that would rather use
+                // UTF-8 now knows not to, instead of assuming.
+                "general": { "positionEncodings": ["utf-16"] },
             },
         }
     }));
@@ -1388,6 +1512,7 @@ fn ensure<'a>(
             command: spec_command,
             initialized: false,
             queued: Vec::new(),
+            held: HashMap::new(),
             queued_queries: Vec::new(),
             open: HashMap::new(),
             pending,
@@ -1550,9 +1675,50 @@ fn read_loop(
             }
             (Some("textDocument/publishDiagnostics"), _) => {
                 if let Some(params) = msg.get("params") {
-                    if let Some((path, items)) = parse_diagnostics(params) {
-                        let _ = actions.send(Action::Diagnostics { path, items });
+                    if let Some((path, version, items)) = parse_diagnostics(params) {
+                        let _ = actions.send(Action::Diagnostics { path, version, items });
                     }
+                }
+            }
+            // What it is busy with. `begin` and `report` carry a title and a
+            // message between them — "Indexing", "38/912" — and `end` says it
+            // is over; anything else in the value is for a progress bar this
+            // editor does not have.
+            (Some("$/progress"), _) => {
+                let value = msg.get("params").and_then(|p| p.get("value"));
+                let kind = value.and_then(|v| v.get("kind")).and_then(|k| k.as_str());
+                let word = |field: &str| {
+                    value
+                        .and_then(|v| v.get(field))
+                        .and_then(|t| t.as_str())
+                        .map(str::to_string)
+                        .filter(|t| !t.trim().is_empty())
+                };
+                let what = match kind {
+                    Some("end") => None,
+                    _ => Some(match (word("title"), word("message")) {
+                        (Some(title), Some(message)) => format!("{title}: {message}"),
+                        (Some(one), None) | (None, Some(one)) => one,
+                        (None, None) => "working".to_string(),
+                    }),
+                };
+                let _ = supervisor.send(LspMessage::Internal(Internal::Working(key.clone(), what)));
+            }
+            // A server with something to say to the user. Errors and warnings
+            // are the user's business — a project that will not load, a
+            // toolchain that is missing; `info` and `log` are the server
+            // talking to its own developers, and go nowhere.
+            (Some("window/showMessage"), _) => {
+                let params = msg.get("params");
+                let level = params.and_then(|p| p.get("type")).and_then(|t| t.as_u64());
+                let text = params
+                    .and_then(|p| p.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if matches!(level, Some(1) | Some(2)) && !text.is_empty() {
+                    let _ = actions.send(Action::Error(format!("{}: {text}", key.0.name())));
                 }
             }
             // Server-to-client request: it will wait forever if we stay silent.
@@ -1752,9 +1918,13 @@ fn parse_locations(result: &Value) -> Vec<Loc> {
     out
 }
 
-fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
+fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Option<u64>, Vec<Diagnostic>)> {
     let uri = params.get("uri")?.as_str()?;
     let path = uri_to_path(uri)?;
+    // Which version of the file this is an opinion about, when the server says
+    // — it is the one thing that tells an answer about the text on screen from
+    // an answer about text that has been typed over since.
+    let version = params.get("version").and_then(|v| v.as_u64());
     let items = params.get("diagnostics")?.as_array()?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -1783,7 +1953,7 @@ fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
                 .map(|s| s.to_string()),
         });
     }
-    Some((path, out))
+    Some((path, version, out))
 }
 
 #[cfg(test)]
@@ -1927,6 +2097,154 @@ mod tests {
 
         assert!(parse_locations(&Value::Null).is_empty());
         assert!(parse_locations(&json!([])).is_empty());
+    }
+
+    /// A server that takes the splices and keeps the file, so that what it
+    /// ends up holding can be compared with what the editor holds. Answers a
+    /// hover with the text as it now has it.
+    const ECHO_SERVER: &str = r#"
+import sys, json
+def read():
+    length = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: sys.exit(0)
+        line = line.strip()
+        if not line: break
+        key, _, value = line.decode().partition(':')
+        if key.strip().lower() == 'content-length': length = int(value.strip())
+    return json.loads(sys.stdin.buffer.read(length))
+def send(msg):
+    body = json.dumps(msg).encode()
+    sys.stdout.buffer.write(b'Content-Length: %d\r\n\r\n' % len(body) + body)
+    sys.stdout.buffer.flush()
+def offset(text, line, ch):
+    lines = text.splitlines(True)
+    return sum(len(l) for l in lines[:line]) + ch
+text = ''
+while True:
+    msg = read()
+    method, id = msg.get('method'), msg.get('id')
+    params = msg.get('params') or {}
+    if method == 'initialize':
+        send({'jsonrpc': '2.0', 'id': id,
+              'result': {'capabilities': {'textDocumentSync': 2, 'hoverProvider': True}}})
+    elif method == 'textDocument/didOpen':
+        text = params['textDocument']['text']
+    elif method == 'textDocument/didChange':
+        for change in params['contentChanges']:
+            if 'range' in change:
+                start = offset(text, change['range']['start']['line'], change['range']['start']['character'])
+                end = offset(text, change['range']['end']['line'], change['range']['end']['character'])
+                text = text[:start] + change['text'] + text[end:]
+            else:
+                # Whole-file sync, from a server that asked for splices. Said
+                # out loud rather than accepted, or this test would pass on the
+                # very fallback it exists to rule out.
+                text = 'THE WHOLE FILE:\n' + change['text']
+    elif method == 'textDocument/hover':
+        send({'jsonrpc': '2.0', 'id': id,
+              'result': {'contents': {'kind': 'markdown', 'value': text}}})
+    elif method == 'shutdown':
+        send({'jsonrpc': '2.0', 'id': id, 'result': None})
+"#;
+
+    /// The splices, all the way through: recorded by the document as the text
+    /// is edited, translated by the worker, applied by a server that asked for
+    /// them — and what it ends up holding is what the editor holds.
+    ///
+    /// This is the test for the thing that fails *quietly*. A desync between
+    /// the two sides is not a crash; it is answers about a file that no longer
+    /// exists anywhere, days later, and no other test would notice.
+    #[test]
+    fn a_server_that_takes_splices_ends_up_with_the_same_file() {
+        use crate::state::document::{Document, Edit};
+        if Command::new("python3").arg("-V").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("text-editor-lsp-echo");
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("echo-server.py");
+        std::fs::write(&script, ECHO_SERVER).expect("write echo server");
+        // Toml, because the other end-to-end test has Lua and the two run at
+        // the same time in the same process.
+        unsafe {
+            std::env::set_var(
+                "TEXTEDITOR_LSP_TOML",
+                format!("python3 {}", script.display()),
+            );
+        }
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = spawn(tx);
+        let path = dir.join("x.toml");
+        let mut doc = Document::new(
+            Some(path.clone()),
+            Rope::from_str("one = 1\ntwo = 2\nthree = 3\n"),
+        );
+        doc.lsp_open = true;
+        doc.lsp_synced = doc.version;
+        handle.did_open(
+            path.clone(),
+            Language::Toml,
+            None,
+            doc.version,
+            doc.text.clone(),
+        );
+
+        // A handful of splices of every shape: an insertion, a deletion, a
+        // replacement, one on a later line, one that spans a line ending.
+        let at = |doc: &Document, line: usize, col: usize| doc.text.line_to_char(line) + col;
+        let edits = |doc: &Document| {
+            vec![
+                Edit { start: at(doc, 0, 6), removed: "1".into(), inserted: "111".into() },
+                Edit { start: at(doc, 1, 0), removed: String::new(), inserted: "# a note\n".into() },
+                Edit { start: at(doc, 3, 5), removed: " = 3".into(), inserted: String::new() },
+            ]
+        };
+        for edit in edits(&doc) {
+            doc.apply_edit(&edit);
+        }
+        // And a second batch, so the worker has to append two lots of splices
+        // into one message the way a fast typist produces them.
+        doc.apply_edit(&Edit {
+            start: at(&doc, 0, 3),
+            removed: "= 111".into(),
+            inserted: "= 2".into(),
+        });
+        let changes = std::mem::take(&mut doc.lsp_changes);
+        assert_eq!(changes.len(), 4, "one change per splice");
+        handle.did_change(
+            path.clone(),
+            Language::Toml,
+            None,
+            doc.version,
+            doc.text.clone(),
+            Some(changes),
+        );
+
+        // The hover is answered with the file as the server has it, and the
+        // query flushes the changes ahead of itself.
+        handle.query(7, Ask::Hover, path, Language::Toml, None, 0, 0);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let reply = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!left.is_zero(), "no reply from the server");
+            match rx.recv_timeout(left) {
+                Ok(Action::LspReply { request: 7, reply }) => break reply,
+                Ok(_) => continue,
+                Err(_) => panic!("no reply from the server"),
+            }
+        };
+        match reply {
+            LspReply::Hover(theirs) => assert_eq!(
+                theirs.trim_end(),
+                doc.text.to_string().trim_end(),
+                "the server's file drifted from the editor's"
+            ),
+            other => panic!("expected the file back, got {other:?}"),
+        }
+        handle.shutdown();
     }
 
     /// Enough of a server to answer one question, spoken over real pipes.

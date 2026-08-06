@@ -2713,6 +2713,19 @@ impl AppState {
                 self.set_status(format!("error: {error}"));
             }
             Action::FsChanged(paths) => {
+                // The servers hear about it too. A branch switched in a
+                // terminal or a dependency installed changes files nobody has
+                // open, and a server told nothing goes on answering about the
+                // tree as it was. Bounded by what the watcher reported, which
+                // is bounded by the folders on screen — this starts no watch
+                // and walks nothing.
+                w.lsp.watched(
+                    paths
+                        .iter()
+                        .filter(|path| crate::user::user_file(path).is_none())
+                        .cloned()
+                        .collect(),
+                );
                 let mut dirs: HashSet<PathBuf> = HashSet::new();
                 // A repository's `HEAD` changed — somebody switched branches,
                 // here or in a terminal. Ask what it says now, for the files
@@ -2897,10 +2910,19 @@ impl AppState {
                 syntax,
                 scopes,
             } => self.show_scope(doc, version, view, at, syntax, scopes, w),
-            Action::Diagnostics { path, items } => {
+            Action::Diagnostics { path, version, items } => {
                 if let Some(id) = self.doc_by_path(&path) {
                     if let Some(doc) = self.docs.get_mut(id) {
-                        let version = doc.version;
+                        // The version the server was talking about, when it
+                        // said: `Derived` then drops the answer that lost a
+                        // race — a publish for text three keystrokes ago
+                        // arriving after one for the text on screen used to
+                        // replace it, and paint the older marks.
+                        //
+                        // A server that says nothing gets the benefit of the
+                        // doubt, as it always has: for those, the newest
+                        // publish is the best answer there is.
+                        let version = version.unwrap_or(doc.version);
                         doc.diagnostics.accept(version, items);
                     }
                 }
@@ -12059,6 +12081,46 @@ mod tests {
         assert!(!state.lsp.contains_key(&Language::Rust));
     }
 
+    /// Diagnostics are an opinion about a version of the text, and the one
+    /// about the text on screen wins however late it is — a publish for three
+    /// keystrokes ago arriving second used to replace it, and paint marks in
+    /// the columns the words used to be in.
+    #[test]
+    fn a_complaint_about_older_text_does_not_replace_one_about_this_text() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        let complaint = |message: &str| document::Diagnostic {
+            line: 0,
+            start_u16: 0,
+            end_line: 0,
+            end_u16: 2,
+            severity: document::Severity::Error,
+            message: message.into(),
+            source: None,
+        };
+
+        state.apply(
+            Action::Diagnostics { path: path.clone(), version: Some(5), items: vec![complaint("now")] },
+            &w,
+        );
+        state.apply(
+            Action::Diagnostics { path: path.clone(), version: Some(3), items: vec![complaint("then")] },
+            &w,
+        );
+        let items = state.docs[doc].diagnostics.get().expect("something was said");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].message, "now", "the older answer lost the race");
+
+        // The newer one still lands, and a server that names no version at all
+        // is taken at its word, as it always has been.
+        state.apply(
+            Action::Diagnostics { path: path.clone(), version: Some(6), items: vec![complaint("later")] },
+            &w,
+        );
+        assert_eq!(state.docs[doc].diagnostics.get().unwrap()[0].message, "later");
+    }
+
     /// The pointer moves along a line of code and each word supersedes the one
     /// before it. Only the newest question is still worth an answer — the
     /// others are called off rather than left running, because a server asked
@@ -12153,6 +12215,7 @@ mod tests {
         state.apply(
             Action::Diagnostics {
                 path,
+                version: None,
                 items: vec![document::Diagnostic {
                     line: 0,
                     start_u16: 0,
