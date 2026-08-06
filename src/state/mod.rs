@@ -295,6 +295,17 @@ pub struct AppState {
     /// arrives, either way.
     git_jobs: HashMap<u64, GitJob>,
     next_git: u64,
+    /// Runs waiting for a repository to be free.
+    ///
+    /// Git takes a lock on the index to write, so a commit dispatched while a
+    /// pull is going does not queue behind it — it fails on `index.lock`, in a
+    /// way that reads like the editor's fault. So writes to one repository go
+    /// one at a time and the rest wait here, in the order they were asked for.
+    /// Reads never wait and are never waited on: they are run with
+    /// `GIT_OPTIONAL_LOCKS=0` and take no lock at all.
+    ///
+    /// Bounded by what the user has asked for and not yet seen finish.
+    git_queue: Vec<GitPending>,
 }
 
 /// One thing asked of git, waiting on its answer.
@@ -333,6 +344,15 @@ enum GitJob {
         paths: Vec<PathBuf>,
         window: WindowId,
     },
+}
+
+/// A run that has been asked for and is waiting for the repository it is about
+/// to be free — everything `git_dispatch` was given, kept until it can go.
+struct GitPending {
+    run: crate::git::Run,
+    doc: Option<DocId>,
+    from: Option<DocId>,
+    window: WindowId,
 }
 
 /// How much output goes on the status line before it becomes a tab instead.
@@ -414,6 +434,7 @@ impl Default for AppState {
             link_probe: None,
             git_jobs: HashMap::new(),
             next_git: 1,
+            git_queue: Vec::new(),
         }
     }
 }
@@ -3955,7 +3976,22 @@ impl AppState {
         let doc = doc.or_else(|| self.git_doc_showing(&run));
         if self.git_jobs.values().any(|job| {
             matches!(job, GitJob::Run { run: other, .. } if other.same_view(&run))
-        }) {
+        }) || self.git_queue.iter().any(|pending| pending.run.same_view(&run))
+        {
+            return;
+        }
+        // One write at a time per repository. Git locks the index to write, so
+        // a commit sent off while a pull is going does not wait its turn — it
+        // fails on `index.lock`, and the failure reads as the editor's rather
+        // than as two things having been asked for at once.
+        if run.op.writes() && self.git_busy(&run.root) {
+            self.set_status(format!("{}: waiting for git…", run.title));
+            self.git_queue.push(GitPending {
+                run,
+                doc,
+                from,
+                window: self.window,
+            });
             return;
         }
         // Something to read gets its buffer now, not when the command ends:
@@ -3984,6 +4020,41 @@ impl AppState {
             },
         );
         crate::workers::git::run(&w.actions, req, run, cancel);
+    }
+
+    /// Is something already writing to this repository?
+    ///
+    /// Bounded by what is running, which is a handful at the very most.
+    fn git_busy(&self, root: &Path) -> bool {
+        self.git_jobs.values().any(|job| {
+            matches!(job, GitJob::Run { run, .. } if run.op.writes() && run.root == root)
+        })
+    }
+
+    /// A repository has come free: send off the first thing that was waiting
+    /// for it, if anything was.
+    ///
+    /// One at a time, in the order they were asked for — the queue is a line,
+    /// not a burst held back — and only the first, because dispatching it makes
+    /// the repository busy again for whatever is behind it.
+    fn git_next_in_line(&mut self, root: &Path, w: &Workers) {
+        if self.git_busy(root) {
+            return;
+        }
+        let Some(at) = self.git_queue.iter().position(|p| p.run.root == root) else {
+            return;
+        };
+        let pending = self.git_queue.remove(at);
+        let window = self.window;
+        // Sent from the window that asked for it, so its tab opens there and
+        // its answer lands there, however long the wait was.
+        if self.win_by(pending.window).is_some() {
+            self.window = pending.window;
+        }
+        self.git_dispatch(pending.run, pending.doc, pending.from, w);
+        if self.win_by(window).is_some() {
+            self.window = window;
+        }
     }
 
     /// Something a run printed, on its way to where it is being read.
@@ -4028,7 +4099,11 @@ impl AppState {
     /// reply rather than by anyone guessing here that it has stopped.
     fn git_cancel(&mut self, w: &Workers) {
         let window = self.window;
-        let mut stopped = 0usize;
+        // What has not started yet simply goes: there is no child to kill and
+        // nothing has happened, so it is dropped rather than run and stopped.
+        let mut stopped = self.git_queue.len();
+        self.git_queue.retain(|pending| pending.window != window);
+        stopped -= self.git_queue.len();
         for job in self.git_jobs.values() {
             if let GitJob::Run { cancel, window: at, .. } = job {
                 if *at == window {
@@ -4049,7 +4124,11 @@ impl AppState {
     /// The lowest request id rather than whichever the map hands over first,
     /// so the status line says the same thing from one frame to the next.
     pub fn git_running(&self) -> Option<(String, usize)> {
-        let mut count = 0usize;
+        let mut count = self
+            .git_queue
+            .iter()
+            .filter(|pending| pending.window == self.window)
+            .count();
         let mut first: Option<(u64, &str)> = None;
         for (req, job) in self.git_jobs.iter() {
             if let GitJob::Run { run, window, .. } = job {
@@ -4107,6 +4186,7 @@ impl AppState {
                     self.git_append(doc, "\n… stopped\n", w);
                 }
                 self.set_status(format!("{}: stopped", run.title));
+                self.git_next_in_line(&run.root, w);
                 return;
             }
             // What went wrong is *output*, and output goes where output goes:
@@ -4130,6 +4210,7 @@ impl AppState {
                     "{} failed",
                     run.op.caption().trim_end_matches('…')
                 ));
+                self.git_next_in_line(&run.root, w);
                 return;
             }
             crate::git::Outcome::Done => {}
@@ -4174,6 +4255,8 @@ impl AppState {
         if run.op.changes_branch() {
             self.git_reask_branch(&run.root, w);
         }
+        // Whatever was waiting on this repository can go now.
+        self.git_next_in_line(&run.root, w);
     }
 
     /// The branch on the status line, asked for again after something that can
@@ -12637,6 +12720,224 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two writes to one repository go one at a time. Git locks the index, so
+    /// sending both at once is one of them failing on `index.lock` in a way
+    /// that reads as the editor's fault rather than as two things having been
+    /// asked for at once. Reads never wait.
+    #[test]
+    fn writes_to_one_repository_go_one_at_a_time() {
+        let Some(root) = a_repository("queue") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Add,
+                paths: vec![file.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Commit {
+                    message: "Fix the thing".into(),
+                    add: false,
+                },
+                paths: vec![file.clone()],
+                confirmed: true,
+            },
+            &w,
+        );
+        // The second is waiting, not running — and the window says something
+        // is going on either way.
+        assert_eq!(state.git_jobs.len(), 1, "both writes went at once");
+        assert_eq!(state.git_queue.len(), 1);
+        assert_eq!(state.git_running().map(|(_, n)| n), Some(2));
+
+        // A read does not wait for either of them.
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Status,
+                paths: vec![file.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert_eq!(state.git_jobs.len(), 2, "a read waited for a write");
+
+        // The commit goes when the add is done, and lands.
+        assert!(pump(&mut state, &w, &rx, |state| {
+            state.git_jobs.is_empty() && state.git_queue.is_empty()
+        }));
+        let log = std::process::Command::new("git")
+            .args(["log", "-1", "--pretty=format:%s"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "Fix the thing");
+        assert!(state.git_running().is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The tab is there while the command is still running, filling as the
+    /// answer arrives — and while it runs, the window says what it is doing
+    /// and can be told to stop.
+    #[test]
+    fn a_run_is_visible_while_it_runs_and_can_be_stopped() {
+        let Some(root) = a_repository("running") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Log { long: false },
+                paths: vec![root.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        // Before anything has come back: the tab exists, holding the command
+        // line and nothing else, and the window says what is running.
+        assert_eq!(state.win().tabs.len(), 1);
+        let doc = state.views[&state.win().tabs[0].id].doc;
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "git log -n 1000 --pretty=format:%h %<(12,trunc)%an %ad %s --date=short --graph --no-color\n\n"
+        );
+        let (what, count) = state.git_running().expect("something is running");
+        assert!(what.starts_with("Log:"), "{what}");
+        assert_eq!(count, 1);
+
+        // It belongs to the window that asked: the one next door has its own
+        // work going on and is not doing this.
+        state.apply(Action::NewWindow, &w);
+        assert!(state.git_running().is_none());
+        state.apply(Action::CloseWindow(state.win().id), &w);
+
+        // Cancel is a store into an atomic, and the worker's reply is what
+        // clears the job — never this thread deciding it has stopped.
+        state.apply(Action::CancelGit, &w);
+        for job in state.git_jobs.values() {
+            match job {
+                GitJob::Run { cancel, .. } => {
+                    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed))
+                }
+                GitJob::Branches { .. } => panic!("nothing was being listed"),
+            }
+        }
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert!(state.git_running().is_none());
+        // Stopped or finished, what arrived is still there to read.
+        assert!(state.docs[doc].text.to_string().starts_with("git log"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What went wrong is output, and output goes where output goes: a tab
+    /// you can scroll, select and copy out of — not a box with an OK button.
+    #[test]
+    fn a_failure_is_a_tab_you_can_read() {
+        let Some(root) = a_repository("failure") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Checkout {
+                    to: "no-such-branch".into(),
+                    repo: true,
+                },
+                paths: vec![root.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert_eq!(state.win().tabs.len(), 1);
+        assert!(state.win().dialog.is_none(), "a modal, not a tab");
+
+        let doc = state.views[&state.win().tabs[0].id].doc;
+        let text = state.docs[doc].text.to_string();
+        assert!(text.contains("no-such-branch"), "{text}");
+        assert!(text.starts_with("git checkout no-such-branch"), "{text}");
+        assert!(state.win().status.contains("failed"), "{}", state.win().status);
+        // It is what happened, not something to happen again: reloading it
+        // must not re-run a write.
+        state.apply(Action::ReloadTab(0), &w);
+        assert!(state.git_jobs.is_empty(), "reload re-ran a failed checkout");
+        assert!(state.win().status.contains("not something to run again"));
+        // But it is remembered, so failing the same way twice is the same tab
+        // rather than a pile of them.
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Checkout {
+                    to: "no-such-branch".into(),
+                    repo: true,
+                },
+                paths: vec![root.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert_eq!(state.win().tabs.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What only means something in one repository refuses a selection
+    /// spanning two, rather than picking one of them and being wrong about
+    /// which checkout ends up on which branch.
+    #[test]
+    fn a_branch_is_switched_in_one_repository_at_a_time() {
+        let (Some(alpha), Some(beta)) = (a_repository("alpha"), a_repository("beta")) else {
+            return;
+        };
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::BranchSwitch(String::new()),
+                paths: vec![alpha.join("a.txt"), beta.join("a.txt")],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(state.git_jobs.is_empty(), "it asked one of them anyway");
+        assert!(state.win().palette.is_none());
+        assert!(
+            state.win().status.contains("one repository at a time"),
+            "{}",
+            state.win().status
+        );
+
+        // The same selection is fine for something that is per-file: two
+        // repositories, two commands, two answers.
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Status,
+                paths: vec![alpha.join("a.txt"), beta.join("a.txt")],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert_eq!(state.git_jobs.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&alpha);
+        let _ = std::fs::remove_dir_all(&beta);
     }
 
     /// A switch with no branch asks the repository what it has and offers the

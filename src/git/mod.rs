@@ -588,6 +588,27 @@ impl Op {
         )
     }
 
+    /// Whether it changes the repository, as opposed to asking it something.
+    ///
+    /// What the queue is about: git locks the index to write, so two writes to
+    /// one repository at once is one of them failing on `index.lock`. Reads
+    /// take no lock — they run with `GIT_OPTIONAL_LOCKS=0` — so they never
+    /// wait and are never waited on.
+    ///
+    /// Not simply `!reads()`: a `status` reads and a `log` reads, and so, for
+    /// this purpose, does listing what is ignored. The two questions are asked
+    /// separately because they are different questions — one is "does this
+    /// deserve a tab", the other is "does this take the lock".
+    pub fn writes(&self) -> bool {
+        match self {
+            Op::Status | Op::Diff { .. } | Op::LogPatch | Op::Log { .. } => false,
+            // The one that is not a git command at all: it appends a line to a
+            // file of its own and cannot collide with anything.
+            Op::Ignore => false,
+            _ => true,
+        }
+    }
+
     /// What to colour the output with. Patches are patches wherever they came
     /// from; a graph of one-line commits is not.
     fn syntax(&self) -> Option<&'static str> {
