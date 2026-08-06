@@ -29,6 +29,11 @@ pub enum WatchScope {
     Tree,
     /// The directories containing open documents.
     Docs,
+    /// The `.git` directory of each repository with a file open in it — one
+    /// watch, for one file in it: `HEAD`. A branch switched from a terminal is
+    /// a write to that file, and without this the status line goes on naming
+    /// the branch you were on until something else happens to ask.
+    Repos,
     /// The user folder: one directory, watched for the whole run, so a config
     /// file edited anywhere takes effect without a restart.
     User,
@@ -638,24 +643,37 @@ fn notify_parent(actions: &Sender<Action>, path: &Path) {
 /// do with the size of the repository. `None` means no repository above it —
 /// which is most of the filesystem, and is not an error.
 fn git_branch(dir: &Path) -> Option<String> {
+    head_of(&head_dir(dir)?)
+}
+
+/// The directory a repository's `HEAD` is actually in.
+///
+/// Usually `<root>/.git`. A worktree or a submodule keeps a *file* there
+/// naming the real directory, and its own `HEAD` is the branch that worktree
+/// is on — which is the answer for a file inside it.
+///
+/// Public because it is also the directory to *watch*: a branch switched from
+/// a terminal is a write to this one file, and one non-recursive watch on the
+/// folder holding it is how the status line hears about it. Both callers need
+/// the same answer, so there is one place that works it out.
+///
+/// The walk is *up*, so it costs the depth of the path and nothing to do with
+/// the size of the repository. `None` means no repository above it — which is
+/// most of the filesystem, and is not an error.
+pub fn head_dir(dir: &Path) -> Option<PathBuf> {
     let mut current = Some(dir);
     while let Some(dir) = current {
         let dot = dir.join(".git");
-        // The ordinary case: `.git` is the repository's own directory.
-        if let Some(branch) = head_of(&dot) {
-            return Some(branch);
+        if dot.is_dir() {
+            return Some(dot);
         }
-        // A worktree or a submodule keeps a *file* there, naming the real
-        // directory. Its own HEAD is the branch that worktree is on, which is
-        // the answer for a file inside it.
         if dot.is_file() {
             let text = std::fs::read_to_string(&dot).ok()?;
             let named = text.split_once("gitdir:").map(|(_, rest)| rest.trim())?;
-            let real = match Path::new(named).is_absolute() {
+            return Some(match Path::new(named).is_absolute() {
                 true => PathBuf::from(named),
                 false => dir.join(named),
-            };
-            return head_of(&real);
+            });
         }
         current = dir.parent();
     }

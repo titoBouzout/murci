@@ -768,7 +768,25 @@ impl AppState {
             .collect();
         dirs.sort();
         dirs.dedup();
-        self.sync_watches(WatchScope::Docs, dirs, w);
+        self.sync_watches(WatchScope::Docs, dirs.clone(), w);
+
+        // And the repositories those files are in, for their `HEAD` — the one
+        // file that says which branch you are on. Switch branches in a terminal
+        // and this is what tells the status line; without it, it goes on naming
+        // the branch you were on until a save happens to ask again.
+        //
+        // One watch per repository, not per file: several files out of one
+        // checkout are one `.git` between them. Bounded by what is open and
+        // dropped as the last file in a repository closes, like every other
+        // watch here — and non-recursive, so a repository with a large object
+        // store costs nothing to watch.
+        let mut repos: Vec<PathBuf> = dirs
+            .iter()
+            .filter_map(|dir| crate::workers::fs::head_dir(dir))
+            .collect();
+        repos.sort();
+        repos.dedup();
+        self.sync_watches(WatchScope::Repos, repos, w);
     }
 
     /// A path that was on its way to becoming a tab and will not be one.
@@ -2620,6 +2638,18 @@ impl AppState {
             }
             Action::FsChanged(paths) => {
                 let mut dirs: HashSet<PathBuf> = HashSet::new();
+                // A repository's `HEAD` changed — somebody switched branches,
+                // here or in a terminal. Ask what it says now, for the files
+                // open under it. Only `HEAD`: a `.git` directory is written to
+                // constantly, and re-reading on every object written would be
+                // a question per file of a fetch.
+                for path in &paths {
+                    if path.file_name().is_some_and(|name| name == "HEAD") {
+                        if let Some(git_dir) = path.parent() {
+                            self.git_head_changed(git_dir, w);
+                        }
+                    }
+                }
                 // A map edited outside the editor still takes effect — and so
                 // does the folder list, which is the point of it being a file:
                 // edit it in a tab, and the menu is the file. Each is re-read
@@ -4257,6 +4287,32 @@ impl AppState {
         }
         // Whatever was waiting on this repository can go now.
         self.git_next_in_line(&run.root, w);
+    }
+
+    /// A repository's `HEAD` was written: ask again what branch its open files
+    /// are on.
+    ///
+    /// The event names the `.git` directory, and what has to be asked is the
+    /// *folders of the open files* — the branch is answered by folder, one
+    /// read however many files are in it. So this matches the two up by asking
+    /// each open document's folder which repository it belongs to, which is a
+    /// walk up a path per folder and bounded by what is open.
+    fn git_head_changed(&mut self, git_dir: &Path, w: &Workers) {
+        let dirs: HashSet<PathBuf> = self
+            .docs
+            .values()
+            .filter_map(|doc| doc.path.as_deref()?.parent().map(Path::to_path_buf))
+            .filter(|dir| {
+                crate::workers::fs::head_dir(dir).as_deref() == Some(git_dir)
+            })
+            .collect();
+        for dir in dirs {
+            // Out first: a question already in flight was asked before the
+            // branch moved, and its answer is about where we were.
+            self.git_asks.remove(&dir);
+            self.git_asks.insert(dir.clone());
+            w.fs.git_head(dir);
+        }
     }
 
     /// The branch on the status line, asked for again after something that can
@@ -12718,6 +12774,55 @@ mod tests {
             String::from_utf8_lossy(&log.stdout).trim(),
             "Fix the thing\n\nIt was broken."
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A branch switched from a terminal reaches the status line: the
+    /// repository's `HEAD` is watched for the files that are open in it, and
+    /// what it says is asked again when it is written.
+    #[test]
+    fn a_branch_switched_outside_the_editor_is_noticed() {
+        let Some(root) = a_repository("head") else {
+            return;
+        };
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+        let doc = state
+            .docs
+            .insert(Document::new(Some(file.clone()), Rope::from_str("one\n")));
+        state.open_doc_tab(doc);
+        state.sync_doc_watches(&w);
+
+        // One watch per repository, on the directory `HEAD` is in — not on the
+        // working tree, and not recursively.
+        let watched = state
+            .watching
+            .get(&WatchScope::Repos)
+            .expect("the repository is watched");
+        assert_eq!(watched, &vec![root.join(".git")]);
+
+        // The write to it is what asks again, for the folders of the files
+        // open under that repository.
+        state.git_asks.clear();
+        state.apply(Action::FsChanged(vec![root.join(".git/HEAD")]), &w);
+        assert!(
+            state.git_asks.contains(&root),
+            "the branch was not asked for again"
+        );
+
+        // Everything else written in a `.git` is not news: a fetch writes
+        // objects and an index constantly, and a question per file of it is
+        // a question per file of it.
+        state.git_asks.clear();
+        state.apply(Action::FsChanged(vec![root.join(".git/index")]), &w);
+        assert!(state.git_asks.is_empty());
+
+        // And the watch goes when the last file in the repository closes.
+        state.apply(Action::CloseTab(0), &w);
+        state.sync_doc_watches(&w);
+        assert!(state.watching[&WatchScope::Repos].is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
     }
