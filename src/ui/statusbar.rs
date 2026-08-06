@@ -467,9 +467,16 @@ fn lsp(
     // on a file that does have a server would be the line lying about the file
     // in front of the user.
     match status {
-        LspStatus::NotInstalled(command) => {
+        LspStatus::NotInstalled(tried) => {
+            // The status names every server that was tried, which is the right
+            // thing for a report and the wrong thing for a button: the offer
+            // installs the first of them, and a caption listing three commands
+            // would push the syntax around. So the first name, and the word
+            // "lsp" after it — "install marksman" says nothing about what
+            // marksman is, and this is the one place the user meets the name.
+            let first = tried.split(',').next().unwrap_or(&tried).trim();
             let response = ui.button(
-                egui::RichText::new(format!("{} install {command}", super::icon::DOWNLOAD))
+                egui::RichText::new(format!("{} install {first} lsp", super::icon::DOWNLOAD))
                     .size(11.0)
                     .color(theme.accent),
             );
