@@ -88,15 +88,40 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // reads a byte per line short of what lands on disk, since the rope
         // holds the terminators it was read with.)
         fact(ui, pad, small(size(doc.text.len_bytes())));
+        // The branch, and the way off it. A button rather than a fact: the
+        // thing you want when you are looking at which branch you are on is
+        // usually to be on another one, and the list of them is a question the
+        // palette already knows how to ask.
+        //
+        // It resolves the command rather than reaching for the action, so the
+        // click, the chord and the menu entry are one path — and the command
+        // acts on whatever is focused, which is the file this line is about.
         if let Some(branch) = &doc.git_branch {
-            let response = fact(
-                ui,
-                pad,
-                egui::RichText::new(format!("{} {branch}", super::icon::BRANCH))
-                    .size(11.0)
-                    .color(theme.text_dim),
+            // A `selectable_label`, like the syntax at the other end: it reads
+            // as the fact it was and takes a click, rather than growing a
+            // filled button into a line of plain words. The padding is the one
+            // `fact` wears, so nothing on the line moves.
+            let response = ui
+                .scope_builder(egui::UiBuilder::new(), |ui| {
+                    ui.style_mut().spacing.button_padding.x = pad;
+                    ui.selectable_label(
+                        false,
+                        egui::RichText::new(format!("{} {branch}", super::icon::BRANCH))
+                            .size(11.0)
+                            .color(theme.text_dim),
+                    )
+                })
+                .inner;
+            super::tooltip::on(
+                state,
+                &response,
+                "the branch this file's repository is on: click to switch",
             );
-            super::tooltip::on(state, &response, "the branch this file's repository is on");
+            if response.clicked() {
+                actions.push(Action::RunCommand(crate::keymap::Command::Git(
+                    crate::git::Op::BranchSwitch(String::new()),
+                )));
+            }
         }
 
         // Whatever the editor last had to say, in the room the two ends leave

@@ -134,10 +134,33 @@ pub struct WindowSession {
 pub struct TabSession {
     pub path: Option<PathBuf>,
     pub text: Option<String>,
+    /// A tab that was git output: the command that filled it, not what it
+    /// said. Text a command can print again is not text worth keeping — and
+    /// keeping it would be keeping something that stopped being true the
+    /// moment the editor closed. It is run again on the way back, so the
+    /// `status` you left open is the status now.
+    pub git: Option<GitSession>,
     /// Where in the file you were, and how you were reading it. A tab that
     /// comes back at the top of the file is a tab you have to find your place
     /// in again — the text is only half of what was open.
     pub view: ViewSession,
+}
+
+/// The git command behind a tab, as little of it as brings the tab back.
+///
+/// Only the operations that *read* are ever written here — they are the only
+/// ones that get a tab worth having again, and the only ones it is safe to run
+/// on the way back in. Which is also why `op` is only a name: a `status`, a
+/// `diff` or a `log` carries no typed-in text, so the name is the whole of it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitSession {
+    /// The command name, as `keymap.json` spells it: `git_status`, `git_diff`.
+    pub op: String,
+    /// The repository it ran in.
+    pub root: PathBuf,
+    /// What inside it, if not the whole of it.
+    pub rel: Vec<String>,
 }
 
 /// One tab that was closed, and where it was when it went.

@@ -3366,6 +3366,27 @@ impl AppState {
             .enumerate()
             .filter_map(|(index, t)| {
                 let doc = self.doc_of(t.id)?;
+                let view = self.views.get(&t.id).map(|v| v.session()).unwrap_or_default();
+                // A tab that is git output comes back as the *command*, not as
+                // what it said: the text is something a command can print
+                // again, and what it said stopped being true the moment the
+                // editor closed. Only the ones that read — the writes have a
+                // buffer for the same reason a receipt does, and running one
+                // again on the way back in is the last thing anybody wants.
+                if let Some(run) = doc.git.as_deref().filter(|run| run.tab) {
+                    return Some((
+                        index,
+                        session::TabSession {
+                            git: Some(session::GitSession {
+                                op: run.op.name().to_string(),
+                                root: run.root.clone(),
+                                rel: run.rel.clone(),
+                            }),
+                            view,
+                            ..session::TabSession::default()
+                        },
+                    ));
+                }
                 // Composed documents — what a server said, shown in a tab —
                 // have no file and nothing to come back to. Nor does a commit
                 // message: it is a commit half-made, and a restart is not the
@@ -3388,7 +3409,8 @@ impl AppState {
                         // Where it was looking and how it was reading —
                         // a tab that comes back at the top of the file is a
                         // tab you have to find your place in again.
-                        view: self.views.get(&t.id).map(|v| v.session()).unwrap_or_default(),
+                        view,
+                        git: None,
                     },
                 ))
             })
@@ -3668,6 +3690,15 @@ impl AppState {
                 window.tabs
             };
             for tab in tabs.into_iter().take(session::MAX_FILES) {
+                // Git output: the command is what was kept, so it is asked
+                // again. The tab appears at once holding the command line and
+                // fills as the answer arrives — the same path a re-run takes,
+                // and the reason what comes back is the truth now rather than
+                // the truth when the editor was closed.
+                if let Some(git) = tab.git {
+                    self.restore_git_tab(git, &tab.view, w);
+                    continue;
+                }
                 // The scroll and the carets go in before the open, because the
                 // read is asynchronous and by the time the file lands nothing
                 // else remembers where this tab was looking. A buffer with no
@@ -3710,6 +3741,39 @@ impl AppState {
         // arrived synchronously has no read to land, so this is its only
         // chance to be pointed at the tab it was showing.
         self.settle_pending_active();
+    }
+
+    /// Bring back a tab that was git output, by running its command again.
+    ///
+    /// Its buffer is made synchronously by the dispatch, so where it was
+    /// looking is put back right here — there is no read to wait on, unlike a
+    /// file. An operation this build no longer has simply does not come back,
+    /// which is what an unknown command name means everywhere else.
+    fn restore_git_tab(
+        &mut self,
+        git: session::GitSession,
+        view: &session::ViewSession,
+        w: &Workers,
+    ) {
+        let Some(op) = crate::git::Op::parse(&git.op).filter(|op| op.reads()) else {
+            return;
+        };
+        let repo = crate::git::Repo {
+            root: git.root,
+            rel: git.rel,
+        };
+        self.git_dispatch(op.plan(&repo), None, None, w);
+        let Some(id) = self.win().active_tab_id() else {
+            return;
+        };
+        let len = self
+            .views
+            .get(&id)
+            .and_then(|v| self.docs.get(v.doc))
+            .map(|d| d.len_chars());
+        if let (Some(len), Some(view_mut)) = (len, self.views.get_mut(&id)) {
+            view_mut.restore(view, len);
+        }
     }
 
     /// Point each window at the tab the session says it was showing — once,
@@ -12927,6 +12991,105 @@ mod tests {
         // The command line at the top is not a patch line, so it falls through
         // to the ordinary business of finding a name in the text.
         assert!(state.git_place_at(tab, 0).is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The branch on the status line is the way off it: clicking it asks the
+    /// repository of the file you are looking at what branches it has.
+    #[test]
+    fn the_branch_on_the_status_line_offers_the_others() {
+        let Some(root) = a_repository("statusline") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+        let doc = state
+            .docs
+            .insert(Document::new(Some(file.clone()), Rope::from_str("one\n")));
+        state.open_doc_tab(doc);
+
+        // What the click resolves to: the command, against whatever is
+        // focused — which is the file the line is about.
+        state.apply(
+            Action::RunCommand(crate::keymap::Command::Git(
+                crate::git::Op::BranchSwitch(String::new()),
+            )),
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.win().palette.is_some()));
+        let palette = state.win().palette.as_ref().expect("the list went up");
+        let captions: Vec<&str> = palette.rows.iter().map(|r| r.caption.as_str()).collect();
+        assert!(
+            captions.iter().any(|c| *c == "master" || *c == "main"),
+            "{captions:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A git tab comes back after a restart as the *command* it was, run
+    /// again — what it said stopped being true when the editor closed, and
+    /// what it ran can say it again. A tab holding what a write said does not
+    /// come back at all: running one on the way in is the last thing anybody
+    /// wants.
+    #[test]
+    fn a_git_tab_comes_back_as_the_command_it_was() {
+        let Some(root) = a_repository("session") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Status,
+                paths: vec![file.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        // And a write's output beside it, which is a record rather than a
+        // question: it is not written down.
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Checkout {
+                    to: "no-such-branch".into(),
+                    repo: true,
+                },
+                paths: vec![root.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert_eq!(state.win().tabs.len(), 2);
+
+        let session = state.session();
+        let written: Vec<&crate::user::session::TabSession> =
+            session.tabs.iter().filter(|tab| tab.git.is_some()).collect();
+        assert_eq!(written.len(), 1, "a write's output was written down");
+        let git = written[0].git.as_ref().unwrap();
+        assert_eq!(git.op, "git_status");
+        assert_eq!(git.root, root);
+        assert_eq!(git.rel, vec!["a.txt"]);
+        // The text is not kept: it is something the command can print again.
+        assert!(written[0].text.is_none());
+        assert!(written[0].path.is_none());
+
+        // Back it comes, running rather than remembering.
+        let mut back = AppState::default();
+        back.restore_session(session, &w);
+        assert_eq!(back.win().tabs.len(), 1);
+        let doc = back.views[&back.win().tabs[0].id].doc;
+        assert_eq!(back.docs[doc].title(), "Status: a.txt");
+        assert!(back.docs[doc].git.is_some());
+        assert!(pump(&mut back, &w, &rx, |back| back.git_jobs.is_empty()));
+        assert!(back.docs[doc].text.to_string().contains("a.txt"));
 
         let _ = std::fs::remove_dir_all(&root);
     }
