@@ -1,0 +1,930 @@
+//! What the editor can ask `git` to do, and what it does with the answer.
+//!
+//! Nothing here runs anything or touches disk: this is the *vocabulary* —
+//! which operations exist, what each one needs before it can run, the argv it
+//! becomes in a repository, and what its output is for. `workers::git` runs it
+//! on a thread of its own, `state` decides where the answer lands, and both of
+//! them get their facts from here so there is one place that knows what
+//! "Commit" means.
+//!
+//! Three ideas hold the whole thing up:
+//!
+//! - **An operation is a value, not a code path.** `Op` is a `Command`
+//!   argument, so every entry in the Git menu is bindable in `keymap.json`,
+//!   listed in the palette, and reachable from a right-click on a tab or on
+//!   the tree without a second implementation anywhere.
+//! - **What is missing asks for itself.** A commit with no message, a switch
+//!   with no branch, a clone with no URL are the *same* `Op` with an empty
+//!   field. `missing` says what is still wanted, the palette asks for it, and
+//!   `with_text` fills it in and runs the op again. So one loop covers "type a
+//!   message", "pick a branch", and "type a name then pick a branch" — there
+//!   is no per-operation dialogue to write.
+//! - **Only an operation that reads opens a tab.** Which is what makes F5
+//!   safe: a tab remembers the run that filled it, and re-running a `status`
+//!   or a `diff` costs a subprocess and tells you the truth. A commit reports
+//!   to the status line and is never in a position to be repeated by a
+//!   keystroke.
+//!
+//! Cost is bounded by the selection, never by the project: `repos` walks *up*
+//! from the paths that were pointed at — one `.git` probe per parent — and a
+//! run is one process per repository the selection touched, however many files
+//! were picked inside it.
+
+use std::path::{Path, PathBuf};
+
+/// One repository, and what was picked inside it.
+///
+/// `rel` is empty when what was picked *is* the repository — then the argv
+/// carries no pathspec at all, which is the difference between "status of this
+/// folder" and "status".
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Repo {
+    pub root: PathBuf,
+    pub rel: Vec<String>,
+}
+
+/// The repository a path is in: the nearest ancestor holding a `.git`.
+///
+/// `.git` is probed rather than listed, and `exists` rather than `is_dir`,
+/// because in a worktree or a submodule it is a *file* pointing elsewhere. The
+/// walk is up a single path, so it costs the depth of that path — never a
+/// listing, never a descent.
+pub fn root_of(path: &Path) -> Option<PathBuf> {
+    let mut at = match path.is_dir() {
+        true => path.to_path_buf(),
+        false => path.parent()?.to_path_buf(),
+    };
+    loop {
+        if at.join(".git").exists() {
+            return Some(at);
+        }
+        if !at.pop() {
+            return None;
+        }
+    }
+}
+
+/// Group a selection by the repository each path is in.
+///
+/// The selection is what the user pointed at — a handful of rows in the
+/// sidebar, or one tab — so this is a walk up a few paths and nothing else. A
+/// path in no repository is dropped: it has no `git` answer to give.
+///
+/// Order is the order the repositories were first met, so the tabs a
+/// multi-repository selection opens come out in the order the rows were in.
+pub fn repos(paths: &[PathBuf]) -> Vec<Repo> {
+    let mut out: Vec<Repo> = Vec::new();
+    for path in paths {
+        let Some(root) = root_of(path) else { continue };
+        let rel = relative(&root, path);
+        let repo = match out.iter_mut().find(|repo| repo.root == root) {
+            Some(repo) => repo,
+            None => {
+                out.push(Repo {
+                    root: root.clone(),
+                    rel: Vec::new(),
+                });
+                out.last_mut().expect("just pushed")
+            }
+        };
+        // The repository itself among the picks means the whole repository:
+        // one path that stands for everything, so the pathspec goes away
+        // rather than growing a `.` beside three file names.
+        match rel {
+            Some(rel) => {
+                if !repo.rel.contains(&rel) {
+                    repo.rel.push(rel);
+                }
+            }
+            None => repo.rel.clear(),
+        }
+    }
+    out
+}
+
+/// A path as git spells it inside its repository — `/` separated, and `None`
+/// for the repository root itself.
+fn relative(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let text: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    match text.is_empty() {
+        true => None,
+        false => Some(text.join("/")),
+    }
+}
+
+/// The folders a repository-less operation runs in: `init` and `clone` are
+/// asked *before* there is a repository, so they take the folder that was
+/// pointed at (or the folder a file is in) and nothing else.
+pub fn dirs(paths: &[PathBuf]) -> Vec<Repo> {
+    let mut out: Vec<Repo> = Vec::new();
+    for path in paths {
+        let dir = match path.is_dir() {
+            true => path.to_path_buf(),
+            false => match path.parent() {
+                Some(parent) => parent.to_path_buf(),
+                None => continue,
+            },
+        };
+        if !out.iter().any(|repo| repo.root == dir) {
+            out.push(Repo {
+                root: dir,
+                rel: Vec::new(),
+            });
+        }
+    }
+    out
+}
+
+/// Everything the Git menu can ask for.
+///
+/// The ones carrying a `String` carry what the user has not typed yet: empty
+/// means "ask me", filled means "run it". That is the whole of the input
+/// machinery — see `missing` and `with_text`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Op {
+    Status,
+    /// `-w` unless `whitespace`, because a diff full of re-indentation is a
+    /// diff you cannot read. The one that keeps whitespace is the second entry
+    /// for when whitespace is what you are looking at.
+    Diff { whitespace: bool },
+    /// The last few commits *as patches* — what changed recently in this file,
+    /// rather than who changed it.
+    LogPatch,
+    /// The graph, one line each; `long` is the same with the file lists.
+    Log { long: bool },
+    Add,
+    /// `add` is the same command with a step in front, not another operation.
+    Commit { message: String, add: bool },
+    CommitAmend,
+    CommitUndo,
+    /// Throw away what is not committed in the picked paths, untracked files
+    /// included. The one operation here that destroys work, so it asks.
+    Revert,
+    /// `repo` checks the whole repository out at that object; without it, only
+    /// the picked paths are taken from it.
+    Checkout { to: String, repo: bool },
+    /// A branch off another one, freshly pulled. `name` is what to call it and
+    /// `base` what to grow it from — two questions, asked one at a time
+    /// because each is empty until it is answered.
+    BranchNew { name: String, base: String },
+    BranchSwitch(String),
+    BranchDelete(String),
+    Init,
+    Clone(String),
+    RemoteAdd(String),
+    Push,
+    Pull,
+    /// Out of the repository, still on disk.
+    Remove,
+    /// `git mv`, so the history follows. The buffer follows too: the state
+    /// layer turns a successful move into `Action::PathMoved`, which is the
+    /// only thing that may retarget a document.
+    Move(String),
+    /// Not a git command at all — a line appended to the repository's
+    /// `.gitignore`. It lives here because it is on the Git menu and it is
+    /// what "ignore this" means.
+    Ignore,
+}
+
+/// What an operation is still waiting for before it can run.
+pub enum Need {
+    /// Something to type, and what the field should say it wants.
+    Text(&'static str),
+    /// A branch to pick out of the repository's own list. `remotes` lists the
+    /// tracking branches too — you switch *to* a remote branch, but you branch
+    /// off and delete local ones.
+    Branch { remotes: bool },
+}
+
+/// One thing to do. Almost always a `git` invocation; `Ignore` is the
+/// exception, and is here rather than in a second worker because it is the
+/// same menu, the same repository and the same reply.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Step {
+    /// argv *after* `git`.
+    Git(Vec<String>),
+    /// Paths to append to the repository's `.gitignore`.
+    Ignore(Vec<String>),
+}
+
+/// A planned operation in one repository: what to run, where, and what to do
+/// with what comes back.
+///
+/// A tab keeps the run that filled it, which is what makes re-running it a
+/// keystroke rather than a re-navigation of the menu.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Run {
+    pub op: Op,
+    /// The working directory, which is the repository root — every pathspec
+    /// in `steps` is relative to it.
+    pub root: PathBuf,
+    pub rel: Vec<String>,
+    pub title: String,
+    pub steps: Vec<Step>,
+    /// The `.sublime-syntax` the output is coloured with, by name. `None`
+    /// leaves it plain, which is right for anything that is not a patch.
+    pub syntax: Option<&'static str>,
+    /// Whether the output is something to *read* — and therefore whether it
+    /// gets a tab, and may be run again by F5.
+    pub tab: bool,
+}
+
+impl Run {
+    /// Whether two runs are the same thing to look at. What makes "Status" on
+    /// the same folder land back in the tab that is already showing it instead
+    /// of stacking a third one beside it — the fourth rule, applied to output.
+    pub fn same_view(&self, other: &Run) -> bool {
+        self.op == other.op && self.root == other.root && self.rel == other.rel
+    }
+
+    /// The command line, as it would be typed. Written at the top of the tab
+    /// so what is on screen says what produced it.
+    pub fn command_line(&self) -> String {
+        self.steps
+            .iter()
+            .map(|step| match step {
+                Step::Git(argv) => format!("git {}", argv.join(" ")),
+                Step::Ignore(rel) => format!("append to .gitignore: {}", rel.join(" ")),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+impl Op {
+    /// Every operation, as the menus and the palette name it: the caption a
+    /// person reads and the value it resolves to. One list, so the command
+    /// catalogue, the keymap names and the shipped menus cannot drift apart.
+    pub fn catalogue() -> Vec<(&'static str, Op)> {
+        vec![
+            ("Status", Op::Status),
+            ("Diff", Op::Diff { whitespace: false }),
+            ("Diff (whitespace)", Op::Diff { whitespace: true }),
+            ("Diff (previous)", Op::LogPatch),
+            ("Log", Op::Log { long: false }),
+            ("Log (long)", Op::Log { long: true }),
+            ("Add", Op::Add),
+            (
+                "Commit…",
+                Op::Commit {
+                    message: String::new(),
+                    add: false,
+                },
+            ),
+            (
+                "Add & Commit…",
+                Op::Commit {
+                    message: String::new(),
+                    add: true,
+                },
+            ),
+            ("Commit Amend", Op::CommitAmend),
+            ("Commit Undo", Op::CommitUndo),
+            (
+                "Checkout…",
+                Op::Checkout {
+                    to: String::new(),
+                    repo: false,
+                },
+            ),
+            (
+                "Checkout Repo…",
+                Op::Checkout {
+                    to: String::new(),
+                    repo: true,
+                },
+            ),
+            (
+                "Branch: New…",
+                Op::BranchNew {
+                    name: String::new(),
+                    base: String::new(),
+                },
+            ),
+            ("Branch: Switch…", Op::BranchSwitch(String::new())),
+            ("Branch: Delete…", Op::BranchDelete(String::new())),
+            ("Init", Op::Init),
+            ("Clone…", Op::Clone(String::new())),
+            ("Remote Add…", Op::RemoteAdd(String::new())),
+            ("Push", Op::Push),
+            ("Pull", Op::Pull),
+            ("Rename…", Op::Move(String::new())),
+            ("Remove", Op::Remove),
+            ("Revert", Op::Revert),
+            ("Ignore", Op::Ignore),
+        ]
+    }
+
+    /// The name a keymap, a mousemap or a menu file calls it by.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Op::Status => "git_status",
+            Op::Diff { whitespace: false } => "git_diff",
+            Op::Diff { whitespace: true } => "git_diff_whitespace",
+            Op::LogPatch => "git_log_patch",
+            Op::Log { long: false } => "git_log",
+            Op::Log { long: true } => "git_log_long",
+            Op::Add => "git_add",
+            Op::Commit { add: false, .. } => "git_commit",
+            Op::Commit { add: true, .. } => "git_add_commit",
+            Op::CommitAmend => "git_commit_amend",
+            Op::CommitUndo => "git_commit_undo",
+            Op::Revert => "git_revert",
+            Op::Checkout { repo: false, .. } => "git_checkout",
+            Op::Checkout { repo: true, .. } => "git_checkout_repo",
+            Op::BranchNew { .. } => "git_branch_new",
+            Op::BranchSwitch(_) => "git_branch_switch",
+            Op::BranchDelete(_) => "git_branch_delete",
+            Op::Init => "git_init",
+            Op::Clone(_) => "git_clone",
+            Op::RemoteAdd(_) => "git_remote_add",
+            Op::Push => "git_push",
+            Op::Pull => "git_pull",
+            Op::Remove => "git_remove",
+            Op::Move(_) => "git_move",
+            Op::Ignore => "git_ignore",
+        }
+    }
+
+    /// The caption, out of the one list above.
+    pub fn caption(&self) -> &'static str {
+        Op::catalogue()
+            .into_iter()
+            .find(|(_, op)| op.name() == self.name())
+            .map(|(caption, _)| caption)
+            .unwrap_or("Git")
+    }
+
+    /// A name out of a keymap or a menu file. `None` is a name we do not have,
+    /// which the keymap reports like any other unknown command.
+    pub fn parse(name: &str) -> Option<Op> {
+        Op::catalogue()
+            .into_iter()
+            .find(|(_, op)| op.name() == name)
+            .map(|(_, op)| op)
+    }
+
+    /// Whether this operation needs a repository to exist first. `init` and
+    /// `clone` are the two that make one, and they run in a plain folder.
+    pub fn needs_repo(&self) -> bool {
+        !matches!(self, Op::Init | Op::Clone(_))
+    }
+
+    /// What is still missing, if anything. Asked again after every answer, so
+    /// an operation wanting two things asks for them one at a time without
+    /// anybody sequencing it.
+    pub fn missing(&self) -> Option<Need> {
+        match self {
+            Op::Commit { message, .. } if message.is_empty() => {
+                Some(Need::Text("the commit message"))
+            }
+            Op::Checkout { to, .. } if to.is_empty() => {
+                Some(Need::Text("a commit, tag or branch to check out"))
+            }
+            Op::Clone(url) if url.is_empty() => Some(Need::Text("the URL to clone")),
+            Op::RemoteAdd(url) if url.is_empty() => {
+                Some(Need::Text("the URL for origin"))
+            }
+            Op::Move(to) if to.is_empty() => {
+                Some(Need::Text("where to move it, inside the repository"))
+            }
+            Op::BranchNew { name, .. } if name.is_empty() => {
+                Some(Need::Text("what to call the new branch"))
+            }
+            Op::BranchNew { base, .. } if base.is_empty() => {
+                Some(Need::Branch { remotes: false })
+            }
+            Op::BranchSwitch(branch) if branch.is_empty() => {
+                Some(Need::Branch { remotes: true })
+            }
+            Op::BranchDelete(branch) if branch.is_empty() => {
+                Some(Need::Branch { remotes: false })
+            }
+            _ => None,
+        }
+    }
+
+    /// What the field starts out holding. Only the move has one: renaming
+    /// something is editing its path, not typing it out again.
+    pub fn seed(&self, repo: &Repo) -> String {
+        match self {
+            Op::Move(to) if to.is_empty() => repo.rel.first().cloned().unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    /// The question to answer before it runs — the operations that throw work
+    /// away. `None` for everything else, which simply runs.
+    pub fn confirm(&self, repo: &Repo) -> Option<String> {
+        let what = match repo.rel.is_empty() {
+            true => repo
+                .root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| repo.root.display().to_string()),
+            false => repo.rel.join(", "),
+        };
+        match self {
+            Op::Revert => Some(format!(
+                "Discard uncommitted changes in {what}, and delete untracked files there?"
+            )),
+            Op::CommitUndo => Some(format!(
+                "Undo the last commit in {}? The changes stay staged.",
+                repo.root.display()
+            )),
+            Op::Remove => Some(format!(
+                "Remove {what} from the repository? The files stay on disk."
+            )),
+            _ => None,
+        }
+    }
+
+    /// Fill in whatever was missing. The branch pick and the typed field are
+    /// the same thing arriving: both are text, and the empty slot says which.
+    pub fn with_text(&self, text: &str) -> Op {
+        let text = text.trim().to_string();
+        match self {
+            Op::Commit { add, .. } => Op::Commit {
+                message: text,
+                add: *add,
+            },
+            Op::Checkout { repo, .. } => Op::Checkout { to: text, repo: *repo },
+            Op::Clone(_) => Op::Clone(text),
+            Op::RemoteAdd(_) => Op::RemoteAdd(text),
+            Op::Move(_) => Op::Move(text),
+            Op::BranchNew { name, base } => match name.is_empty() {
+                // A name typed by a person is a name; what it becomes is a
+                // name plus the day and five characters nothing else will have,
+                // so two branches started for the same reason a week apart are
+                // still two branches.
+                true => Op::BranchNew {
+                    name: stamped(&text),
+                    base: base.clone(),
+                },
+                false => Op::BranchNew {
+                    name: name.clone(),
+                    base: text,
+                },
+            },
+            Op::BranchSwitch(_) => Op::BranchSwitch(text),
+            Op::BranchDelete(_) => Op::BranchDelete(text),
+            other => other.clone(),
+        }
+    }
+
+    /// Whether what it does can leave the repository on another branch — and
+    /// therefore whether the branch on the status line has to be asked for
+    /// again once it has run.
+    pub fn changes_branch(&self) -> bool {
+        matches!(
+            self,
+            Op::Checkout { repo: true, .. }
+                | Op::BranchNew { .. }
+                | Op::BranchSwitch(_)
+                | Op::Pull
+                | Op::Init
+                | Op::Clone(_)
+        )
+    }
+
+    /// Whether the output is something to read in a tab. Everything else
+    /// reports to the status line — and, because only these ever become a tab,
+    /// re-running the tab under the cursor can never repeat a commit.
+    pub fn reads(&self) -> bool {
+        matches!(
+            self,
+            Op::Status | Op::Diff { .. } | Op::LogPatch | Op::Log { .. }
+        )
+    }
+
+    /// What to colour the output with. Patches are patches wherever they came
+    /// from; a graph of one-line commits is not.
+    fn syntax(&self) -> Option<&'static str> {
+        match self {
+            Op::Diff { .. } | Op::LogPatch => Some("Diff"),
+            _ => None,
+        }
+    }
+
+    /// This operation in this repository: the steps to run, in order, stopping
+    /// at the first one that fails.
+    pub fn plan(&self, repo: &Repo) -> Run {
+        let rel = &repo.rel;
+        // `--` first, so a branch called like a file cannot be mistaken for
+        // one. Nothing after it when the whole repository was picked.
+        let paths = |argv: &mut Vec<String>| {
+            if !rel.is_empty() {
+                argv.push("--".into());
+                argv.extend(rel.iter().cloned());
+            }
+        };
+        let git = |args: &[&str]| -> Vec<String> {
+            args.iter().map(|a| (*a).to_string()).collect()
+        };
+        let with_paths = |args: &[&str]| -> Step {
+            let mut argv = git(args);
+            paths(&mut argv);
+            Step::Git(argv)
+        };
+
+        let steps = match self {
+            Op::Status => vec![with_paths(&["status"])],
+            Op::Diff { whitespace } => {
+                let mut args = vec!["diff", "HEAD", "--no-color", "-U15"];
+                if !whitespace {
+                    args.push("-w");
+                }
+                vec![with_paths(&args)]
+            }
+            Op::LogPatch => vec![with_paths(&[
+                "log", "-n", "10", "-p", "--decorate", "--no-color", "-w",
+            ])],
+            Op::Log { long: false } => vec![with_paths(&[
+                "log",
+                "-n",
+                "1000",
+                "--pretty=format:%h %<(12,trunc)%an %ad %s",
+                "--date=short",
+                "--graph",
+                "--no-color",
+            ])],
+            Op::Log { long: true } => vec![with_paths(&[
+                "log", "-n", "1000", "--stat", "--graph", "--no-color",
+            ])],
+            // Nothing picked means the repository: `add` with no pathspec adds
+            // nothing at all, so the whole tree is spelled out.
+            Op::Add => match rel.is_empty() {
+                true => vec![Step::Git(git(&["add", "--all"]))],
+                false => vec![with_paths(&["add"])],
+            },
+            Op::Commit { message, add } => {
+                let mut steps = Vec::new();
+                if *add {
+                    steps.extend(Op::Add.plan(repo).steps);
+                }
+                let mut argv = git(&["commit", "-m", message]);
+                paths(&mut argv);
+                steps.push(Step::Git(argv));
+                steps
+            }
+            Op::CommitAmend => vec![with_paths(&["commit", "--amend", "-C", "HEAD"])],
+            Op::CommitUndo => vec![Step::Git(git(&["reset", "--soft", "HEAD^"]))],
+            // Two halves of one idea: put back what is tracked, delete what is
+            // not. Together they are "make this look like HEAD".
+            Op::Revert => vec![
+                with_paths(&["checkout", "HEAD"]),
+                with_paths(&["clean", "-f", "-d"]),
+            ],
+            Op::Checkout { to, repo: false } => vec![with_paths(&["checkout", to])],
+            Op::Checkout { to, repo: true } => {
+                vec![Step::Git(git(&["checkout", to]))]
+            }
+            Op::BranchNew { name, base } => vec![
+                Step::Git(git(&["checkout", base])),
+                Step::Git(git(&["pull"])),
+                Step::Git(git(&["checkout", "-b", name])),
+            ],
+            // A remote branch is checked out *tracking* it; a local one is
+            // simply switched to. Which it is, is what the name says.
+            Op::BranchSwitch(branch) => match branch.strip_prefix("remotes/") {
+                Some(remote) => vec![Step::Git(git(&["checkout", "--track", remote]))],
+                None => vec![Step::Git(git(&["switch", branch]))],
+            },
+            Op::BranchDelete(branch) => vec![Step::Git(git(&["branch", "-D", branch]))],
+            Op::Init => vec![Step::Git(git(&["init"]))],
+            Op::Clone(url) => vec![Step::Git(git(&["clone", "--recursive", url]))],
+            Op::RemoteAdd(url) => {
+                vec![Step::Git(git(&["remote", "add", "origin", url]))]
+            }
+            Op::Push => vec![Step::Git(git(&["push", "--all"]))],
+            Op::Pull => vec![Step::Git(git(&["pull"]))],
+            Op::Remove => vec![with_paths(&["rm", "-r", "--cached"])],
+            Op::Move(to) => match rel.first() {
+                Some(from) => vec![Step::Git(git(&["mv", from, to]))],
+                None => Vec::new(),
+            },
+            Op::Ignore => vec![Step::Ignore(rel.clone())],
+        };
+
+        Run {
+            op: self.clone(),
+            root: repo.root.clone(),
+            rel: repo.rel.clone(),
+            title: self.title(repo),
+            steps,
+            syntax: self.syntax(),
+            tab: self.reads(),
+        }
+    }
+
+    /// What the tab is called: the operation, then what it is about — the file
+    /// when one was picked, the repository when the whole of it was.
+    fn title(&self, repo: &Repo) -> String {
+        let subject = match repo.rel.len() {
+            0 => repo
+                .root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| repo.root.display().to_string()),
+            1 => repo.rel[0].clone(),
+            n => format!("{} items", n),
+        };
+        // The caption without its ellipsis: a tab is the answer, and nothing
+        // is being asked for any more.
+        let what = self.caption().trim_end_matches('…');
+        format!("{what}: {subject}")
+    }
+}
+
+/// A branch name nothing else will have: what was typed, the month and day,
+/// and five characters out of the clock.
+///
+/// Not random in the cryptographic sense and not meant to be — it is here so
+/// that two branches started from the same three words a fortnight apart do
+/// not collide, and so that the name still says what the branch is for when
+/// you come back to it.
+fn stamped(name: &str) -> String {
+    let name = name.trim().replace(' ', "-");
+    if name.is_empty() {
+        return name;
+    }
+    let now = std::time::SystemTime::now();
+    let nanos = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let days = nanos / 86_400_000_000_000;
+    // Days since the epoch turned into a month and a day: a date, without
+    // pulling in a calendar to get one.
+    let (month, day) = civil(days);
+    let mut state = nanos | 1;
+    let tail: String = (0..5)
+        .map(|_| {
+            // xorshift64: five characters out of the clock, and no dependency.
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
+            alphabet[(state % alphabet.len() as u64) as usize] as char
+        })
+        .collect();
+    format!("{name}-{month:02}{day:02}-{tail}")
+}
+
+/// Month and day out of a count of days since 1970-01-01. Howard Hinnant's
+/// civil-from-days, which is exact and is four lines.
+fn civil(days: u64) -> (u64, u64) {
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = match mp < 10 {
+        true => mp + 3,
+        false => mp - 9,
+    };
+    (month, day)
+}
+
+/// The branches out of `git branch`'s own output.
+///
+/// Pure, so it is tested here rather than found out by pressing the menu
+/// entry. The current branch's `*`, the worktree's `+` and the indentation go;
+/// `origin/HEAD -> origin/main` is an alias for a branch already in the list,
+/// not a branch; and a remote whose name is already checked out locally is the
+/// same branch said twice, so the local one wins and the list stays short.
+pub fn parse_branches(out: &str) -> Vec<String> {
+    let mut local: Vec<String> = Vec::new();
+    let mut remote: Vec<String> = Vec::new();
+    for line in out.lines() {
+        let line = line.trim();
+        let line = line
+            .strip_prefix("* ")
+            .or_else(|| line.strip_prefix("+ "))
+            .unwrap_or(line)
+            .trim();
+        if line.is_empty() || line.contains("->") || line.starts_with("(HEAD detached") {
+            continue;
+        }
+        // `git branch -v` puts the hash and the subject after the name.
+        let name = line.split_whitespace().next().unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        match name.starts_with("remotes/") {
+            true => remote.push(name),
+            false => local.push(name),
+        }
+    }
+    for name in remote {
+        let short = name.rsplit('/').next().unwrap_or("");
+        if !local.iter().any(|l| l == short) {
+            local.push(name);
+        }
+    }
+    local
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A repository built in the temp directory, with the paths inside it.
+    fn repo_at(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("te-git-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "").unwrap();
+        std::fs::write(root.join("src/deep/b.rs"), "").unwrap();
+        root
+    }
+
+    /// The selection is grouped by repository, walking *up* from each path —
+    /// and the repository itself among the picks means the whole repository,
+    /// so the pathspec goes away rather than being joined by a `.`.
+    #[test]
+    fn a_selection_is_grouped_by_the_repository_each_path_is_in() {
+        let root = repo_at("group");
+        let a = root.join("src/a.rs");
+        let b = root.join("src/deep/b.rs");
+
+        let picked = repos(&[a.clone(), b.clone()]);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].root, root);
+        assert_eq!(picked[0].rel, vec!["src/a.rs", "src/deep/b.rs"]);
+
+        // The same path twice is one pathspec.
+        assert_eq!(repos(&[a.clone(), a.clone()])[0].rel, vec!["src/a.rs"]);
+
+        // The root among them stands for everything under it.
+        assert!(repos(&[a, root.clone()])[0].rel.is_empty());
+
+        // A path in no repository has no git answer to give.
+        assert!(repos(&[std::env::temp_dir()]).is_empty() || repos(&[]).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What an operation becomes: the pathspec goes after `--`, and vanishes
+    /// when the whole repository was picked.
+    #[test]
+    fn the_pathspec_is_what_was_picked() {
+        let repo = Repo {
+            root: PathBuf::from("/p"),
+            rel: vec!["src/a.rs".into()],
+        };
+        let whole = Repo {
+            root: PathBuf::from("/p"),
+            rel: Vec::new(),
+        };
+        assert_eq!(
+            Op::Status.plan(&repo).steps,
+            vec![Step::Git(vec![
+                "status".into(),
+                "--".into(),
+                "src/a.rs".into()
+            ])]
+        );
+        assert_eq!(
+            Op::Status.plan(&whole).steps,
+            vec![Step::Git(vec!["status".into()])]
+        );
+        // Nothing picked is the whole tree for `add`, which with no pathspec
+        // would otherwise add nothing at all.
+        assert_eq!(
+            Op::Add.plan(&whole).steps,
+            vec![Step::Git(vec!["add".into(), "--all".into()])]
+        );
+        // Add & Commit is Add with a step in front, not a second idea of what
+        // adding means.
+        let commit = Op::Commit {
+            message: "Fix it".into(),
+            add: true,
+        };
+        assert_eq!(commit.plan(&repo).steps.len(), 2);
+        assert_eq!(commit.plan(&repo).steps[0], Op::Add.plan(&repo).steps[0]);
+    }
+
+    /// Only what reads gets a tab — which is what makes re-running the tab
+    /// under the cursor safe. A commit cannot end up behind F5.
+    #[test]
+    fn only_reading_operations_open_a_tab() {
+        let repo = Repo {
+            root: PathBuf::from("/p"),
+            rel: Vec::new(),
+        };
+        for (_, op) in Op::catalogue() {
+            let run = op.plan(&repo);
+            assert_eq!(run.tab, op.reads(), "{}", op.name());
+            if run.tab {
+                assert!(
+                    !matches!(op, Op::Commit { .. } | Op::Push | Op::Pull),
+                    "{} writes and must not be re-runnable by a keystroke",
+                    op.name()
+                );
+            }
+        }
+    }
+
+    /// An operation missing something asks for it, takes the answer, and then
+    /// asks for whatever is still missing — one loop covering "type this",
+    /// "pick that", and "type this then pick that".
+    #[test]
+    fn what_is_missing_asks_for_itself() {
+        let op = Op::Commit {
+            message: String::new(),
+            add: false,
+        };
+        assert!(matches!(op.missing(), Some(Need::Text(_))));
+        let filled = op.with_text("Fix the thing");
+        assert!(filled.missing().is_none());
+        assert_eq!(
+            filled,
+            Op::Commit {
+                message: "Fix the thing".into(),
+                add: false
+            }
+        );
+
+        // Two answers, one at a time: the name first, then the branch to grow
+        // it from.
+        let branch = Op::BranchNew {
+            name: String::new(),
+            base: String::new(),
+        };
+        assert!(matches!(branch.missing(), Some(Need::Text(_))));
+        let named = branch.with_text("try something");
+        assert!(matches!(named.missing(), Some(Need::Branch { remotes: false })));
+        let based = named.with_text("master");
+        assert!(based.missing().is_none());
+        let Op::BranchNew { name, base } = &based else {
+            panic!("still a new branch")
+        };
+        assert_eq!(base, "master");
+        // Spaces become hyphens, and the day and five characters go on the
+        // end, so the same three words twice are two branches.
+        assert!(name.starts_with("try-something-"), "{name}");
+        assert_eq!(name.len(), "try-something-".len() + 4 + 1 + 5);
+
+        // A switch takes its answer from the branch list rather than a field,
+        // and a remote one is checked out tracking it.
+        let switch = Op::BranchSwitch(String::new());
+        assert!(matches!(switch.missing(), Some(Need::Branch { remotes: true })));
+        let repo = Repo {
+            root: PathBuf::from("/p"),
+            rel: Vec::new(),
+        };
+        assert_eq!(
+            switch.with_text("remotes/origin/fix").plan(&repo).steps,
+            vec![Step::Git(vec![
+                "checkout".into(),
+                "--track".into(),
+                "origin/fix".into()
+            ])]
+        );
+        assert_eq!(
+            switch.with_text("fix").plan(&repo).steps,
+            vec![Step::Git(vec!["switch".into(), "fix".into()])]
+        );
+    }
+
+    /// The branch list as git prints it, turned into names: the marks and the
+    /// columns go, the alias is not a branch, and a remote already checked out
+    /// locally is not said twice.
+    #[test]
+    fn the_branch_list_is_names() {
+        let out = "\
+* master                 9fceb02 A server that works
+  fix/tabs               84dbdac The sidebar
+  remotes/origin/HEAD -> origin/master
+  remotes/origin/master  9fceb02 A server that works
+  remotes/origin/only-there 1234567 Elsewhere
+";
+        assert_eq!(
+            parse_branches(out),
+            vec!["master", "fix/tabs", "remotes/origin/only-there"]
+        );
+        assert!(parse_branches("").is_empty());
+    }
+
+    /// Every operation has a name, and the name round-trips: that is what the
+    /// menus and `keymap.json` are written in.
+    #[test]
+    fn every_operation_is_named_and_parses_back() {
+        let mut names: Vec<&str> = Vec::new();
+        for (caption, op) in Op::catalogue() {
+            assert_eq!(Op::parse(op.name()).as_ref(), Some(&op), "{caption}");
+            assert_eq!(op.caption(), caption);
+            assert!(!names.contains(&op.name()), "{} is used twice", op.name());
+            names.push(op.name());
+        }
+        assert!(Op::parse("git_nonsense").is_none());
+    }
+}

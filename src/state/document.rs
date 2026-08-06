@@ -468,6 +468,18 @@ pub struct Document {
     /// answer moves with it or is asked for again. Nothing walks a repository
     /// to fill it in.
     pub git_branch: Option<String>,
+    /// The git run that filled this buffer, for the buffers that are output
+    /// rather than a file: a `status`, a `diff`, a `log`.
+    ///
+    /// It is what makes re-running it a keystroke — reload on one of these
+    /// asks git again instead of reading a file that does not exist — and what
+    /// makes the answer land back in the tab that is already showing it rather
+    /// than in a third one beside it. Only operations that *read* ever get
+    /// here, so what a reload can repeat is never a commit.
+    ///
+    /// Boxed: one buffer in a session has one, and every other document should
+    /// not carry the plan's width around.
+    pub git: Option<Box<crate::git::Run>>,
 }
 
 impl Document {
@@ -510,6 +522,7 @@ impl Document {
             open_group: None,
             read_only: false,
             git_branch: None,
+            git: None,
         }
     }
 

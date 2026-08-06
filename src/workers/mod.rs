@@ -1,5 +1,6 @@
 pub mod format;
 pub mod fs;
+pub mod git;
 pub mod highlight;
 pub mod install;
 pub mod ipc;

@@ -284,7 +284,46 @@ pub struct AppState {
     /// slot, because there is one pointer: a name is a link only if it is
     /// really a file, and that is a question this thread may not answer.
     pub link_probe: Option<LinkProbe>,
+
+    /// Git work in flight, by the request id it went out under: what was run
+    /// and where its answer belongs, or which operation is waiting on a branch
+    /// to be picked.
+    ///
+    /// Bounded by what is running, and identical runs are coalesced rather
+    /// than queued — holding F5 down on a `status` tab is one `git status`
+    /// after another, never a backlog of them. An entry leaves as its reply
+    /// arrives, either way.
+    git_jobs: HashMap<u64, GitJob>,
+    next_git: u64,
 }
+
+/// One thing asked of git, waiting on its answer.
+///
+/// Both carry the window that asked: a subprocess is slow enough that the user
+/// can be looking somewhere else by the time it answers, and the tab it opens
+/// or the list it puts up belongs where the question was asked, not wherever
+/// the focus has drifted to since.
+enum GitJob {
+    /// A plan that is running. `doc` is the buffer its output goes back into
+    /// when there already is one — a re-run of what a tab is showing.
+    Run {
+        run: Box<crate::git::Run>,
+        doc: Option<DocId>,
+        window: WindowId,
+    },
+    /// A branch list on its way, and the operation that will be finished by
+    /// whichever branch is picked out of it.
+    Branches {
+        op: crate::git::Op,
+        paths: Vec<PathBuf>,
+        window: WindowId,
+    },
+}
+
+/// How much output goes on the status line before it becomes a tab instead.
+/// A line is a line; four paragraphs of merge conflict is something to read,
+/// and the line would show the first sixty characters of it.
+const GIT_STATUS_MAX: usize = 250;
 
 /// One name the pointer stopped on, the run of text it was written across, and
 /// the answer — `None` while the worker still has the question. Carries the
@@ -358,6 +397,8 @@ impl Default for AppState {
             undo_pending: None,
             applying: 0,
             link_probe: None,
+            git_jobs: HashMap::new(),
+            next_git: 1,
         }
     }
 }
@@ -967,6 +1008,19 @@ impl AppState {
                     palette::Kind::Symbol => {
                         palette::Palette::symbols(std::path::PathBuf::new(), &[], (0, 0))
                     }
+                    // The git kinds are the middle of an operation rather than
+                    // a question anyone opens: `git_run` puts the field up with
+                    // what it is waiting for, and the branch list is a worker's
+                    // answer. Opening either from nothing is a field belonging
+                    // to no operation, which can only sit there.
+                    palette::Kind::GitText { op, paths } => {
+                        palette::Palette::git_text(op, paths, String::new())
+                    }
+                    palette::Kind::GitBranch => palette::Palette::git_branches(
+                        crate::git::Op::Status,
+                        Vec::new(),
+                        &[],
+                    ),
                 };
                 self.win_mut().palette = Some(palette);
             }
@@ -2406,6 +2460,11 @@ impl AppState {
                 }
                 self.resolve_pending_goto();
             }
+            Action::GitRun { op, paths, confirmed } => self.git_run(op, paths, confirmed, w),
+            Action::GitFinished { req, ok, text } => self.git_finished(req, ok, &text, w),
+            Action::GitBranchesListed { req, branches, ok, detail } => {
+                self.git_branches_listed(req, branches, ok, &detail)
+            }
             Action::GitBranch { dir, branch } => {
                 self.git_asks.remove(&dir);
                 // Every document in that folder, because the question was
@@ -3119,12 +3178,23 @@ impl AppState {
     /// Re-read one tab's file from disk. What both `revert` and `reload` do:
     /// unsaved changes go, the caret and the scroll stay.
     fn reload_tab(&mut self, index: usize, w: &Workers) {
-        let path = self.win()
+        let doc = self
+            .win()
             .tabs
             .get(index)
             .map(|t| t.id)
-            .and_then(|t| self.doc_of(t))
-            .and_then(|d| d.path.clone());
+            .and_then(|t| self.views.get(&t))
+            .map(|view| view.doc);
+        // Git output is re-run, not re-read: there is no file under it, and
+        // what it says is a question whose answer has probably moved on — a
+        // `status` looked at after a commit should show the commit. Only
+        // operations that read ever get a tab, so what a keystroke can repeat
+        // here is never a commit or a push.
+        if let Some(run) = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.git.clone()) {
+            self.git_dispatch(*run, doc, w);
+            return;
+        }
+        let path = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.path.clone());
         match path {
             Some(path) => w.fs.reload_file(path, self.reads_binaries()),
             None => self.set_status("nothing to reload: this buffer has no file"),
@@ -3620,6 +3690,330 @@ impl AppState {
         if self.git_asks.insert(dir.clone()) {
             w.fs.git_head(dir);
         }
+    }
+
+    /// Do something to the repositories a selection touches.
+    ///
+    /// The one door into git, whether the ask came from a chord, the palette, a
+    /// right-click in the tree or an answer to one of its own questions. It
+    /// runs in three passes, and each of them can send it away and be re-entered
+    /// with the answer: confirm what destroys work, ask for what is missing,
+    /// then run — once per repository the selection touched.
+    ///
+    /// Cost is the selection: `repos` walks up from the paths that were
+    /// pointed at, and nothing here lists or descends anything.
+    fn git_run(
+        &mut self,
+        op: crate::git::Op,
+        paths: Vec<PathBuf>,
+        confirmed: bool,
+        w: &Workers,
+    ) {
+        // `init` and `clone` are asked before there is a repository, so they
+        // take the folder that was pointed at; everything else needs one.
+        let repos = match op.needs_repo() {
+            true => crate::git::repos(&paths),
+            false => crate::git::dirs(&paths),
+        };
+        let Some(first) = repos.first() else {
+            self.set_status(match op.needs_repo() {
+                true => "no git repository here",
+                false => "nothing here to do that to",
+            });
+            return;
+        };
+
+        // Asked once for the whole selection rather than once per repository:
+        // one question with one answer is what pressing a menu entry means.
+        if !confirmed {
+            if let Some(question) = op.confirm(first) {
+                let yes = op.caption().trim_end_matches('…').to_string();
+                self.ask(dialog::Dialog::confirm(
+                    "Git",
+                    question,
+                    dialog::Button::new(
+                        yes,
+                        Action::GitRun {
+                            op,
+                            paths,
+                            confirmed: true,
+                        },
+                    ),
+                ));
+                return;
+            }
+        }
+
+        // Whatever it still wants, asked for once — and asked again after the
+        // answer, because an operation can want two things (a name, then the
+        // branch to grow it from) and each answer is the same trip round.
+        if let Some(need) = op.missing() {
+            match need {
+                crate::git::Need::Text(_) => {
+                    let seed = op.seed(first);
+                    self.win_mut().palette = Some(palette::Palette::git_text(op, paths, seed));
+                }
+                // The list is one repository's — the first, when several were
+                // picked — because there is one palette and one pick. The
+                // branch it answers with is then applied to all of them, which
+                // is what switching a group of checkouts to the same branch
+                // means.
+                crate::git::Need::Branch { remotes } => {
+                    let root = first.root.clone();
+                    let req = self.next_git;
+                    self.next_git += 1;
+                    let window = self.window;
+                    self.git_jobs
+                        .insert(req, GitJob::Branches { op, paths, window });
+                    crate::workers::git::branches(&w.actions, req, root, remotes);
+                }
+            }
+            return;
+        }
+
+        for repo in &repos {
+            let run = op.plan(repo);
+            self.git_dispatch(run, None, w);
+        }
+    }
+
+    /// Send one planned run to the worker.
+    ///
+    /// One run per view in flight: an identical run already going is this run,
+    /// so holding F5 down on a `status` tab is one `git status` after another
+    /// and never a queue of them. `doc` is the buffer the answer goes back
+    /// into — passed in by a re-run, and worked out here for a fresh ask, so
+    /// that "Status" on a folder lands in the tab already showing its status.
+    fn git_dispatch(&mut self, run: crate::git::Run, doc: Option<DocId>, w: &Workers) {
+        if run.steps.is_empty() {
+            self.set_status("nothing to run");
+            return;
+        }
+        let doc = doc.or_else(|| self.git_doc_showing(&run));
+        if self.git_jobs.values().any(|job| {
+            matches!(job, GitJob::Run { run: other, .. } if other.same_view(&run))
+        }) {
+            return;
+        }
+        let req = self.next_git;
+        self.next_git += 1;
+        let window = self.window;
+        self.set_status(format!("{}…", run.title));
+        self.git_jobs.insert(
+            req,
+            GitJob::Run {
+                run: Box::new(run.clone()),
+                doc,
+                window,
+            },
+        );
+        crate::workers::git::run(&w.actions, req, run);
+    }
+
+    /// The buffer already showing this exact run, if one is open. Bounded by
+    /// the documents that exist, which is what is open — never a search of
+    /// anything on disk.
+    fn git_doc_showing(&self, run: &crate::git::Run) -> Option<DocId> {
+        self.docs
+            .iter()
+            .find(|(_, doc)| doc.git.as_deref().is_some_and(|other| other.same_view(run)))
+            .map(|(id, _)| id)
+    }
+
+    /// What a run said.
+    fn git_finished(&mut self, req: u64, ok: bool, text: &str, w: &Workers) {
+        let Some(GitJob::Run { run, doc, window }) = self.git_jobs.remove(&req) else {
+            return;
+        };
+        // Back where it was asked, however long it took and wherever the user
+        // has moved to since. A window closed in the meantime leaves the reply
+        // in the one that is current, which is the only place left to put it.
+        if self.win_by(window).is_some() {
+            self.window = window;
+        }
+        let run = *run;
+        let text = text.trim_end();
+
+        if !ok {
+            let title = format!("Git: {}", run.op.caption().trim_end_matches('…'));
+            let said = match text.is_empty() {
+                true => "it failed, and said nothing about why".to_string(),
+                false => text.to_string(),
+            };
+            self.ask(dialog::Dialog::note(title, said));
+            return;
+        }
+
+        // Output to read gets a tab. So does a short operation that turned out
+        // to have plenty to say — a `pull` that merged twelve files is a
+        // report, not a line.
+        if run.tab || text.chars().count() > GIT_STATUS_MAX {
+            self.git_show(run.clone(), doc, text, w);
+        } else {
+            // One line: a status line is one line, and git's own answers are
+            // written as sentences across two or three.
+            let said: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            self.set_status(match said.is_empty() {
+                true => format!("{}: nothing to report", run.title),
+                false => said,
+            });
+        }
+
+        // A move is a retarget, and `PathMoved` is the only thing allowed to
+        // do one: the buffer, its history and its carets stay, and the tabs
+        // above and below it follow the name. Doing the bookkeeping here would
+        // be the fifth rule broken in the one place most likely to break it.
+        if let crate::git::Op::Move(to) = &run.op {
+            if let Some(from) = run.rel.first() {
+                let from = run.root.join(from);
+                let to = run.root.join(to);
+                self.apply(Action::PathMoved { from, to }, w);
+            }
+        }
+        if run.op.changes_branch() {
+            self.git_reask_branch(&run.root, w);
+        }
+    }
+
+    /// The branch on the status line, asked for again after something that can
+    /// have changed it.
+    ///
+    /// Bounded by the documents that are open under that repository, and one
+    /// question per folder however many of them are in it — the same shape
+    /// `ask_git` uses, which is why it answers by folder.
+    fn git_reask_branch(&mut self, root: &Path, w: &Workers) {
+        let dirs: HashSet<PathBuf> = self
+            .docs
+            .values()
+            .filter_map(|doc| doc.path.as_deref())
+            .filter(|path| path.starts_with(root))
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .collect();
+        for dir in dirs {
+            // Out first: a question already in flight was asked before the
+            // branch moved, and its answer is about where we were.
+            self.git_asks.remove(&dir);
+            self.git_asks.insert(dir.clone());
+            w.fs.git_head(dir);
+        }
+    }
+
+    /// Put a run's output where it can be read: back into the buffer already
+    /// showing that run, or in a tab of its own.
+    ///
+    /// The buffer is composed, like a hover or an install report — no file
+    /// under it, read-only, so it is never dirty and closing it asks nothing.
+    /// It highlights, scrolls, searches and selects through exactly the same
+    /// code every other document does; a patch simply says which
+    /// `.sublime-syntax` to colour it with.
+    fn git_show(
+        &mut self,
+        run: crate::git::Run,
+        doc: Option<DocId>,
+        text: &str,
+        w: &Workers,
+    ) {
+        // What produced it, at the top, so what is on screen says where it
+        // came from — and so a tab kept open beside another is telling you
+        // which is which.
+        let body = format!("{}\n\n{}\n", run.command_line(), text);
+        let existing = doc.filter(|id| self.docs.contains_key(*id));
+        let id = match existing {
+            Some(id) => {
+                if let Some(document) = self.docs.get_mut(id) {
+                    document.text = Rope::from_str(&body);
+                    document.version += 1;
+                    document.saved_version = document.version;
+                    // The history described the last answer, which is not this
+                    // one — and this buffer has none to keep anyway.
+                    document.undo.clear();
+                    document.redo.clear();
+                    document.replaced = true;
+                    document.dirty_from = 0;
+                    // The colours describe the answer as it was a moment ago,
+                    // and a re-run is usually a few lines different from that:
+                    // keeping them means the lines that did not change are
+                    // already right when the frame lands, instead of the tab
+                    // going white and coming back coloured.
+                    document.highlights.stale();
+                    document.label = Some(run.title.clone());
+                    document.git = run.tab.then(|| Box::new(run.clone()));
+                }
+                let len = self.docs.get(id).map(|d| d.len_chars()).unwrap_or(0);
+                let max = self
+                    .docs
+                    .get(id)
+                    .map(|d| d.len_lines().saturating_sub(1) as f32)
+                    .unwrap_or(0.0);
+                // Where you were reading, as far as the new answer reaches: a
+                // re-run of `status` after a commit should not throw the view
+                // back to the top of a long diff.
+                for view in self.views.values_mut().filter(|v| v.doc == id) {
+                    view.clamp(len);
+                    view.scroll_y = view.scroll_y.min(max);
+                }
+                self.git_focus_doc(id);
+                id
+            }
+            None => {
+                let mut document = Document::composed(
+                    run.title.clone(),
+                    Rope::from_str(&body),
+                    Language::PlainText,
+                    Vec::new(),
+                );
+                // A patch is a patch wherever it came from. Named rather than
+                // guessed at: there is no file name here for the colourer to
+                // read it off.
+                document.syntax_choice = run.syntax.map(std::sync::Arc::from);
+                document.git = run.tab.then(|| Box::new(run.clone()));
+                let id = self.docs.insert(document);
+                self.open_doc_tab(id);
+                id
+            }
+        };
+        self.request_highlight(id, w);
+    }
+
+    /// Bring the tab showing a document to the front, in whichever window has
+    /// it: the answer to a question asked here may be showing over there.
+    fn git_focus_doc(&mut self, doc: DocId) {
+        let found = self.windows.iter().find_map(|win| {
+            win.tabs
+                .iter()
+                .position(|tab| self.views.get(&tab.id).is_some_and(|v| v.doc == doc))
+                .map(|index| (win.id, index))
+        });
+        if let Some((window, index)) = found {
+            self.window = window;
+            self.win_mut().active_tab = Some(index);
+        }
+    }
+
+    /// The branches a repository turned out to have: the list the operation
+    /// waiting on one of them is picked out of.
+    fn git_branches_listed(
+        &mut self,
+        req: u64,
+        branches: Vec<String>,
+        ok: bool,
+        detail: &str,
+    ) {
+        let Some(GitJob::Branches { op, paths, window }) = self.git_jobs.remove(&req) else {
+            return;
+        };
+        if self.win_by(window).is_some() {
+            self.window = window;
+        }
+        if !ok {
+            self.ask(dialog::Dialog::note("Git: branches", detail.to_string()));
+            return;
+        }
+        if branches.is_empty() {
+            self.set_status("no branches yet: nothing has been committed");
+            return;
+        }
+        self.win_mut().palette = Some(palette::Palette::git_branches(op, paths, &branches));
     }
 
     /// A view onto a document, wearing the preferences a new view starts with.
@@ -11649,5 +12043,242 @@ mod tests {
             occur(text, &[(1, 1), (5, 5)], Occurrence::Next),
             vec![(0, 3), (4, 7)]
         );
+    }
+
+    // ---- git ---------------------------------------------------------------
+
+    /// A repository with one commit in it, or `None` when there is no `git` on
+    /// this machine to build one with.
+    fn a_repository(name: &str) -> Option<PathBuf> {
+        let root = std::env::temp_dir().join(format!("te-git-state-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).ok()?;
+        std::fs::write(root.join("a.txt"), "one\n").ok()?;
+        let git = |args: &[&str]| -> bool {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@e")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@e")
+                .output()
+                .map(|out| out.status.success())
+                .unwrap_or(false)
+        };
+        if !git(&["init", "-q"]) {
+            let _ = std::fs::remove_dir_all(&root);
+            return None;
+        }
+        git(&["add", "a.txt"]);
+        git(&["commit", "-qm", "first"]);
+        Some(root)
+    }
+
+    /// Drain the worker channel into the state until it says what we are
+    /// waiting for, or until it has plainly not going to.
+    fn pump(
+        state: &mut AppState,
+        w: &Workers,
+        rx: &crossbeam_channel::Receiver<Action>,
+        mut done: impl FnMut(&AppState) -> bool,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            if done(state) {
+                return true;
+            }
+            match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(action) => state.apply(action, w),
+                Err(_) => continue,
+            }
+        }
+        done(state)
+    }
+
+    /// Output to read opens a tab; asking the same question again lands back
+    /// in that tab rather than stacking a second one beside it, and reloading
+    /// it re-runs the command instead of looking for a file that is not there.
+    #[test]
+    fn git_output_is_one_tab_that_can_be_run_again() {
+        let Some(root) = a_repository("status") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Status,
+                paths: vec![file.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(
+            pump(&mut state, &w, &rx, |state| state.win().tabs.len() == 1),
+            "the answer never became a tab"
+        );
+
+        let doc = state.views[&state.win().tabs[0].id].doc;
+        let text = state.docs[doc].text.to_string();
+        assert!(text.starts_with("git status -- a.txt"), "{text}");
+        assert!(text.contains("a.txt"), "{text}");
+        // Composed, so it is never dirty and closing it asks nothing — and it
+        // remembers the run, which is what makes it re-runnable.
+        assert!(state.docs[doc].read_only);
+        assert!(!state.docs[doc].is_dirty());
+        assert!(state.docs[doc].git.is_some());
+        assert_eq!(state.docs[doc].title(), "Status: a.txt");
+
+        // The same question again is the same tab, with the new answer in it.
+        std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Status,
+                paths: vec![file.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| {
+            state.git_jobs.is_empty() && state.win().tabs.len() == 1
+        }));
+        assert_eq!(state.win().tabs.len(), 1, "a second tab for the same answer");
+        assert_eq!(state.views[&state.win().tabs[0].id].doc, doc, "a second buffer");
+
+        // And reloading it asks git again rather than reading a file that is
+        // not there. The document is the same one; only what it says changes.
+        state.apply(Action::ReloadTab(0), &w);
+        assert!(!state.git_jobs.is_empty(), "reload did not re-run the command");
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert_eq!(state.win().tabs.len(), 1);
+        assert_eq!(state.views[&state.win().tabs[0].id].doc, doc);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A diff is coloured as a patch, which it can only be told by name:
+    /// there is no file under it for the colourer to read one off.
+    #[test]
+    fn a_diff_is_coloured_as_a_patch() {
+        let Some(root) = a_repository("diff") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\nchanged\n").unwrap();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Diff { whitespace: false },
+                paths: vec![file],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.win().tabs.len() == 1));
+        let doc = state.views[&state.win().tabs[0].id].doc;
+        assert_eq!(state.docs[doc].syntax_choice.as_deref(), Some("Diff"));
+        assert!(state.docs[doc].text.to_string().contains("+changed"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What throws work away asks first, and asks once — the answer carries
+    /// the operation, so pressing the button does not raise the question a
+    /// second time. And a path in no repository has nothing to ask about.
+    #[test]
+    fn git_asks_before_it_discards_and_says_so_when_there_is_no_repository() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let outside = std::env::temp_dir().join("te-git-not-a-repo.txt");
+        std::fs::write(&outside, "x").unwrap();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Status,
+                paths: vec![outside.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(state.win().dialog.is_none());
+        assert_eq!(state.win().status, "no git repository here");
+        assert!(state.git_jobs.is_empty(), "nothing was run");
+
+        let Some(root) = a_repository("revert") else {
+            let _ = std::fs::remove_file(&outside);
+            return;
+        };
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Revert,
+                paths: vec![root.join("a.txt")],
+                confirmed: false,
+            },
+            &w,
+        );
+        let dialog = state.win().dialog.as_ref().expect("it asked first");
+        assert!(dialog.message.contains("a.txt"), "{}", dialog.message);
+        assert!(state.git_jobs.is_empty(), "it ran before the answer");
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    /// An operation missing an answer puts the field up instead of running,
+    /// and what is typed into it finishes the operation rather than starting
+    /// something else.
+    #[test]
+    fn a_commit_with_no_message_asks_for_one() {
+        let Some(root) = a_repository("commit") else {
+            return;
+        };
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+
+        let op = crate::git::Op::Commit {
+            message: String::new(),
+            add: false,
+        };
+        state.apply(
+            Action::GitRun {
+                op,
+                paths: vec![file.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(state.git_jobs.is_empty(), "it committed without a message");
+        let palette = state.win().palette.as_ref().expect("a field went up");
+        assert!(palette.kind.takes_the_query());
+        assert_eq!(palette.kind.hint(), "the commit message");
+
+        // What Enter does with it: the same operation, with the message in it.
+        let submitted = palette.kind.submit("Fix the thing").expect("an answer");
+        match submitted {
+            Action::GitRun { op, paths, confirmed } => {
+                assert!(confirmed);
+                assert_eq!(paths, vec![file]);
+                assert_eq!(
+                    op,
+                    crate::git::Op::Commit {
+                        message: "Fix the thing".into(),
+                        add: false
+                    }
+                );
+            }
+            _ => panic!("not a git run"),
+        }
+        // An empty field is not an answer, so Enter on it does nothing.
+        assert!(palette.kind.submit("   ").is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

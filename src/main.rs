@@ -1,4 +1,5 @@
 mod app;
+mod git;
 mod keymap;
 mod panels;
 mod state;

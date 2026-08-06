@@ -23,7 +23,11 @@ use crate::keymap::Command;
 use crate::state::action::Action;
 
 /// Which question this palette is asking.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+///
+/// Not `Copy`: the git kinds carry the operation waiting on the answer and the
+/// paths it was asked about, because "type a commit message" is not a question
+/// on its own — it is the middle of a commit.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Kind {
     Command,
     ColorScheme,
@@ -36,17 +40,36 @@ pub enum Kind {
     Line,
     /// The symbols of the file being read, as the language server names them.
     Symbol,
+    /// A git operation waiting on something to be typed: the commit message,
+    /// the branch to check out, the URL to clone. The same field as the line
+    /// number — what is typed *is* the answer — with the half-finished
+    /// operation riding along, so submitting it is the operation running.
+    GitText {
+        op: crate::git::Op,
+        paths: Vec<std::path::PathBuf>,
+    },
+    /// The same, for the operations answered by picking a branch out of the
+    /// repository's own list rather than by typing.
+    GitBranch,
 }
 
 impl Kind {
     /// What the empty text field says it wants.
-    pub fn hint(self) -> &'static str {
+    pub fn hint(&self) -> &str {
         match self {
             Kind::Command => "run a command",
             Kind::ColorScheme => "pick a colour scheme",
             Kind::Folder => "open a folder you have worked in",
             Kind::Line => "go to line",
             Kind::Symbol => "go to a symbol in this file",
+            // The operation says what it is waiting for, so a field asking for
+            // a commit message and one asking for a URL are the same widget
+            // with the operation's own words in it.
+            Kind::GitText { op, .. } => match op.missing() {
+                Some(crate::git::Need::Text(prompt)) => prompt,
+                _ => "git",
+            },
+            Kind::GitBranch => "pick a branch",
         }
     }
 
@@ -54,15 +77,15 @@ impl Kind {
     /// list of answers. Enter means something different in the two cases, and
     /// so does an empty list — one is "nothing by that name", the other is a
     /// field waiting to be filled in.
-    pub fn takes_the_query(self) -> bool {
-        matches!(self, Kind::Line)
+    pub fn takes_the_query(&self) -> bool {
+        matches!(self, Kind::Line | Kind::GitText { .. })
     }
 
     /// What Enter does with the query, for the kinds where the query is the
     /// answer. `None` when what is typed is not one yet — an empty field, or
     /// something that is not a number — and then Enter does nothing at all
     /// rather than closing the palette on a half-typed line number.
-    pub fn submit(self, query: &str) -> Option<Action> {
+    pub fn submit(&self, query: &str) -> Option<Action> {
         match self {
             // Through the command, so Go To Line from the field, from a chord
             // with a number baked into it, and from a menu are one code path —
@@ -70,6 +93,17 @@ impl Kind {
             Kind::Line => Some(Action::RunCommand(Command::GotoLine(
                 query.trim().parse::<isize>().ok()?,
             ))),
+            // The operation with the gap filled in, run against the same paths
+            // it was asked about. Already confirmed: whatever it wanted to ask
+            // was asked before the field went up.
+            Kind::GitText { op, paths } => match query.trim().is_empty() {
+                true => None,
+                false => Some(Action::GitRun {
+                    op: op.with_text(query),
+                    paths: paths.clone(),
+                    confirmed: true,
+                }),
+            },
             _ => None,
         }
     }
@@ -113,6 +147,14 @@ pub enum Value {
     /// pointed at. Picking one shows it beside the roots already there rather
     /// than replacing them, which is what *Promote* means everywhere else.
     Folder(std::path::PathBuf),
+    /// A branch, and the half-finished operation waiting on it. Picking one is
+    /// the operation running — the same thing typing into a `GitText` field
+    /// does, which is why both end up as one `GitRun`.
+    Git {
+        op: crate::git::Op,
+        paths: Vec<std::path::PathBuf>,
+        branch: String,
+    },
     /// A place in a file, as a language server named it. Picking one goes
     /// there and marks the name it landed on.
     Place {
@@ -130,6 +172,11 @@ impl Row {
             Value::Command(command) => Action::RunCommand(command.clone()),
             Value::Scheme(name) => Action::SetColorScheme(name.clone()),
             Value::Folder(path) => Action::AddTreeRoot(path.clone()),
+            Value::Git { op, paths, branch } => Action::GitRun {
+                op: op.with_text(branch),
+                paths: paths.clone(),
+                confirmed: true,
+            },
             Value::Place {
                 path,
                 line,
@@ -274,6 +321,51 @@ impl Palette {
         Palette {
             kind: Kind::Line,
             rows: Vec::new(),
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
+    /// A field for a git operation to be finished in, seeded with whatever it
+    /// suggests — a rename starts holding the path it is renaming, because
+    /// moving a file is editing its path rather than typing it out again.
+    pub fn git_text(
+        op: crate::git::Op,
+        paths: Vec<std::path::PathBuf>,
+        seed: String,
+    ) -> Palette {
+        Palette {
+            kind: Kind::GitText { op, paths },
+            rows: Vec::new(),
+            query: seed,
+            selected: 0,
+        }
+    }
+
+    /// The branches a repository has, as the operation waiting on one of them
+    /// sees it. Bounded by the branches of one repository, built once when the
+    /// answer arrives — never in a frame.
+    pub fn git_branches(
+        op: crate::git::Op,
+        paths: Vec<std::path::PathBuf>,
+        branches: &[String],
+    ) -> Palette {
+        let rows: Vec<Row> = branches
+            .iter()
+            .map(|branch| {
+                Row::plain(
+                    branch.clone(),
+                    Value::Git {
+                        op: op.clone(),
+                        paths: paths.clone(),
+                        branch: branch.clone(),
+                    },
+                )
+            })
+            .collect();
+        Palette {
+            kind: Kind::GitBranch,
+            rows,
             query: String::new(),
             selected: 0,
         }

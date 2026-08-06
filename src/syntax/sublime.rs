@@ -395,6 +395,22 @@ mod tests {
         }
     }
 
+    /// The names other parts of the editor ask for *by name*, because there is
+    /// no file under the text to read one off: git's output, which is a patch
+    /// when it comes out of `diff` or `log -p`. A name the set does not have
+    /// is a tab that quietly colours as plain text, which is the sort of thing
+    /// nobody notices for a year.
+    #[test]
+    fn the_syntaxes_named_in_code_are_in_the_set() {
+        let syntaxes = syntaxes();
+        for name in ["Diff"] {
+            assert!(
+                syntaxes.set().find_syntax_by_name(name).is_some(),
+                "no `{name}` syntax in the set"
+            );
+        }
+    }
+
     /// Every selector in the table has to parse, or it silently colours
     /// nothing for the life of the binary.
     #[test]

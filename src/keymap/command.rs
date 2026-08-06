@@ -335,6 +335,20 @@ pub enum Command {
     /// keymap that will not parse, and the one command here that discards what
     /// the user wrote — so it asks first.
     RestoreDefaultConfig,
+
+    /// Something to ask `git` about what was pointed at — the whole Git menu,
+    /// as one command carrying which operation it is.
+    ///
+    /// One variant rather than twenty-five, because they differ only in the
+    /// argv they become and `git::Op` is where that is written down: adding an
+    /// operation is a row in `Op::catalogue`, and it is bindable, listed in the
+    /// palette and available from a right-click without another arm here.
+    ///
+    /// An operation with an empty field — a commit with no message, a switch
+    /// with no branch — is one that asks first. Binding it *with* the field
+    /// filled in (`{"command": "git_commit", "message": "wip"}`) is a chord
+    /// that does not ask.
+    Git(crate::git::Op),
 }
 
 impl Command {
@@ -576,6 +590,14 @@ impl Command {
                 Command::RestoreDefaultConfig,
             ),
         ];
+        // The Git menu, which is a table in `git::Op` for the same reason the
+        // languages are one below: the operations, their captions and the argv
+        // they become belong together, and this list reads that one.
+        out.extend(
+            crate::git::Op::catalogue()
+                .into_iter()
+                .map(|(caption, op)| (format!("Git: {caption}"), Command::Git(op))),
+        );
         // The languages, which is the one part of the list that is a table
         // somewhere else. Bounded by the enum, like everything here.
         out.extend(
@@ -927,6 +949,29 @@ impl Command {
             "reload_keymap" | "reload_settings" => Command::ReloadSettings,
             "restore_default_config" | "restore_defaults" | "reset_settings" => {
                 Command::RestoreDefaultConfig
+            }
+
+            // The Git menu, by name. The list lives in `git::Op`, so an
+            // operation added there is bindable here, listed in the palette and
+            // available from a right-click without another arm in this match.
+            git if git.starts_with("git_") => {
+                let op = crate::git::Op::parse(git)
+                    .ok_or_else(|| format!("unknown command `{git}`"))?;
+                // A binding that fills the field in is a chord that does not
+                // stop to ask — the same operation, already answered. Taken
+                // raw rather than through `string`, which lowercases: a branch
+                // name and a commit message are not ours to change.
+                let filled = ["text", "message", "branch", "url", "to"]
+                    .iter()
+                    .find_map(|key| args.get(*key))
+                    .and_then(|value| match value {
+                        Value::String(text) => Some(text.clone()),
+                        _ => None,
+                    });
+                match filled {
+                    Some(text) => Command::Git(op.with_text(&text)),
+                    None => Command::Git(op),
+                }
             }
 
             other => return Err(format!("unknown command `{other}`")),
@@ -1459,6 +1504,28 @@ impl Command {
             Command::OpenUserFolder => Action::OpenUserFolder,
             Command::ReloadSettings => Action::ReloadSettings,
             Command::RestoreDefaultConfig => Action::RestoreDefaultConfig,
+
+            // The paths are what was pointed at — the tree selection, the
+            // clicked tab, or the file being edited — and `git::repos` is what
+            // turns them into repositories. An untitled buffer has no path, so
+            // there is nothing to ask git about and the entry does not appear.
+            Command::Git(op) => {
+                // A tab holding git output has no file — but it does have a
+                // repository, and asking another question from one is asking
+                // about that repository rather than about nothing.
+                let paths = match some_paths() {
+                    Some(paths) => paths,
+                    None => vec![tab
+                        .and_then(|t| state.doc_of(t))
+                        .and_then(|doc| doc.git.as_ref())
+                        .map(|run| run.root.clone())?],
+                };
+                Action::GitRun {
+                    op: op.clone(),
+                    paths,
+                    confirmed: false,
+                }
+            }
         })
     }
 }

@@ -583,6 +583,31 @@ pub enum Action {
     /// Stop checking this kind of text — the scope the correction was found
     /// in, added to `skip_scopes`.
     SkipScope { view: TabId, at: usize },
+    // ---- git ---------------------------------------------------------------
+    /// Do something to the repositories the selection touches. `confirmed`
+    /// marks the second arrival of one that asks first — the dialog's button
+    /// carries it, so the question is asked once and not again by the answer.
+    ///
+    /// The paths are what was pointed at, unresolved: one action covers a tab,
+    /// a row, and a run of rows in three repositories, because
+    /// [`crate::git::repos`] is what turns them into repositories and it does
+    /// it in one place.
+    GitRun {
+        op: crate::git::Op,
+        paths: Vec<PathBuf>,
+        confirmed: bool,
+    },
+    /// What a run said, and whether it worked. The request id says which run:
+    /// one whose tab has been closed since is dropped.
+    GitFinished { req: u64, ok: bool, text: String },
+    /// The branches a repository has, for the list the user picks from. The
+    /// operation waiting on the pick is filed under the same request id.
+    GitBranchesListed {
+        req: u64,
+        branches: Vec<String>,
+        ok: bool,
+        detail: String,
+    },
     LspStatusChanged { language: Language, status: LspStatus },
     /// A language server answered a query. The request id is what says which
     /// document and which version it was about — an answer whose document has
