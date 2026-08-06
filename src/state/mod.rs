@@ -3026,6 +3026,12 @@ impl AppState {
                     if let Some(doc) = self.docs.get_mut(*id) {
                         doc.lsp_open = false;
                         doc.lsp_root = None;
+                        // The squiggles were that server's opinion of a file it
+                        // no longer has. Leaving them up is the one thing the
+                        // rules here do not allow: they would be marks against
+                        // text nobody has looked at since, and the replacement
+                        // will say what it thinks as soon as it has read it.
+                        doc.diagnostics.accept(doc.version, Vec::new());
                     }
                 }
                 if reopen {
@@ -3059,7 +3065,7 @@ impl AppState {
         self.keymap = Keymap::load();
         self.menus = Menus::load();
         self.set_language_tool(crate::user::language_tool::LanguageTool::load(), w);
-        self.lsp_settings = std::sync::Arc::new(crate::user::lsp::Lsp::load());
+        self.set_lsp_settings(crate::user::lsp::Lsp::load(), w);
         self.folders = crate::user::folders::load();
         self.apply_settings(Settings::load());
         let message = match self.first_settings_error() {
@@ -3087,9 +3093,7 @@ impl AppState {
             UserFile::LanguageTool => {
                 self.set_language_tool(crate::user::language_tool::LanguageTool::load(), w)
             }
-            UserFile::Lsp => {
-                self.lsp_settings = std::sync::Arc::new(crate::user::lsp::Lsp::load())
-            }
+            UserFile::Lsp => self.set_lsp_settings(crate::user::lsp::Lsp::load(), w),
             UserFile::Folders => self.folders = crate::user::folders::load(),
         }
         // Only a complaint is worth the status line here: this runs on a file
@@ -6109,6 +6113,11 @@ impl AppState {
         };
         document.lsp_open = true;
         document.lsp_root = root.clone();
+        // The server has the whole file as of this version, so anything
+        // recorded before it was announced describes a conversation that never
+        // happened.
+        document.lsp_changes.clear();
+        document.lsp_synced = document.version;
         w.lsp.did_open(
             path,
             document.language,
@@ -6119,8 +6128,18 @@ impl AppState {
         self.sync_lsp_roots(w);
     }
 
+    /// Tell the server what changed — the splices themselves where that is
+    /// possible, and the whole file where it is not.
+    ///
+    /// The two are not a choice about how careful to be: they are worked out
+    /// from the numbers. Every splice bumps the version by one and records one
+    /// change, so a document whose recorded changes do not account for every
+    /// version between what the server has and what we have is one where
+    /// something replaced the rope — a reload, a restored buffer — and the
+    /// changes on hand do not describe how it got here. Then, and only then,
+    /// the message is the whole text.
     fn notify_lsp_change(&mut self, doc: DocId, w: &Workers) {
-        let Some(document) = self.docs.get(doc) else {
+        let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
         if !document.lsp_open {
@@ -6129,12 +6148,17 @@ impl AppState {
         let Some(path) = document.path.clone() else {
             return;
         };
+        let accounted =
+            document.lsp_synced + document.lsp_changes.len() as u64 == document.version;
+        let changes = std::mem::take(&mut document.lsp_changes);
+        document.lsp_synced = document.version;
         w.lsp.did_change(
             path,
             document.language,
             document.lsp_root.clone(),
             document.version,
             document.text.clone(),
+            accounted.then_some(changes),
         );
     }
 
@@ -6231,6 +6255,22 @@ impl AppState {
         // is how the file gets back onto its replacement.
         self.notify_lsp_open(doc_id, w);
 
+        // The same question, asked again about somewhere else: the pointer has
+        // moved off the word, or the caret has. Its answer would be dropped on
+        // arrival — but the server is still working on it, and for the servers
+        // that hurt, the work *is* the memory. So it is called off rather than
+        // merely ignored.
+        let superseded: Vec<u64> = self
+            .asks
+            .iter()
+            .filter(|(_, ask)| ask.kind == kind && ask.view == view)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in superseded {
+            self.asks.remove(&id);
+            w.lsp.cancel(id);
+        }
+
         let request = self.next_ask;
         self.next_ask += 1;
         self.asks.insert(
@@ -6247,8 +6287,18 @@ impl AppState {
             },
         );
         // A server that never answers must not leave a growing map behind.
-        // Only the newest few can still be interesting.
-        self.asks.retain(|id, _| id + 32 > request);
+        // Only the newest few can still be interesting — and the ones let go
+        // of here are let go of at the server too.
+        let stale: Vec<u64> = self
+            .asks
+            .keys()
+            .copied()
+            .filter(|id| id + 32 <= request)
+            .collect();
+        for id in stale {
+            self.asks.remove(&id);
+            w.lsp.cancel(id);
+        }
         let root = self.query_root(doc_id, &path);
         w.lsp.query(request, kind, path, language, root, line, character);
         if !auto {
@@ -6340,6 +6390,18 @@ impl AppState {
                 self.set_status(format!("{}: {err}", ask.kind.label()))
             }
         }
+    }
+
+    /// `lsp.json`, kept here and passed on to the worker.
+    ///
+    /// Two of the things in it are not questions about a popup or a pointer:
+    /// how long to wait for an answer, and how much memory tsserver may have.
+    /// Those are the worker's, and it is told rather than made to ask — it has
+    /// no `AppState` to read, which is what keeps it a worker.
+    fn set_lsp_settings(&mut self, config: crate::user::lsp::Lsp, w: &Workers) {
+        w.lsp
+            .settings(config.answer_timeout_ms, config.typescript_memory_mb);
+        self.lsp_settings = std::sync::Arc::new(config);
     }
 
     /// Which server a question about `path` goes to.
@@ -11995,6 +12057,81 @@ mod tests {
         );
         assert!(state.docs[doc].text.to_string().contains("starting the server"));
         assert!(!state.lsp.contains_key(&Language::Rust));
+    }
+
+    /// The pointer moves along a line of code and each word supersedes the one
+    /// before it. Only the newest question is still worth an answer — the
+    /// others are called off rather than left running, because a server asked
+    /// forty questions nobody will read answers all forty.
+    #[test]
+    fn a_question_asked_again_replaces_the_one_before_it() {
+        let (mut state, w, tab) = with_a_file();
+        for at in 0..6 {
+            state.apply(
+                Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(at), peek: false, auto: true },
+                &w,
+            );
+        }
+        assert_eq!(state.asks.len(), 1, "one question outstanding, not six");
+
+        // A different question about the same view is a different question:
+        // asking where something is defined does not call off asking what it
+        // is.
+        state.apply(
+            Action::LspQuery { view: tab, kind: Ask::Definition, at: Some(3), peek: false, auto: false },
+            &w,
+        );
+        assert_eq!(state.asks.len(), 2);
+    }
+
+    /// What the server has been told is tracked by the numbers, not by a flag:
+    /// a splice bumps the version and records a change, so the two agree — and
+    /// anything that replaced the rope instead leaves them disagreeing, which
+    /// is what says the next message has to be the whole file.
+    #[test]
+    fn what_the_server_has_been_told_is_kept_by_the_numbers() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.notify_lsp_open(doc, &w);
+        assert_eq!(state.docs[doc].lsp_synced, state.docs[doc].version);
+
+        state.docs[doc].apply_edit(&document::Edit {
+            start: 0,
+            removed: String::new(),
+            inserted: "x".into(),
+        });
+        assert_eq!(state.docs[doc].lsp_changes.len(), 1);
+        assert_eq!(
+            state.docs[doc].lsp_synced + 1,
+            state.docs[doc].version,
+            "one splice, one version, one change to describe it"
+        );
+
+        state.notify_lsp_change(doc, &w);
+        assert!(state.docs[doc].lsp_changes.is_empty(), "the changes went with the message");
+        assert_eq!(state.docs[doc].lsp_synced, state.docs[doc].version);
+
+        // A reload replaces the rope: the version moves and no change
+        // describes it, which is the disagreement that means "send the file".
+        state.docs[doc].text = Rope::from_str("everything else\n");
+        state.docs[doc].version += 1;
+        assert_ne!(
+            state.docs[doc].lsp_synced + state.docs[doc].lsp_changes.len() as u64,
+            state.docs[doc].version
+        );
+        state.notify_lsp_change(doc, &w);
+        assert_eq!(state.docs[doc].lsp_synced, state.docs[doc].version);
+
+        // And announcing it again is a clean slate at both ends.
+        state.docs[doc].apply_edit(&document::Edit {
+            start: 0,
+            removed: String::new(),
+            inserted: "y".into(),
+        });
+        state.docs[doc].lsp_open = false;
+        state.notify_lsp_open(doc, &w);
+        assert!(state.docs[doc].lsp_changes.is_empty());
+        assert_eq!(state.docs[doc].lsp_synced, state.docs[doc].version);
     }
 
     /// A squiggle says what it says in the popup, never in a tooltip beside

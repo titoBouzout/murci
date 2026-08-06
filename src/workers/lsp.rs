@@ -17,7 +17,7 @@ use ropey::Rope;
 use serde_json::{json, Value};
 
 use crate::state::action::Action;
-use crate::state::document::{Diagnostic, Severity};
+use crate::state::document::{Change, Diagnostic, Severity};
 use crate::syntax::Language;
 
 /// The plugin registry: one row per language server.
@@ -519,6 +519,26 @@ pub enum LspMessage {
         root: Root,
         version: u64,
         text: Rope,
+        /// The splices that got the text here, in the coordinates the server
+        /// had — or `None` when they do not account for every version, which
+        /// is what a reload looks like from here. The rope comes either way:
+        /// whether the server can be told the difference is *its* answer
+        /// (`textDocumentSync`), and it is not known until it has replied to
+        /// `initialize`, which is after the editor stopped being able to work
+        /// the splices out.
+        changes: Option<Vec<Change>>,
+    },
+    /// Stop working on a question whose answer nobody will read: the pointer
+    /// has moved on, or the document has. Dropping the reply is not enough —
+    /// the server is still doing the work, and for the servers that hurt, the
+    /// work is the memory.
+    Cancel(u64),
+    /// What the user said about the asking, for the parts of it that are the
+    /// worker's: how long to wait for an answer, and how much memory a server
+    /// that takes an opinion about it may have.
+    Settings {
+        answer_timeout_ms: u64,
+        typescript_memory_mb: usize,
     },
     DidSave {
         path: PathBuf,
@@ -535,7 +555,11 @@ pub enum LspMessage {
 }
 
 pub enum Internal {
-    Initialized(Key),
+    /// The server answered `initialize`, with what it says it can do. Kept:
+    /// what it will accept as a change, and which questions it answers at all,
+    /// are things it has told us rather than things to find out by being
+    /// refused.
+    Initialized(Key, Value),
     Exited(Key, String),
 }
 
@@ -559,13 +583,32 @@ impl LspHandle {
             text,
         });
     }
-    pub fn did_change(&self, path: PathBuf, language: Language, root: Root, version: u64, text: Rope) {
+    pub fn did_change(
+        &self,
+        path: PathBuf,
+        language: Language,
+        root: Root,
+        version: u64,
+        text: Rope,
+        changes: Option<Vec<Change>>,
+    ) {
         let _ = self.tx.send(LspMessage::DidChange {
             path,
             language,
             root,
             version,
             text,
+            changes,
+        });
+    }
+    /// Nobody is waiting for this answer any more.
+    pub fn cancel(&self, request: u64) {
+        let _ = self.tx.send(LspMessage::Cancel(request));
+    }
+    pub fn settings(&self, answer_timeout_ms: u64, typescript_memory_mb: usize) {
+        let _ = self.tx.send(LspMessage::Settings {
+            answer_timeout_ms,
+            typescript_memory_mb,
         });
     }
     pub fn did_save(&self, path: PathBuf, language: Language, root: Root) {
@@ -624,8 +667,28 @@ struct Server {
     initialized: bool,
     /// Notifications held back until `initialized` has been sent.
     queued: Vec<Value>,
+    /// Questions held back the same way, with what each of them is, so the one
+    /// thing that can only be decided once the server has answered
+    /// `initialize` — whether it answers this kind of question at all — is
+    /// decided when they go rather than assumed when they were asked.
+    queued_queries: Vec<(i64, Ask, Value)>,
     open: HashMap<PathBuf, u64>,
     pending: Pending,
+    /// What the server said it can do, from its `initialize` reply. Empty
+    /// until then, which is why nothing that reads it happens before.
+    caps: Value,
+    /// Whether it takes a `didChange` as the splices or only as the whole
+    /// file, which is the `textDocumentSync` it declared.
+    incremental: bool,
+    /// Questions sent and not yet answered, with when they stop being worth
+    /// waiting for. Pushed in order, so it is sorted by deadline and the next
+    /// one to expire is the front.
+    waiting: std::collections::VecDeque<(Instant, i64)>,
+    /// Questions in a row that were never answered. A server that has stopped
+    /// answering is not a server that has crashed — nothing dies, nothing is
+    /// reported, and the editor waits forever — so this is what turns one into
+    /// the other.
+    silent: u32,
     /// Protocol request ids. `1` is `initialize`, so queries start past it.
     next_id: i64,
 }
@@ -640,9 +703,50 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(150);
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 const MAX_CRASHES: u32 = 3;
 
+/// Questions in a row a server may leave unanswered before it is treated as
+/// wedged and killed — which is a crash as far as everything else here is
+/// concerned, so the files come back on its replacement.
+const MAX_SILENT: u32 = 3;
+
+/// The edits in hand for one file, waiting for the flush.
+///
+/// Both forms of the same thing: the splices, and the text they produce. Which
+/// one is sent is the server's answer to `textDocumentSync`, and a batch may
+/// be built before any server has answered anything — so it carries both and
+/// the flush picks. `changes` is `None` once anything in the batch could not
+/// be described as splices: from there the batch is the text, whatever else
+/// arrives.
+struct Batch {
+    key: Key,
+    version: u64,
+    text: Rope,
+    changes: Option<Vec<Change>>,
+}
+
+/// What the worker's half of `lsp.json` comes to. Not the whole of it: the
+/// hover delay is the widget's and the popup width is the formatter's.
+#[derive(Copy, Clone)]
+struct Tuning {
+    /// How long a question may go unanswered. `None` when the user turned the
+    /// waiting off, and then nothing is ever given up on.
+    timeout: Option<Duration>,
+    /// Megabytes tsserver is allowed. `None` leaves it to decide.
+    typescript_memory_mb: Option<usize>,
+}
+
+impl Default for Tuning {
+    fn default() -> Tuning {
+        Tuning {
+            timeout: Some(Duration::from_secs(30)),
+            typescript_memory_mb: Some(3072),
+        }
+    }
+}
+
 fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Action>) {
     let mut servers: HashMap<Key, Server> = HashMap::new();
-    let mut pending: HashMap<PathBuf, (Key, u64, Rope)> = HashMap::new();
+    let mut pending: HashMap<PathBuf, Batch> = HashMap::new();
+    let mut tuning = Tuning::default();
     // When each server last died, and how many times in a row it has been
     // dying. One entry per language/root that has ever crashed, which is
     // bounded by the servers there are, not by the crashes.
@@ -658,6 +762,15 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
 
     loop {
         let flush = match due {
+            Some(at) => crossbeam_channel::at(at),
+            None => crossbeam_channel::never(),
+        };
+        // The next question to run out of patience, across every server. One
+        // timer for all of them rather than one per request: they are pushed
+        // in the order they were sent and every one of them waits the same
+        // time, so the front of each queue is the only candidate, and with
+        // nothing in flight there is nothing to wake up for.
+        let overdue = match servers.values().filter_map(|s| s.waiting.front()).map(|(at, _)| *at).min() {
             Some(at) => crossbeam_channel::at(at),
             None => crossbeam_channel::never(),
         };
@@ -684,7 +797,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                                 had_files = !server.open.is_empty();
                                 let _ = server.child.kill();
                             }
-                            pending.retain(|_, (owner, _, _)| *owner != key);
+                            pending.retain(|_, batch| batch.key != key);
                             // A root nobody is in should have no files in it
                             // either, so this is a disagreement rather than a
                             // tidy-up: something is still open on a server
@@ -704,7 +817,11 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                     }
 
                     LspMessage::DidOpen { path, language, root, version, text } => {
-                        let Some(server) = ensure(&mut servers, (language, root), &self_tx, &actions) else { continue };
+                        // Whatever was in hand for this file described the
+                        // conversation before this one: the server is about to
+                        // be given the text itself.
+                        pending.remove(&path);
+                        let Some(server) = ensure(&mut servers, (language, root), &self_tx, &actions, &tuning) else { continue };
                         server.open.insert(path.clone(), version);
                         let params = json!({
                             "textDocument": {
@@ -717,11 +834,61 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         send_notification(server, "textDocument/didOpen", params);
                     }
 
-                    LspMessage::DidChange { path, language, root, version, text } => {
-                        pending.insert(path, ((language, root), version, text));
+                    LspMessage::DidChange { path, language, root, version, text, changes } => {
+                        // Coalesced, but the splices are *appended* rather than
+                        // replaced: the newest text is the whole answer only if
+                        // the whole batch is going as text. One of them arriving
+                        // without splices makes the batch textual for good —
+                        // half a description of how a file got here is worse
+                        // than none.
+                        let key = (language, root);
+                        match pending.get_mut(&path) {
+                            Some(batch) if batch.key == key => {
+                                batch.version = version;
+                                batch.text = text;
+                                match (batch.changes.as_mut(), changes) {
+                                    (Some(held), Some(more)) => held.extend(more),
+                                    _ => batch.changes = None,
+                                }
+                            }
+                            _ => {
+                                pending.insert(path, Batch { key, version, text, changes });
+                            }
+                        }
                         // The first change of a batch decides when the batch
                         // goes; the ones after it ride along with it.
                         due.get_or_insert_with(|| Instant::now() + FLUSH_INTERVAL);
+                    }
+
+                    // The question is off. The reply is dropped by whoever
+                    // asked either way; this is about the server, which is
+                    // otherwise still working on it.
+                    LspMessage::Cancel(request) => {
+                        for server in servers.values_mut() {
+                            let found = server.pending.lock().ok().and_then(|mut map| {
+                                let id = map.iter().find(|(_, (r, _))| *r == request).map(|(id, _)| *id)?;
+                                map.remove(&id);
+                                Some(id)
+                            });
+                            if let Some(id) = found {
+                                server.waiting.retain(|(_, waiting)| *waiting != id);
+                                let _ = server.writer.send(json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "$/cancelRequest",
+                                    "params": { "id": id },
+                                }));
+                                break;
+                            }
+                        }
+                    }
+
+                    LspMessage::Settings { answer_timeout_ms, typescript_memory_mb } => {
+                        tuning = Tuning {
+                            timeout: (answer_timeout_ms > 0)
+                                .then(|| Duration::from_millis(answer_timeout_ms)),
+                            typescript_memory_mb: (typescript_memory_mb > 0)
+                                .then_some(typescript_memory_mb),
+                        };
                     }
 
                     LspMessage::Query { request, kind, path, language, root, line, character } => {
@@ -729,13 +896,27 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // answer about text the server has not been told about
                         // yet is an answer about the wrong file.
                         flush_one(&mut servers, &mut pending, &path);
-                        let Some(server) = ensure(&mut servers, (language, root), &self_tx, &actions) else {
+                        let Some(server) = ensure(&mut servers, (language, root), &self_tx, &actions, &tuning) else {
                             let _ = actions.send(Action::LspReply {
                                 request,
                                 reply: LspReply::Failed(format!("no server for {}", language.name())),
                             });
                             continue;
                         };
+                        // A question it said it does not answer is a round trip
+                        // to be told so. Only once it has said — before that
+                        // the question waits with the rest.
+                        if server.initialized && !provides(&server.caps, kind) {
+                            let _ = actions.send(Action::LspReply {
+                                request,
+                                reply: LspReply::Failed(format!(
+                                    "{} does not answer {}",
+                                    server.command,
+                                    kind.label()
+                                )),
+                            });
+                            continue;
+                        }
                         let id = server.next_id;
                         server.next_id += 1;
                         if let Ok(mut map) = server.pending.lock() {
@@ -763,9 +944,12 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             "params": params,
                         });
                         if server.initialized {
+                            if let Some(timeout) = tuning.timeout {
+                                server.waiting.push_back((Instant::now() + timeout, id));
+                            }
                             let _ = server.writer.send(msg);
                         } else {
-                            server.queued.push(msg);
+                            server.queued_queries.push((id, kind, msg));
                         }
                     }
 
@@ -788,10 +972,12 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         }
                     }
 
-                    LspMessage::Internal(Internal::Initialized(key)) => {
+                    LspMessage::Internal(Internal::Initialized(key, caps)) => {
                         let language = key.0;
                         if let Some(server) = servers.get_mut(&key) {
                             server.initialized = true;
+                            server.incremental = sync_kind(&caps) == 2;
+                            server.caps = caps;
                             let _ = server.writer.send(json!({
                                 "jsonrpc": "2.0",
                                 "method": "initialized",
@@ -799,6 +985,28 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             }));
                             for msg in std::mem::take(&mut server.queued) {
                                 let _ = server.writer.send(msg);
+                            }
+                            // The questions asked while it was starting, now
+                            // that there is an answer to whether it takes them.
+                            for (id, kind, msg) in std::mem::take(&mut server.queued_queries) {
+                                if provides(&server.caps, kind) {
+                                    if let Some(timeout) = tuning.timeout {
+                                        server.waiting.push_back((Instant::now() + timeout, id));
+                                    }
+                                    let _ = server.writer.send(msg);
+                                    continue;
+                                }
+                                let asked = server.pending.lock().ok().and_then(|mut m| m.remove(&id));
+                                if let Some((request, kind)) = asked {
+                                    let _ = actions.send(Action::LspReply {
+                                        request,
+                                        reply: LspReply::Failed(format!(
+                                            "{} does not answer {}",
+                                            server.command,
+                                            kind.label()
+                                        )),
+                                    });
+                                }
                             }
                             let _ = actions.send(Action::LspStatusChanged {
                                 language,
@@ -840,14 +1048,52 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                 due = None;
                 if !pending.is_empty() {
                     let batch: Vec<_> = pending.drain().collect();
-                    for (path, (key, version, text)) in batch {
-                        let Some(server) = servers.get_mut(&key) else { continue };
+                    for (path, batch) in batch {
+                        let Some(server) = servers.get_mut(&batch.key) else { continue };
                         if !server.open.contains_key(&path) { continue }
-                        server.open.insert(path.clone(), version);
-                        send_notification(server, "textDocument/didChange", json!({
-                            "textDocument": { "uri": file_uri(&path), "version": version },
-                            "contentChanges": [ { "text": text.to_string() } ],
-                        }));
+                        server.open.insert(path.clone(), batch.version);
+                        send_change(server, &path, &batch);
+                    }
+                }
+            }
+            // Questions that have gone unanswered long enough to say so. A
+            // server that answers nothing and dies of nothing is the one
+            // failure the editor could not see: the popup never opened, the
+            // status line said "hover…" for the rest of the afternoon.
+            recv(overdue) -> _ => {
+                let now = Instant::now();
+                let mut wedged: Vec<Key> = Vec::new();
+                for (key, server) in servers.iter_mut() {
+                    while server.waiting.front().is_some_and(|(at, _)| *at <= now) {
+                        let (_, id) = server.waiting.pop_front().expect("just looked at it");
+                        // Answered, and this is only the deadline outliving the
+                        // reply: the reader takes it out of the map as it lands,
+                        // which is the one place the two threads meet.
+                        let Some((request, kind)) = server.pending.lock().ok().and_then(|mut m| m.remove(&id))
+                        else {
+                            server.silent = 0;
+                            continue;
+                        };
+                        server.silent += 1;
+                        let _ = actions.send(Action::LspReply {
+                            request,
+                            reply: LspReply::Failed(format!(
+                                "{} did not answer the {}",
+                                server.command,
+                                kind.label()
+                            )),
+                        });
+                    }
+                    if server.silent >= MAX_SILENT {
+                        wedged.push(key.clone());
+                    }
+                }
+                // Killed, which the reader sees as the end of stdout and
+                // reports as a crash — so the files come back on its
+                // replacement by the one path that does that.
+                for key in wedged {
+                    if let Some(server) = servers.get_mut(&key) {
+                        let _ = server.child.kill();
                     }
                 }
             }
@@ -866,24 +1112,82 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
     }
 }
 
-fn flush_one(
-    servers: &mut HashMap<Key, Server>,
-    pending: &mut HashMap<PathBuf, (Key, u64, Rope)>,
-    path: &Path,
-) {
-    if let Some((key, version, text)) = pending.remove(path) {
-        if let Some(server) = servers.get_mut(&key) {
-            server.open.insert(path.to_path_buf(), version);
-            send_notification(
-                server,
-                "textDocument/didChange",
-                json!({
-                    "textDocument": { "uri": file_uri(path), "version": version },
-                    "contentChanges": [ { "text": text.to_string() } ],
-                }),
-            );
+fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, path: &Path) {
+    if let Some(batch) = pending.remove(path) {
+        if let Some(server) = servers.get_mut(&batch.key) {
+            server.open.insert(path.to_path_buf(), batch.version);
+            send_change(server, path, &batch);
         }
     }
+}
+
+/// One `didChange`, said the way this server asked to be told.
+///
+/// The splices when it takes them, and the whole text when it does not — or
+/// when what is in hand does not account for how the file got here, which is
+/// what a reload looks like from this side. A server that has not answered
+/// `initialize` yet has not said, so the batch waits as text: it is the one
+/// form every server understands, and a notification queued before
+/// `initialized` is not a hot path.
+fn send_change(server: &mut Server, path: &Path, batch: &Batch) {
+    let changes = match (server.incremental, &batch.changes) {
+        (true, Some(changes)) => changes
+            .iter()
+            .map(|c| {
+                json!({
+                    "range": {
+                        "start": { "line": c.line, "character": c.start_u16 },
+                        "end": { "line": c.end_line, "character": c.end_u16 },
+                    },
+                    "text": c.text,
+                })
+            })
+            .collect::<Vec<_>>(),
+        _ => vec![json!({ "text": batch.text.to_string() })],
+    };
+    send_notification(
+        server,
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": file_uri(path), "version": batch.version },
+            "contentChanges": changes,
+        }),
+    );
+}
+
+/// What a server said it does with a `didChange`: `2` is the splices, anything
+/// else is the whole file. Both spellings the protocol allows — a number, or
+/// an object with the number in it — and the careful answer when it said
+/// nothing, since a server that never mentions it is a server that has not
+/// promised to understand a range.
+fn sync_kind(caps: &Value) -> u64 {
+    match caps.get("textDocumentSync") {
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(1),
+        Some(Value::Object(o)) => o.get("change").and_then(|c| c.as_u64()).unwrap_or(1),
+        _ => 1,
+    }
+}
+
+/// Whether a server answers this kind of question at all, by what it said in
+/// its `initialize` reply. A provider is a boolean or the options it takes.
+///
+/// Only an explicit *no* is a no. Absent is not "it cannot": a server may
+/// register a capability later (`client/registerCapability`), and several
+/// under-declare what they will happily answer — so silence here is silence,
+/// and the question goes anyway. The round trip that costs is the one to a
+/// server that has said it does not do this, and that is the one this skips;
+/// anything else comes back empty or as an error, which is answered already.
+fn provides(caps: &Value, kind: Ask) -> bool {
+    let field = match kind {
+        Ask::Hover => "hoverProvider",
+        Ask::Definition => "definitionProvider",
+        Ask::TypeDefinition => "typeDefinitionProvider",
+        Ask::Implementation => "implementationProvider",
+        Ask::Declaration => "declarationProvider",
+        Ask::References => "referencesProvider",
+        Ask::Symbols => "documentSymbolProvider",
+    };
+    !matches!(caps.get(field), Some(Value::Bool(false)))
 }
 
 fn send_notification(server: &mut Server, method: &str, params: Value) {
@@ -900,6 +1204,7 @@ fn ensure<'a>(
     key: Key,
     self_tx: &Sender<LspMessage>,
     actions: &Sender<Action>,
+    tuning: &Tuning,
 ) -> Option<&'a mut Server> {
     if servers.contains_key(&key) {
         return servers.get_mut(&key);
@@ -1033,6 +1338,15 @@ fn ensure<'a>(
         .ok()?;
 
     let root_uri = workspace.map(dir_uri);
+    // What a server wants said at startup, when it is not the same for all of
+    // them. Only one so far: tsserver decides how much memory it may use from
+    // what it is told here, and left to itself on a big enough project it
+    // decides to use all of it and node aborts — which is the crash this
+    // editor has actually seen.
+    let options = match (spec_command.contains("typescript-language-server"), tuning.typescript_memory_mb) {
+        (true, Some(mb)) => json!({ "maxTsServerMemory": mb }),
+        _ => Value::Null,
+    };
     let _ = writer.send(json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -1040,6 +1354,7 @@ fn ensure<'a>(
         "params": {
             "processId": std::process::id(),
             "clientInfo": { "name": "text-editor", "version": env!("CARGO_PKG_VERSION") },
+            "initializationOptions": options,
             "rootUri": root_uri,
             "workspaceFolders": workspace.map(|w| json!([{
                 "uri": dir_uri(w),
@@ -1073,8 +1388,13 @@ fn ensure<'a>(
             command: spec_command,
             initialized: false,
             queued: Vec::new(),
+            queued_queries: Vec::new(),
             open: HashMap::new(),
             pending,
+            caps: Value::Null,
+            incremental: false,
+            waiting: std::collections::VecDeque::new(),
+            silent: 0,
             next_id: 100,
         },
     );
@@ -1171,9 +1491,19 @@ fn read_loop(
         let id = msg.get("id").cloned();
 
         match (method, &id) {
-            // Response to our `initialize`.
+            // Response to our `initialize`. What it can do comes with it, and
+            // is the difference between asking it what it answers and finding
+            // out by being refused.
             (None, Some(id)) if id == &json!(1) => {
-                let _ = supervisor.send(LspMessage::Internal(Internal::Initialized(key.clone())));
+                let caps = msg
+                    .get("result")
+                    .and_then(|r| r.get("capabilities"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let _ = supervisor.send(LspMessage::Internal(Internal::Initialized(
+                    key.clone(),
+                    caps,
+                )));
             }
             // A response to a query of ours. Anything we did not ask for is
             // not ours to answer, and the map is what tells the two apart.
@@ -1237,7 +1567,20 @@ fn read_loop(
                             .unwrap_or(1);
                         Value::Array(vec![Value::Null; n])
                     }
-                    "workspace/workspaceFolders" => Value::Null,
+                    // The folder this server was started for. Null here is
+                    // "the client has no folders", which is a thing we told it
+                    // otherwise in `initialize`: a server asking again should
+                    // hear the same answer, not a different one.
+                    "workspace/workspaceFolders" => match &key.1 {
+                        Some(root) => json!([{
+                            "uri": dir_uri(root),
+                            "name": root
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default(),
+                        }]),
+                        None => Value::Null,
+                    },
                     _ => Value::Null,
                 };
                 let _ = writer.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
@@ -1446,6 +1789,36 @@ fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a server says it does with a `didChange`, in both spellings the
+    /// protocol allows — and the careful answer when it does not say, since a
+    /// server that never mentions ranges has not promised to understand one.
+    #[test]
+    fn a_server_is_told_the_splices_only_when_it_asked_for_them() {
+        assert_eq!(sync_kind(&json!({ "textDocumentSync": 2 })), 2);
+        assert_eq!(sync_kind(&json!({ "textDocumentSync": { "change": 2 } })), 2);
+        assert_eq!(sync_kind(&json!({ "textDocumentSync": { "openClose": true } })), 1);
+        assert_eq!(sync_kind(&json!({ "textDocumentSync": 1 })), 1);
+        assert_eq!(sync_kind(&json!({})), 1);
+        assert_eq!(sync_kind(&Value::Null), 1);
+    }
+
+    /// A question a server said it does not answer is not worth a round trip.
+    /// Saying nothing is not saying no, though: capabilities can be registered
+    /// after `initialize`, and a server that under-declares still answers.
+    #[test]
+    fn a_server_is_only_refused_what_it_said_it_does_not_do() {
+        let caps = json!({
+            "hoverProvider": true,
+            "referencesProvider": false,
+            "documentSymbolProvider": { "label": "things" },
+        });
+        assert!(provides(&caps, Ask::Hover));
+        assert!(provides(&caps, Ask::Symbols), "options are a yes");
+        assert!(!provides(&caps, Ask::References), "and false is the only no");
+        assert!(provides(&caps, Ask::Definition), "absent is not refused");
+        assert!(provides(&Value::Null, Ask::Hover), "nor is a server that said nothing");
+    }
 
     /// Two shapes of the same answer, one flat list out.
     ///

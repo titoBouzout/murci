@@ -301,6 +301,22 @@ pub struct Diagnostic {
     pub source: Option<String>,
 }
 
+/// One splice, as the language server counts: the range it replaced in the
+/// text *the server had*, and what went there instead.
+///
+/// LSP-native positions for the same reason a [`Diagnostic`]'s are — the
+/// server counts UTF-16 code units and the rope counts characters — except
+/// that these are converted eagerly, because the only moment the answer exists
+/// is before the splice lands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub line: usize,
+    pub start_u16: usize,
+    pub end_line: usize,
+    pub end_u16: usize,
+    pub text: String,
+}
+
 /// Something a prose checker has to say about a run of text: a misspelling, a
 /// repeated word, two spaces where one was meant.
 ///
@@ -416,6 +432,26 @@ pub struct Document {
     pub lsp_root: Option<std::path::PathBuf>,
     /// Edited since the last `didChange` was sent.
     pub lsp_dirty: bool,
+    /// The splices the server has not been told about yet, in the coordinates
+    /// it had when each of them happened — which is why they are recorded here
+    /// rather than worked out later: after the rope has moved on, where a
+    /// splice *was* is not a question the text can answer any more.
+    ///
+    /// Sending these instead of the whole file is the difference between a
+    /// keystroke costing the length of what was typed and costing the length
+    /// of the document, at both ends of the pipe: a server told the whole of a
+    /// 3MB file every time somebody pauses re-parses 3MB every time somebody
+    /// pauses.
+    pub lsp_changes: Vec<Change>,
+    /// The version the server has. With `lsp_changes` it is what says whether
+    /// the two agree: every splice bumps `version` by one and records one
+    /// change, so `lsp_synced + lsp_changes.len() == version` unless something
+    /// replaced the rope wholesale — a reload, a buffer restored — and then
+    /// the next message is the whole file rather than a lie about it.
+    ///
+    /// Derived from the numbers rather than a flag anybody has to remember to
+    /// set: a new way to replace the text cannot forget to say so.
+    pub lsp_synced: u64,
 
     /// Line runs with a grammar of their own — empty for a file, which is one
     /// language throughout, and for a hover, which is markdown throughout. The
@@ -518,6 +554,8 @@ impl Document {
             lsp_open: false,
             lsp_root: None,
             lsp_dirty: false,
+            lsp_changes: Vec::new(),
+            lsp_synced: 0,
             segments: Vec::new(),
             emphasis: Vec::new(),
             links: Vec::new(),
@@ -882,6 +920,22 @@ impl Document {
 
         let line = self.text.char_to_line(start);
 
+        // Where this splice is, said in the coordinates the server has, while
+        // the text it is about is still here to be asked. Only for a file the
+        // server has been told about: a scratch buffer recording changes
+        // nobody will ever be sent is a growing list for nothing.
+        if self.lsp_open {
+            let (start_line, start_u16) = self.lsp_position(start);
+            let (end_line, end_u16) = self.lsp_position(old_end);
+            self.lsp_changes.push(Change {
+                line: start_line,
+                start_u16,
+                end_line,
+                end_u16,
+                text: edit.inserted.clone(),
+            });
+        }
+
         if old_end > start {
             self.text.remove(start..old_end);
         }
@@ -978,6 +1032,40 @@ mod tests {
 
     fn doc(text: &str) -> Document {
         Document::new(None, Rope::from_str(text))
+    }
+
+    /// A splice records where it was in the coordinates the server has —
+    /// before it lands, because afterwards the text cannot say where it was —
+    /// and counts UTF-16 units, which is what the protocol counts.
+    #[test]
+    fn a_splice_is_recorded_where_the_server_thinks_it_is() {
+        let mut d = doc("let a = 1\nlet b = 2\n");
+        // Nothing is recorded for a buffer no server has been told about.
+        d.apply_edit(&Edit { start: 4, removed: String::new(), inserted: "x".into() });
+        assert!(d.lsp_changes.is_empty());
+
+        d.lsp_open = true;
+        d.lsp_synced = d.version;
+        // An insertion is an empty range at a point.
+        let at = d.text.line_to_char(1) + 4;
+        d.apply_edit(&Edit { start: at, removed: String::new(), inserted: "yz".into() });
+        assert_eq!(
+            d.lsp_changes,
+            vec![Change { line: 1, start_u16: 4, end_line: 1, end_u16: 4, text: "yz".into() }]
+        );
+        assert_eq!(d.text.line(1).to_string(), "let yzb = 2\n");
+
+        // A replacement covers what it replaced, in the text as the server had
+        // it — an emoji is one character here and two units there.
+        d.lsp_changes.clear();
+        d.lsp_synced = d.version;
+        d.apply_edit(&Edit { start: 0, removed: String::new(), inserted: "🙂".into() });
+        d.apply_edit(&Edit { start: 5, removed: "x".into(), inserted: "abc".into() });
+        assert_eq!(
+            d.lsp_changes[1],
+            Change { line: 0, start_u16: 6, end_line: 0, end_u16: 7, text: "abc".into() },
+            "the second splice is where the first one left it"
+        );
     }
 
     /// The URL a character is inside of, or nothing.

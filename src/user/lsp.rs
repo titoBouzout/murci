@@ -44,6 +44,26 @@ pub struct Lsp {
     pub format_code: bool,
     /// Columns that formatter is told to fit into.
     pub popup_code_width: usize,
+    /// How long a question may go unanswered before the editor says so, in
+    /// milliseconds. `0` waits forever.
+    ///
+    /// A server that stops answering is the one failure that used to be
+    /// invisible: nothing dies, nothing is reported, and the status line says
+    /// "hover…" until something else overwrites it. After this the question is
+    /// given up on, and a server that has left three in a row unanswered is
+    /// treated as wedged — killed and started again, with the open files
+    /// announced to its replacement.
+    ///
+    /// Generous by default: a cold rust-analyzer indexing a large project
+    /// really does take that long to say anything.
+    pub answer_timeout_ms: u64,
+    /// Megabytes tsserver may use, told to it at startup. `0` leaves it to
+    /// decide for itself.
+    ///
+    /// Left to itself on a big enough project it decides to use everything and
+    /// node aborts — a crash this editor has actually seen, and the reason the
+    /// files are now put back on the replacement.
+    pub typescript_memory_mb: usize,
 }
 
 impl Default for Lsp {
@@ -52,6 +72,8 @@ impl Default for Lsp {
             hover_delay_ms: 450,
             format_code: true,
             popup_code_width: 60,
+            answer_timeout_ms: 30_000,
+            typescript_memory_mb: 3072,
         }
     }
 }
@@ -90,6 +112,17 @@ impl Lsp {
         }
         // Narrower than this a formatter produces a column of fragments.
         self.popup_code_width = self.popup_code_width.clamp(20, 400);
+        // A second is not enough for a server that is still indexing, and past
+        // a few minutes nobody is still waiting for the answer. `0` is a real
+        // answer — "wait for ever" — so the floor leaves it alone.
+        if self.answer_timeout_ms > 0 {
+            self.answer_timeout_ms = self.answer_timeout_ms.clamp(1_000, 300_000);
+        }
+        // Below half a gigabyte tsserver cannot hold a project of any size; a
+        // ceiling nobody's machine has is not a limit. `0` is "say nothing".
+        if self.typescript_memory_mb > 0 {
+            self.typescript_memory_mb = self.typescript_memory_mb.clamp(512, 32_768);
+        }
         self
     }
 }
@@ -103,6 +136,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("hover_delay_ms", "How long the pointer rests on a word before the language server is asked what it is. 0 turns the hover off; the chord still asks."),
     ("format_code", "Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped."),
     ("popup_code_width", "How many columns that formatter is told to fit into."),
+    ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
+    ("typescript_memory_mb", "Megabytes tsserver is allowed, told to it at startup. Left to itself it runs out of node's heap on a big project and aborts. 0 says nothing and lets it decide."),
 ];
 
 #[cfg(test)]
