@@ -53,15 +53,15 @@ clean:
 # Fetched from Google Fonts rather than from the icons repository, because the
 # repository ships only the variable font: fifteen megabytes of axes to say
 # what one static instance says, and the renderer here draws the default
-# master anyway. `ICON_FONT_CSS` asks for that instance (24pt, weight 400, no
-# fill, no grade) and the stylesheet names the file, which carries a version
+# master anyway. `ICON_FONT_CSS` asks for that instance (24pt, weight 400,
+# filled, no grade) and the stylesheet names the file, which carries a version
 # in its path and so cannot be hardcoded.
 #
 # The codepoints are Symbols' own and live in `src/ui/icon.rs`; a test there
 # asks this font whether it has each of them, so a number from the wrong table
 # fails `make check` rather than drawing an unrelated picture.
-ICON_FONT ?= assets/fonts/MaterialSymbolsOutlined-Regular.ttf
-ICON_FONT_CSS ?= https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0
+ICON_FONT ?= assets/fonts/MaterialSymbolsOutlined-Filled.ttf
+ICON_FONT_CSS ?= https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,1,0
 
 icons:
 	@url=$$(curl -fsSL -H 'User-Agent: Mozilla/4.0' '$(ICON_FONT_CSS)' | grep -o 'https://[^)]*\.ttf'); \

@@ -301,7 +301,7 @@ assets/           laid out as the user folder is, so a template and the file it
   menus/          tab.json, editor.json, tree.json: the context menus
   session/        folders.json, the empty list a fresh folder starts with
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
-  fonts/MaterialSymbolsOutlined-Regular.ttf   the icon font, compiled in (`make icons`)
+  fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
   desktop/        text-editor.{desktop,svg}: Linux desktop integration
 ```
 

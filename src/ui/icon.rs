@@ -12,7 +12,7 @@
 //! which nothing else defines — reach Material. So an icon is a `&str` constant
 //! and a plain label renders it; no separate font family, no size juggling.
 
-/// Material Symbols Outlined, ~950 KB, compiled in. Apache-2.0, like the rest
+/// Material Symbols, filled, ~1.4 MB, compiled in. Apache-2.0, like the rest
 /// of the Material set — the licence travels with the file in the repository.
 ///
 /// *Symbols*, not the older *Icons*: Symbols is the set Google actually
@@ -21,9 +21,13 @@
 /// drawing. Under Icons they were not, which is how the tree came to be
 /// showing a folder nobody had picked.
 ///
-/// It is the static 24pt instance of the variable font (`wght` 400, `FILL` 0,
+/// It is the static 24pt instance of the variable font (`wght` 400, `FILL` 1,
 /// `GRAD` 0), because a variable font is rendered at its default master here
 /// anyway and the variable file is fifteen megabytes to say the same thing.
+/// Filled rather than hollow: an icon here is a mark a few points across
+/// beside a name, and at that size an outline is a ring of hairlines that the
+/// text next to it out-weighs — solid ink reads as one shape.
+///
 /// `make icons` refreshes it from Google Fonts, which is where the static
 /// instance is cut; it is compiled in, so an update is a rebuild and a commit
 /// rather than anything the editor can do to itself.
@@ -34,7 +38,7 @@
 /// change to this file and not just to the font. A test below checks every one
 /// of them against the font that ships, so a number typed from the wrong table
 /// fails the build rather than drawing an unrelated picture.
-const FONT: &[u8] = include_bytes!("../../assets/fonts/MaterialSymbolsOutlined-Regular.ttf");
+const FONT: &[u8] = include_bytes!("../../assets/fonts/MaterialSymbolsOutlined-Filled.ttf");
 
 const NAME: &str = "material-symbols";
 
