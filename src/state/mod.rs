@@ -6013,13 +6013,28 @@ impl AppState {
     ///
     /// Bounded by the number of windows, which is what a person opened by hand.
     pub fn root_for(&self, path: &Path) -> Option<PathBuf> {
+        self.workspace_containing(path)
+            .or_else(|| self.win().workspace.clone())
+    }
+
+    /// The project a path is actually *inside*, deepest one wins — and nothing
+    /// when it is inside none of them.
+    ///
+    /// The difference from [`root_for`] is the guess: a file under no
+    /// workspace at all is put in the window's project by `root_for`, which is
+    /// the right answer when a file is being opened *in* that window and the
+    /// wrong one every time afterwards. Which window is focused is not a fact
+    /// about a file, so anything re-deciding where a file already lives asks
+    /// this instead.
+    ///
+    /// [`root_for`]: Self::root_for
+    pub fn workspace_containing(&self, path: &Path) -> Option<PathBuf> {
         self.windows
             .iter()
             .filter_map(|win| win.workspace.as_ref())
             .filter(|root| path.starts_with(root))
             .max_by_key(|root| root.components().count())
             .cloned()
-            .or_else(|| self.win().workspace.clone())
     }
 
     /// Every root still worth a server: what the windows are working in, and
@@ -6056,8 +6071,15 @@ impl AppState {
             .filter(|(_, doc)| doc.lsp_open)
             .filter_map(|(id, doc)| {
                 let path = doc.path.clone()?;
-                let root = self.root_for(&path);
-                (root != doc.lsp_root).then_some((id, path, doc.language, doc.lsp_root.clone()))
+                // Containment, not `root_for`: a file that is inside no
+                // project stays with the server it was announced to. Asking
+                // `root_for` here moved every such file into whichever
+                // window's project was focused at the time — so opening a
+                // folder in a second window quietly took the first window's
+                // files with it, and closing that window took their server.
+                let root = self.workspace_containing(&path)?;
+                (Some(&root) != doc.lsp_root.as_ref())
+                    .then_some((id, path, doc.language, doc.lsp_root.clone()))
             })
             .collect();
         for (id, path, language, was) in moved {
@@ -6227,7 +6249,7 @@ impl AppState {
         // A server that never answers must not leave a growing map behind.
         // Only the newest few can still be interesting.
         self.asks.retain(|id, _| id + 32 > request);
-        let root = self.root_for(&path);
+        let root = self.query_root(doc_id, &path);
         w.lsp.query(request, kind, path, language, root, line, character);
         if !auto {
             self.set_status(format!("{}…", kind.label()));
@@ -6317,6 +6339,35 @@ impl AppState {
                 }
                 self.set_status(format!("{}: {err}", ask.kind.label()))
             }
+        }
+    }
+
+    /// Which server a question about `path` goes to.
+    ///
+    /// The one this document was *announced* to, which is the only one that
+    /// has been told what is in it. A document's root is decided once, when it
+    /// is announced, and every message about it since — every `didChange` —
+    /// has gone there.
+    ///
+    /// Working it out again from the windows is what broke: `root_for` answers
+    /// with the focused window's project for a file that is inside no project,
+    /// so opening and closing a second window changed the answer for a file
+    /// nobody had touched. The question then went to a server that had never
+    /// heard of the file — spawning an empty one — while the buffer carried on
+    /// talking to the one that had. That is the fourth rule from the server's
+    /// side: one file, one buffer, one server.
+    ///
+    /// A path that is *not* this document — a place linked from an answer, in
+    /// a file that need not be open at all — has no announcement to go by, so
+    /// it is asked of whichever project contains it.
+    fn query_root(&self, doc: DocId, path: &Path) -> Option<PathBuf> {
+        match self
+            .docs
+            .get(doc)
+            .filter(|d| d.lsp_open && d.path.as_deref() == Some(path))
+        {
+            Some(document) => document.lsp_root.clone(),
+            None => self.root_for(path),
         }
     }
 
@@ -12791,6 +12842,69 @@ mod tests {
         let session = state.session();
         assert_eq!(session.workspace, Some(PathBuf::from("/a")));
         assert_eq!(session.windows[0].workspace, Some(PathBuf::from("/a/inner")));
+    }
+
+    /// A second window comes and goes; the file in the first one keeps talking
+    /// to the server it has been talking to all along.
+    ///
+    /// This is what "the language server stops working when you close the
+    /// other window" was: a file under no project took its root from whichever
+    /// window was in front, so opening a folder in a second window moved it
+    /// there and closing that window moved it back — and the question went to
+    /// a server that had never been told about the file, which spawned an
+    /// empty one to answer nothing.
+    #[test]
+    fn a_file_in_no_project_keeps_its_server_when_a_window_comes_and_goes() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        // A window with no folder open: a file was opened on its own.
+        let path = PathBuf::from("/x/a.js");
+        let doc = state
+            .docs
+            .insert(Document::new(Some(path.clone()), Rope::from_str("let a = 1\n")));
+        state.open_doc_tab(doc);
+        state.notify_lsp_open(doc, &w);
+        assert_eq!(state.docs[doc].lsp_root, None);
+        assert_eq!(state.query_root(doc, &path), None);
+
+        // A second window, working in a project of its own.
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+        state.win_mut().workspace = Some(PathBuf::from("/y"));
+        state.resync_lsp_roots(&w);
+        assert_eq!(
+            state.docs[doc].lsp_root, None,
+            "another window's project is not this file's"
+        );
+
+        // And gone again. The file never moved, so neither does the question.
+        state.apply(Action::CloseWindow(second), &w);
+        assert!(state.docs[doc].lsp_open, "the file is still announced");
+        assert_eq!(
+            state.query_root(doc, &path),
+            None,
+            "the question goes to the server that has the file"
+        );
+
+        // A file that really is inside the new project does move into it —
+        // that is the case the re-announcing exists for.
+        let inside = PathBuf::from("/z/b.js");
+        let other = state
+            .docs
+            .insert(Document::new(Some(inside.clone()), Rope::from_str("let b = 2\n")));
+        state.open_doc_tab(other);
+        state.notify_lsp_open(other, &w);
+        state.win_mut().workspace = Some(PathBuf::from("/z"));
+        state.resync_lsp_roots(&w);
+        assert_eq!(state.docs[other].lsp_root, Some(PathBuf::from("/z")));
+        assert_eq!(state.docs[doc].lsp_root, None, "and the one outside it stays put");
+
+        // A document announced under a project that has since been closed is
+        // still asked of that server: it is the one holding the file. What the
+        // windows would say about the path now is not the question.
+        state.docs[doc].lsp_root = Some(PathBuf::from("/gone"));
+        assert_eq!(state.root_for(&path), Some(PathBuf::from("/z")));
+        assert_eq!(state.query_root(doc, &path), Some(PathBuf::from("/gone")));
     }
 
     /// A tab dragged out of its window goes to the window it was dropped on —

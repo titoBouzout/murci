@@ -679,10 +679,27 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             .cloned()
                             .collect();
                         for key in dead {
+                            let mut had_files = false;
                             if let Some(mut server) = servers.remove(&key) {
+                                had_files = !server.open.is_empty();
                                 let _ = server.child.kill();
                             }
                             pending.retain(|_, (owner, _, _)| *owner != key);
+                            // A root nobody is in should have no files in it
+                            // either, so this is a disagreement rather than a
+                            // tidy-up: something is still open on a server
+                            // being killed. Reported like a crash — the files
+                            // are announced again, to the server whose project
+                            // they are in now — because a document left
+                            // pointing at a killed server is the same silence,
+                            // whichever of us was wrong about the root.
+                            if had_files {
+                                let _ = actions.send(Action::LspServerLost {
+                                    language: key.0,
+                                    root: key.1,
+                                    reopen: true,
+                                });
+                            }
                         }
                     }
 
