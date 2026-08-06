@@ -88,7 +88,7 @@ const DISABLED_RULES: &[&str] = &[
 ];
 
 pub const LANGUAGE_TOOL: &str = "settings/language-tool.json";
-pub const DEFAULT_LANGUAGE_TOOL: &str = include_str!("../../assets/language-tool.json");
+pub const DEFAULT_LANGUAGE_TOOL: &str = include_str!("../../assets/settings/language-tool.json");
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn the_template_is_what_we_would_write() {
         crate::user::expect_asset(
-            "assets/language-tool.json",
+            "assets/settings/language-tool.json",
             DEFAULT_LANGUAGE_TOOL,
             &LanguageTool::default().to_jsonc().unwrap(),
         );

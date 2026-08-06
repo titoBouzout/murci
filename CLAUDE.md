@@ -286,14 +286,22 @@ src/
   tabs/           TabContent trait + registry: editor, welcome
   workers/        fs walk/watch, syntax highlight, LSP client, desktop
   syntax/         language registry, .sublime-syntax set, scope -> color
-assets/
-  settings.json   compiled-in default preferences, and the user template
-  theme.json      every padding and margin in the interface, likewise
+assets/           laid out as the user folder is, so a template and the file it
+                  becomes are at the same path under a different root
+  settings/       settings.json, language-tool.json: how it behaves
+  theme/          theme.json, and color-schemes/ with the built-in schemes
   shortcuts/      keymap.json + mousemap.json: the default bindings
   menus/          tab.json, editor.json, tree.json: the context menus
-  color-schemes/  the built-in schemes, and the README the user gets
-  text-editor.{desktop,svg}   Linux desktop integration
+  session/        folders.json, the empty list a fresh folder starts with
+  syntaxes/, fonts/   the READMEs that make the drop-in folders exist
+  fonts/MaterialIcons-Regular.ttf   the icon font, compiled in (`make icons`)
+  desktop/        text-editor.{desktop,svg}: Linux desktop integration
 ```
+
+The two roots line up on purpose: `assets/shortcuts/keymap.json` is written to
+`<install>/user/shortcuts/keymap.json`, and the only files without a
+counterpart are the ones the user never gets — the icon font and the desktop
+entry, which is why they are off in folders of their own.
 
 ## The user folder
 

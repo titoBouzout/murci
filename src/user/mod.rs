@@ -69,6 +69,13 @@ pub const FONTS_README: &str = "fonts/README.md";
 /// The files laid down when the folder is created, and their contents. The
 /// context menus are here too, so every one of them is visible and editable
 /// from the moment the folder exists.
+///
+/// `assets/` is laid out the same way, so each template sits at the path it
+/// will have in the user folder — `assets/theme/color-schemes/dark.json`
+/// becomes `<user>/theme/color-schemes/dark.json`. Sorting the folder by the
+/// question a file answers is only half the job if the copy it is made from is
+/// somewhere else entirely; a file that moves here moves there in the same
+/// change.
 const TEMPLATES: &[(&str, &str)] = &[
     (SETTINGS, settings::DEFAULT_SETTINGS),
     (THEME, theme::DEFAULT_THEME),
@@ -93,7 +100,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     ),
     (
         schemes::README,
-        include_str!("../../assets/color-schemes/README.md"),
+        include_str!("../../assets/theme/color-schemes/README.md"),
     ),
     (FONTS_README, include_str!("../../assets/fonts/README.md")),
 ];
@@ -137,7 +144,7 @@ const MOVED_DIRS: &[(&str, &str)] = &[("color-schemes", SCHEMES_DIR)];
 /// correct default and a terrible thing to restore over a list of projects.
 const DATA_FILES: &[(&str, &str)] = &[(
     folders::FOLDERS,
-    include_str!("../../assets/folders.json"),
+    include_str!("../../assets/session/folders.json"),
 )];
 
 /// Write a settings-shaped struct as the user reads it: every entry under the

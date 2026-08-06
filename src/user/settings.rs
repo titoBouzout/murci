@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::panels::PanelId;
 use crate::state::action::Side;
 
-pub const DEFAULT_SETTINGS: &str = include_str!("../../assets/settings.json");
+pub const DEFAULT_SETTINGS: &str = include_str!("../../assets/settings/settings.json");
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -543,7 +543,7 @@ mod doc_tests {
     #[test]
     fn the_template_is_what_we_would_write() {
         super::super::expect_asset(
-            "assets/settings.json",
+            "assets/settings/settings.json",
             DEFAULT_SETTINGS,
             &Settings::default().to_jsonc().unwrap(),
         );

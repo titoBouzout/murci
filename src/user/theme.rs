@@ -18,7 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_THEME: &str = include_str!("../../assets/theme.json");
+pub const DEFAULT_THEME: &str = include_str!("../../assets/theme/theme.json");
 
 /// Padding or margin, in points, on each side.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -431,7 +431,7 @@ mod tests {
     #[test]
     fn the_template_is_what_we_would_write() {
         super::super::expect_asset(
-            "assets/theme.json",
+            "assets/theme/theme.json",
             DEFAULT_THEME,
             &super::super::documented(&Metrics::default(), DOCS).unwrap(),
         );

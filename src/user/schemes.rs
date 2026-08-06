@@ -33,8 +33,8 @@ pub const DEFAULT_SCHEME: &str = "dark";
 /// The ones compiled in: always there, never in the user's way, and what a
 /// broken or missing user scheme falls back to.
 pub const BUILT_IN: &[(&str, &str)] = &[
-    ("dark", include_str!("../../assets/color-schemes/dark.json")),
-    ("light", include_str!("../../assets/color-schemes/light.json")),
+    ("dark", include_str!("../../assets/theme/color-schemes/dark.json")),
+    ("light", include_str!("../../assets/theme/color-schemes/light.json")),
 ];
 
 /// One scheme the switcher can offer: what to show, and what to store in
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn the_dark_template_is_what_we_would_write() {
         super::super::expect_asset(
-            "assets/color-schemes/dark.json",
+            "assets/theme/color-schemes/dark.json",
             BUILT_IN[0].1,
             &to_jsonc(&Theme::default()),
         );

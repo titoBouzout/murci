@@ -21,7 +21,7 @@
 /// the editor can do to itself. The codepoints below are that set's, and the
 /// actively developed set — Material Symbols — renumbers all of them, so
 /// moving to it would be a change to this file and not just to the font.
-const FONT: &[u8] = include_bytes!("../../assets/MaterialIcons-Regular.ttf");
+const FONT: &[u8] = include_bytes!("../../assets/fonts/MaterialIcons-Regular.ttf");
 
 const NAME: &str = "material-icons";
 
@@ -178,7 +178,7 @@ pub fn symbol(kind: u32) -> (&'static str, crate::syntax::Style) {
 /// plate is still shipped, as `text-editor-dark.svg` beside it, for a desktop
 /// whose panels are dark — it is a `.desktop` entry pointing at the other
 /// file, not a setting here, since the launcher's icon is the launcher's.
-const APP_SVG: &str = include_str!("../../assets/text-editor.svg");
+const APP_SVG: &str = include_str!("../../assets/desktop/text-editor.svg");
 
 /// How big the window icon is rasterised, in pixels. Twice the artwork's 64,
 /// because a title bar on a scaled desktop asks for more than 64 and scaling a

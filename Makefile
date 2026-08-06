@@ -53,13 +53,13 @@ clean:
 ICON_FONT_URL ?= https://raw.githubusercontent.com/google/material-design-icons/master/font/MaterialIcons-Regular.ttf
 
 icons:
-	@curl -fsSL -o assets/MaterialIcons-Regular.ttf.new $(ICON_FONT_URL)
-	@if cmp -s assets/MaterialIcons-Regular.ttf.new assets/MaterialIcons-Regular.ttf; then \
-	  rm -f assets/MaterialIcons-Regular.ttf.new; \
+	@curl -fsSL -o assets/fonts/MaterialIcons-Regular.ttf.new $(ICON_FONT_URL)
+	@if cmp -s assets/fonts/MaterialIcons-Regular.ttf.new assets/fonts/MaterialIcons-Regular.ttf; then \
+	  rm -f assets/fonts/MaterialIcons-Regular.ttf.new; \
 	  echo "icon font: already up to date"; \
 	else \
-	  mv assets/MaterialIcons-Regular.ttf.new assets/MaterialIcons-Regular.ttf; \
-	  echo "icon font: updated — rebuild and commit assets/MaterialIcons-Regular.ttf"; \
+	  mv assets/fonts/MaterialIcons-Regular.ttf.new assets/fonts/MaterialIcons-Regular.ttf; \
+	  echo "icon font: updated — rebuild and commit assets/fonts/MaterialIcons-Regular.ttf"; \
 	fi
 
 install: install-bin install-desktop
@@ -68,8 +68,8 @@ install: install-bin install-desktop
 install-bin: build
 	install -d $(INSTALL_DIR)
 	install -m 755 $(TARGET) $(INSTALL_DIR)/$(BIN)
-	install -m 644 assets/text-editor.svg $(INSTALL_DIR)/$(BIN).svg
-	install -m 644 assets/text-editor-dark.svg $(INSTALL_DIR)/$(BIN)-dark.svg
+	install -m 644 assets/desktop/text-editor.svg $(INSTALL_DIR)/$(BIN).svg
+	install -m 644 assets/desktop/text-editor-dark.svg $(INSTALL_DIR)/$(BIN)-dark.svg
 
 # Desktop integration is Linux/BSD only; skip it silently elsewhere.
 install-desktop:
@@ -77,7 +77,7 @@ install-desktop:
 	  install -d $(APPDIR); \
 	  sed -e 's|@BIN@|$(INSTALL_DIR)/$(BIN)|' \
 	      -e 's|^Icon=.*|Icon=$(INSTALL_DIR)/$(BIN).svg|' \
-	    assets/text-editor.desktop > $(APPDIR)/$(BIN).desktop; \
+	    assets/desktop/text-editor.desktop > $(APPDIR)/$(BIN).desktop; \
 	  update-desktop-database $(APPDIR) 2>/dev/null || true; \
 	fi
 
