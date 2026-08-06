@@ -115,13 +115,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     super::button::icon_menu(state, ui, super::icon::FOLDERS, "Folders", |ui| {
                         actions.extend(folders_menu(state, ui));
                     });
-                    let flip = match state.settings().sidebar_side {
-                        Side::Left => (super::icon::CHEVRON_RIGHT, Side::Right, "Move sidebar right"),
-                        Side::Right => (super::icon::CHEVRON_LEFT, Side::Left, "Move sidebar left"),
-                    };
-                    if super::button::icon(state, ui, flip.0, flip.2, false).clicked() {
-                        actions.push(Action::SetSidebarSide(flip.1));
-                    }
+                    // No button for which edge the sidebar sits on. It is
+                    // decided once and then not thought about again, so a
+                    // button for it spends a corner of every window on a
+                    // question nobody is asking — `sidebar_side` in the
+                    // settings answers it, and "Sidebar Left"/"Sidebar Right"
+                    // are in the palette for the once it changes.
                 });
             },
             );

@@ -109,8 +109,6 @@ pub const SEARCH: &str = "\u{e8b6}";
 pub const DOWNLOAD: &str = "\u{e2c4}";
 pub const WARNING: &str = "\u{e002}";
 pub const ERROR: &str = "\u{e000}";
-pub const CHEVRON_LEFT: &str = "\u{e5cb}";
-pub const CHEVRON_RIGHT: &str = "\u{e5cc}";
 /// What a switch in a menu wears: a box, ticked or empty. Both are drawn, never
 /// one and a blank — an empty box says "this can be turned on", and a gap says
 /// nothing at all.
