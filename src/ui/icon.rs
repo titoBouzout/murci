@@ -112,7 +112,15 @@ pub const CLOSE: &str = "\u{e5cd}"; // close
 /// and the two overlapping squares every desktop draws for "put it back". The
 /// marks are the ones a title bar would have worn, since this is the title bar.
 pub const MINIMIZE: &str = "\u{e931}"; // minimize
-pub const MAXIMIZE: &str = "\u{e3c6}"; // crop_square
+/// `check_box_outline_blank` rather than the obvious `crop_square`, which is
+/// the same picture in the outlined font and a solid block in this one: the
+/// font compiled in is the *filled* instance, and filling a square outline
+/// leaves a square. This is the one glyph in the set whose whole subject is a
+/// square that stays empty when filled — the box beside a menu switch, which is
+/// why `CHECK_BOX_BLANK` is the same number for a different reason. The test
+/// below draws it and looks at the middle, so a swap back to a glyph that fills
+/// in fails the build rather than the eye.
+pub const MAXIMIZE: &str = "\u{e835}"; // check_box_outline_blank
 pub const RESTORE: &str = "\u{e3e0}"; // filter_none
 pub const ADD: &str = "\u{e145}"; // add
 pub const FOLDER: &str = "\u{e2c7}"; // folder
@@ -418,6 +426,50 @@ mod tests {
         // that stands for a server having invented a number.
         for kind in 0..=27 {
             has(super::symbol(kind).0, "a symbol kind's icon");
+        }
+    }
+
+    /// The maximize button is a square you can see through, not a block.
+    ///
+    /// The font compiled in is the filled instance of Material Symbols, and
+    /// `crop_square` — the name anyone reaches for — is drawn there as a solid
+    /// square: the corner grew a black tile where the maximize button had been,
+    /// and no test noticed, because the codepoint was in the font and the glyph
+    /// was the right one. So the glyph is rasterized and the middle of it is
+    /// asked whether it has ink. An outline says no; anything filled says yes.
+    ///
+    /// The same question is worth asking of the empty checkbox, which is the
+    /// same glyph for the same reason, and would be the wrong picture in a menu
+    /// long before anybody worked out why.
+    #[test]
+    fn the_hollow_icons_are_hollow() {
+        use ab_glyph::{Font, ScaleFont};
+        let font = ab_glyph::FontRef::try_from_slice(super::FONT).expect("the icon font parses");
+        // Big enough that "the middle" is unambiguously inside the shape rather
+        // than a stroke's worth of antialiasing.
+        const SIZE: f32 = 48.0;
+        let scaled = font.as_scaled(SIZE);
+        for (icon, name) in [
+            (super::MAXIMIZE, "MAXIMIZE"),
+            (super::CHECK_BOX_BLANK, "CHECK_BOX_BLANK"),
+        ] {
+            let ch = icon.chars().next().expect("an icon is one character");
+            let glyph = font.glyph_id(ch).with_scale(SIZE);
+            let outline = scaled.outline_glyph(glyph).expect("the glyph has an outline");
+            let bounds = outline.px_bounds();
+            let (w, h) = (bounds.width() as usize, bounds.height() as usize);
+            let mut coverage = vec![0f32; w * h];
+            outline.draw(|x, y, c| {
+                let (x, y) = (x as usize, y as usize);
+                if x < w && y < h {
+                    coverage[y * w + x] = c;
+                }
+            });
+            assert!(
+                coverage[(h / 2) * w + w / 2] < 0.5,
+                "{name} ({:04x}) is filled in the middle: it draws as a solid block",
+                ch as u32
+            );
         }
     }
 
