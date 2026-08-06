@@ -190,11 +190,20 @@ impl FileTree {
 
     /// Promote a folder to a root of its own. Already-shown folders are a
     /// no-op, so asking twice does not stack two copies of it.
-    pub fn add_root(&mut self, path: PathBuf) -> bool {
+    ///
+    /// `first` puts it at the top of the list rather than the bottom. A folder
+    /// the user has just asked for is the one they want to look at, and the
+    /// bottom of a sidebar already showing three projects is off the screen;
+    /// a session putting its roots back wants them in the order it wrote them,
+    /// which is what appending gives.
+    pub fn add_root(&mut self, path: PathBuf, first: bool) -> bool {
         if self.roots.contains(&path) {
             return false;
         }
-        self.roots.push(path);
+        match first {
+            true => self.roots.insert(0, path),
+            false => self.roots.push(path),
+        }
         true
     }
 
@@ -443,9 +452,9 @@ mod tests {
         cache.listings.insert(root, root_listing);
 
         let (user, user_listing) = listing("/user", &[("keymap.json", false)]);
-        assert!(tree.add_root(user.clone()));
+        assert!(tree.add_root(user.clone(), false));
         // Adding the same folder twice must not stack two copies of it.
-        assert!(!tree.add_root(user.clone()));
+        assert!(!tree.add_root(user.clone(), false));
         cache.listings.insert(user.clone(), user_listing);
 
         let names: Vec<String> =
@@ -544,7 +553,7 @@ mod tests {
     fn ancestors_stop_at_the_containing_root() {
         let mut tree = FileTree::default();
         tree.reset(PathBuf::from("/project"));
-        tree.add_root(PathBuf::from("/home/user/.config/text-editor"));
+        tree.add_root(PathBuf::from("/home/user/.config/text-editor"), false);
 
         assert_eq!(
             tree.ancestors_within_roots(Path::new("/project/src/ui/menu.rs")),
@@ -571,7 +580,7 @@ mod tests {
     fn a_root_can_be_dragged_to_another_place() {
         let mut tree = FileTree::default();
         for path in ["/a", "/b", "/c"] {
-            tree.add_root(PathBuf::from(path));
+            tree.add_root(PathBuf::from(path), false);
         }
         assert!(tree.move_root(Path::new("/c"), 0));
         assert_eq!(
@@ -590,7 +599,7 @@ mod tests {
     fn roots_come_and_go() {
         let mut tree = FileTree::default();
         tree.reset(PathBuf::from("/project"));
-        assert!(tree.add_root(PathBuf::from("/project/src")));
+        assert!(tree.add_root(PathBuf::from("/project/src"), false));
         assert!(tree.is_root(Path::new("/project/src")));
         assert_eq!(
             tree.roots,
@@ -609,6 +618,24 @@ mod tests {
         assert!(tree.rows(&TreeCache::default()).is_empty());
     }
 
+    /// A folder the user has just asked for lands at the top, where the tree
+    /// scrolls to; a session's roots come back in the order it wrote them.
+    #[test]
+    fn an_asked_for_root_lands_first() {
+        let mut tree = FileTree::default();
+        tree.reset(PathBuf::from("/project"));
+        assert!(tree.add_root(PathBuf::from("/restored"), false));
+        assert!(tree.add_root(PathBuf::from("/asked"), true));
+        assert_eq!(
+            tree.roots,
+            [
+                PathBuf::from("/asked"),
+                PathBuf::from("/project"),
+                PathBuf::from("/restored")
+            ]
+        );
+    }
+
     /// A root leaving takes what was open and picked under it. What stays is
     /// what another root still shows — a folder promoted out of a project keeps
     /// its shape when its own row goes, because the project is still there.
@@ -616,7 +643,7 @@ mod tests {
     fn a_root_leaving_takes_its_open_folders() {
         let mut tree = FileTree::default();
         tree.reset(PathBuf::from("/project"));
-        tree.add_root(PathBuf::from("/elsewhere"));
+        tree.add_root(PathBuf::from("/elsewhere"), false);
         for dir in ["/project/src", "/elsewhere/lib", "/elsewhere/lib/deep"] {
             tree.expanded.insert(PathBuf::from(dir));
         }
@@ -639,7 +666,7 @@ mod tests {
 
         // Promoted out of a root that stays: nothing left the screen, so
         // nothing it remembered is dropped.
-        tree.add_root(PathBuf::from("/project/src"));
+        tree.add_root(PathBuf::from("/project/src"), false);
         assert!(tree.remove_root(Path::new("/project/src")));
         assert!(tree.expanded.contains(Path::new("/project/src")));
         assert_eq!(tree.selected, [PathBuf::from("/project/src/main.rs")]);
@@ -650,7 +677,7 @@ mod tests {
     fn visible_dirs_are_roots_plus_expanded() {
         let mut tree = FileTree::default();
         tree.reset(PathBuf::from("/project"));
-        tree.add_root(PathBuf::from("/user"));
+        tree.add_root(PathBuf::from("/user"), false);
         tree.expanded.insert(PathBuf::from("/project/src"));
 
         assert_eq!(

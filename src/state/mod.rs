@@ -1243,7 +1243,7 @@ impl AppState {
                     }
                 });
             }
-            Action::AddTreeRoot(path) => self.add_tree_root(path, true, w),
+            Action::AddTreeRoot(path) => self.add_tree_root(path, true, true, w),
             Action::RemoveTreeRoot(path) => {
                 if !self.tree_mut().remove_root(&path) {
                     return;
@@ -3512,11 +3512,22 @@ impl AppState {
     /// back opens only if that is how it was left: a folder the user shut is a
     /// folder they said they were done with, and it must not be sitting open
     /// again next start. Shut, it costs one row and no listing at all.
-    fn add_tree_root(&mut self, path: PathBuf, expand: bool, w: &Workers) {
+    ///
+    /// `first` says the same thing about *where* it lands: a folder just asked
+    /// for goes to the top of the sidebar and the tree scrolls there, so what
+    /// arrived is what you are looking at rather than something appended below
+    /// the fold. A session puts its roots back in the order it wrote them.
+    fn add_tree_root(&mut self, path: PathBuf, expand: bool, first: bool, w: &Workers) {
         let path = path.canonicalize().unwrap_or(path);
         self.apply(Action::RememberFolder(path.clone()), w);
-        if self.tree_mut().add_root(path.clone()) {
+        if self.tree_mut().add_root(path.clone(), first) {
             self.set_status(format!("showing {}", path.display()));
+            if first {
+                // The row is already there — a root is synthesised rather than
+                // listed — so this is filled on the next frame, and it is row
+                // zero, which is the top of the list.
+                self.tree_mut().reveal = Some(path.clone());
+            }
         }
         self.select_path(path.clone(), SelectMode::Replace);
         if expand {
@@ -3553,7 +3564,7 @@ impl AppState {
         let open: HashSet<&Path> = window.expanded.iter().map(|p| p.as_path()).collect();
         for root in roots.iter().filter(|root| root.is_dir()) {
             let expand = open.contains(root.as_path());
-            self.add_tree_root(root.clone(), expand, w);
+            self.add_tree_root(root.clone(), expand, false, w);
         }
         // The workspace comes back as a root because `SetWorkspace` says so.
         // If the session says it was closed, close it again — a row the user
