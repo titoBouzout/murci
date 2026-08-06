@@ -50,6 +50,18 @@ pub fn is_url(text: &str) -> bool {
         .any(|scheme| text.starts_with(scheme))
 }
 
+/// The file a `file:` URI names, and the place in it, or nothing when the URI
+/// is not one.
+///
+/// A URI is a path that has been spelled for a browser, and a language server
+/// writes its links that way: the answer for `"".replace` links its parameter
+/// as `[searchValue](file:///…/lib.es5.d.ts#L1234%2C33)`. That is a file on
+/// this disk at a line and a column — the editor's, not the desktop's — so a
+/// URL is asked this before it is handed to a browser.
+pub fn file_uri(url: &str) -> Option<Spec> {
+    url.starts_with("file://").then(|| spec(url)).flatten()
+}
+
 /// The path-like run of text around a column of one line.
 ///
 /// `col` is a character index into `line`; a caret sitting just past the end of
@@ -175,21 +187,32 @@ fn spec(raw: &str) -> Option<Spec> {
     let mut line = None;
     let mut col = None;
     if let Some((head, tail)) = text.rsplit_once("#L") {
-        if let Ok(n) = tail.parse::<usize>() {
+        // `#L42`, and `#L42,5` — how a language server writes the place its
+        // link points at, with the comma percent-encoded until `unescape`
+        // above put it back.
+        let (number, rest) = match tail.split_once([',', ':']) {
+            Some((number, rest)) => (number, Some(rest)),
+            None => (tail, None),
+        };
+        if let Ok(n) = number.parse::<usize>() {
             line = Some(n);
+            col = rest.and_then(|rest| rest.parse::<usize>().ok());
             text = head.to_string();
         }
     }
     // Twice, so `x.rs:42:5` gives up the column and then the line. A `:` with
-    // anything but digits after it is part of the name and stops this.
-    for slot in [&mut col, &mut line] {
-        let Some((head, tail)) = text.rsplit_once(':') else { break };
-        let Ok(n) = tail.parse::<usize>() else { break };
-        if head.is_empty() {
-            break;
+    // anything but digits after it is part of the name and stops this. Skipped
+    // when a `#L` already said where to go: the place is named once.
+    if line.is_none() {
+        for slot in [&mut col, &mut line] {
+            let Some((head, tail)) = text.rsplit_once(':') else { break };
+            let Ok(n) = tail.parse::<usize>() else { break };
+            if head.is_empty() {
+                break;
+            }
+            *slot = Some(n);
+            text = head.to_string();
         }
-        *slot = Some(n);
-        text = head.to_string();
     }
     // Only a column came off: it was the line all along.
     if line.is_none() {
@@ -285,6 +308,32 @@ mod tests {
     }
     fn text_at(line: &str, col: usize) -> Option<String> {
         at(line, col).map(|s| s.text)
+    }
+
+    /// A language server writes its links as URIs, and every part of one — the
+    /// scheme, the percent-encoding, the place after the `#` — is spelling,
+    /// not name.
+    #[test]
+    fn a_file_uri_is_a_path_and_a_place_in_it() {
+        let spec = file_uri("file:///usr/lib/node_modules/typescript/lib/lib.es5.d.ts#L1234%2C33")
+            .expect("a file URI is a path");
+        assert_eq!(
+            spec,
+            Spec {
+                text: "/usr/lib/node_modules/typescript/lib/lib.es5.d.ts".into(),
+                line: Some(1234),
+                col: Some(33),
+            }
+        );
+        // A space is written `%20`, and a URI with nothing after the name is
+        // just the file.
+        assert_eq!(
+            file_uri("file:///home/tito/my%20notes.md").map(|s| s.text).as_deref(),
+            Some("/home/tito/my notes.md")
+        );
+        // Everything else stays the desktop's.
+        assert_eq!(file_uri("https://example.com/x#L2"), None);
+        assert_eq!(file_uri("/plain/path.rs"), None);
     }
 
     /// The shapes a path actually turns up in, and where the caret is when

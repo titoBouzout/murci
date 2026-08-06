@@ -696,7 +696,14 @@ impl Document {
     /// filesystem's answer, off this thread ([`crate::state::LinkProbe`]).
     pub fn link_at(&self, at: usize) -> Option<(usize, usize, LinkTarget)> {
         if let Some((start, end, url)) = self.url_at(at) {
-            return Some((start, end, LinkTarget::Url(url)));
+            // A `file:` URI is a file on this disk however it was spelled, and
+            // the editor is what opens those. A hover answer writes its links
+            // that way — the `searchValue` in `"".replace` is one — and
+            // handing it to the desktop opened the user's browser on a `.d.ts`.
+            return Some(match crate::state::paths::file_uri(&url) {
+                Some(spec) => (start, end, LinkTarget::Path(spec)),
+                None => (start, end, LinkTarget::Url(url)),
+            });
         }
         self.path_at(at)
     }
@@ -998,6 +1005,37 @@ mod tests {
         }
         assert!(d.link_at(2).is_none());
         assert!(d.link_at(end + 1).is_none());
+    }
+
+    /// A hover answer links what it names, and it writes those links as
+    /// `file:` URIs: the word `searchValue` in the answer for `"".replace` is
+    /// one. It used to be handed to the desktop, which opened the user's
+    /// browser on a `.d.ts` — it is a file, at a line, and the editor has it.
+    #[test]
+    fn a_file_uri_in_an_answer_opens_here_and_not_in_a_browser() {
+        let mut d = doc("(method) String.replace(searchValue: string): string");
+        let start = d.text.to_string().find("searchValue").unwrap();
+        let end = start + "searchValue".len();
+        d.links = vec![crate::syntax::Link {
+            line: 0,
+            start: start as u32,
+            end: end as u32,
+            url: "file:///usr/lib/typescript/lib.es5.d.ts#L1234%2C33".into(),
+        }];
+
+        let (from, to, target) = d.link_at(start + 3).unwrap();
+        assert_eq!((from, to), (start, end));
+        assert_eq!(
+            target,
+            LinkTarget::Path(crate::state::paths::Spec {
+                text: "/usr/lib/typescript/lib.es5.d.ts".into(),
+                line: Some(1234),
+                col: Some(33),
+            })
+        );
+        // A link to the web in the same answer is still the desktop's.
+        d.links[0].url = "https://example.com/x".into();
+        assert_eq!(url(&d, start + 3).as_deref(), Some("https://example.com/x"));
     }
 
     #[test]
