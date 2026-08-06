@@ -499,7 +499,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),
     ("sidebar_width", "How wide the sidebar opens, in points."),
     ("sidebar_visible", "Whether the sidebar is shown at all."),
-    ("panel", "Which sidebar panel a new window opens on: \"files\", \"search\" or \"diagnostics\"."),
+    ("panel", "Which sidebar panel a new window opens on: \"files\" or \"search\"."),
     ("tree_animation", "Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch."),
     ("hover_delay_ms", "How long the pointer rests on a word before it is asked about: the language server, for what the word is, and the prose checker's report, where the word carries a mark. 0 turns both off; the chords still work."),
     ("scroll_past_end", "Let a view scroll past the last line, leaving the end of the file above the bottom."),

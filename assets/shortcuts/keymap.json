@@ -82,7 +82,6 @@
   { "keys": "ctrl+f", "command": "find_and_replace" },
   { "keys": "ctrl+shift+f", "command": "find_files_named" },
   { "keys": "ctrl+shift+e", "command": "show_panel", "args": { "panel": "files" } },
-  { "keys": "ctrl+shift+m", "command": "show_panel", "args": { "panel": "diagnostics" } },
 
   { "keys": "ctrl+=", "command": "adjust_zoom", "args": { "delta": 0.1 } },
   { "keys": "ctrl++", "command": "adjust_zoom", "args": { "delta": 0.1 } },

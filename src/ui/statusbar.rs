@@ -454,14 +454,30 @@ fn lsp(
     }
 
     let status = state.lsp_status(doc.language);
-    let label = small(format!("LSP: {}", status.label()));
-    // A missing server is the one status you can do something about, so it is
-    // a button: it resolves the same command the Code menu does, and shows
-    // what would run before running anything.
+    // A missing server is the one status you can do something about, and since
+    // the sidebar no longer carries a list of servers this is the only place
+    // that offers it: not a dim fact you may click, but a button saying what
+    // it would install, in the colour the rest of the line uses for "there is
+    // something here". It resolves the same command the Code menu does, and
+    // shows what would run before running anything.
+    //
+    // Only `NotInstalled`, which is the server having been looked for and not
+    // found. `NotConfigured` is also what a language reads as before the
+    // worker has said anything about it, and a button that appears for a frame
+    // on a file that does have a server would be the line lying about the file
+    // in front of the user.
     match status {
-        LspStatus::NotInstalled(_) => {
-            let response = ui.selectable_label(false, label);
-            super::tooltip::on(state, &response, "no server: click to install one");
+        LspStatus::NotInstalled(command) => {
+            let response = ui.button(
+                egui::RichText::new(format!("{} install {command}", super::icon::DOWNLOAD))
+                    .size(11.0)
+                    .color(theme.accent),
+            );
+            super::tooltip::on(
+                state,
+                &response,
+                "no language server for this file: click to see what would be installed",
+            );
             if response.clicked() {
                 if let Some(view) = state.focus() {
                     actions.push(Action::OfferInstall { view });
@@ -469,7 +485,7 @@ fn lsp(
             }
         }
         _ => {
-            fact(ui, pad, label);
+            fact(ui, pad, small(format!("LSP: {}", status.label())));
         }
     }
     actions

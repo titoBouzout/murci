@@ -553,10 +553,6 @@ impl Command {
                 "Show Search Panel".into(),
                 Command::ShowPanel(PanelId::Search),
             ),
-            (
-                "Show Diagnostics Panel".into(),
-                Command::ShowPanel(PanelId::Diagnostics),
-            ),
             ("Refresh File Tree".into(), Command::RefreshTree),
             ("Zoom In".into(), Command::AdjustZoom(0.1)),
             ("Zoom Out".into(), Command::AdjustZoom(-0.1)),
@@ -778,7 +774,6 @@ impl Command {
             "show_panel" => Command::ShowPanel(match string("panel")?.as_str() {
                 "files" | "filetree" | "explorer" => PanelId::Files,
                 "search" | "find" => PanelId::Search,
-                "diagnostics" | "problems" => PanelId::Diagnostics,
                 other => return Err(format!("unknown panel `{other}`")),
             }),
             "sidebar_side" => Command::SidebarSide(match string("side")?.as_str() {

@@ -47,7 +47,7 @@
   // Whether the sidebar is shown at all.
   "sidebar_visible": true,
 
-  // Which sidebar panel a new window opens on: "files", "search" or "diagnostics".
+  // Which sidebar panel a new window opens on: "files" or "search".
   "panel": "files",
 
   // Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch.

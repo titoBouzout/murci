@@ -104,6 +104,9 @@ pub const LINK: &str = "\u{e157}";
 /// The handle you drag something by — the tab bar's grip.
 pub const DRAG: &str = "\u{e945}";
 pub const SEARCH: &str = "\u{e8b6}";
+/// An arrow into a tray: the status line's offer to fetch a language server
+/// this machine does not have.
+pub const DOWNLOAD: &str = "\u{e2c4}";
 pub const WARNING: &str = "\u{e002}";
 pub const ERROR: &str = "\u{e000}";
 pub const CHEVRON_LEFT: &str = "\u{e5cb}";

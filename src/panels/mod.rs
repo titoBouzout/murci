@@ -1,16 +1,28 @@
-pub mod diagnostics;
 pub mod filetree;
 pub mod search;
 
 use crate::state::action::Action;
 use crate::ui::Ctx;
 
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PanelId {
     Files,
     Search,
-    Diagnostics,
+}
+
+/// A name this build does not know is the files panel, not a parse error: a
+/// settings file still naming a panel that no longer exists — `diagnostics`,
+/// which the status bar says better than a list ever did — must not take the
+/// rest of the user's settings down with it.
+impl<'de> serde::Deserialize<'de> for PanelId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        Ok(match name.as_str() {
+            "search" => PanelId::Search,
+            _ => PanelId::Files,
+        })
+    }
 }
 
 /// A sidebar panel. Like tabs, `ui` takes `&self` and returns intents, so a
@@ -36,6 +48,5 @@ pub fn default_panels() -> Vec<Box<dyn Panel>> {
     vec![
         Box::new(filetree::FileTreePanel),
         Box::new(search::SearchPanel),
-        Box::new(diagnostics::DiagnosticsPanel),
     ]
 }
