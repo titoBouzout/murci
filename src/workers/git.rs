@@ -59,7 +59,7 @@ pub fn run(actions: &Sender<Action>, req: u64, plan: Run, cancel: Arc<AtomicBool
             for step in &plan.steps {
                 outcome = match step {
                     Step::Git(argv) => {
-                        invoke(&plan.root, argv, &actions, req, &cancel, &budget)
+                        invoke(&plan.root, argv, &plan.op, &actions, req, &cancel, &budget)
                     }
                     Step::Ignore(rel) => {
                         let (ok, said) = ignore(&plan.root, rel);
@@ -134,6 +134,7 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
 fn invoke(
     root: &std::path::Path,
     argv: &[String],
+    op: &crate::git::Op,
     actions: &Sender<Action>,
     req: u64,
     cancel: &Arc<AtomicBool>,
@@ -186,9 +187,13 @@ fn invoke(
     if cancel.load(Ordering::Relaxed) {
         return Outcome::Cancelled;
     }
-    match status.map(|s| s.success()).unwrap_or(false) {
-        true => Outcome::Done,
-        false => Outcome::Failed,
+    // A non-zero exit is a failure for everything except the one command whose
+    // answer *is* its exit status: `diff --no-index` says "they differ" with a
+    // 1, and having found a difference is not something going wrong.
+    match status {
+        Ok(status) if status.success() => Outcome::Done,
+        Ok(status) if op.ok_exit(status.code()) => Outcome::Done,
+        _ => Outcome::Failed,
     }
 }
 

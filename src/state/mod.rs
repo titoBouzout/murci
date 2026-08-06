@@ -3863,15 +3863,24 @@ impl AppState {
         self.win_mut().palette = None;
 
         // `init` and `clone` are asked before there is a repository, so they
-        // take the folder that was pointed at; everything else needs one.
-        let repos = match op.needs_repo() {
-            true => crate::git::repos(&paths),
-            false => crate::git::dirs(&paths),
+        // take the folder that was pointed at; a comparison is two paths and
+        // the folder they have in common; everything else needs a repository.
+        let repos = match &op {
+            crate::git::Op::Compare => crate::git::pair(&paths).into_iter().collect(),
+            op if op.needs_repo() => crate::git::repos(&paths),
+            _ => crate::git::dirs(&paths),
         };
         let Some(first) = repos.first() else {
-            self.set_status(match op.needs_repo() {
-                true => "no git repository here",
-                false => "nothing here to do that to",
+            self.set_status(match &op {
+                // The one that fails for a reason of its own: a diff is
+                // between two things, and any other number of them is a
+                // selection to fix rather than a repository to look for.
+                crate::git::Op::Compare => format!(
+                    "Compare needs two files: {} selected",
+                    paths.len()
+                ),
+                op if op.needs_repo() => "no git repository here".to_string(),
+                _ => "nothing here to do that to".to_string(),
             });
             return;
         };
@@ -4313,6 +4322,15 @@ impl AppState {
         // What it was written from has done its job.
         if let Some(from) = from {
             self.git_close_message(from, w);
+        }
+
+        // A comparison that printed nothing found nothing, and an empty tab
+        // under a `--no-index` command line does not say so: the answer to
+        // "are these the same file" is worth a sentence.
+        if matches!(run.op, crate::git::Op::Compare) && text.is_empty() {
+            if let Some(doc) = doc {
+                self.git_append(doc, "the two files are identical\n", w);
+            }
         }
 
         match doc {

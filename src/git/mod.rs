@@ -139,6 +139,44 @@ pub fn dirs(paths: &[PathBuf]) -> Vec<Repo> {
     out
 }
 
+/// The one "repository" a comparison runs in: the folder the two paths have in
+/// common, and each of them as it is spelled from there.
+///
+/// `--no-index` needs no repository, so the root here is only a working
+/// directory to run in and something to say the two names from — which is what
+/// makes `Compare: a.txt ↔ b.txt` readable when the two are in the same folder
+/// and still unambiguous when they are not. Two paths exactly: a diff is
+/// between two things, and three selected rows have no answer.
+///
+/// Cost is the length of two paths, and nothing is listed or walked.
+pub fn pair(paths: &[PathBuf]) -> Option<Repo> {
+    let [left, right] = paths else { return None };
+    let mut root = PathBuf::new();
+    for (a, b) in left.components().zip(right.components()) {
+        if a != b {
+            break;
+        }
+        root.push(a);
+    }
+    // Nothing in common — different drives on Windows, or one of them relative.
+    // The folder of the first is somewhere to run, and the paths go in whole.
+    let shared = match root.as_os_str().is_empty() {
+        true => None,
+        false => relative(&root, left).zip(relative(&root, right)),
+    };
+    let (root, rel) = match shared {
+        Some((a, b)) => (root, vec![a, b]),
+        None => (
+            left.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            vec![
+                left.display().to_string(),
+                right.display().to_string(),
+            ],
+        ),
+    };
+    Some(Repo { root, rel })
+}
+
 /// Everything the Git menu can ask for.
 ///
 /// The ones carrying a `String` carry what the user has not typed yet: empty
@@ -151,6 +189,11 @@ pub enum Op {
     /// diff you cannot read. The one that keeps whitespace is the second entry
     /// for when whitespace is what you are looking at.
     Diff { whitespace: bool },
+    /// Two paths against each other, `--no-index`: the one operation here that
+    /// is not about a repository at all. git is used because it is the diff
+    /// that is already installed and already coloured — `--no-index` compares
+    /// anything on disk, in a repository or nowhere near one.
+    Compare,
     /// The last few commits *as patches* — what changed recently in this file,
     /// rather than who changed it.
     LogPatch,
@@ -353,6 +396,7 @@ impl Op {
             Op::Status => "git_status",
             Op::Diff { whitespace: false } => "git_diff",
             Op::Diff { whitespace: true } => "git_diff_whitespace",
+            Op::Compare => "compare_files",
             Op::LogPatch => "git_log_patch",
             Op::Log { long: false } => "git_log",
             Op::Log { long: true } => "git_log_long",
@@ -387,6 +431,7 @@ impl Op {
             Op::Status => "Status",
             Op::Diff { whitespace: false } => "Diff",
             Op::Diff { whitespace: true } => "Diff (whitespace)",
+            Op::Compare => "Compare",
             Op::LogPatch => "Diff (previous)",
             Op::Log { long: false } => "Log",
             Op::Log { long: true } => "Log (long)",
@@ -438,6 +483,12 @@ impl Op {
     /// A name out of a keymap or a menu file. `None` is a name we do not have,
     /// which the keymap reports like any other unknown command.
     pub fn parse(name: &str) -> Option<Op> {
+        // The one that is not on the Git menu, so not in the catalogue: it is
+        // about two files rather than about a repository, and it is named here
+        // so that a keymap can ask for it and a restored tab can be re-run.
+        if name == Op::Compare.name() {
+            return Some(Op::Compare);
+        }
         Op::catalogue()
             .into_iter()
             .find(|(_, op)| op.name() == name)
@@ -445,9 +496,19 @@ impl Op {
     }
 
     /// Whether this operation needs a repository to exist first. `init` and
-    /// `clone` are the two that make one, and they run in a plain folder.
+    /// `clone` are the two that make one, and they run in a plain folder;
+    /// a comparison never wants one.
     pub fn needs_repo(&self) -> bool {
-        !matches!(self, Op::Init | Op::Clone(_))
+        !matches!(self, Op::Init | Op::Clone(_) | Op::Compare)
+    }
+
+    /// An exit status that is an answer rather than a failure.
+    ///
+    /// `diff --no-index` exits 1 when the two files differ, which is the usual
+    /// reason to have run it: taking that for a failure would put "Compare
+    /// failed" on the status line every time a comparison found something.
+    pub fn ok_exit(&self, code: Option<i32>) -> bool {
+        matches!(self, Op::Compare) && code == Some(1)
     }
 
     /// What is still missing, if anything. Asked again after every answer, so
@@ -584,7 +645,7 @@ impl Op {
     pub fn reads(&self) -> bool {
         matches!(
             self,
-            Op::Status | Op::Diff { .. } | Op::LogPatch | Op::Log { .. }
+            Op::Status | Op::Diff { .. } | Op::Compare | Op::LogPatch | Op::Log { .. }
         )
     }
 
@@ -601,7 +662,7 @@ impl Op {
     /// deserve a tab", the other is "does this take the lock".
     pub fn writes(&self) -> bool {
         match self {
-            Op::Status | Op::Diff { .. } | Op::LogPatch | Op::Log { .. } => false,
+            Op::Status | Op::Diff { .. } | Op::Compare | Op::LogPatch | Op::Log { .. } => false,
             // The one that is not a git command at all: it appends a line to a
             // file of its own and cannot collide with anything.
             Op::Ignore => false,
@@ -613,7 +674,7 @@ impl Op {
     /// from; a graph of one-line commits is not.
     fn syntax(&self) -> Option<&'static str> {
         match self {
-            Op::Diff { .. } | Op::LogPatch => Some("Diff"),
+            Op::Diff { .. } | Op::Compare | Op::LogPatch => Some("Diff"),
             _ => None,
         }
     }
@@ -648,6 +709,11 @@ impl Op {
                 }
                 vec![with_paths(&args)]
             }
+            // No `-w`: this is one file against another, and whitespace is one
+            // of the ways two files differ. `--no-index` is what makes it work
+            // outside a repository — and inside one, on files git has never
+            // been told about.
+            Op::Compare => vec![with_paths(&["diff", "--no-index", "--no-color", "-U15"])],
             Op::LogPatch => vec![with_paths(&[
                 "log", "-n", "10", "-p", "--decorate", "--no-color", "-w",
             ])],
@@ -732,6 +798,16 @@ impl Op {
     /// What the tab is called: the operation, then what it is about — the file
     /// when one was picked, the repository when the whole of it was.
     pub fn title(&self, repo: &Repo) -> String {
+        // A comparison is about both sides, and the tab has to say which two:
+        // "2 items" would be the one title that leaves out the whole point.
+        if matches!(self, Op::Compare) {
+            let names: Vec<&str> = repo
+                .rel
+                .iter()
+                .map(|rel| rel.rsplit('/').next().unwrap_or(rel))
+                .collect();
+            return format!("Compare: {}", names.join(" ↔ "));
+        }
         let subject = match repo.rel.len() {
             0 => repo
                 .root
@@ -1273,6 +1349,70 @@ mod tests {
             1
         )
         .is_none());
+    }
+
+    /// Comparing two files is two paths from the folder they share, `--no-index`
+    /// so that no repository is wanted, and a title that says which two.
+    #[test]
+    fn comparing_two_files_needs_no_repository() {
+        let repo = pair(&[
+            PathBuf::from("/p/alpha/src/a.rs"),
+            PathBuf::from("/p/alpha/tests/b.rs"),
+        ])
+        .expect("two paths");
+        assert_eq!(repo.root, PathBuf::from("/p/alpha"));
+        assert_eq!(repo.rel, ["src/a.rs", "tests/b.rs"]);
+
+        let run = Op::Compare.plan(&repo);
+        assert_eq!(
+            run.steps,
+            vec![Step::Git(vec![
+                "diff".into(),
+                "--no-index".into(),
+                "--no-color".into(),
+                "-U15".into(),
+                "--".into(),
+                "src/a.rs".into(),
+                "tests/b.rs".into(),
+            ])]
+        );
+        // The two names, not "2 items": which two is the whole point of it.
+        assert_eq!(run.title, "Compare: a.rs ↔ b.rs");
+        assert_eq!(run.syntax, Some("Diff"));
+        assert!(run.tab, "it is something to read");
+        assert!(!Op::Compare.needs_repo());
+        assert!(!Op::Compare.writes(), "a comparison takes no lock");
+        // What `--no-index` says with its exit status: 1 is "they differ", and
+        // finding a difference is the answer, not a failure.
+        assert!(Op::Compare.ok_exit(Some(1)));
+        assert!(!Op::Compare.ok_exit(Some(128)));
+        assert!(!Op::Diff { whitespace: false }.ok_exit(Some(1)));
+        // Named, so a keymap can ask for it and a restored tab can re-run it —
+        // without being on the Git menu, which is about a repository.
+        assert_eq!(Op::parse("compare_files"), Some(Op::Compare));
+        assert!(!Op::catalogue().iter().any(|(_, op)| *op == Op::Compare));
+
+        // Two, exactly.
+        assert!(pair(&[PathBuf::from("/p/a")]).is_none());
+        assert!(pair(&[]).is_none());
+        assert!(pair(&[
+            PathBuf::from("/p/a"),
+            PathBuf::from("/p/b"),
+            PathBuf::from("/p/c")
+        ])
+        .is_none());
+
+        // Nothing in common but the root is still two files in one place.
+        let repo = pair(&[PathBuf::from("/a/x.txt"), PathBuf::from("/b/y.txt")]).unwrap();
+        assert_eq!(repo.root, PathBuf::from("/"));
+        assert_eq!(repo.rel, ["a/x.txt", "b/y.txt"]);
+
+        // One inside the other: the shared prefix *is* one of them, so there is
+        // no name left to say it by, and the paths go in whole from a folder
+        // that exists.
+        let repo = pair(&[PathBuf::from("/p/alpha"), PathBuf::from("/p/alpha/a.rs")]).unwrap();
+        assert_eq!(repo.root, PathBuf::from("/p"));
+        assert_eq!(repo.rel, ["/p/alpha", "/p/alpha/a.rs"]);
     }
 
     /// The branch list as git prints it, turned into names: the marks and the

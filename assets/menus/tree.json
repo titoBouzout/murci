@@ -5,6 +5,8 @@
   { "caption": "Open / Run", "command": "os_open" },
   { "caption": "Open in New Window", "command": "open_in_new_window" },
   { "caption": "-" },
+  { "caption": "Compare Two Files", "command": "compare_files" },
+  { "caption": "-" },
   { "caption": "Promote to Root", "command": "promote" },
   { "caption": "Unpromote", "command": "unpromote" },
   { "caption": "-" },

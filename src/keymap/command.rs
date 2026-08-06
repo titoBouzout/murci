@@ -111,6 +111,11 @@ pub enum Command {
     /// Hand the target to the desktop: a file to its application, a folder to
     /// a terminal.
     OsOpen,
+    /// A unified diff of the two selected paths, in a tab. Not a `git::Op` on
+    /// the Git menu even though git runs it: it is about two files, works on
+    /// files no repository has heard of, and belongs where the two of them were
+    /// picked.
+    Compare,
     /// Show the target in the desktop's file manager.
     Reveal,
     /// Make the target folder (or a file's folder) the workspace.
@@ -387,6 +392,7 @@ impl Command {
             ("Save All".into(), Command::SaveAll),
             ("Revert File".into(), Command::Reload),
             ("Reveal in File Manager".into(), Command::Reveal),
+            ("Compare Two Files".into(), Command::Compare),
             ("Open File Under Cursor".into(), Command::OpenUnderCursor),
             ("Locate in Sidebar".into(), Command::Locate),
             ("Next Tab".into(), Command::NextTab),
@@ -741,6 +747,7 @@ impl Command {
 
             "open" => Command::Open,
             "os_open" | "open_with_os" | "run" => Command::OsOpen,
+            "compare_files" | "compare" | "diff_files" => Command::Compare,
             "reveal" => Command::Reveal,
             "set_workspace_here" | "open_folder_here" => Command::SetWorkspaceHere,
             "promote" | "add_folder_to_sidebar" => Command::Promote,
@@ -1117,6 +1124,19 @@ impl Command {
 
             Command::Open => Action::OpenPaths(some_paths()?),
             Command::OsOpen => Action::OsOpen(some_paths()?),
+            // Two, exactly: a diff has two sides, so the entry is there to
+            // press when two rows are picked and greyed out when they are not.
+            Command::Compare => {
+                let paths = some_paths()?;
+                if paths.len() != 2 {
+                    return None;
+                }
+                Action::GitRun {
+                    op: crate::git::Op::Compare,
+                    paths,
+                    confirmed: false,
+                }
+            }
             Command::Reveal => Action::RevealInFileManager(some_paths()?),
             Command::SetWorkspaceHere => Action::SetWorkspace(dir()?),
             // Promoting is for a folder that is not one already, unpromoting
