@@ -280,22 +280,16 @@ impl Op {
     /// Every operation, as the menus and the palette name it: the caption a
     /// person reads and the value it resolves to. One list, so the command
     /// catalogue, the keymap names and the shipped menus cannot drift apart.
+    ///
+    /// In the order the menu is in — which is the order the plugin this was
+    /// ported from had, and which is not alphabetical or accidental: what you
+    /// do before a commit, then the commit, then what you read to check it,
+    /// then branches, then the remote, then the things that move or remove
+    /// files. Somebody who has used that menu for years finds each entry where
+    /// their hand already goes, and the palette lists them the same way.
     pub fn catalogue() -> Vec<(&'static str, Op)> {
         vec![
-            ("Status", Op::Status),
-            ("Diff", Op::Diff { whitespace: false }),
-            ("Diff (whitespace)", Op::Diff { whitespace: true }),
-            ("Diff (previous)", Op::LogPatch),
-            ("Log", Op::Log { long: false }),
-            ("Log (long)", Op::Log { long: true }),
             ("Add", Op::Add),
-            (
-                "Commit…",
-                Op::Commit {
-                    message: String::new(),
-                    add: false,
-                },
-            ),
             (
                 "Add & Commit…",
                 Op::Commit {
@@ -303,8 +297,30 @@ impl Op {
                     add: true,
                 },
             ),
+            (
+                "Commit…",
+                Op::Commit {
+                    message: String::new(),
+                    add: false,
+                },
+            ),
             ("Commit Amend", Op::CommitAmend),
             ("Commit Undo", Op::CommitUndo),
+            ("Status", Op::Status),
+            ("Diff", Op::Diff { whitespace: false }),
+            ("Diff (whitespace)", Op::Diff { whitespace: true }),
+            ("Diff (previous)", Op::LogPatch),
+            ("Log", Op::Log { long: false }),
+            ("Log (long)", Op::Log { long: true }),
+            (
+                "Branch: New…",
+                Op::BranchNew {
+                    name: String::new(),
+                    base: String::new(),
+                },
+            ),
+            ("Branch: Switch…", Op::BranchSwitch(String::new())),
+            ("Branch: Delete…", Op::BranchDelete(String::new())),
             (
                 "Checkout…",
                 Op::Checkout {
@@ -319,21 +335,12 @@ impl Op {
                     repo: true,
                 },
             ),
-            (
-                "Branch: New…",
-                Op::BranchNew {
-                    name: String::new(),
-                    base: String::new(),
-                },
-            ),
-            ("Branch: Switch…", Op::BranchSwitch(String::new())),
-            ("Branch: Delete…", Op::BranchDelete(String::new())),
             ("Init", Op::Init),
             ("Clone…", Op::Clone(String::new())),
             ("Remote Add…", Op::RemoteAdd(String::new())),
             ("Push", Op::Push),
             ("Pull", Op::Pull),
-            ("Rename…", Op::Move(String::new())),
+            ("Rename", Op::Move(String::new())),
             ("Remove", Op::Remove),
             ("Revert", Op::Revert),
             ("Ignore", Op::Ignore),
@@ -400,7 +407,7 @@ impl Op {
             Op::Push => "Push",
             Op::Pull => "Pull",
             Op::Remove => "Remove",
-            Op::Move(_) => "Rename…",
+            Op::Move(_) => "Rename",
             Op::Ignore => "Ignore",
         }
     }
@@ -1116,6 +1123,64 @@ mod tests {
         assert!(!Op::Status.one_repo());
         assert!(!Op::Add.one_repo(), "adding across checkouts is adding");
         assert!(!Op::Revert.one_repo());
+    }
+
+    /// The Git menu the editor ships is the whole catalogue, in the catalogue's
+    /// order, with the separators that group it.
+    ///
+    /// The order is the thing this test is really about. It came from a menu
+    /// somebody used for years, so it is muscle memory, and it is exactly the
+    /// sort of thing that gets quietly re-sorted by whoever adds the next
+    /// entry — including by me, which is how three of these ended up in the
+    /// wrong place once already.
+    #[test]
+    fn the_shipped_menu_is_the_catalogue_in_order() {
+        use crate::keymap::Command;
+        use crate::user::menus::{parse, Entry, MenuId};
+
+        fn walk(entries: &[Entry], names: &mut Vec<&'static str>, seps: &mut usize) {
+            for entry in entries {
+                match entry {
+                    Entry::Item {
+                        command: Command::Git(op),
+                        caption,
+                    } => {
+                        assert_eq!(
+                            caption.as_str(),
+                            op.caption(),
+                            "the menu and the catalogue call it different things"
+                        );
+                        names.push(op.name());
+                    }
+                    Entry::Separator => *seps += 1,
+                    Entry::Submenu { children, .. } => walk(children, names, seps),
+                    Entry::Item { .. } => {}
+                }
+            }
+        }
+
+        for id in [MenuId::Tab, MenuId::Tree] {
+            let mut errors = Vec::new();
+            let entries = parse(id.default_json(), "test", &mut errors);
+            assert!(errors.is_empty(), "{id:?}: {errors:?}");
+            let git: Vec<&Entry> = entries
+                .iter()
+                .filter(|entry| matches!(entry, Entry::Submenu { caption, .. } if caption == "Git"))
+                .collect();
+            assert_eq!(git.len(), 1, "{id:?} has no Git menu");
+            let Entry::Submenu { children, .. } = git[0] else {
+                unreachable!()
+            };
+
+            let mut names = Vec::new();
+            let mut separators = 0;
+            walk(children, &mut names, &mut separators);
+            let wanted: Vec<&str> = Op::catalogue().iter().map(|(_, op)| op.name()).collect();
+            assert_eq!(names, wanted, "{id:?} is not the catalogue in order");
+            // Grouped, not run together: the divisions are half the reason the
+            // order is worth keeping.
+            assert!(separators > 10, "{id:?} has {separators} separators");
+        }
     }
 
     /// Every operation has a name, and the name round-trips: that is what the
