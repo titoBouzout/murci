@@ -1452,7 +1452,6 @@ impl Command {
                     view,
                     at,
                     pointer: None,
-                    transient: false,
                 }
             }
             Command::ApplyCorrection { index } => {

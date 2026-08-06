@@ -22,6 +22,7 @@
 pub mod folders;
 pub mod jsonc;
 pub mod language_tool;
+pub mod lsp;
 pub mod menus;
 pub mod places;
 pub mod schemes;
@@ -80,6 +81,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     (SETTINGS, settings::DEFAULT_SETTINGS),
     (THEME, theme::DEFAULT_THEME),
     (language_tool::LANGUAGE_TOOL, language_tool::DEFAULT_LANGUAGE_TOOL),
+    (lsp::LSP, lsp::DEFAULT_LSP),
     (KEYMAP, DEFAULT_KEYMAP),
     (MOUSEMAP, DEFAULT_MOUSEMAP),
     (
@@ -332,6 +334,12 @@ pub fn language_tool_path() -> Option<PathBuf> {
     dir().map(|d| d.join(language_tool::LANGUAGE_TOOL))
 }
 
+/// What the language server is asked and how its answers are shown. Watched
+/// like the rest; the editor never writes it.
+pub fn lsp_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(lsp::LSP))
+}
+
 /// The folder of colour schemes. One `.json` per scheme, listed when the
 /// switcher is opened and read when one is picked — never both at once, and
 /// never at start-up.
@@ -383,6 +391,8 @@ pub enum UserFile {
     /// `language-tool.json`, which the editor writes too — "ignore this word"
     /// is a line in it.
     LanguageTool,
+    /// `lsp.json`: what the language server is asked.
+    Lsp,
     /// `folders.json`: the workspaces on offer.
     Folders,
 }
@@ -408,6 +418,9 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     }
     if is(language_tool_path()) {
         return Some(UserFile::LanguageTool);
+    }
+    if is(lsp_path()) {
+        return Some(UserFile::Lsp);
     }
     if folders::is_folders_file(path) {
         return Some(UserFile::Folders);

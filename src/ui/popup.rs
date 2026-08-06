@@ -61,7 +61,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let doc = state
         .view(popup.id)
         .and_then(|v| state.docs.get(v.doc));
-    let cap = if wraps { state.settings().popup_code_width.max(8) } else { usize::MAX };
+    let cap = if wraps { state.lsp_settings.popup_code_width.max(8) } else { usize::MAX };
     let (lines, cols) = match doc {
         Some(doc) => {
             let cols = doc

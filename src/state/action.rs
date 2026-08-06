@@ -570,13 +570,15 @@ pub enum Action {
     /// Show what the checker said about the mark at this character: the whole
     /// complaint, and the three or four things that can be done about it.
     /// `pointer` is where the mouse was, so the box can put its first
-    /// suggestion under it; `transient` marks one the pointer opened, which
-    /// goes away when the pointer leaves.
+    /// suggestion under it.
+    ///
+    /// It is always asked for — a click on the mark, a chord, the menu — and
+    /// so it stays until it is answered or dismissed. Nothing opens one by
+    /// accident, so nothing has to take one away on its own.
     ShowReport {
         view: TabId,
         at: usize,
         pointer: Option<(f32, f32)>,
-        transient: bool,
     },
     /// Put it away.
     CloseReport,

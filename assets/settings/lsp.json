@@ -1,0 +1,10 @@
+{
+  // How long the pointer rests on a word before the language server is asked what it is. 0 turns the hover off; the chord still asks.
+  "hover_delay_ms": 450,
+
+  // Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped.
+  "format_code": true,
+
+  // How many columns that formatter is told to fit into.
+  "popup_code_width": 60
+}

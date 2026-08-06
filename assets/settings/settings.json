@@ -68,12 +68,6 @@
   // Whether a popup bands the line its caret is on, the way the editor does.
   "popup_current_line": false,
 
-  // Run code in a hover through that language's own formatter, so a signature written as one huge line arrives wrapped.
-  "format_code": true,
-
-  // How many columns that formatter is told to fit into.
-  "popup_code_width": 60,
-
   // What opening a file with no text in it does: "desktop" hands it to whatever the desktop opens it with, "open" shows the bytes here anyway, "refuse" says so and does nothing.
   "binary_files": "desktop",
 

@@ -134,13 +134,6 @@ pub struct Settings {
     /// Whether a popup bands the line its caret is on, the way `current_line`
     /// does for a tab. Off by default: a popup is read rather than edited.
     pub popup_current_line: bool,
-    /// Whether the code in a hover is run through the formatter that language
-    /// already has (rustfmt, black, prettier, gofmt…), so a signature written
-    /// as one enormous line arrives broken into lines that fit. Nothing is
-    /// installed; a language with no formatter on this machine is left alone.
-    pub format_code: bool,
-    /// Columns that formatter is told to fit into.
-    pub popup_code_width: usize,
     /// Characters that end a word. Everything that is not one of these and not
     /// whitespace is *in* a word, which is what a double click takes, what
     /// "select word" selects, and what the occurrence commands match whole
@@ -256,8 +249,6 @@ impl Default for Settings {
             caret_blink_smooth: true,
             caret_style: CaretStyle::Line,
             popup_current_line: false,
-            format_code: true,
-            popup_code_width: 60,
             binary_files: BinaryFiles::Desktop,
             auto_close_tags: false,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
@@ -363,8 +354,6 @@ impl Settings {
         if self.caret_blink_ms > 0 {
             self.caret_blink_ms = self.caret_blink_ms.clamp(200, 10_000);
         }
-        // Narrower than this a formatter produces a column of fragments.
-        self.popup_code_width = self.popup_code_width.clamp(20, 400);
         // A pair is two characters, so an odd tail is half a pair and means
         // nothing; and a scan of nothing finds nothing, while one of the whole
         // rope is what this number exists to prevent.
@@ -465,8 +454,6 @@ pub const DOCS: &[(&str, &str)] = &[
     ("caret_blink_smooth", "Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does."),
     ("caret_style", "What shape the caret is: \"line\" between two characters, \"block\" over the character it is on, or \"underline\" under it."),
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
-    ("format_code", "Run code in a hover through that language's own formatter, so a signature written as one huge line arrives wrapped."),
-    ("popup_code_width", "How many columns that formatter is told to fit into."),
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
     ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
@@ -527,8 +514,6 @@ mod tests {
             from_template.popup_current_line,
             defaults.popup_current_line
         );
-        assert_eq!(from_template.format_code, defaults.format_code);
-        assert_eq!(from_template.popup_code_width, defaults.popup_code_width);
         assert_eq!(from_template.syntax_source, defaults.syntax_source);
     }
 

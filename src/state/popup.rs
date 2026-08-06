@@ -56,15 +56,16 @@ pub struct Popup {
 ///
 /// Not a [`Popup`]: a popup is a *view*, with a rope and carets behind it, and
 /// this is three rows and some buttons. The keyboard stays where it was.
+///
+/// It is always asked for — a click on the mark, `show_report`, the menu — so
+/// it stays until it is answered or dismissed. It used to open on the pointer
+/// coming to *rest* on a mark too, and then it had to take itself away again
+/// when the pointer wandered off; a box of buttons that appears because you
+/// paused while reading is one that has to be dodged.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Report {
     pub view: TabId,
     pub at: usize,
-    /// Opened by the pointer coming to rest on the mark rather than by being
-    /// asked for. A transient report goes away when the pointer leaves both
-    /// the mark and the box — the same bargain a transient [`Popup`] makes —
-    /// while one that was asked for stays until it is answered or dismissed.
-    pub transient: bool,
     /// Where the pointer was when it opened, in screen points.
     ///
     /// The box is placed *around* this: the first suggestion ends up centred

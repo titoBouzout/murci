@@ -869,11 +869,11 @@ fn draw(
                     );
                     x += step;
                 }
-                // No tooltip: the pointer resting here opens the report, and
-                // the report says all of this and more — the complaint, the
-                // rule, and the buttons that answer it. A tooltip alongside
-                // would be the same sentence twice, in two boxes, one of which
-                // cannot be clicked.
+                // No tooltip: clicking here opens the report, and the
+                // report says all of this and more — the complaint, the rule,
+                // and the buttons that answer it. A tooltip alongside would be
+                // the same sentence twice, in two boxes, one of which cannot
+                // be clicked.
             }
         }
     }
@@ -1112,7 +1112,7 @@ fn draw(
     // exists — and only then. Once a hover popup is up it carries the
     // complaint at the top of the answer, and a tooltip repeating it beside
     // the popup is the same sentence twice in two places. (The prose checker's
-    // marks have no tooltip at all: resting on one opens the report.)
+    // marks have no tooltip at all: clicking one opens the report.)
     //
     // *Any* hover popup, not only one the pointer is still holding open:
     // pinning one, or resizing it, clears `transient` without changing a word
@@ -1438,10 +1438,13 @@ fn draw(
                     resolve(button, 3);
                 }
             }
-            // On a mark, and it was the left button that landed there: the box
-            // opens now rather than after the rest a hover would need. Not
-            // transient — a click is deliberate, so the answer stays until it
-            // is dismissed, the way the one a right click opens does.
+            // On a mark, and it was the left button that landed there: the
+            // only way the report opens by pointer. It used to open on the
+            // pointer coming to *rest* on the mark as well, which meant it
+            // arrived while you were reading past the word rather than when
+            // you asked — a box of buttons over the text for a pause nobody
+            // had meant as a question. A click is deliberate, so the answer
+            // stays until it is dismissed, the way a right click's does.
             //
             // The character *under* the pointer, not the one the caret went
             // to: `char_at` rounds to the nearest boundary, so a click on the
@@ -1456,7 +1459,6 @@ fn draw(
                         view: tab,
                         at,
                         pointer: Some((pos.x, pos.y)),
-                        transient: false,
                     });
                 }
             }
@@ -1794,15 +1796,12 @@ fn hover_watch(
     let mut actions = Vec::new();
     let popup = state.popup_for(tab);
     let transient = popup.filter(|p| p.transient);
-    // The prose checker's report, when it is this view's. It opens on the same
-    // rest a hover does and goes on the same grace: the pointer coming to a
-    // stop on a mark is a question about the mark, and the answer is already
-    // in hand — the checker said it when the window was coloured — so it is
-    // shown rather than asked for.
-    let (report, over_report) = report_here(state, ui, tab);
-    // Where the mark it is about actually is now, so the pointer wandering off
-    // it is a thing that can be noticed. `None` once the text has moved on.
-    let mark = report.and_then(|r| doc.correction_at(r.at).map(|c| doc.correction_range(c)));
+    // The prose checker's report is not opened here — it is a click, not a
+    // rest. What it still has to say about is the pointer being *inside* it:
+    // a box floating over the text is a layer above, and asking the server
+    // about the word underneath it while somebody is reading a complaint
+    // about that word would put a second box over the first.
+    let (_, over_report) = report_here(state, ui, tab);
 
     // Is the pointer inside what this view already opened? Its rect is last
     // frame's — a popup is drawn after the view it hangs off — and one frame
@@ -1816,11 +1815,8 @@ fn hover_watch(
 
     let id = response.id.with("hover_rest");
     let leave_id = response.id.with("hover_leave");
-    let report_leave = response.id.with("report_leave");
     let now = ui.input(|i| i.time);
-    // One wait for both answers, and it lives with the prose checker: see
-    // `LanguageTool::hover_delay_ms`.
-    let delay = state.language_tool.hover_delay_ms;
+    let delay = state.lsp_settings.hover_delay_ms;
 
     // Take down what the pointer opened, once it has been away long enough to
     // mean it. Called every frame the pointer is off the word, and the clock
@@ -1839,8 +1835,6 @@ fn hover_watch(
         }
     };
     let stay = |clock: egui::Id| ui.data_mut(|d| d.remove::<Leaving>(clock));
-    // A report the pointer opened is dismissed the same way it appeared.
-    let hovered_report = report.filter(|r| r.transient);
 
     // Over the gutter, off the widget, dragging, or out in the blank beyond
     // the end of a line: not a question. Resting past the last word of a line
@@ -1852,12 +1846,6 @@ fn hover_watch(
         .and_then(|pos| Some((pos, layout.char_under(m, pos)?)));
 
     let Some((pos, at)) = target else {
-        // The report goes with the pointer, unless the pointer went *into* it.
-        if over_report {
-            stay(report_leave);
-        } else if hovered_report.is_some() {
-            close_after_grace(&mut actions, report_leave, Action::CloseReport);
-        }
         // The pointer is *inside* what this view opened, which is why the text
         // no longer sees it: a popup is a layer above, and a layer above takes
         // the hover. Nothing changes — least of all the rest, whose `asked`
@@ -1913,17 +1901,6 @@ fn hover_watch(
         stay(leave_id);
     }
 
-    // The same, for the report: it answers about one mark, and the pointer off
-    // both the mark and the box makes it an answer to nothing. The grace is
-    // what makes the box reachable at all — the pointer has to leave the word
-    // to get to the buttons.
-    let on_mark = mark.map(|(start, end)| at >= start && at <= end).unwrap_or(false);
-    if hovered_report.is_some() && !on_mark && !over_report {
-        close_after_grace(&mut actions, report_leave, Action::CloseReport);
-    } else {
-        stay(report_leave);
-    }
-
     // Only over something a server could name. Whitespace and punctuation are
     // not symbols, and asking about them is a round trip that can only come
     // back empty.
@@ -1937,12 +1914,9 @@ fn hover_watch(
         })
         .unwrap_or(false);
 
-    // A mark under the pointer, which is a different question from the one a
-    // server answers: what the checker already said about this text.
-    let marked = doc.correction_at(at).is_some();
     let mut rest = rest;
     if delay > 0
-        && (word.1 > word.0 || marked)
+        && word.1 > word.0
         && rest.asked != Some(word)
         && !answered
         && !over_popup
@@ -1951,27 +1925,13 @@ fn hover_watch(
         let waited = (now - rest.since) * 1000.0;
         if waited >= delay as f64 {
             rest.asked = Some(word);
-            if marked {
-                // Already on screen for this very mark: nothing to reopen.
-                if !on_mark {
-                    actions.push(Action::ShowReport {
-                        view: tab,
-                        at,
-                        // Where the pointer is, so the box can put its first
-                        // suggestion right above it.
-                        pointer: Some((pos.x, pos.y)),
-                        transient: true,
-                    });
-                }
-            } else {
-                actions.push(Action::LspQuery {
-                    view: tab,
-                    kind: crate::workers::lsp::Ask::Hover,
-                    at: Some(at),
-                    peek: false,
-                    auto: true,
-                });
-            }
+            actions.push(Action::LspQuery {
+                view: tab,
+                kind: crate::workers::lsp::Ask::Hover,
+                at: Some(at),
+                peek: false,
+                auto: true,
+            });
         } else {
             // Nothing else would wake the frame loop: the pointer is still.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(

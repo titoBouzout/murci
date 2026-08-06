@@ -160,6 +160,12 @@ pub struct AppState {
     /// one question ("what does the checker do here?") and it travels with
     /// every check.
     pub language_tool: std::sync::Arc<crate::user::language_tool::LanguageTool>,
+    /// What the language server is asked, and how its answers are shown:
+    /// `lsp.json`. Program-wide like the checker's file and not a window's —
+    /// it is about the process being talked to, not about a place you are
+    /// working. `lsp_settings` rather than `lsp`, which is already the map of
+    /// which server is running for which language.
+    pub lsp_settings: std::sync::Arc<crate::user::lsp::Lsp>,
     /// Clipboard work for the frame loop: egui owns the clipboard, not us.
     pub clipboard: Vec<ClipboardJob>,
     /// Every syntax the colourer can use, by name, alphabetically. Told to us
@@ -425,6 +431,7 @@ impl Default for AppState {
             keymap: Keymap::default(),
             menus: Menus::default(),
             language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
+            lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
             clipboard: Vec::new(),
             syntax_names: Vec::new(),
             should_quit: false,
@@ -2894,22 +2901,13 @@ impl AppState {
             // Only where there is something to report. A report about nothing
             // would be an empty box over the word the pointer happened to be
             // on when the chord was pressed.
-            Action::ShowReport {
-                view,
-                at,
-                pointer,
-                transient,
-            } => {
+            Action::ShowReport { view, at, pointer } => {
                 if self.correction(view, at).is_some() {
                     if let Some(window) = self.window_of_view(view) {
                         self.window = window;
                     }
-                    self.win_mut().report = Some(crate::state::popup::Report {
-                        view,
-                        at,
-                        transient,
-                        pointer,
-                    });
+                    self.win_mut().report =
+                        Some(crate::state::popup::Report { view, at, pointer });
                 }
             }
             Action::CloseReport => self.win_mut().report = None,
@@ -3023,6 +3021,7 @@ impl AppState {
         self.keymap = Keymap::load();
         self.menus = Menus::load();
         self.set_language_tool(crate::user::language_tool::LanguageTool::load());
+        self.lsp_settings = std::sync::Arc::new(crate::user::lsp::Lsp::load());
         self.folders = crate::user::folders::load();
         self.apply_settings(Settings::load());
         let message = match self.first_settings_error() {
@@ -3049,6 +3048,9 @@ impl AppState {
             UserFile::Menus => self.menus = Menus::load(),
             UserFile::LanguageTool => {
                 self.set_language_tool(crate::user::language_tool::LanguageTool::load())
+            }
+            UserFile::Lsp => {
+                self.lsp_settings = std::sync::Arc::new(crate::user::lsp::Lsp::load())
             }
             UserFile::Folders => self.folders = crate::user::folders::load(),
         }
@@ -6159,7 +6161,7 @@ impl AppState {
                 // twice, and composing the document twice to do it is work
                 // nobody sees the first half of. The ask goes back in the book
                 // to be answered when the reply lands.
-                let fenced = self.settings().format_code && markdown.contains("```");
+                let fenced = self.lsp_settings.format_code && markdown.contains("```");
                 if fenced && !ask.formatted {
                     let language = self
                         .docs
@@ -6171,7 +6173,7 @@ impl AppState {
                         request,
                         markdown,
                         language,
-                        self.settings().popup_code_width,
+                        self.lsp_settings.popup_code_width,
                     );
                     let mut ask = ask;
                     ask.formatted = true;
@@ -11072,7 +11074,6 @@ mod tests {
             view: tab,
             at,
             pointer: None,
-            transient: false,
         };
         state.apply(ask(3), &w);
         assert!(state.win().report.is_none(), "a report about nothing");
@@ -11180,7 +11181,6 @@ mod tests {
             view: tab,
             at: 4,
             pointer: Some((10.0, 10.0)),
-            transient: false,
         };
         state.apply(ask, &w);
         assert!(state.win().report.is_some());

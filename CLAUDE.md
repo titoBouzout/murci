@@ -295,7 +295,7 @@ src/
   syntax/         language registry, .sublime-syntax set, scope -> color
 assets/           laid out as the user folder is, so a template and the file it
                   becomes are at the same path under a different root
-  settings/       settings.json, language-tool.json: how it behaves
+  settings/       settings.json, language-tool.json, lsp.json: how it behaves
   theme/          theme.json, and color-schemes/ with the built-in schemes
   shortcuts/      keymap.json + mousemap.json: the default bindings
   menus/          tab.json, editor.json, tree.json: the context menus
@@ -316,7 +316,7 @@ The editor is **portable**: everything it keeps lives beside the binary, in
 `<install>/user/` (`$TEXTEDITOR_USER_DIR` overrides; the platform's config
 directory only when the install folder cannot be written to). Nothing sits at
 its top level: it is one folder per question, `settings/` (`settings.json`,
-`language-tool.json`) for how the editor behaves, `theme/` (`theme.json` and
+`language-tool.json`, `lsp.json`) for how the editor behaves, `theme/` (`theme.json` and
 `color-schemes/`) for how it looks, `shortcuts/` (`keymap.json`,
 `mousemap.json`) and `menus/` (`tab.json`, `editor.json`, `tree.json`) for what
 an input means, `session/` (`session.json`, `folders.json`, and the two files
@@ -332,8 +332,9 @@ scheme) live in `settings.json` — as the defaults a window starts from, per th
 eighth rule; geometry — every padding, margin and width, including the three
 that are dragged rather than typed (the sidebar's width, the minimap's, the
 ceiling on a popup) — in `theme.json`, which is a window's the same way and
-written back the same way; how prose is checked, and how long the pointer rests
-on a word before anything is asked about it, in `language-tool.json`;
+written back the same way; how prose is checked in `language-tool.json`, and
+what the language server is asked — including how long the pointer rests on a
+word before it is asked at all — in `lsp.json`;
 colours in a scheme; `session.json` holds only what was open. It is created on
 demand from the compiled-in templates in `assets/`, existing files are never
 rewritten, and a folder laid out an older way is migrated on the next start
