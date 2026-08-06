@@ -194,6 +194,15 @@ pub enum Op {
 pub enum Need {
     /// Something to type, and what the field should say it wants.
     Text(&'static str),
+    /// A commit message — which is not a field.
+    ///
+    /// A message is a subject, a blank line and prose; this repository's own
+    /// history is written that way and so is everyone else's. A one-line box
+    /// cannot hold that, and the editor already has the right thing for
+    /// writing several lines of text in: a buffer. So a commit opens one, and
+    /// saving it is the commit — the same gesture that means "this text is
+    /// finished" everywhere else.
+    Message,
     /// A branch to pick out of the repository's own list. `remotes` lists the
     /// tracking branches too — you switch *to* a remote branch, but you branch
     /// off and delete local ones.
@@ -439,9 +448,7 @@ impl Op {
     /// anybody sequencing it.
     pub fn missing(&self) -> Option<Need> {
         match self {
-            Op::Commit { message, .. } if message.is_empty() => {
-                Some(Need::Text("the commit message"))
-            }
+            Op::Commit { message, .. } if message.is_empty() => Some(Need::Message),
             Op::Checkout { to, .. } if to.is_empty() => {
                 Some(Need::Text("a commit, tag or branch to check out"))
             }
@@ -696,7 +703,7 @@ impl Op {
 
     /// What the tab is called: the operation, then what it is about — the file
     /// when one was picked, the repository when the whole of it was.
-    fn title(&self, repo: &Repo) -> String {
+    pub fn title(&self, repo: &Repo) -> String {
         let subject = match repo.rel.len() {
             0 => repo
                 .root
@@ -711,6 +718,67 @@ impl Op {
         let what = self.caption().trim_end_matches('…');
         format!("{what}: {subject}")
     }
+}
+
+/// A commit waiting to be written: what it will do, and what it is about.
+///
+/// Filed under the buffer the message is being written in, so that saving that
+/// buffer knows what to commit and where. Nothing else is remembered — close
+/// the tab and there is no commit, which is what abandoning one means.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Pending {
+    pub op: Op,
+    pub paths: Vec<PathBuf>,
+}
+
+/// What a fresh commit-message buffer holds.
+///
+/// The instructions are at the top, in `#` comments, and are what the caret
+/// starts below: the first thing you read is how this works, and the first
+/// thing you type is the message. `#` because that is what a commit message
+/// already means by it — anyone who has run `git commit` without `-m` knows
+/// these lines vanish — and because it gives the buffer a syntax to be
+/// coloured with.
+///
+/// What is being committed is listed as a reminder, not as an argument: it is
+/// what the pathspec already said. Bounded by the selection, and capped, since
+/// a hundred files is a list nobody reads.
+pub fn message_template(repos: &[Repo]) -> String {
+    const LISTED: usize = 12;
+    let mut out = String::from("# Write the message below. Save to commit; close the tab to abandon.\n");
+    out.push_str("# Lines beginning with # are left out.\n#\n");
+    for repo in repos {
+        let name = repo
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| repo.root.display().to_string());
+        match repo.rel.is_empty() {
+            true => out.push_str(&format!("# in {name}: everything staged\n")),
+            false => {
+                out.push_str(&format!("# in {name}:\n"));
+                for rel in repo.rel.iter().take(LISTED) {
+                    out.push_str(&format!("#   {rel}\n"));
+                }
+                if repo.rel.len() > LISTED {
+                    out.push_str(&format!("#   … and {} more\n", repo.rel.len() - LISTED));
+                }
+            }
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// The message out of the buffer it was written in: the comments go, and so do
+/// the blank lines top and bottom. Empty means there is nothing to commit,
+/// which is the same thing `git commit` says about an empty message.
+pub fn message_from(text: &str) -> String {
+    let body: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    body.join("\n").trim().to_string()
 }
 
 /// A branch name nothing else will have: what was typed, the month and day,
@@ -915,7 +983,8 @@ mod tests {
             message: String::new(),
             add: false,
         };
-        assert!(matches!(op.missing(), Some(Need::Text(_))));
+        // A message is written in a buffer, not typed into a field.
+        assert!(matches!(op.missing(), Some(Need::Message)));
         let filled = op.with_text("Fix the thing");
         assert!(filled.missing().is_none());
         assert_eq!(
@@ -966,6 +1035,31 @@ mod tests {
             switch.with_text("fix").plan(&repo).steps,
             vec![Step::Git(vec!["switch".into(), "fix".into()])]
         );
+    }
+
+    /// The buffer a message is written in says how it works at the top, in
+    /// comments, and the message is what is left when they go.
+    #[test]
+    fn a_commit_message_is_what_is_left_when_the_comments_go() {
+        let repo = Repo {
+            root: PathBuf::from("/p/alpha"),
+            rel: vec!["src/a.rs".into(), "src/b.rs".into()],
+        };
+        let template = message_template(&[repo]);
+        // The instructions come first — the first thing read, and the message
+        // goes under them.
+        assert!(template.starts_with("# Write the message below."));
+        assert!(template.contains("Save to commit"));
+        assert!(template.contains("# in alpha:"));
+        assert!(template.contains("#   src/a.rs"));
+        // Nothing typed yet is nothing to commit.
+        assert_eq!(message_from(&template), "");
+
+        let written = format!("{template}Fix the thing\n\nIt was broken.\n");
+        assert_eq!(message_from(&written), "Fix the thing\n\nIt was broken.");
+        // Blank lines top and bottom go; the ones inside are the message.
+        assert_eq!(message_from("\n\nsubject\n\nbody\n\n"), "subject\n\nbody");
+        assert_eq!(message_from("# only comments\n"), "");
     }
 
     /// The branch list as git prints it, turned into names: the marks and the

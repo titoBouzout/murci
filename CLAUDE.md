@@ -280,11 +280,12 @@ src/
   app.rs          App: drains the action channel, renders the shell
   state/          AppState, Action, Document (rope), Tab, Derived<T>, file tree state
   keymap/         keymap/mousemap parsing, chord dispatch, Command vocabulary
+  git/            what git can be asked, per repository: the Git menu's vocabulary
   user/           the user folder: settings, keymap, menus, session
   ui/             command palette, tab bar, sidebar host, status bar, theme
   panels/         Panel trait + registry: filetree, search, diagnostics
   tabs/           TabContent trait + registry: editor, welcome
-  workers/        fs walk/watch, syntax highlight, LSP client, desktop
+  workers/        fs walk/watch, syntax highlight, LSP client, git, desktop
   syntax/         language registry, .sublime-syntax set, scope -> color
 assets/           laid out as the user folder is, so a template and the file it
                   becomes are at the same path under a different root

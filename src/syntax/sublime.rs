@@ -403,7 +403,7 @@ mod tests {
     #[test]
     fn the_syntaxes_named_in_code_are_in_the_set() {
         let syntaxes = syntaxes();
-        for name in ["Diff"] {
+        for name in ["Diff", "Git Commit"] {
             assert!(
                 syntaxes.set().find_syntax_by_name(name).is_some(),
                 "no `{name}` syntax in the set"

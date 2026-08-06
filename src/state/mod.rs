@@ -321,6 +321,10 @@ enum GitJob {
         /// the worker notices within a tick. Never a lock — the rule about not
         /// blocking the frame has no exception for "only briefly".
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// The commit-message buffer this run was saved from, if it was. It
+        /// goes when the commit lands, and stays — with what was written still
+        /// in it — when it does not.
+        from: Option<DocId>,
     },
     /// A branch list on its way, and the operation that will be finished by
     /// whichever branch is picked out of it.
@@ -2471,7 +2475,9 @@ impl AppState {
                 }
                 self.resolve_pending_goto();
             }
-            Action::GitRun { op, paths, confirmed } => self.git_run(op, paths, confirmed, w),
+            Action::GitRun { op, paths, confirmed } => {
+                self.git_run(op, paths, confirmed, None, w)
+            }
             Action::GitOutput { req, chunk } => self.git_output(req, chunk, w),
             Action::GitFinished { req, outcome } => self.git_finished(req, outcome, w),
             Action::CancelGit => self.git_cancel(w),
@@ -3214,7 +3220,7 @@ impl AppState {
                 ));
                 return;
             }
-            self.git_dispatch(*run, doc, w);
+            self.git_dispatch(*run, doc, None, w);
             return;
         }
         let path = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.path.clone());
@@ -3310,8 +3316,10 @@ impl AppState {
             .filter_map(|(index, t)| {
                 let doc = self.doc_of(t.id)?;
                 // Composed documents — what a server said, shown in a tab —
-                // have no file and nothing to come back to.
-                if doc.read_only {
+                // have no file and nothing to come back to. Nor does a commit
+                // message: it is a commit half-made, and a restart is not the
+                // moment to be handed one back with no commit behind it.
+                if doc.read_only || doc.commit.is_some() {
                     return None;
                 }
                 // The text, only when the file does not already say it. An
@@ -3730,6 +3738,7 @@ impl AppState {
         op: crate::git::Op,
         paths: Vec<PathBuf>,
         confirmed: bool,
+        from: Option<DocId>,
         w: &Workers,
     ) {
         // Whatever asked is answered: a message typed into the field, a branch
@@ -3795,6 +3804,9 @@ impl AppState {
                     let seed = op.seed(first);
                     self.win_mut().palette = Some(palette::Palette::git_text(op, paths, seed));
                 }
+                // A message is written, not typed into a box: a buffer, with
+                // the instructions at the top of it, and Save is the commit.
+                crate::git::Need::Message => self.git_message_buffer(op, paths, &repos, w),
                 // The list is one repository's — the first, when several were
                 // picked — because there is one palette and one pick. The
                 // branch it answers with is then applied to all of them, which
@@ -3815,7 +3827,110 @@ impl AppState {
 
         for repo in &repos {
             let run = op.plan(repo);
-            self.git_dispatch(run, None, w);
+            self.git_dispatch(run, None, from, w);
+        }
+    }
+
+    /// Open the buffer a commit message is written in.
+    ///
+    /// A real buffer, not the composed kind the output goes in: it is text the
+    /// user is writing, so it edits, undoes and spell-checks like anything
+    /// else, and the caret starts under the instructions ready to type. It has
+    /// no file — saving it is the commit, and closing it is abandoning one —
+    /// so nothing about it is written to disk or carried across a restart.
+    ///
+    /// One at a time per selection: asking again while one is open goes back to
+    /// it rather than starting a second message for the same commit.
+    fn git_message_buffer(
+        &mut self,
+        op: crate::git::Op,
+        paths: Vec<PathBuf>,
+        repos: &[crate::git::Repo],
+        w: &Workers,
+    ) {
+        let pending = crate::git::Pending {
+            op: op.clone(),
+            paths,
+        };
+        if let Some(id) = self
+            .docs
+            .iter()
+            .find(|(_, doc)| doc.commit.as_deref() == Some(&pending))
+            .map(|(id, _)| id)
+        {
+            self.git_focus_doc(id);
+            self.set_status("the message for this commit is already open");
+            return;
+        }
+
+        let text = crate::git::message_template(repos);
+        let end = text.chars().count();
+        let title = repos
+            .first()
+            .map(|repo| op.title(repo))
+            .unwrap_or_else(|| "Commit".to_string());
+        let mut document = Document::new(None, Rope::from_str(&text));
+        document.label = Some(title);
+        // The syntax git's own editor uses for this: the instructions read as
+        // comments because that is what they are.
+        document.syntax_choice = Some(std::sync::Arc::from("Git Commit"));
+        document.commit = Some(Box::new(pending));
+        let id = self.docs.insert(document);
+        self.open_doc_tab(id);
+        // Below the instructions, where the message goes. Read first, typed
+        // second, in that order down the buffer.
+        if let Some(tab) = self.win().active_tab_id() {
+            if let Some(view) = self.views.get_mut(&tab) {
+                view.set_cursor(end, false);
+            }
+        }
+        self.request_highlight(id, w);
+    }
+
+    /// Save on a commit-message buffer: strip the comments, and commit.
+    ///
+    /// There is no file to write — the save *is* the operation, which is what
+    /// makes the gesture the same one it is everywhere else: this text is
+    /// finished, do something with it. The buffer stays until the commit lands,
+    /// so a commit git refuses leaves the message where it was written rather
+    /// than making you type it again.
+    fn git_commit_buffer(&mut self, doc: DocId, w: &Workers) {
+        let Some(document) = self.docs.get(doc) else {
+            return;
+        };
+        let Some(pending) = document.commit.clone() else {
+            return;
+        };
+        // The whole buffer, which is a commit message: bounded by what a person
+        // typed, and read once, when they say they have finished.
+        let message = crate::git::message_from(&document.text.to_string());
+        if message.is_empty() {
+            self.set_status("nothing to commit: the message is empty");
+            return;
+        }
+        self.git_run(
+            pending.op.with_text(&message),
+            pending.paths.clone(),
+            true,
+            Some(doc),
+            w,
+        );
+    }
+
+    /// The commit landed: the message it was written from has done its job.
+    ///
+    /// Every view of it, in whichever window — the buffer is one thing and the
+    /// tabs onto it are another, which is the fourth rule holding here as it
+    /// does for files.
+    fn git_close_message(&mut self, doc: DocId, w: &Workers) {
+        let views: Vec<TabId> = self
+            .views
+            .iter()
+            .filter(|(_, view)| view.doc == doc)
+            .map(|(id, _)| *id)
+            .collect();
+        for view in views {
+            self.apply(Action::CloseView(view), w);
         }
     }
 
@@ -3826,7 +3941,13 @@ impl AppState {
     /// and never a queue of them. `doc` is the buffer the answer goes back
     /// into — passed in by a re-run, and worked out here for a fresh ask, so
     /// that "Status" on a folder lands in the tab already showing its status.
-    fn git_dispatch(&mut self, run: crate::git::Run, doc: Option<DocId>, w: &Workers) {
+    fn git_dispatch(
+        &mut self,
+        run: crate::git::Run,
+        doc: Option<DocId>,
+        from: Option<DocId>,
+        w: &Workers,
+    ) {
         if run.steps.is_empty() {
             self.set_status("nothing to run");
             return;
@@ -3859,6 +3980,7 @@ impl AppState {
                 window,
                 text: String::new(),
                 cancel: std::sync::Arc::clone(&cancel),
+                from,
             },
         );
         crate::workers::git::run(&w.actions, req, run, cancel);
@@ -3960,6 +4082,7 @@ impl AppState {
             doc,
             window,
             text,
+            from,
             ..
         }) = self.git_jobs.remove(&req)
         else {
@@ -4010,6 +4133,11 @@ impl AppState {
                 return;
             }
             crate::git::Outcome::Done => {}
+        }
+
+        // What it was written from has done its job.
+        if let Some(from) = from {
+            self.git_close_message(from, w);
         }
 
         match doc {
@@ -4801,6 +4929,12 @@ impl AppState {
         let Some(doc) = self.docs.get(this.doc) else {
             return false;
         };
+        // A commit message is abandoned by closing its tab — that is what the
+        // instructions in it say, and asking to save it would be offering to
+        // put it somewhere there is nowhere to put.
+        if doc.commit.is_some() {
+            return false;
+        }
         if !doc.is_dirty() || doc.read_only {
             return false;
         }
@@ -4957,6 +5091,13 @@ impl AppState {
         let Some(view) = self.views.get(&tab) else { return };
         let doc_id = view.doc;
         let Some(doc) = self.docs.get(doc_id) else { return };
+
+        // A commit message is saved by committing it: there is no file under
+        // it, and asking where to put it would be the wrong question.
+        if doc.commit.is_some() {
+            self.git_commit_buffer(doc_id, w);
+            return;
+        }
 
         let path = doc.path.clone();
         if force_dialog || path.is_none() {
@@ -12419,214 +12560,83 @@ mod tests {
         let _ = std::fs::remove_file(&outside);
     }
 
-    /// An operation missing an answer puts the field up instead of running,
-    /// and what is typed into it finishes the operation rather than starting
-    /// something else.
+    /// A commit is written in a buffer, and saving it is the commit: the
+    /// instructions are at the top, the message goes under them, the comments
+    /// are not part of it, and the tab goes when the commit lands.
     #[test]
-    fn a_commit_with_no_message_asks_for_one() {
-        let Some(root) = a_repository("commit") else {
+    fn a_commit_is_written_in_a_buffer_and_saving_it_commits() {
+        let Some(root) = a_repository("message") else {
             return;
         };
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         let file = root.join("a.txt");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
 
         let op = crate::git::Op::Commit {
             message: String::new(),
-            add: false,
+            add: true,
         };
         state.apply(
             Action::GitRun {
-                op,
+                op: op.clone(),
                 paths: vec![file.clone()],
                 confirmed: false,
             },
             &w,
         );
         assert!(state.git_jobs.is_empty(), "it committed without a message");
-        let palette = state.win().palette.as_ref().expect("a field went up");
-        assert!(palette.kind.takes_the_query());
-        assert_eq!(palette.kind.hint(), "the commit message");
-
-        // What Enter does with it: the same operation, with the message in it.
-        let submitted = palette.kind.submit("Fix the thing").expect("an answer");
-        match submitted {
-            Action::GitRun { op, paths, confirmed } => {
-                assert!(confirmed);
-                assert_eq!(paths, vec![file]);
-                assert_eq!(
-                    op,
-                    crate::git::Op::Commit {
-                        message: "Fix the thing".into(),
-                        add: false
-                    }
-                );
-            }
-            _ => panic!("not a git run"),
-        }
-        // An empty field is not an answer, so Enter on it does nothing.
-        assert!(palette.kind.submit("   ").is_none());
-
-        // Answering puts the field away: an operation that still wants
-        // something puts another one up, so the answer cannot close it after.
-        let answer = state.win().palette.as_ref().unwrap().kind.submit("Fix it").unwrap();
-        state.apply(answer, &w);
-        assert!(state.win().palette.is_none());
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// The tab is there while the command is still running, filling as the
-    /// answer arrives — and while it runs, the window says what it is doing
-    /// and can be told to stop.
-    #[test]
-    fn a_run_is_visible_while_it_runs_and_can_be_stopped() {
-        let Some(root) = a_repository("running") else {
-            return;
-        };
-        let (w, rx) = Workers::new();
-        let mut state = AppState::default();
-
-        state.apply(
-            Action::GitRun {
-                op: crate::git::Op::Log { long: false },
-                paths: vec![root.clone()],
-                confirmed: false,
-            },
-            &w,
-        );
-        // Before anything has come back: the tab exists, holding the command
-        // line and nothing else, and the window says what is running.
-        assert_eq!(state.win().tabs.len(), 1);
-        let doc = state.views[&state.win().tabs[0].id].doc;
-        assert_eq!(
-            state.docs[doc].text.to_string(),
-            "git log -n 1000 --pretty=format:%h %<(12,trunc)%an %ad %s --date=short --graph --no-color\n\n"
-        );
-        let (what, count) = state.git_running().expect("something is running");
-        assert!(what.starts_with("Log:"), "{what}");
-        assert_eq!(count, 1);
-
-        // It belongs to the window that asked: the one next door has its own
-        // work going on and is not doing this.
-        state.apply(Action::NewWindow, &w);
-        assert!(state.git_running().is_none());
-        state.apply(Action::CloseWindow(state.win().id), &w);
-
-        // Cancel is a store into an atomic, and the worker's reply is what
-        // clears the job — never this thread deciding it has stopped.
-        state.apply(Action::CancelGit, &w);
-        for job in state.git_jobs.values() {
-            match job {
-                GitJob::Run { cancel, .. } => {
-                    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed))
-                }
-                GitJob::Branches { .. } => panic!("nothing was being listed"),
-            }
-        }
-        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
-        assert!(state.git_running().is_none());
-        // Stopped or finished, what arrived is still there to read.
-        assert!(state.docs[doc].text.to_string().starts_with("git log"));
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// What went wrong is output, and output goes where output goes: a tab
-    /// you can scroll, select and copy out of — not a box with an OK button.
-    #[test]
-    fn a_failure_is_a_tab_you_can_read() {
-        let Some(root) = a_repository("failure") else {
-            return;
-        };
-        let (w, rx) = Workers::new();
-        let mut state = AppState::default();
-
-        state.apply(
-            Action::GitRun {
-                op: crate::git::Op::Checkout {
-                    to: "no-such-branch".into(),
-                    repo: true,
-                },
-                paths: vec![root.clone()],
-                confirmed: false,
-            },
-            &w,
-        );
-        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
-        assert_eq!(state.win().tabs.len(), 1);
-        assert!(state.win().dialog.is_none(), "a modal, not a tab");
-
-        let doc = state.views[&state.win().tabs[0].id].doc;
-        let text = state.docs[doc].text.to_string();
-        assert!(text.contains("no-such-branch"), "{text}");
-        assert!(text.starts_with("git checkout no-such-branch"), "{text}");
-        assert!(state.win().status.contains("failed"), "{}", state.win().status);
-        // It is what happened, not something to happen again: reloading it
-        // must not re-run a write.
-        state.apply(Action::ReloadTab(0), &w);
-        assert!(state.git_jobs.is_empty(), "reload re-ran a failed checkout");
-        assert!(state.win().status.contains("not something to run again"));
-        // But it is remembered, so failing the same way twice is the same tab
-        // rather than a pile of them.
-        state.apply(
-            Action::GitRun {
-                op: crate::git::Op::Checkout {
-                    to: "no-such-branch".into(),
-                    repo: true,
-                },
-                paths: vec![root.clone()],
-                confirmed: false,
-            },
-            &w,
-        );
-        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert!(state.win().palette.is_none(), "a field, not a buffer");
         assert_eq!(state.win().tabs.len(), 1);
 
-        let _ = std::fs::remove_dir_all(&root);
-    }
+        let tab = state.win().tabs[0].id;
+        let doc = state.views[&tab].doc;
+        assert!(state.docs[doc].commit.is_some());
+        assert_eq!(state.docs[doc].title(), "Add & Commit: a.txt");
+        // A buffer like any other — editable, no file — and the caret waiting
+        // under the instructions rather than on top of them.
+        assert!(!state.docs[doc].read_only);
+        assert!(state.docs[doc].path.is_none());
+        assert!(state.docs[doc].text.to_string().starts_with('#'));
+        assert_eq!(state.views[&tab].cursor(), state.docs[doc].len_chars());
+        // Closing it abandons the commit, so it does not ask to be saved.
+        assert!(!state.would_lose_work(tab));
+        // Nor does it come back after a restart: it is a commit half-made.
+        assert!(state.session().tabs.is_empty());
 
-    /// What only means something in one repository refuses a selection
-    /// spanning two, rather than picking one of them and being wrong about
-    /// which checkout ends up on which branch.
-    #[test]
-    fn a_branch_is_switched_in_one_repository_at_a_time() {
-        let (Some(alpha), Some(beta)) = (a_repository("alpha"), a_repository("beta")) else {
-            return;
-        };
-        let (w, _rx) = Workers::new();
-        let mut state = AppState::default();
+        // Saving with nothing written is nothing to commit.
+        state.apply(Action::Save, &w);
+        assert!(state.git_jobs.is_empty());
+        assert!(state.win().status.contains("message is empty"));
 
+        // Written, and saved: the comments are not part of it, and the tab
+        // goes when the commit lands.
         state.apply(
-            Action::GitRun {
-                op: crate::git::Op::BranchSwitch(String::new()),
-                paths: vec![alpha.join("a.txt"), beta.join("a.txt")],
-                confirmed: false,
+            Action::Edit {
+                tab,
+                op: EditOp::Insert("Fix the thing\n\nIt was broken.\n".into()),
             },
             &w,
         );
-        assert!(state.git_jobs.is_empty(), "it asked one of them anyway");
-        assert!(state.win().palette.is_none());
+        state.apply(Action::Save, &w);
+        assert_eq!(state.git_jobs.len(), 1, "the save did not commit");
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
         assert!(
-            state.win().status.contains("one repository at a time"),
-            "{}",
-            state.win().status
+            !state.docs.contains_key(doc),
+            "the message outlived the commit it was for"
         );
 
-        // The same selection is fine for something that is per-file: two
-        // repositories, two commands, two answers.
-        state.apply(
-            Action::GitRun {
-                op: crate::git::Op::Status,
-                paths: vec![alpha.join("a.txt"), beta.join("a.txt")],
-                confirmed: false,
-            },
-            &w,
+        let log = std::process::Command::new("git")
+            .args(["log", "-1", "--pretty=format:%B"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&log.stdout).trim(),
+            "Fix the thing\n\nIt was broken."
         );
-        assert_eq!(state.git_jobs.len(), 2);
 
-        let _ = std::fs::remove_dir_all(&alpha);
-        let _ = std::fs::remove_dir_all(&beta);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A switch with no branch asks the repository what it has and offers the

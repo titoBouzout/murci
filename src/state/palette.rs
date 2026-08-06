@@ -67,6 +67,9 @@ impl Kind {
             // with the operation's own words in it.
             Kind::GitText { op, .. } => match op.missing() {
                 Some(crate::git::Need::Text(prompt)) => prompt,
+                // A commit is written in a buffer rather than a field, so it
+                // never reaches here; anything else with nothing left to ask
+                // is a field that has already been answered.
                 _ => "git",
             },
             Kind::GitBranch => "pick a branch",

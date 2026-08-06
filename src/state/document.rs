@@ -480,6 +480,13 @@ pub struct Document {
     /// Boxed: one buffer in a session has one, and every other document should
     /// not carry the plan's width around.
     pub git: Option<Box<crate::git::Run>>,
+    /// The commit this buffer is the message for.
+    ///
+    /// A commit message is a subject, a blank line and prose, so it is written
+    /// in a buffer like any other text — and saving it is the commit, there
+    /// being no file under it to write. Closing the tab abandons it, which is
+    /// why nothing about it is kept anywhere else.
+    pub commit: Option<Box<crate::git::Pending>>,
 }
 
 impl Document {
@@ -523,6 +530,7 @@ impl Document {
             read_only: false,
             git_branch: None,
             git: None,
+            commit: None,
         }
     }
 
