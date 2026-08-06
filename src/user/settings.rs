@@ -28,10 +28,6 @@ pub struct Settings {
     pub zoom: f32,
     pub word_wrap: bool,
     pub minimap: bool,
-    /// How wide the minimap strip is, in points. Dragged by its left edge like
-    /// the sidebar's, and remembered here because it is a choice about how
-    /// much of the window you are willing to give it.
-    pub minimap_width: f32,
     /// Band the line the caret is on, selection or not.
     pub current_line: bool,
     /// Draw a dot where a space is and an arrow where a tab is.
@@ -74,7 +70,6 @@ pub struct Settings {
     /// setting is reloaded and not again.
     pub font: String,
     pub sidebar_side: Side,
-    pub sidebar_width: f32,
     pub sidebar_visible: bool,
     pub panel: PanelId,
     /// Whether a row in the sidebar's tree slides to where it now belongs
@@ -85,11 +80,6 @@ pub struct Settings {
     /// instead of reads — the rows below the one clicked all move at once, which
     /// is the most motion the interface ever makes for the least information.
     pub tree_animation: bool,
-    /// How long the pointer has to rest on a word before that word is asked
-    /// about, in milliseconds: the language server, for what it is, and the
-    /// prose checker's report, where it carries a mark. `0` turns both off,
-    /// and nothing else changes: the chords still work.
-    pub hover_delay_ms: u64,
     /// Whether a view may scroll past the last line, leaving the end of the
     /// file above the bottom of the window. Off means the last line stops at
     /// the bottom, which is where scrolling ends.
@@ -141,8 +131,6 @@ pub struct Settings {
     /// by a cursor; the character under it is redrawn in the background colour
     /// so it can still be read.
     pub caret_style: CaretStyle,
-    /// Air between a popup's frame and the text inside it, in points.
-    pub popup_padding: f32,
     /// Whether a popup bands the line its caret is on, the way `current_line`
     /// does for a tab. Off by default: a popup is read rather than edited.
     pub popup_current_line: bool,
@@ -153,16 +141,6 @@ pub struct Settings {
     pub format_code: bool,
     /// Columns that formatter is told to fit into.
     pub popup_code_width: usize,
-    /// The widest a popup may open, in points. `null` until one is dragged by
-    /// its edge, and a ceiling rather than a width even then: a popup always
-    /// measures itself around what it shows, and this only holds it back. A
-    /// two-word hover opened at the width of a paragraph would be mostly blank,
-    /// which is the thing the drag was trying to fix.
-    ///
-    /// There is no matching height. A popup is as tall as its answer, held back
-    /// by whatever is left of the screen below the word it points at, and past
-    /// that it scrolls.
-    pub popup_width: Option<f32>,
     /// Characters that end a word. Everything that is not one of these and not
     /// whitespace is *in* a word, which is what a double click takes, what
     /// "select word" selects, and what the occurrence commands match whole
@@ -260,7 +238,6 @@ impl Default for Settings {
             zoom: 1.0,
             word_wrap: false,
             minimap: true,
-            minimap_width: 120.0,
             current_line: true,
             show_whitespace: false,
             indent_guides: true,
@@ -269,22 +246,18 @@ impl Default for Settings {
             color_scheme: super::schemes::DEFAULT_SCHEME.to_string(),
             font: String::new(),
             sidebar_side: Side::Right,
-            sidebar_width: 260.0,
             sidebar_visible: true,
             panel: PanelId::Files,
             tree_animation: false,
-            hover_delay_ms: 450,
             scroll_past_end: false,
             scroll_off: 0,
             smooth_scrolling: false,
             caret_blink_ms: 1600,
             caret_blink_smooth: true,
             caret_style: CaretStyle::Line,
-            popup_padding: 6.0,
             popup_current_line: false,
             format_code: true,
             popup_code_width: 60,
-            popup_width: None,
             binary_files: BinaryFiles::Desktop,
             auto_close_tags: false,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
@@ -386,21 +359,12 @@ impl Settings {
         self.font_size = self.font_size.clamp(6.0, 48.0);
         self.tab_width = self.tab_width.clamp(1, 16);
         self.zoom = self.zoom.clamp(0.4, 4.0);
-        self.sidebar_width = self.sidebar_width.clamp(140.0, 800.0);
-        // Narrower than this the diagram is a smear; wider and it is a second
-        // editor nobody can read.
-        self.minimap_width = self.minimap_width.clamp(30.0, 600.0);
         // Faster than this the caret strobes; slower and it reads as broken.
         if self.caret_blink_ms > 0 {
             self.caret_blink_ms = self.caret_blink_ms.clamp(200, 10_000);
         }
-        // Past this a popup is more margin than answer.
-        self.popup_padding = self.popup_padding.clamp(0.0, 40.0);
         // Narrower than this a formatter produces a column of fragments.
         self.popup_code_width = self.popup_code_width.clamp(20, 400);
-        // A popup narrower than a few words, or bigger than any screen, is a
-        // number that came from a file rather than from a drag.
-        self.popup_width = self.popup_width.map(|w| w.clamp(120.0, 2400.0));
         // A pair is two characters, so an odd tail is half a pair and means
         // nothing; and a scan of nothing finds nothing, while one of the whole
         // rope is what this number exists to prevent.
@@ -414,11 +378,6 @@ impl Settings {
         // is what "centre" is for. The view bounds it again by half its own
         // height, since a margin taller than the window has no answer at all.
         self.scroll_off = self.scroll_off.min(100);
-        // Below a tenth of a second a hover fires while the pointer is still
-        // travelling; past a few seconds nobody waits for it.
-        if self.hover_delay_ms > 0 {
-            self.hover_delay_ms = self.hover_delay_ms.clamp(100, 5_000);
-        }
         self
     }
 }
@@ -488,7 +447,6 @@ pub const DOCS: &[(&str, &str)] = &[
     ("zoom", "Scale of the whole interface — chrome, spacing and text together."),
     ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways."),
     ("minimap", "Draw the miniature of the document instead of a plain scrollbar."),
-    ("minimap_width", "How wide that miniature is, in points. Dragged by its left edge."),
     ("current_line", "Band the line each caret is on, and every line a selection reaches into."),
     ("show_whitespace", "Draw a dot where a space is and an arrow where a tab is. Characters with no glyph at all — a zero-width space, a non-breaking space, a bidi override — are named on screen whatever this says."),
     ("indent_guides", "Rule a hairline down each level of indentation."),
@@ -497,22 +455,18 @@ pub const DOCS: &[(&str, &str)] = &[
     ("color_scheme", "Which colour scheme to draw with: a name from color-schemes/, or a built-in one."),
     ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
     ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),
-    ("sidebar_width", "How wide the sidebar opens, in points."),
     ("sidebar_visible", "Whether the sidebar is shown at all."),
     ("panel", "Which sidebar panel a new window opens on: \"files\" or \"search\"."),
     ("tree_animation", "Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch."),
-    ("hover_delay_ms", "How long the pointer rests on a word before it is asked about: the language server, for what the word is, and the prose checker's report, where the word carries a mark. 0 turns both off; the chords still work."),
     ("scroll_past_end", "Let a view scroll past the last line, leaving the end of the file above the bottom."),
     ("scroll_off", "How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is."),
     ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),
     ("caret_blink_smooth", "Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does."),
     ("caret_style", "What shape the caret is: \"line\" between two characters, \"block\" over the character it is on, or \"underline\" under it."),
-    ("popup_padding", "Air between a popup's frame and the text inside it, in points."),
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
     ("format_code", "Run code in a hover through that language's own formatter, so a signature written as one huge line arrives wrapped."),
     ("popup_code_width", "How many columns that formatter is told to fit into."),
-    ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
     ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
@@ -565,20 +519,16 @@ mod tests {
         assert_eq!(from_template.zoom, defaults.zoom);
         assert_eq!(from_template.word_wrap, defaults.word_wrap);
         assert_eq!(from_template.minimap, defaults.minimap);
-        assert_eq!(from_template.minimap_width, defaults.minimap_width);
         assert_eq!(from_template.current_line, defaults.current_line);
         assert_eq!(from_template.sidebar_side, defaults.sidebar_side);
         assert_eq!(from_template.panel, defaults.panel);
-        assert_eq!(from_template.hover_delay_ms, defaults.hover_delay_ms);
         assert_eq!(from_template.scroll_past_end, defaults.scroll_past_end);
-        assert_eq!(from_template.popup_padding, defaults.popup_padding);
         assert_eq!(
             from_template.popup_current_line,
             defaults.popup_current_line
         );
         assert_eq!(from_template.format_code, defaults.format_code);
         assert_eq!(from_template.popup_code_width, defaults.popup_code_width);
-        assert_eq!(from_template.popup_width, defaults.popup_width);
         assert_eq!(from_template.syntax_source, defaults.syntax_source);
     }
 

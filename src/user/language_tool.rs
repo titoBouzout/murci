@@ -162,6 +162,17 @@ pub struct LanguageTool {
     /// How long to wait for the server before giving up on a check, in
     /// milliseconds.
     pub timeout_ms: u64,
+    /// How long the pointer has to rest on a word before that word is asked
+    /// about, in milliseconds: this file's report where the word carries a
+    /// mark, and the language server for what the word is. `0` turns both off,
+    /// and nothing else changes: the chords still work.
+    ///
+    /// Here rather than in `settings.json` because it is one wait and not two.
+    /// The pointer resting on a word is a single gesture, and the report and
+    /// the hover are two answers to it — split across two files they would be
+    /// two numbers somebody would eventually set apart, and then a word with a
+    /// mark under it would answer twice, a moment apart, in two boxes.
+    pub hover_delay_ms: u64,
 }
 
 impl Default for LanguageTool {
@@ -193,6 +204,7 @@ impl Default for LanguageTool {
             delay_ms: 600,
             max_chars: 20_000,
             timeout_ms: 8_000,
+            hover_delay_ms: 450,
         }
     }
 }
@@ -233,6 +245,12 @@ impl LanguageTool {
         self.delay_ms = self.delay_ms.clamp(100, 60_000);
         self.max_chars = self.max_chars.clamp(500, 200_000);
         self.timeout_ms = self.timeout_ms.clamp(500, 120_000);
+        // Below a tenth of a second a hover fires while the pointer is still
+        // travelling; past a few seconds nobody waits for it. `0` is a real
+        // answer — "never" — so it is the one value the floor does not lift.
+        if self.hover_delay_ms > 0 {
+            self.hover_delay_ms = self.hover_delay_ms.clamp(100, 5_000);
+        }
         self.server = self.server.trim_end_matches('/').to_string();
         self
     }
@@ -319,6 +337,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("delay_ms", "How long typing has to stop before a check goes out. A check is a round trip to a server, so one per keystroke would be a request per keystroke and an answer about text that has already changed."),
     ("max_chars", "The most text sent in one check. What is on screen is far below this in any ordinary file; the ceiling is for the pathological one, and it cuts at a prose boundary rather than mid sentence."),
     ("timeout_ms", "How long to wait for the server before giving up on a check."),
+    ("hover_delay_ms", "How long the pointer rests on a word before it is asked about: this file's report, where the word carries a mark, and the language server, for what the word is. One wait, because the pointer resting on a word is one gesture. 0 turns both off; the chords still work."),
 ];
 
 #[cfg(test)]

@@ -113,7 +113,7 @@ impl<'de> Deserialize<'de> for Edges {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Metrics {
     // ---- the shell -------------------------------------------------------
@@ -145,6 +145,11 @@ pub struct Metrics {
     pub icon_size: f32,
 
     // ---- the sidebar -----------------------------------------------------
+    /// How wide the sidebar opens. Dragged by its inner edge, and written back
+    /// here — this is a width in points like every other number in this file,
+    /// and the fact that a drag is one way of setting it does not make it a
+    /// preference about how the editor behaves.
+    pub sidebar_width: f32,
     pub sidebar_padding: Edges,
     /// One row of any sidebar list — a file, a search hit, a diagnostic.
     pub row_height: f32,
@@ -170,9 +175,24 @@ pub struct Metrics {
     pub gutter_padding: Edges,
     /// Extra height given to every line of text, on top of the font's own.
     pub line_spacing: f32,
+    /// How wide the minimap strip is. Dragged by its left edge, like the
+    /// sidebar's, and kept here for the same reason.
+    pub minimap_width: f32,
 
     // ---- popups, the palette, menus, dialogs -----------------------------
     pub popup_rounding: f32,
+    /// Air between a popup's frame and the text inside it.
+    pub popup_padding: Edges,
+    /// The widest a popup may open. `null` until one is dragged by its edge,
+    /// and a ceiling rather than a width even then: a popup always measures
+    /// itself around what it shows, and this only holds it back. A two-word
+    /// hover opened at the width of a paragraph would be mostly blank, which
+    /// is the thing the drag was trying to fix.
+    ///
+    /// There is no matching height. A popup is as tall as its answer, held
+    /// back by whatever is left of the screen below the word it points at, and
+    /// past that it scrolls.
+    pub popup_width: Option<f32>,
     pub palette_width: f32,
     pub palette_rows: usize,
     pub palette_row_height: f32,
@@ -218,6 +238,7 @@ impl Default for Metrics {
             icon_button: 24.0,
             icon_size: 15.0,
 
+            sidebar_width: 260.0,
             sidebar_padding: Edges::symmetric(4.0, 6.0),
             row_height: 20.0,
             row_padding: Edges::symmetric(0.0, 4.0),
@@ -236,8 +257,11 @@ impl Default for Metrics {
             editor_padding: Edges::new(3.0, 0.0, 0.0, 5.0),
             gutter_padding: Edges::symmetric(0.0, 8.0),
             line_spacing: 0.0,
+            minimap_width: 120.0,
 
             popup_rounding: 4.0,
+            popup_padding: Edges::all(6.0),
+            popup_width: None,
             palette_width: 560.0,
             palette_rows: 12,
             palette_row_height: 22.0,
@@ -295,6 +319,25 @@ impl Metrics {
         (metrics.clamped(), errors)
     }
 
+    /// Write the file back, with the line above each number saying what it
+    /// moves — the same function that produces the template, so the
+    /// documentation cannot be lost and cannot drift.
+    ///
+    /// Three of these are dragged rather than typed (the sidebar's width, the
+    /// minimap's, the ceiling on a popup), which is the only reason the editor
+    /// ever writes this file at all.
+    pub fn save(&self) -> Result<(), String> {
+        let path = super::theme_path().ok_or("no config directory")?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, self.to_jsonc()?).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn to_jsonc(&self) -> Result<String, String> {
+        super::documented(self, DOCS)
+    }
+
     /// Numbers that came out of a hand-edited file, kept inside what can be
     /// laid out. A negative padding or a zero-height row is a typo, not a
     /// design, and obeying it costs the user the window they would fix it in.
@@ -323,6 +366,7 @@ impl Metrics {
         self.icon_button = self.icon_button.clamp(10.0, 80.0);
         self.icon_size = self.icon_size.clamp(6.0, 60.0);
 
+        self.sidebar_width = self.sidebar_width.clamp(140.0, 800.0);
         self.sidebar_padding = edges(self.sidebar_padding);
         self.row_height = self.row_height.clamp(10.0, 80.0);
         self.row_padding = edges(self.row_padding);
@@ -341,8 +385,16 @@ impl Metrics {
         self.editor_padding = edges(self.editor_padding);
         self.gutter_padding = edges(self.gutter_padding);
         self.line_spacing = self.line_spacing.clamp(0.0, 20.0);
+        // Narrower than this the diagram is a smear; wider and it is a second
+        // editor nobody can read.
+        self.minimap_width = self.minimap_width.clamp(30.0, 600.0);
 
         self.popup_rounding = self.popup_rounding.clamp(0.0, 20.0);
+        // Past this a popup is more margin than answer.
+        self.popup_padding = edges(self.popup_padding);
+        // A popup narrower than a few words, or bigger than any screen, is a
+        // number that came from a file rather than from a drag.
+        self.popup_width = self.popup_width.map(|w| w.clamp(120.0, 2400.0));
         self.palette_width = self.palette_width.clamp(200.0, 1600.0);
         self.palette_rows = self.palette_rows.clamp(3, 40);
         self.palette_row_height = self.palette_row_height.clamp(12.0, 60.0);
@@ -369,6 +421,56 @@ impl Metrics {
 
 }
 
+/// What a window has said for itself about the geometry: the metrics where it
+/// disagrees with the file, by name.
+///
+/// The same thing `settings::overrides` is, for the same reason and worked out
+/// the same way — a window's own answers are, by definition, the ones that
+/// differ from what the file said, so there is no flag per metric and nothing
+/// that can go stale. In the ordinary case it is empty: nobody drags a
+/// sidebar in a second window, and every other number here is typed into the
+/// file and shared by everyone.
+pub fn overrides(
+    mine: &Metrics,
+    defaults: &Metrics,
+) -> serde_json::Map<String, serde_json::Value> {
+    let (Ok(serde_json::Value::Object(mine)), Ok(serde_json::Value::Object(theirs))) =
+        (serde_json::to_value(mine), serde_json::to_value(defaults))
+    else {
+        return Default::default();
+    };
+    mine.into_iter()
+        .filter(|(key, value)| theirs.get(key) != Some(value))
+        .collect()
+}
+
+/// The file, with a window's own answers put back over it.
+pub fn with_overrides(
+    defaults: &Metrics,
+    overrides: &serde_json::Map<String, serde_json::Value>,
+) -> Metrics {
+    let Ok(serde_json::Value::Object(mut base)) = serde_json::to_value(defaults) else {
+        return defaults.clone();
+    };
+    for (key, value) in overrides {
+        // A name this build does not know is dropped rather than kept: it
+        // would only be handed straight back to a deserialiser that refuses
+        // it, taking the metrics that *are* understood down with it.
+        if base.contains_key(key) {
+            base.insert(key.clone(), value.clone());
+        }
+    }
+    serde_json::from_value(serde_json::Value::Object(base))
+        .map(Metrics::clamped)
+        .unwrap_or_else(|_| defaults.clone())
+}
+
+/// The file has changed: what this window should be laid out with now. New
+/// value where it agreed with the old file, its own where it did not.
+pub fn rebase(mine: &Metrics, was: &Metrics, now: &Metrics) -> Metrics {
+    with_overrides(now, &overrides(mine, was))
+}
+
 /// Every metric, in the order the file lists them, and what each one moves.
 /// Checked against the struct by a test: a gap nobody described is a gap
 /// nobody will dare change.
@@ -386,6 +488,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("tabbar_grip", "Width of the grip in the tab bar's far corner, kept there to drag the window by."),
     ("icon_button", "The square one icon button occupies, wherever one is drawn in the chrome."),
     ("icon_size", "The glyph inside an icon button."),
+    ("sidebar_width", "How wide the sidebar opens, in points. Dragged by its inner edge."),
     ("sidebar_padding", "Air between the sidebar's edge and what is in it."),
     ("row_height", "Height of one row of any sidebar list — a file, a search hit, a diagnostic."),
     ("row_padding", "Air inside one of those rows, around its label."),
@@ -399,7 +502,10 @@ pub const DOCS: &[(&str, &str)] = &[
     ("editor_padding", "Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code."),
     ("gutter_padding", "Air on each side of the line numbers."),
     ("line_spacing", "Extra height given to every line of text, on top of the font's own."),
+    ("minimap_width", "How wide the miniature of the document is, in points. Dragged by its left edge."),
     ("popup_rounding", "Corner radius of a popup's frame."),
+    ("popup_padding", "Air between a popup's frame and the text inside it."),
+    ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
     ("palette_width", "How wide the command palette opens."),
     ("palette_rows", "How many rows of it are on screen at once."),
     ("palette_row_height", "Height of one of those rows."),
@@ -448,6 +554,26 @@ mod tests {
         let four: Edges = serde_json::from_str("[1, 2, 3, 4]").unwrap();
         assert_eq!(four, Edges::new(1.0, 2.0, 3.0, 4.0));
         assert!(serde_json::from_str::<Edges>("[1, 2, 3]").is_err());
+    }
+
+    /// A window that dragged its sidebar keeps that width when the file is
+    /// read again, and still follows the file for everything it never touched.
+    /// The eighth rule, for the geometry.
+    #[test]
+    fn a_read_of_the_file_does_not_undo_what_a_window_dragged() {
+        let was = Metrics::default();
+        let mut mine = was.clone();
+        mine.sidebar_width = 184.0;
+        assert_eq!(overrides(&mine, &was).keys().collect::<Vec<_>>(), ["sidebar_width"]);
+
+        // The file is hand-edited: a wider row, and a sidebar somebody typed.
+        let mut now = was.clone();
+        now.row_height = 24.0;
+        now.sidebar_width = 300.0;
+
+        let after = rebase(&mine, &was, &now);
+        assert_eq!(after.row_height, 24.0, "what it never touched follows the file");
+        assert_eq!(after.sidebar_width, 184.0, "what it dragged is its own");
     }
 
     /// A file full of nonsense still leaves an editor that can be used to fix

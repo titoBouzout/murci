@@ -57,5 +57,8 @@
   "max_chars": 20000,
 
   // How long to wait for the server before giving up on a check.
-  "timeout_ms": 8000
+  "timeout_ms": 8000,
+
+  // How long the pointer rests on a word before it is asked about: this file's report, where the word carries a mark, and the language server, for what the word is. One wait, because the pointer resting on a word is one gesture. 0 turns both off; the chords still work.
+  "hover_delay_ms": 450
 }

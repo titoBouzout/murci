@@ -263,6 +263,18 @@ pub struct AppState {
     pub defaults: Settings,
     /// When the preferences last moved away from that, if they have.
     settings_touched: Option<std::time::Instant>,
+    /// The same, for `theme.json`: what the file said when it was last read.
+    ///
+    /// Geometry is not usually something the editor changes — a padding is
+    /// typed into the file and that is that — but three of the numbers in it
+    /// are dragged: the sidebar's width, the minimap's, and the ceiling a
+    /// popup may be pulled out to. So the file has to be kept saying what the
+    /// window is actually doing, for exactly the reason `settings.json` does
+    /// (the sixth rule), and a window that has dragged one of them keeps its
+    /// own answer when the file is read again (the eighth).
+    pub theme_defaults: crate::user::theme::Metrics,
+    /// When the geometry last moved away from that, if it has.
+    metrics_touched: Option<std::time::Instant>,
     /// Files that changed on disk while the buffer held unsaved work, and
     /// which the user has already been asked about. A watcher reports a save
     /// by another program as a burst of events, and asking the same question
@@ -437,6 +449,8 @@ impl Default for AppState {
             self_writes: HashMap::new(),
             defaults: Settings::default(),
             settings_touched: None,
+            theme_defaults: crate::user::theme::Metrics::default(),
+            metrics_touched: None,
             conflicts: HashSet::new(),
             watching: HashMap::new(),
             undo_store: None,
@@ -489,8 +503,27 @@ impl AppState {
         &self.win().theme
     }
 
+    /// The geometry this window lays itself out with. Read it rather than
+    /// `theme_defaults`: a width that has been dragged is this window's, the
+    /// same way a preference is.
+    pub fn metrics(&self) -> &crate::user::theme::Metrics {
+        &self.win().theme.metrics
+    }
+
     fn settings_mut(&mut self) -> &mut Settings {
         &mut self.win_mut().settings
+    }
+
+    fn metrics_mut(&mut self) -> &mut crate::user::theme::Metrics {
+        &mut self.win_mut().theme.metrics
+    }
+
+    /// What belongs in `theme.json`, for the same reason `file_settings` is
+    /// what belongs in `settings.json`: the first window's.
+    pub fn file_metrics(&self) -> &crate::user::theme::Metrics {
+        self.win_by(FIRST_WINDOW)
+            .map(|win| &win.theme.metrics)
+            .unwrap_or(&self.theme_defaults)
     }
 
     /// Change a preference in every window at once.
@@ -969,10 +1002,10 @@ impl AppState {
                 self.settings_mut().sidebar_side = side;
                 self.settings_mut().sidebar_visible = true;
             }
-            Action::SetSidebarWidth(width) => self.settings_mut().sidebar_width = width.clamp(140.0, 800.0),
+            Action::SetSidebarWidth(width) => self.metrics_mut().sidebar_width = width.clamp(140.0, 800.0),
             // The same range `Settings::clamped` uses, so a drag and a
             // hand-edited file cannot disagree about the limits.
-            Action::SetMinimapWidth(width) => self.settings_mut().minimap_width = width.clamp(30.0, 600.0),
+            Action::SetMinimapWidth(width) => self.metrics_mut().minimap_width = width.clamp(30.0, 600.0),
             Action::ActivatePanel(id) => {
                 if self.settings().panel == id && self.settings().sidebar_visible {
                     self.settings_mut().sidebar_visible = false;
@@ -2073,7 +2106,7 @@ impl AppState {
                 // narrower whenever it has less to show. There is no height to
                 // remember: a popup is as tall as its answer, or as tall as the
                 // screen leaves room for.
-                self.settings_mut().popup_width = Some(w);
+                self.metrics_mut().popup_width = Some(w);
             }
             Action::ClosePopupsOf { view } => {
                 if let Some(index) = self.win().popups.iter().position(|p| p.origin == view) {
@@ -3042,35 +3075,46 @@ impl AppState {
     /// Every window, because the scheme is a preference and two windows may be
     /// wearing two of them — but one read per *distinct* scheme, which in the
     /// ordinary case is one read however many windows are open. The geometry
-    /// is read once: `theme.json` is the program's, not a window's.
+    /// is read once, and then rebased per window: a sidebar somebody dragged
+    /// wider here is not the other window saying anything, so a re-read gives
+    /// each window the new file where it agreed with the old one and leaves
+    /// the numbers it dragged alone. The eighth rule, for the file next door.
     fn reload_theme(&mut self) {
         let (metrics, mut errors) = crate::user::theme::Metrics::load();
+        let was = std::mem::replace(&mut self.theme_defaults, metrics.clone());
         let mut built: Vec<(String, Theme)> = Vec::new();
         for i in 0..self.windows.len() {
             let name = self.windows[i].settings.color_scheme.clone();
-            let theme = match built.iter().find(|(n, _)| *n == name) {
+            let mut theme = match built.iter().find(|(n, _)| *n == name) {
                 Some((_, theme)) => theme.clone(),
                 None => {
-                    let (mut theme, scheme_errors) = crate::user::schemes::theme(&name);
-                    theme.metrics = metrics.clone();
+                    let (theme, scheme_errors) = crate::user::schemes::theme(&name);
                     errors.extend(scheme_errors);
                     built.push((name, theme.clone()));
                     theme
                 }
             };
+            theme.metrics = match self.windows[i].id {
+                FIRST_WINDOW => metrics.clone(),
+                _ => crate::user::theme::rebase(&self.windows[i].theme.metrics, &was, &metrics),
+            };
             self.windows[i].theme = theme;
         }
         self.theme_errors = errors;
         self.theme_rev += 1;
+        // The file has just spoken, so a read must not come back round as a
+        // write — the same reason `apply_settings` clears its own clock.
+        self.metrics_touched = None;
     }
 
     /// Rebuild just this window's colours: a scheme picked in one window is
     /// not the other window being asked anything.
     fn reload_window_theme(&mut self) {
-        let (mut theme, mut errors) = crate::user::schemes::theme(&self.settings().color_scheme);
-        let (metrics, metric_errors) = crate::user::theme::Metrics::load();
-        theme.metrics = metrics;
-        errors.extend(metric_errors);
+        let (mut theme, errors) = crate::user::schemes::theme(&self.settings().color_scheme);
+        // The geometry this window is already laid out with, not the file's:
+        // a different scheme is a different set of colours and nothing else,
+        // so a sidebar this window was dragged wider stays wide.
+        theme.metrics = self.metrics().clone();
         self.win_mut().theme = theme;
         self.theme_errors = errors;
         self.theme_rev += 1;
@@ -3158,16 +3202,36 @@ impl AppState {
             self.defaults = self.file_settings().clone();
             self.settings_touched = Some(std::time::Instant::now());
         }
-        let at = self.settings_touched?;
+        // `theme.json` the same way, because three of the numbers in it are
+        // dragged rather than typed. Its clock is its own, so a zoom step does
+        // not rewrite the geometry and a sidebar drag does not rewrite the
+        // preferences.
+        if *self.file_metrics() != self.theme_defaults {
+            self.theme_defaults = self.file_metrics().clone();
+            self.metrics_touched = Some(std::time::Instant::now());
+        }
         // A zoom is a stream of steps and a drag on the sidebar is a stream of
-        // widths; one write each would be the file rewritten every frame.
-        match SETTINGS_SETTLE.checked_sub(at.elapsed()) {
-            Some(left) => Some(left),
-            None => {
-                self.settings_touched = None;
-                self.save_settings(w);
-                None
-            }
+        // widths; one write per frame each would be both files rewritten sixty
+        // times a second. What is returned is whichever write is due first, so
+        // the frame loop comes back once for the pair.
+        let settings_left = self
+            .settings_touched
+            .and_then(|at| SETTINGS_SETTLE.checked_sub(at.elapsed()));
+        if self.settings_touched.is_some() && settings_left.is_none() {
+            self.settings_touched = None;
+            self.save_settings(w);
+        }
+        let metrics_left = self
+            .metrics_touched
+            .and_then(|at| SETTINGS_SETTLE.checked_sub(at.elapsed()));
+        if self.metrics_touched.is_some() && metrics_left.is_none() {
+            self.metrics_touched = None;
+            self.save_metrics(w);
+        }
+        match (settings_left, metrics_left) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (left, None) => left,
+            (None, left) => left,
         }
     }
 
@@ -3182,6 +3246,22 @@ impl AppState {
         std::thread::spawn(move || {
             if let Err(err) = settings.save() {
                 let _ = tx.send(Action::Error(format!("settings.json: {err}")));
+            }
+        });
+    }
+
+    /// The same for `theme.json`. Marked as ours too: re-reading a file we
+    /// just wrote throws away every colour and every layout derived from it to
+    /// arrive back where we already were, and the screen flashes on the way.
+    fn save_metrics(&mut self, w: &Workers) {
+        let metrics = self.theme_defaults.clone();
+        let tx = w.actions.clone();
+        if let Some(path) = crate::user::theme_path() {
+            self.self_writes.insert(path, std::time::Instant::now());
+        }
+        std::thread::spawn(move || {
+            if let Err(err) = metrics.save() {
+                let _ = tx.send(Action::Error(format!("theme.json: {err}")));
             }
         });
     }
@@ -3493,6 +3573,7 @@ impl AppState {
             // entry therefore comes out empty, and it is restored from the
             // file like any window that never disagreed with it.
             settings: crate::user::settings::overrides(&win.settings, &self.defaults),
+            metrics: crate::user::theme::overrides(&win.theme.metrics, &self.theme_defaults),
             // Where its dialogs were opening, so the first Save As back is
             // offered the folder you were working in rather than wherever the
             // process happened to start.
@@ -3621,9 +3702,10 @@ impl AppState {
                 last_dir: session.last_dir,
                 selected: session.selected,
                 tab_scroll: session.tab_scroll,
-                // The first window is `settings.json`, which has already been
-                // read: it never carries any of its own.
+                // The first window is `settings.json` and `theme.json`, which
+                // have already been read: it never carries any of its own.
                 settings: Default::default(),
+                metrics: Default::default(),
             },
         )];
         for window in extra {
@@ -3635,9 +3717,12 @@ impl AppState {
             let id = self.open_window();
             let settings =
                 crate::user::settings::with_overrides(&self.defaults, &window.settings);
+            let metrics =
+                crate::user::theme::with_overrides(&self.theme_defaults, &window.metrics);
             let scheme_moved = settings.color_scheme != self.win().settings.color_scheme;
             if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
                 win.settings = settings;
+                win.theme.metrics = metrics;
             }
             // A scheme of its own is the one preference that is not just a
             // number: the colours behind it have to be read. Only when it

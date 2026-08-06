@@ -178,6 +178,12 @@ place you are working, not a second opinion about the program.
   word wrap on". `AppState::defaults` is the *file*, and is read for exactly
   two things: what a window with no parent starts from, and what says which of
   a window's answers are its own.
+- **`theme.json` is a window's too**, for the numbers in it that a drag can
+  change. `AppState::metrics()` is this window's geometry and
+  `AppState::theme_defaults` is the file, with `theme::overrides` and
+  `theme::rebase` saying the same thing `settings::` does — so a sidebar
+  dragged wider here is not the other window being asked anything, and a hand
+  edit still reaches the window that never dragged it.
 - **A window inherits, then branches.** `open_window` copies the settings and
   the colours of the window it was opened from; from then on the two disagree
   freely. A window's own answers are worked out, never tracked: they are the
@@ -321,9 +327,13 @@ Ctrl+Z) for where you were, and `syntaxes/` and
 `fonts/` for files the user drops in. A scheme or a syntax of theirs is listed
 with a `user: ` prefix wherever it is named.
 
-Preferences (zoom, font size, word wrap, the sidebar's shape, which scheme)
-live in `settings.json` — as the defaults a window starts from, per the eighth
-rule; geometry — every padding and margin — in `theme.json`;
+Preferences (zoom, font size, word wrap, which side the sidebar is on, which
+scheme) live in `settings.json` — as the defaults a window starts from, per the
+eighth rule; geometry — every padding, margin and width, including the three
+that are dragged rather than typed (the sidebar's width, the minimap's, the
+ceiling on a popup) — in `theme.json`, which is a window's the same way and
+written back the same way; how prose is checked, and how long the pointer rests
+on a word before anything is asked about it, in `language-tool.json`;
 colours in a scheme; `session.json` holds only what was open. It is created on
 demand from the compiled-in templates in `assets/`, existing files are never
 rewritten, and a folder laid out an older way is migrated on the next start

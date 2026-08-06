@@ -374,7 +374,7 @@ fn draw(
     // appeared or vanished between them.
     // `Some(width)` when this view wants the diagram, `None` when it wants the
     // plain bar — the same shape `Rail::layout` reads.
-    let minimap = (view.minimap && chrome.minimap).then_some(state.settings().minimap_width);
+    let minimap = (view.minimap && chrome.minimap).then_some(state.metrics().minimap_width);
     let coarse = if state.settings().scroll_past_end {
         (line_count as f32).max(1.0) - 1.0
     } else {
@@ -1818,7 +1818,9 @@ fn hover_watch(
     let leave_id = response.id.with("hover_leave");
     let report_leave = response.id.with("report_leave");
     let now = ui.input(|i| i.time);
-    let delay = state.settings().hover_delay_ms;
+    // One wait for both answers, and it lives with the prose checker: see
+    // `LanguageTool::hover_delay_ms`.
+    let delay = state.language_tool.hover_delay_ms;
 
     // Take down what the pointer opened, once it has been away long enough to
     // mean it. Called every frame the pointer is off the word, and the clock

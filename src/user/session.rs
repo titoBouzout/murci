@@ -106,6 +106,13 @@ pub struct WindowSession {
     /// scheme, word wrap off. Without it a second window comes back wearing
     /// the file's answers, which is the arrangement you had, undone.
     pub settings: Overrides,
+    /// And what it had said about its own geometry — the sidebar it dragged
+    /// wider, the minimap it made narrow. The same shape and the same reason
+    /// as `settings`, for the file next door; see `theme::overrides`. Almost
+    /// always empty, since the rest of `theme.json` is typed rather than
+    /// dragged and is therefore everybody's.
+    #[serde(default)]
+    pub metrics: Overrides,
     /// The folder of the last file on disk this window showed — where its file
     /// dialogs open. Without it the first Save As after a restart drops you
     /// somewhere unrelated, usually the process's working directory, rather

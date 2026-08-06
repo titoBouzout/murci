@@ -14,9 +14,6 @@
   // Draw the miniature of the document instead of a plain scrollbar.
   "minimap": true,
 
-  // How wide that miniature is, in points. Dragged by its left edge.
-  "minimap_width": 120.0,
-
   // Band the line each caret is on, and every line a selection reaches into.
   "current_line": true,
 
@@ -41,9 +38,6 @@
   // Which edge the sidebar sits on: "left" or "right".
   "sidebar_side": "right",
 
-  // How wide the sidebar opens, in points.
-  "sidebar_width": 260.0,
-
   // Whether the sidebar is shown at all.
   "sidebar_visible": true,
 
@@ -52,9 +46,6 @@
 
   // Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch.
   "tree_animation": false,
-
-  // How long the pointer rests on a word before it is asked about: the language server, for what the word is, and the prose checker's report, where the word carries a mark. 0 turns both off; the chords still work.
-  "hover_delay_ms": 450,
 
   // Let a view scroll past the last line, leaving the end of the file above the bottom.
   "scroll_past_end": false,
@@ -74,9 +65,6 @@
   // What shape the caret is: "line" between two characters, "block" over the character it is on, or "underline" under it.
   "caret_style": "line",
 
-  // Air between a popup's frame and the text inside it, in points.
-  "popup_padding": 6.0,
-
   // Whether a popup bands the line its caret is on, the way the editor does.
   "popup_current_line": false,
 
@@ -85,9 +73,6 @@
 
   // How many columns that formatter is told to fit into.
   "popup_code_width": 60,
-
-  // The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that.
-  "popup_width": null,
 
   // What opening a file with no text in it does: "desktop" hands it to whatever the desktop opens it with, "open" shows the bytes here anyway, "refuse" says so and does nothing.
   "binary_files": "desktop",

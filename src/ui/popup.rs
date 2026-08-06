@@ -89,7 +89,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         }
         None => (1, 0),
     };
-    let pad = state.settings().popup_padding;
+    let pad = state.metrics().popup_padding;
     let title_h = row_h + 8.0;
     // Hover text carries no title bar: it says what is under the pointer, and
     // a strip saying "hover" over the top of that is a label on a label. The
@@ -120,7 +120,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
             0.0
         };
     let floor = if titled { MIN_W } else { MIN_W_BARE };
-    let wanted_h = lines as f32 * row_h + chrome_h + pad * 2.0
+    let wanted_h = lines as f32 * row_h + chrome_h + pad.vertical()
         + state.theme().metrics.editor_padding.top;
 
     // How tall it gets is not a choice and never was: below the character it
@@ -138,8 +138,8 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // the content cannot: how wide prose wants to be is a matter of taste.
     let w = match popup.width {
         Some(w) => w.clamp(floor, screen.width()),
-        None => (cols as f32 * char_w + gutter_w + rail_w + pad * 2.0 + 2.0)
-            .min(state.settings().popup_width.unwrap_or(MAX_W))
+        None => (cols as f32 * char_w + gutter_w + rail_w + pad.horizontal() + 2.0)
+            .min(state.metrics().popup_width.unwrap_or(MAX_W))
             .clamp(floor, screen.width()),
     };
     let size = Vec2::new(w, h);
@@ -186,11 +186,11 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                             actions.extend(title_bar(cx, ui, popup, title_h));
                         }
                         let body = Vec2::new(
-                            (size.x - pad * 2.0).max(char_w),
-                            (size.y - chrome_h - pad * 2.0).max(row_h),
+                            (size.x - pad.horizontal()).max(char_w),
+                            (size.y - chrome_h - pad.vertical()).max(row_h),
                         );
                         egui::Frame::NONE
-                            .inner_margin(egui::Margin::same(pad as i8))
+                            .inner_margin(pad.margin())
                             .show(ui, |ui| {
                                 ui.allocate_ui(body, |ui| {
                                     ui.set_min_size(body);

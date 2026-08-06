@@ -66,7 +66,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     let response = panel
         .resizable(true)
-        .default_size(state.settings().sidebar_width)
+        .default_size(state.metrics().sidebar_width)
         .size_range(egui::Rangef::new(WIDTH_RANGE.min, WIDTH_RANGE.max))
         .frame(
             egui::Frame::NONE
@@ -172,7 +172,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // The user's drag is authoritative; write it back through an action so the
     // stored width and the rendered width can never disagree.
     let width = response.response.rect.width();
-    if (width - state.settings().sidebar_width).abs() > 0.5 {
+    if (width - state.metrics().sidebar_width).abs() > 0.5 {
         actions.push(Action::SetSidebarWidth(width));
     }
 
