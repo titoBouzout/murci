@@ -177,6 +177,89 @@ pub fn open(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     });
 }
 
+/// Hand paths to the desktop's *chooser* rather than to the default
+/// application: "open this with…", the entry a file manager has beside "open".
+///
+/// There is no one command for it, because it is a dialog the desktop owns
+/// rather than a program:
+///
+/// - **Freedesktop** has it in the portal, which is what a sandboxed
+///   application uses to open anything: `OpenURI` with `ask: true` is the
+///   chooser, drawn by whichever portal backend is installed — GNOME's, KDE's,
+///   or the GTK one everything else falls back to. It is called through
+///   `gdbus` rather than a D-Bus crate because it is one call, made from a
+///   thread that is allowed to spawn processes, and a dependency to make one
+///   method call is a dependency to build on every platform.
+/// - **Windows** has the dialog in the shell itself: `OpenAs_RunDLL` is the
+///   "Open with" box, exactly as double-clicking an unknown file raises it.
+/// - **macOS** has no chooser a command line can raise — `open -a` wants the
+///   application named. There, and anywhere the portal does not answer, the
+///   file goes to whatever opens it and the status line says the chooser was
+///   not available, rather than the menu entry appearing to do nothing.
+///
+/// The reply is checked rather than fire-and-forget: a portal call that fails
+/// fails immediately (nothing is listening on that name), which is exactly the
+/// case the fallback is for. The dialog itself is the *backend's* window, and
+/// `gdbus` returns as soon as the request is made.
+pub fn open_with(actions: &Sender<Action>, paths: Vec<PathBuf>) {
+    let actions = actions.clone();
+    std::thread::spawn(move || {
+        for path in paths {
+            if chooser(&path) {
+                continue;
+            }
+            let _ = actions.send(Action::Status(format!(
+                "no application chooser here: opening {} with the default",
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string())
+            )));
+            spawn(&actions, opener(&path), "open with");
+        }
+    });
+}
+
+/// Raise the desktop's application chooser for one path. Whether it was raised
+/// is what comes back — the fallback needs to know.
+fn chooser(path: &Path) -> bool {
+    if cfg!(windows) {
+        return Command::new("rundll32")
+            .arg("shell32.dll,OpenAs_RunDLL")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok();
+    }
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--method",
+            "org.freedesktop.portal.OpenURI.OpenURI",
+            // The parent window, which we cannot name to another process: an
+            // empty handle means "no parent", and the chooser comes up on its
+            // own rather than not at all.
+            "",
+            &path_to_uri(path),
+            "{'ask': <true>}",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 /// Hand a URL to whatever the desktop opens URLs with — a browser, nearly
 /// always. The same opener a file goes to: `xdg-open`, `open`, `start` all take
 /// a URL exactly as they take a path.

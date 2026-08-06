@@ -263,6 +263,10 @@ pub enum Action {
     OsOpen(Vec<PathBuf>),
     /// Hand a URL to the desktop — what ctrl-clicking a link in the text does.
     OsOpenUrl(String),
+    /// The same as `OsOpen`, but through the desktop's application chooser:
+    /// "open this with something I pick", not "open this with whatever usually
+    /// opens it".
+    OsOpenWith(Vec<PathBuf>),
     /// Show paths in the desktop's file manager — the containing folder for a
     /// file, the folder itself for a folder.
     RevealInFileManager(Vec<PathBuf>),

@@ -3,6 +3,7 @@
   { "caption": "New Folder…", "command": "new_folder_here" },
   { "caption": "-" },
   { "caption": "Open / Run", "command": "os_open" },
+  { "caption": "Open With…", "command": "open_with" },
   { "caption": "Open in New Window", "command": "open_in_new_window" },
   { "caption": "-" },
   { "caption": "Compare Two Files", "command": "compare_files" },

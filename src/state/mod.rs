@@ -1591,6 +1591,7 @@ impl AppState {
             }
             Action::OsOpen(paths) => crate::workers::os::open(&w.actions, paths),
             Action::OsOpenUrl(url) => crate::workers::os::open_url(&w.actions, url),
+            Action::OsOpenWith(paths) => crate::workers::os::open_with(&w.actions, paths),
             Action::RevealInFileManager(paths) => crate::workers::os::reveal(&w.actions, paths),
             // A symbol out of the list: go there, then mark the name that was
             // landed on. The jump is `RevealLocation` — the one way a place in

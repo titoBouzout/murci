@@ -111,6 +111,9 @@ pub enum Command {
     /// Hand the target to the desktop: a file to its application, a folder to
     /// a terminal.
     OsOpen,
+    /// The same, through the desktop's "open with" chooser, so the application
+    /// is picked rather than assumed.
+    OpenWith,
     /// A unified diff of the two selected paths, in a tab. Not a `git::Op` on
     /// the Git menu even though git runs it: it is about two files, works on
     /// files no repository has heard of, and belongs where the two of them were
@@ -392,6 +395,7 @@ impl Command {
             ("Save All".into(), Command::SaveAll),
             ("Revert File".into(), Command::Reload),
             ("Reveal in File Manager".into(), Command::Reveal),
+            ("Open With…".into(), Command::OpenWith),
             ("Compare Two Files".into(), Command::Compare),
             ("Open File Under Cursor".into(), Command::OpenUnderCursor),
             ("Locate in Sidebar".into(), Command::Locate),
@@ -747,6 +751,7 @@ impl Command {
 
             "open" => Command::Open,
             "os_open" | "open_with_os" | "run" => Command::OsOpen,
+            "open_with" | "open_with_app" => Command::OpenWith,
             "compare_files" | "compare" | "diff_files" => Command::Compare,
             "reveal" => Command::Reveal,
             "set_workspace_here" | "open_folder_here" => Command::SetWorkspaceHere,
@@ -1124,6 +1129,7 @@ impl Command {
 
             Command::Open => Action::OpenPaths(some_paths()?),
             Command::OsOpen => Action::OsOpen(some_paths()?),
+            Command::OpenWith => Action::OsOpenWith(some_paths()?),
             // Two, exactly: a diff has two sides, so the entry is there to
             // press when two rows are picked and greyed out when they are not.
             Command::Compare => {
