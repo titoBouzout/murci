@@ -748,6 +748,132 @@ impl Op {
     }
 }
 
+/// Where a line of a patch points: the file it is about, as the patch spells
+/// it, and the line of that file the pointer is on — `None` on a header, which
+/// is about the file as a whole.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Place {
+    pub rel: String,
+    pub line: Option<usize>,
+}
+
+/// How far up a patch is read to find out where a line belongs. A hunk header
+/// is a few dozen lines up at the very most; a file header can be further, but
+/// past this it is not a patch we are in the middle of.
+const PATCH_SCAN: usize = 5_000;
+
+/// What a click inside a patch means.
+///
+/// A diff is the one kind of output where the line under the pointer is not
+/// where the interesting thing *is*: `+ let x = 1;` is a line of another file,
+/// and going to it means reading the `@@` header above to find out which line,
+/// and the `+++` above that to find out which file. That is what this does —
+/// walk *up* from the line clicked, counting the lines that exist in the new
+/// file as it goes.
+///
+/// Bounded by [`PATCH_SCAN`], and in practice by the size of one hunk: the cost
+/// is the distance to the header above the pointer, never the size of the
+/// patch. `line_at` hands out one line at a time so the caller can read them
+/// off a rope rather than build a copy of the document to be asked about.
+///
+/// `None` when this is not a patch, or when the line is above the first hunk
+/// of it — then there is nothing said about a file yet, and the ordinary
+/// business of looking for a name in the text is the right answer.
+pub fn patch_place(line_at: impl Fn(usize) -> Option<String>, at: usize) -> Option<Place> {
+    // The line itself may be a header, which names a file and no line in it.
+    if let Some(rel) = header_path(&line_at(at)?) {
+        return Some(Place { rel, line: None });
+    }
+    let mut offset = 0usize;
+    let mut line = at;
+    let mut start: Option<usize> = None;
+    let mut scanned = 0usize;
+    while scanned < PATCH_SCAN {
+        scanned += 1;
+        let text = line_at(line)?;
+        match start {
+            // Above the hunk header now: the first `+++ b/…` (or the `diff
+            // --git` that stands in for it) says which file all of this was
+            // about.
+            Some(_) => {
+                if let Some(rel) = header_path(&text) {
+                    return Some(Place {
+                        rel,
+                        line: start.map(|first| first + offset),
+                    });
+                }
+            }
+            None => {
+                if let Some(first) = hunk_start(&text) {
+                    // The header itself counts as the line before the first,
+                    // so the line under the pointer is `first + offset`.
+                    start = Some(first);
+                } else if line != at {
+                    // Lines of the hunk between the header and the pointer.
+                    // A removed line is not in the new file, so it does not
+                    // advance the count; everything else does.
+                    match text.chars().next() {
+                        Some('-') => {}
+                        Some('+') | Some(' ') => offset += 1,
+                        // `\ No newline at end of file`, or something that is
+                        // not a hunk body at all — in which case the file
+                        // header below will not be found either, and this
+                        // returns nothing.
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if line == 0 {
+            return None;
+        }
+        line -= 1;
+    }
+    None
+}
+
+/// The file a `+++ b/path`, `--- a/path` or `diff --git a/x b/y` line names,
+/// with the prefix git puts on it taken off.
+fn header_path(line: &str) -> Option<String> {
+    if let Some(rest) = line.strip_prefix("+++ ").or_else(|| line.strip_prefix("--- ")) {
+        let rest = rest.trim();
+        // `/dev/null` is the other side of an added or deleted file, and is
+        // not a file anybody wants opened.
+        if rest == "/dev/null" {
+            return None;
+        }
+        return Some(strip_ab(rest).to_string());
+    }
+    if let Some(rest) = line.strip_prefix("diff --git ") {
+        // `a/name b/name`, and a name with a space in it makes the split
+        // ambiguous — so the second half is taken from the `b/` that starts it.
+        let b = rest.find(" b/")?;
+        return Some(strip_ab(&rest[b + 1..]).to_string());
+    }
+    None
+}
+
+/// `a/src/x` and `b/src/x` are `src/x`. Left alone when it is a real path that
+/// happens to begin with a directory called `a` — an absolute one, or one that
+/// exists as spelled — is not distinguishable here, so this is deliberately
+/// only applied to what a header said.
+fn strip_ab(path: &str) -> &str {
+    path.strip_prefix("a/")
+        .or_else(|| path.strip_prefix("b/"))
+        .unwrap_or(path)
+}
+
+/// The first line of the *new* file in a hunk: the `c` of `@@ -a,b +c,d @@`.
+fn hunk_start(line: &str) -> Option<usize> {
+    let rest = line.strip_prefix("@@ ")?;
+    let plus = rest.find('+')?;
+    let number: String = rest[plus + 1..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    number.parse().ok()
+}
+
 /// A commit waiting to be written: what it will do, and what it is about.
 ///
 /// Filed under the buffer the message is being written in, so that saving that
@@ -1088,6 +1214,65 @@ mod tests {
         // Blank lines top and bottom go; the ones inside are the message.
         assert_eq!(message_from("\n\nsubject\n\nbody\n\n"), "subject\n\nbody");
         assert_eq!(message_from("# only comments\n"), "");
+    }
+
+    /// A click in a patch means the file the hunk is about, at the line under
+    /// the pointer — which is read off the `@@` header above it, counting the
+    /// lines that exist in the new file on the way down.
+    #[test]
+    fn a_line_of_a_patch_says_where_it_is_in_the_file() {
+        let patch: Vec<&str> = vec![
+            "git diff HEAD --no-color -U15 -w",       // 0
+            "",                                       // 1
+            "diff --git a/src/state/mod.rs b/src/state/mod.rs", // 2
+            "index 1234567..89abcde 100644",          // 3
+            "--- a/src/state/mod.rs",                 // 4
+            "+++ b/src/state/mod.rs",                 // 5
+            "@@ -10,7 +20,8 @@ fn thing() {",         // 6
+            " context one",                           // 7  -> 20
+            "-gone",                                  // 8  -> not in the new file
+            "+added",                                 // 9  -> 21
+            " context two",                           // 10 -> 22
+            "@@ -40,3 +60,4 @@ fn other() {",        // 11
+            " far below",                             // 12 -> 60
+            "+and one more",                          // 13 -> 61
+        ];
+        let at = |index: usize| -> Option<Place> {
+            patch_place(
+                |i| patch.get(i).map(|line| (*line).to_string()),
+                index,
+            )
+        };
+
+        let place = at(9).expect("inside the first hunk");
+        assert_eq!(place.rel, "src/state/mod.rs", "the a/ and b/ come off");
+        assert_eq!(place.line, Some(21));
+        assert_eq!(at(7).unwrap().line, Some(20), "the first line of the hunk");
+        assert_eq!(at(10).unwrap().line, Some(22), "past a removed line");
+        // The second hunk counts from its own header, not from the first.
+        assert_eq!(at(12).unwrap().line, Some(60));
+        assert_eq!(at(13).unwrap().line, Some(61));
+
+        // A header is about the file and no line in it.
+        assert_eq!(at(5).unwrap().line, None);
+        assert_eq!(at(5).unwrap().rel, "src/state/mod.rs");
+        assert_eq!(at(2).unwrap().rel, "src/state/mod.rs");
+
+        // Above the first hunk there is nothing said about a file yet, and the
+        // ordinary business of finding a name in the text is the right answer.
+        assert!(at(0).is_none());
+        assert!(at(1).is_none());
+
+        // The other side of a file that was added has no file to open.
+        assert!(patch_place(|_| Some("--- /dev/null".to_string()), 0).is_none());
+        // And output that is not a patch at all says nothing.
+        assert!(patch_place(
+            |i| ["On branch master", "nothing to commit"]
+                .get(i)
+                .map(|l| (*l).to_string()),
+            1
+        )
+        .is_none());
     }
 
     /// The branch list as git prints it, turned into names: the marks and the

@@ -4905,9 +4905,25 @@ impl AppState {
         for url in urls {
             crate::workers::os::open_url(&w.actions, url);
         }
+        // In a patch, every caret is somewhere in somebody's file, whatever the
+        // text under it looks like.
+        let places: Vec<Action> = v
+            .carets()
+            .iter()
+            .filter_map(|caret| self.git_place_at(view, caret.cursor))
+            .collect();
+        if !places.is_empty() {
+            for place in places {
+                self.apply(place, w);
+            }
+            return;
+        }
         if specs.is_empty() {
             self.set_status("nothing under the cursor to open");
             return;
+        }
+        for spec in specs.iter_mut() {
+            self.git_plain_spec(view, spec);
         }
         let bases = self.link_bases(view);
         w.fs.resolve(specs, bases, self.import_extensions(view));
@@ -4931,6 +4947,16 @@ impl AppState {
                 .and_then(|p| p.parent())
                 .map(|p| p.to_path_buf()),
         );
+        // Git output has no file of its own, but everything written in it is
+        // relative to the repository the command ran in: `status` lists
+        // `src/state/mod.rs`, a patch says `b/src/state/mod.rs`. So the
+        // repository is where its names are looked for, and a name in a status
+        // or a log is a file you can open by pointing at it.
+        base(
+            self.doc_of(view)
+                .and_then(|d| d.git.as_deref())
+                .map(|run| run.root.clone()),
+        );
         for root in self.tree().roots.clone() {
             base(Some(root));
         }
@@ -4945,12 +4971,20 @@ impl AppState {
     /// back as [`Action::PathsResolved`] and opens a tab, a folder in the tree
     /// or the file's own application.
     fn open_link_at(&mut self, view: TabId, at: usize, w: &Workers) {
+        // A patch answers for itself: the hunk says which file and the header
+        // says which line, and neither is written in the text under the
+        // pointer.
+        if let Some(place) = self.git_place_at(view, at) {
+            self.apply(place, w);
+            return;
+        }
         let Some(doc) = self.doc_of(view) else { return };
         match doc.link_at(at) {
             Some((_, _, crate::state::document::LinkTarget::Url(url))) => {
                 crate::workers::os::open_url(&w.actions, url)
             }
-            Some((_, _, crate::state::document::LinkTarget::Path(spec))) => {
+            Some((_, _, crate::state::document::LinkTarget::Path(mut spec))) => {
+                self.git_plain_spec(view, &mut spec);
                 let bases = self.link_bases(view);
                 w.fs.resolve(vec![spec], bases, self.import_extensions(view));
             }
@@ -4986,6 +5020,68 @@ impl AppState {
             found: None,
         });
         w.fs.probe(spec, bases, extensions, view, start, end, version);
+    }
+
+    /// Where a place in a patch actually is: the file the hunk under the caret
+    /// is about, and the line of it the caret is on.
+    ///
+    /// The one kind of output where the text under the pointer is not where
+    /// the interesting thing is — `+ let x = 1;` is a line of another file —
+    /// so this is asked before the ordinary business of looking for a name in
+    /// the text. `None` for everything that is not a patch, which falls
+    /// through to that.
+    fn git_place_at(&self, view: TabId, at: usize) -> Option<Action> {
+        let doc = self.doc_of(view)?;
+        let run = doc.git.as_deref()?;
+        // Patches only. A `status` says file names outright, and those are
+        // found the ordinary way now that the repository is one of the places
+        // looked in.
+        if run.syntax != Some("Diff") {
+            return None;
+        }
+        let at = at.min(doc.len_chars());
+        let line = doc.text.char_to_line(at);
+        // One line at a time off the rope: the walk up is bounded by the hunk,
+        // and nothing here copies the document to be asked about it.
+        let place = crate::git::patch_place(
+            |index| {
+                (index < doc.len_lines()).then(|| {
+                    let (start, end) = doc.line_range(index);
+                    doc.text.slice(start..end).to_string()
+                })
+            },
+            line,
+        )?;
+        let path = run.root.join(&place.rel);
+        Some(match place.line {
+            Some(line) => Action::RevealLocation {
+                path,
+                line: line.saturating_sub(1),
+                col: 0,
+                utf16: false,
+            },
+            None => Action::OpenPath(path),
+        })
+    }
+
+    /// A name as a patch spells it, said plainly: `b/src/x` is `src/x`.
+    ///
+    /// Only inside git output — everywhere else a folder really can be called
+    /// `b`, and this would open the wrong file in a project that has one.
+    fn git_plain_spec(&self, view: TabId, spec: &mut crate::state::paths::Spec) {
+        let patch = self
+            .doc_of(view)
+            .and_then(|d| d.git.as_deref())
+            .is_some_and(|run| run.syntax == Some("Diff"));
+        if !patch {
+            return;
+        }
+        for prefix in ["a/", "b/"] {
+            if let Some(rest) = spec.text.strip_prefix(prefix) {
+                spec.text = rest.to_string();
+                return;
+            }
+        }
     }
 
     /// Suffixes to try on a name that has none — how an import that leaves the
@@ -12774,6 +12870,63 @@ mod tests {
             String::from_utf8_lossy(&log.stdout).trim(),
             "Fix the thing\n\nIt was broken."
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A name in git output is a file you can open: the repository it ran in
+    /// is where its names are looked for, and in a patch the line under the
+    /// pointer is a line of the file the hunk is about.
+    #[test]
+    fn what_git_printed_points_at_the_files_it_is_about() {
+        let Some(root) = a_repository("links") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\nchanged\nthree\n").unwrap();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Diff { whitespace: false },
+                paths: vec![root.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        let tab = state.win().tabs[0].id;
+        let doc = state.views[&tab].doc;
+        let text = state.docs[doc].text.to_string();
+
+        // The repository is one of the places a name in this buffer is looked
+        // for — it has no folder of its own to look in.
+        assert!(state.link_bases(tab).contains(&root));
+
+        // The `+changed` line is line two of a.txt, and pointing at it says so
+        // — with the file taken from the header above and the line counted
+        // down from the `@@`.
+        let at = text.find("+changed").expect("the patch shows the change");
+        let at = state.docs[doc].text.byte_to_char(at);
+        let Some(Action::RevealLocation { path, line, .. }) = state.git_place_at(tab, at) else {
+            panic!("a line of a patch pointed at nothing")
+        };
+        assert_eq!(path, file);
+        assert_eq!(line, 1, "0-based: the second line of the file");
+
+        // The header points at the file and no line in it — and the `b/` git
+        // writes in front of it is not part of the name.
+        let at = text.find("+++ b/").expect("the patch names the file");
+        let at = state.docs[doc].text.byte_to_char(at + 4);
+        assert!(matches!(
+            state.git_place_at(tab, at),
+            Some(Action::OpenPath(p)) if p == file
+        ));
+
+        // The command line at the top is not a patch line, so it falls through
+        // to the ordinary business of finding a name in the text.
+        assert!(state.git_place_at(tab, 0).is_none());
 
         let _ = std::fs::remove_dir_all(&root);
     }

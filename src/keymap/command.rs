@@ -1365,6 +1365,13 @@ impl Command {
                 let at = at().unwrap_or_else(|| {
                     state.view(view.unwrap()).map(|v| v.cursor()).unwrap_or(0)
                 });
+                // A patch is links all the way down: every line of a hunk is a
+                // line of somebody's file, and none of them is spelled like a
+                // name in the text. Where it goes is worked out where the
+                // buffer is, so this only says that there is somewhere to go.
+                if doc.git.as_deref().is_some_and(|run| run.syntax == Some("Diff")) {
+                    return Some(Action::OpenLinkAt { view: view?, at });
+                }
                 match doc.link_at(at)?.2 {
                     // A URL is a link because of how it is spelled, so there is
                     // nothing to find out: it goes to the desktop from here.
