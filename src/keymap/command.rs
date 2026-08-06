@@ -349,6 +349,10 @@ pub enum Command {
     /// filled in (`{"command": "git_commit", "message": "wip"}`) is a chord
     /// that does not ask.
     Git(crate::git::Op),
+    /// Stop what git is doing in this window. Not a `git::Op`: it does not run
+    /// anything, it stops what is running — and it is only there while there
+    /// is something to stop, so a menu never offers it into an idle window.
+    CancelGit,
 }
 
 impl Command {
@@ -598,6 +602,7 @@ impl Command {
                 .into_iter()
                 .map(|(caption, op)| (format!("Git: {caption}"), Command::Git(op))),
         );
+        out.push(("Git: Cancel".into(), Command::CancelGit));
         // The languages, which is the one part of the list that is a table
         // somewhere else. Bounded by the enum, like everything here.
         out.extend(
@@ -950,6 +955,10 @@ impl Command {
             "restore_default_config" | "restore_defaults" | "reset_settings" => {
                 Command::RestoreDefaultConfig
             }
+
+            // Before the prefix arm below, which would otherwise take it for
+            // an operation and not find one.
+            "git_cancel" | "cancel_git" => Command::CancelGit,
 
             // The Git menu, by name. The list lives in `git::Op`, so an
             // operation added there is bindable here, listed in the palette and
@@ -1509,6 +1518,12 @@ impl Command {
             // clicked tab, or the file being edited — and `git::repos` is what
             // turns them into repositories. An untitled buffer has no path, so
             // there is nothing to ask git about and the entry does not appear.
+            // Nothing running is nothing to stop, so the entry is not there.
+            Command::CancelGit => match state.git_running().is_some() {
+                true => Action::CancelGit,
+                false => return None,
+            },
+
             Command::Git(op) => {
                 // A tab holding git output has no file — but it does have a
                 // repository, and asking another question from one is asking

@@ -200,6 +200,18 @@ pub enum Need {
     Branch { remotes: bool },
 }
 
+/// How a run ended.
+///
+/// Cancelled is not failed: nothing went wrong, the user changed their mind,
+/// and a box explaining that a clone they stopped did not finish would be the
+/// editor arguing with them.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    Done,
+    Failed,
+    Cancelled,
+}
+
 /// One thing to do. Almost always a `git` invocation; `Ignore` is the
 /// exception, and is here rather than in a second worker because it is the
 /// same menu, the same repository and the same reply.

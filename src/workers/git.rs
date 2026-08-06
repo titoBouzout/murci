@@ -1,67 +1,83 @@
 //! Running `git`, off the UI thread.
 //!
 //! One request is one thread: a `Run` is a short sequence of invocations in one
-//! repository that stops at the first failure, and what it printed comes back
-//! as a single `Action`. Nothing here decides what to run or where the answer
-//! goes — `git::Op` builds the argv and `AppState` places the reply — so this
-//! file is only the part that must not happen on the frame.
+//! repository that stops at the first failure, and what it prints comes back as
+//! it is printed. Nothing here decides what to run or where the answer goes —
+//! `git::Op` builds the argv and `AppState` places the reply — so this file is
+//! only the part that must not happen on the frame.
 //!
-//! Two things it is careful about:
+//! Four things it is careful about:
 //!
-//! - **Output is capped.** `git log -p` in a repository with a decade of
-//!   history is not a document anybody reads, and a rope the size of the
-//!   history is a rope the editor then has to colour. The read stops at
-//!   [`MAX_BYTES`] and says so.
+//! - **Output arrives as it is written.** A `clone` of something large, or a
+//!   `log -p` over a decade, is minutes of a process that has plenty to say;
+//!   holding it all until the end means a status line saying "…" and no way to
+//!   tell a slow command from a stuck one. Chunks go back as `Action`s, and the
+//!   tab fills the way a terminal does.
+//! - **It can be stopped.** The flag is an atomic the UI thread stores into —
+//!   never a lock, never a wait — and this thread notices within a tick and
+//!   kills the child. A `pull` against an unreachable host is otherwise the
+//!   editor's business for as long as TCP feels like it.
+//! - **Output is capped.** A megabyte in, the rest is drained and dropped: a
+//!   rope the size of the history is a rope the editor then has to colour.
 //! - **Both pipes are drained.** A child blocked writing to a full stderr never
-//!   exits, so stdout is read on a thread of its own while stderr is read here.
-//!   Progress goes to stderr and the answer to stdout, and the two together are
-//!   the story — so they are joined, in that order.
+//!   exits, so each pipe is read on a thread of its own while this one waits on
+//!   the child. Progress goes to stderr and the answer to stdout, and the two
+//!   interleaved are the story.
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use crossbeam_channel::Sender;
 
-use crate::git::{Run, Step};
+use crate::git::{Outcome, Run, Step};
 use crate::state::action::Action;
 
-/// How much of one command's output is kept. A megabyte is around fifteen
-/// thousand lines of patch — well past what is read, and small enough that
-/// colouring it costs nothing anybody notices.
+/// How much of one run's output is kept. A megabyte is around fifteen thousand
+/// lines of patch — well past what is read, and small enough that colouring it
+/// costs nothing anybody notices.
 const MAX_BYTES: usize = 1 << 20;
 
-/// Run a plan and report what it said.
+/// How often the child is looked in on: often enough that Cancel feels like a
+/// button, rarely enough to be nothing at all on a run that takes a minute.
+const TICK: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// Run a plan, reporting what it says as it says it.
 ///
-/// Fire and forget, like every other worker here: the reply carries the request
-/// id it was asked under, and the state layer drops one whose tab has gone.
-pub fn run(actions: &Sender<Action>, req: u64, plan: Run) {
+/// Fire and forget, like every other worker here: the replies carry the request
+/// id it was asked under, and the state layer drops the ones whose tab has gone.
+/// `cancel` is the UI thread's one way in — set it, and this stops.
+pub fn run(actions: &Sender<Action>, req: u64, plan: Run, cancel: Arc<AtomicBool>) {
     let actions = actions.clone();
     std::thread::Builder::new()
         .name("git".into())
         .spawn(move || {
-            let mut text = String::new();
-            let mut ok = true;
+            let budget = Arc::new(AtomicUsize::new(MAX_BYTES));
+            let mut outcome = Outcome::Done;
             for step in &plan.steps {
-                let (step_ok, out) = match step {
-                    Step::Git(argv) => invoke(&plan.root, argv),
-                    Step::Ignore(rel) => ignore(&plan.root, rel),
-                };
-                if !out.is_empty() {
-                    if !text.is_empty() {
-                        text.push('\n');
+                outcome = match step {
+                    Step::Git(argv) => {
+                        invoke(&plan.root, argv, &actions, req, &cancel, &budget)
                     }
-                    text.push_str(&out);
-                }
+                    Step::Ignore(rel) => {
+                        let (ok, said) = ignore(&plan.root, rel);
+                        say(&actions, req, &budget, &format!("{said}\n"));
+                        match ok {
+                            true => Outcome::Done,
+                            false => Outcome::Failed,
+                        }
+                    }
+                };
                 // A plan is a sentence: `add` then `commit`, `checkout` then
                 // `pull`. Carrying on past a failed step is committing what was
                 // never added.
-                if !step_ok {
-                    ok = false;
+                if outcome != Outcome::Done {
                     break;
                 }
             }
-            let _ = actions.send(Action::GitFinished { req, ok, text });
+            let _ = actions.send(Action::GitFinished { req, outcome });
         })
         .expect("spawn git thread");
 }
@@ -70,7 +86,7 @@ pub fn run(actions: &Sender<Action>, req: u64, plan: Run) {
 ///
 /// Its own request rather than a step of a plan: the answer is not output to
 /// read, it is the rows of a palette, and the operation it belongs to has not
-/// been decided on yet.
+/// been decided on yet. Short enough that it is read whole and never streamed.
 pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool) {
     let actions = actions.clone();
     std::thread::Builder::new()
@@ -80,22 +96,49 @@ pub fn branches(actions: &Sender<Action>, req: u64, root: PathBuf, remotes: bool
             if remotes {
                 argv.push("--all".into());
             }
-            let (ok, out) = invoke(&root, &argv);
+            let out = Command::new("git")
+                .args(&argv)
+                .current_dir(&root)
+                .stdin(Stdio::null())
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .output();
+            let (ok, text) = match out {
+                Ok(out) => {
+                    let text = match out.status.success() {
+                        true => String::from_utf8_lossy(&out.stdout).into_owned(),
+                        false => String::from_utf8_lossy(&out.stderr).into_owned(),
+                    };
+                    (out.status.success(), text)
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    (false, "git is not installed, or not on the PATH".into())
+                }
+                Err(err) => (false, format!("git: {err}")),
+            };
             let branches = match ok {
-                true => crate::git::parse_branches(&out),
+                true => crate::git::parse_branches(&text),
                 false => Vec::new(),
             };
-            let _ = actions.send(Action::GitBranchesListed { req, branches, ok, detail: out });
+            let _ = actions.send(Action::GitBranchesListed {
+                req,
+                branches,
+                ok,
+                detail: text.trim().to_string(),
+            });
         })
         .expect("spawn git-branches thread");
 }
 
-/// One `git` invocation in a directory: whether it worked, and what it said.
-///
-/// "Worked" is the exit status *and* what git printed: a `pull` that cannot
-/// merge exits non-zero, and a `checkout` that cannot find the branch says
-/// `error:` on stderr. Both are failures, and the user is told either way.
-fn invoke(root: &std::path::Path, argv: &[String]) -> (bool, String) {
+/// One `git` invocation in a directory, streaming what it says.
+fn invoke(
+    root: &std::path::Path,
+    argv: &[String],
+    actions: &Sender<Action>,
+    req: u64,
+    cancel: &Arc<AtomicBool>,
+    budget: &Arc<AtomicUsize>,
+) -> Outcome {
     let mut child = match Command::new("git")
         .args(argv)
         .current_dir(root)
@@ -110,63 +153,137 @@ fn invoke(root: &std::path::Path, argv: &[String]) -> (bool, String) {
         .spawn()
     {
         Ok(child) => child,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return (false, "git is not installed, or not on the PATH".into())
+        Err(err) => {
+            let said = match err.kind() == std::io::ErrorKind::NotFound {
+                true => "git is not installed, or not on the PATH".to_string(),
+                false => format!("git: {err}"),
+            };
+            say(actions, req, budget, &said);
+            return Outcome::Failed;
         }
-        Err(err) => return (false, format!("git: {err}")),
     };
 
-    // Read stdout on a thread and stderr here: whichever fills first, neither
-    // can block the child into never exiting.
-    let out = child.stdout.take();
-    let reader = std::thread::spawn(move || match out {
-        Some(mut out) => capped(&mut out),
-        None => String::new(),
-    });
-    let errors = match child.stderr.take() {
-        Some(mut err) => capped(&mut err),
-        None => String::new(),
-    };
-    let status = child.wait();
-    let mut text = reader.join().unwrap_or_default();
+    // One reader per pipe: whichever fills first, neither can block the child
+    // into never exiting, and this thread stays free to watch for a cancel.
+    let readers: Vec<_> = [
+        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|mut stream| {
+        let actions = actions.clone();
+        let budget = Arc::clone(budget);
+        std::thread::spawn(move || stream_out(&mut stream, &actions, req, &budget))
+    })
+    .collect();
 
-    if !errors.trim().is_empty() {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(errors.trim_end());
+    let status = wait(&mut child, cancel);
+    for reader in readers {
+        let _ = reader.join();
     }
 
-    let ok = status.map(|s| s.success()).unwrap_or(false)
-        && !text.trim_start().starts_with("fatal:")
-        && !text.trim_start().starts_with("error:");
-    (ok, text.trim_end().to_string())
+    if cancel.load(Ordering::Relaxed) {
+        return Outcome::Cancelled;
+    }
+    match status.map(|s| s.success()).unwrap_or(false) {
+        true => Outcome::Done,
+        false => Outcome::Failed,
+    }
 }
 
-/// Read a pipe to its end, or to [`MAX_BYTES`], whichever comes first.
+/// Wait for the child, looking in often enough that Cancel is a button.
 ///
-/// The rest is drained and thrown away rather than left unread: closing the
-/// pipe early kills the child with a broken pipe halfway through what it was
-/// saying, and the exit status would then be about our reading rather than
-/// about the command.
-fn capped(stream: &mut impl Read) -> String {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let mut dropped = 0usize;
+/// `kill` rather than a signal: the child is git, and the thing to do with a
+/// clone that is not wanted any more is to stop it. What it half-wrote is the
+/// user's to clear up, exactly as it would be from a terminal.
+fn wait(child: &mut Child, cancel: &Arc<AtomicBool>) -> std::io::Result<std::process::ExitStatus> {
+    let mut killed = false;
     loop {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => match buf.len() < MAX_BYTES {
-                true => buf.extend_from_slice(&chunk[..n.min(MAX_BYTES - buf.len())]),
-                false => dropped += n,
-            },
+        if !killed && cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            killed = true;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => std::thread::sleep(TICK),
+            Err(err) => return Err(err),
         }
     }
-    let mut text = String::from_utf8_lossy(&buf).into_owned();
-    if dropped > 0 {
-        text.push_str(&format!("\n… and {dropped} bytes more, not shown\n"));
+}
+
+/// Read a pipe, sending what it says on as it arrives.
+///
+/// Chunks rather than lines: a line is a message per line, and a patch is
+/// fifteen thousand of them. A chunk is at most one read, so a megabyte of
+/// output is around a hundred and thirty messages.
+///
+/// The remainder of a chunk that ends mid-character is carried to the next one,
+/// so a name with an accent in it does not come out as two replacement marks
+/// because it happened to straddle an 8 KiB boundary.
+fn stream_out(
+    stream: &mut (impl Read + ?Sized),
+    actions: &Sender<Action>,
+    req: u64,
+    budget: &Arc<AtomicUsize>,
+) {
+    let mut pending: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let read = match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        pending.extend_from_slice(&chunk[..read]);
+        let valid = match std::str::from_utf8(&pending) {
+            Ok(text) => text.len(),
+            Err(err) => err.valid_up_to(),
+        };
+        if valid == 0 {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&pending[..valid]).into_owned();
+        pending.drain(..valid);
+        say(actions, req, budget, &text);
     }
-    text
+    if !pending.is_empty() {
+        let text = String::from_utf8_lossy(&pending).into_owned();
+        say(actions, req, budget, &text);
+    }
+}
+
+/// Send some output on, while there is any budget left for it.
+///
+/// Past the cap the rest is still *read* — closing the pipe early kills the
+/// child with a broken pipe halfway through what it was saying, and the exit
+/// status would then be about our reading rather than about the command — but
+/// nothing more is sent, and the last thing that is says so.
+fn say(actions: &Sender<Action>, req: u64, budget: &Arc<AtomicUsize>, text: &str) {
+    let left = budget.load(Ordering::Relaxed);
+    if left == 0 {
+        return;
+    }
+    let (text, last) = match text.len() < left {
+        true => (text.to_string(), false),
+        false => {
+            let mut end = left;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            (
+                format!("{}\n… and the rest, which is not shown\n", &text[..end]),
+                true,
+            )
+        }
+    };
+    budget.store(
+        match last {
+            true => 0,
+            false => left - text.len(),
+        },
+        Ordering::Relaxed,
+    );
+    let _ = actions.send(Action::GitOutput { req, chunk: text });
 }
 
 /// Append what was picked to the repository's `.gitignore`.

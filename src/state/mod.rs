@@ -304,12 +304,23 @@ pub struct AppState {
 /// or the list it puts up belongs where the question was asked, not wherever
 /// the focus has drifted to since.
 enum GitJob {
-    /// A plan that is running. `doc` is the buffer its output goes back into
-    /// when there already is one — a re-run of what a tab is showing.
+    /// A plan that is running.
+    ///
+    /// `doc` is the buffer its output is going into: made when the run is
+    /// dispatched for anything that will be read, so the tab is there with the
+    /// command line at the top of it while the command is still running.
+    /// `None` for the ones that report to the status line — nobody wants a tab
+    /// for `git add` — and what those print is kept in `text` until the end,
+    /// when it turns out to be a line or a report.
     Run {
         run: Box<crate::git::Run>,
         doc: Option<DocId>,
         window: WindowId,
+        text: String,
+        /// The one way in from the UI thread: an atomic it stores into, which
+        /// the worker notices within a tick. Never a lock — the rule about not
+        /// blocking the frame has no exception for "only briefly".
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     },
     /// A branch list on its way, and the operation that will be finished by
     /// whichever branch is picked out of it.
@@ -2461,7 +2472,9 @@ impl AppState {
                 self.resolve_pending_goto();
             }
             Action::GitRun { op, paths, confirmed } => self.git_run(op, paths, confirmed, w),
-            Action::GitFinished { req, ok, text } => self.git_finished(req, ok, &text, w),
+            Action::GitOutput { req, chunk } => self.git_output(req, chunk, w),
+            Action::GitFinished { req, outcome } => self.git_finished(req, outcome, w),
+            Action::CancelGit => self.git_cancel(w),
             Action::GitBranchesListed { req, branches, ok, detail } => {
                 self.git_branches_listed(req, branches, ok, &detail)
             }
@@ -3191,6 +3204,16 @@ impl AppState {
         // operations that read ever get a tab, so what a keystroke can repeat
         // here is never a commit or a push.
         if let Some(run) = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.git.clone()) {
+            // Only what reads is repeatable. A tab holding what a commit or a
+            // push said is a record of something that happened, and a
+            // keystroke that happens to land on it must not do it again.
+            if !run.tab {
+                self.set_status(format!(
+                    "{}: this is what happened, not something to run again",
+                    run.title
+                ));
+                return;
+            }
             self.git_dispatch(*run, doc, w);
             return;
         }
@@ -3814,9 +3837,19 @@ impl AppState {
         }) {
             return;
         }
+        // Something to read gets its buffer now, not when the command ends:
+        // the tab appears with what is being run at the top of it and fills as
+        // the answer arrives, so a slow one looks like work happening rather
+        // than like nothing happening. The ones that report to the status line
+        // get no tab unless what they say turns out to deserve one.
+        let doc = match run.tab {
+            true => Some(self.git_buffer(&run, doc, w)),
+            false => doc,
+        };
         let req = self.next_git;
         self.next_git += 1;
         let window = self.window;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.set_status(format!("{}…", run.title));
         self.git_jobs.insert(
             req,
@@ -3824,9 +3857,90 @@ impl AppState {
                 run: Box::new(run.clone()),
                 doc,
                 window,
+                text: String::new(),
+                cancel: std::sync::Arc::clone(&cancel),
             },
         );
-        crate::workers::git::run(&w.actions, req, run);
+        crate::workers::git::run(&w.actions, req, run, cancel);
+    }
+
+    /// Something a run printed, on its way to where it is being read.
+    ///
+    /// Kept as well as shown: a run with no tab of its own — a `push`, a
+    /// `pull` — is a line on the status line if that is all it says, and a
+    /// report if it turns out to be more, and neither is known until it ends.
+    fn git_output(&mut self, req: u64, chunk: String, w: &Workers) {
+        let Some(GitJob::Run { doc, text, .. }) = self.git_jobs.get_mut(&req) else {
+            return;
+        };
+        text.push_str(&chunk);
+        let Some(doc) = *doc else { return };
+        self.git_append(doc, &chunk, w);
+    }
+
+    /// Add to the end of a git buffer.
+    ///
+    /// Straight onto the rope rather than through `apply_edit`: this is the
+    /// program writing what a command said into a read-only buffer, not an
+    /// edit, and it has no business in anybody's undo history. The colours are
+    /// asked for from the line the text was added at — the lines above it did
+    /// not change — and the request coalesces, so a hundred chunks are not a
+    /// hundred colouring passes.
+    fn git_append(&mut self, doc: DocId, chunk: &str, w: &Workers) {
+        let Some(document) = self.docs.get_mut(doc) else {
+            return;
+        };
+        let at = document.len_chars();
+        let from = document.text.char_to_line(at);
+        document.text.insert(at, chunk);
+        document.version += 1;
+        document.saved_version = document.version;
+        document.dirty_from = document.dirty_from.min(from);
+        self.request_highlight(doc, w);
+    }
+
+    /// Stop whatever git is doing for this window.
+    ///
+    /// A store into an atomic and nothing else: the worker notices, kills its
+    /// child and replies as it would have anyway, so the job is cleared by the
+    /// reply rather than by anyone guessing here that it has stopped.
+    fn git_cancel(&mut self, w: &Workers) {
+        let window = self.window;
+        let mut stopped = 0usize;
+        for job in self.git_jobs.values() {
+            if let GitJob::Run { cancel, window: at, .. } = job {
+                if *at == window {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    stopped += 1;
+                }
+            }
+        }
+        let _ = w;
+        if stopped > 0 {
+            self.set_status("stopping…");
+        }
+    }
+
+    /// What git is doing for this window: what to call it, and how many runs
+    /// are behind it. `None` when nothing is running, which is nearly always.
+    ///
+    /// The lowest request id rather than whichever the map hands over first,
+    /// so the status line says the same thing from one frame to the next.
+    pub fn git_running(&self) -> Option<(String, usize)> {
+        let mut count = 0usize;
+        let mut first: Option<(u64, &str)> = None;
+        for (req, job) in self.git_jobs.iter() {
+            if let GitJob::Run { run, window, .. } = job {
+                if *window != self.window {
+                    continue;
+                }
+                count += 1;
+                if first.is_none_or(|(at, _)| *req < at) {
+                    first = Some((*req, run.title.as_str()));
+                }
+            }
+        }
+        first.map(|(_, title)| (title.to_string(), count))
     }
 
     /// The buffer already showing this exact run, if one is open. Bounded by
@@ -3840,8 +3954,15 @@ impl AppState {
     }
 
     /// What a run said.
-    fn git_finished(&mut self, req: u64, ok: bool, text: &str, w: &Workers) {
-        let Some(GitJob::Run { run, doc, window }) = self.git_jobs.remove(&req) else {
+    fn git_finished(&mut self, req: u64, outcome: crate::git::Outcome, w: &Workers) {
+        let Some(GitJob::Run {
+            run,
+            doc,
+            window,
+            text,
+            ..
+        }) = self.git_jobs.remove(&req)
+        else {
             return;
         };
         // Back where it was asked, however long it took and wherever the user
@@ -3851,39 +3972,64 @@ impl AppState {
             self.window = window;
         }
         let run = *run;
-        let text = text.trim_end();
+        let text = text.trim().to_string();
+        let doc = doc.filter(|id| self.docs.contains_key(*id));
 
-        // What went wrong is *output*, and output goes where output goes: a
-        // rejected push and a merge conflict are several lines you want to
-        // scroll, select and copy, and a modal box gives you none of that. So
-        // it opens in a tab like any other answer, the status line says which
-        // operation it was, and the two cases read the same way.
-        if !ok {
-            let said = match text.is_empty() {
-                true => "it failed, and said nothing about why".to_string(),
-                false => text.to_string(),
-            };
-            self.git_show(run.clone(), doc, &said, w);
-            self.set_status(format!(
-                "{} failed",
-                run.op.caption().trim_end_matches('…')
-            ));
-            return;
+        match outcome {
+            // Stopped on purpose: not a failure, and not a report. What did
+            // arrive stays in the tab that was filling with it, marked so that
+            // half an answer is not read as the whole of one.
+            crate::git::Outcome::Cancelled => {
+                if let Some(doc) = doc {
+                    self.git_append(doc, "\n… stopped\n", w);
+                }
+                self.set_status(format!("{}: stopped", run.title));
+                return;
+            }
+            // What went wrong is *output*, and output goes where output goes:
+            // a rejected push and a merge conflict are several lines you want
+            // to scroll, select and copy, and a modal box gives you none of
+            // that. So it lands in a tab like any other answer, and the status
+            // line says which operation it was.
+            crate::git::Outcome::Failed => {
+                let said = match text.is_empty() {
+                    true => "it failed, and said nothing about why".to_string(),
+                    false => text.clone(),
+                };
+                match doc {
+                    Some(doc) => self.git_focus_doc(doc),
+                    None => {
+                        let doc = self.git_buffer(&run, None, w);
+                        self.git_append(doc, &format!("{said}\n"), w);
+                    }
+                }
+                self.set_status(format!(
+                    "{} failed",
+                    run.op.caption().trim_end_matches('…')
+                ));
+                return;
+            }
+            crate::git::Outcome::Done => {}
         }
 
-        // Output to read gets a tab. So does a short operation that turned out
-        // to have plenty to say — a `pull` that merged twelve files is a
-        // report, not a line.
-        if run.tab || text.chars().count() > GIT_STATUS_MAX {
-            self.git_show(run.clone(), doc, text, w);
-        } else {
-            // One line: a status line is one line, and git's own answers are
-            // written as sentences across two or three.
-            let said: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            self.set_status(match said.is_empty() {
-                true => format!("{}: nothing to report", run.title),
-                false => said,
-            });
+        match doc {
+            // Already read as it arrived; there is nothing left to place.
+            Some(doc) => self.git_focus_doc(doc),
+            // A short operation that turned out to have plenty to say — a
+            // `pull` that merged twelve files — is a report, not a line.
+            None if text.chars().count() > GIT_STATUS_MAX => {
+                let doc = self.git_buffer(&run, None, w);
+                self.git_append(doc, &format!("{text}\n"), w);
+            }
+            None => {
+                // One line: a status line is one line, and git writes its
+                // answers as sentences across two or three.
+                let said: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                self.set_status(match said.is_empty() {
+                    true => format!("{}: nothing to report", run.title),
+                    false => said,
+                });
+            }
         }
 
         // A move is a retarget, and `PathMoved` is the only thing allowed to
@@ -3925,30 +4071,33 @@ impl AppState {
         }
     }
 
-    /// Put a run's output where it can be read: back into the buffer already
-    /// showing that run, or in a tab of its own.
+    /// The buffer a run's output goes into: the one already showing that run,
+    /// emptied, or a new one — with the command line at the top of it either
+    /// way, so a tab says what produced it and two tabs side by side say which
+    /// is which.
     ///
-    /// The buffer is composed, like a hover or an install report — no file
-    /// under it, read-only, so it is never dirty and closing it asks nothing.
-    /// It highlights, scrolls, searches and selects through exactly the same
-    /// code every other document does; a patch simply says which
+    /// Made when the run is *dispatched*, not when it ends: the tab is there
+    /// while the command is still going, and fills as the answer arrives. The
+    /// buffer is composed, like a hover or an install report — no file under
+    /// it, read-only, so it is never dirty, closing it asks nothing and the
+    /// session does not try to bring it back. Everything else about it is an
+    /// ordinary document: it highlights, scrolls, searches and selects through
+    /// exactly the same code, and a patch only has to say which
     /// `.sublime-syntax` to colour it with.
-    fn git_show(
+    fn git_buffer(
         &mut self,
-        run: crate::git::Run,
+        run: &crate::git::Run,
         doc: Option<DocId>,
-        text: &str,
         w: &Workers,
-    ) {
-        // What produced it, at the top, so what is on screen says where it
-        // came from — and so a tab kept open beside another is telling you
-        // which is which.
-        let body = format!("{}\n\n{}\n", run.command_line(), text);
-        let existing = doc.filter(|id| self.docs.contains_key(*id));
+    ) -> DocId {
+        let header = format!("{}\n\n", run.command_line());
+        let existing = doc
+            .filter(|id| self.docs.contains_key(*id))
+            .or_else(|| self.git_doc_showing(run));
         let id = match existing {
             Some(id) => {
                 if let Some(document) = self.docs.get_mut(id) {
-                    document.text = Rope::from_str(&body);
+                    document.text = Rope::from_str(&header);
                     document.version += 1;
                     document.saved_version = document.version;
                     // The history described the last answer, which is not this
@@ -3964,20 +4113,15 @@ impl AppState {
                     // going white and coming back coloured.
                     document.highlights.stale();
                     document.label = Some(run.title.clone());
-                    document.git = run.tab.then(|| Box::new(run.clone()));
+                    document.syntax_choice = run.syntax.map(std::sync::Arc::from);
+                    document.git = Some(Box::new(run.clone()));
                 }
-                let len = self.docs.get(id).map(|d| d.len_chars()).unwrap_or(0);
-                let max = self
-                    .docs
-                    .get(id)
-                    .map(|d| d.len_lines().saturating_sub(1) as f32)
-                    .unwrap_or(0.0);
                 // Where you were reading, as far as the new answer reaches: a
                 // re-run of `status` after a commit should not throw the view
-                // back to the top of a long diff.
+                // back to the top of a long diff. The scroll is in lines, so
+                // it survives the buffer being emptied and refilled.
                 for view in self.views.values_mut().filter(|v| v.doc == id) {
-                    view.clamp(len);
-                    view.scroll_y = view.scroll_y.min(max);
+                    view.clamp(0);
                 }
                 self.git_focus_doc(id);
                 id
@@ -3985,7 +4129,7 @@ impl AppState {
             None => {
                 let mut document = Document::composed(
                     run.title.clone(),
-                    Rope::from_str(&body),
+                    Rope::from_str(&header),
                     Language::PlainText,
                     Vec::new(),
                 );
@@ -3993,13 +4137,19 @@ impl AppState {
                 // guessed at: there is no file name here for the colourer to
                 // read it off.
                 document.syntax_choice = run.syntax.map(std::sync::Arc::from);
-                document.git = run.tab.then(|| Box::new(run.clone()));
+                // Which run made this, for two reasons: so asking the same
+                // question again lands back here rather than in a third tab,
+                // and so reload can ask it again. Only a run that *reads* is
+                // re-run — see `reload_tab` — so what a keystroke can repeat
+                // is never a commit.
+                document.git = Some(Box::new(run.clone()));
                 let id = self.docs.insert(document);
                 self.open_doc_tab(id);
                 id
             }
         };
         self.request_highlight(id, w);
+        id
     }
 
     /// Bring the tab showing a document to the front, in whichever window has
@@ -12153,9 +12303,10 @@ mod tests {
             &w,
         );
         assert!(
-            pump(&mut state, &w, &rx, |state| state.win().tabs.len() == 1),
-            "the answer never became a tab"
+            pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()),
+            "the run never ended"
         );
+        assert_eq!(state.win().tabs.len(), 1);
 
         let doc = state.views[&state.win().tabs[0].id].doc;
         let text = state.docs[doc].text.to_string();
@@ -12215,7 +12366,10 @@ mod tests {
             },
             &w,
         );
-        assert!(pump(&mut state, &w, &rx, |state| state.win().tabs.len() == 1));
+        // The tab is there at once; the answer arrives into it, so what is
+        // waited for is the run ending rather than the tab appearing.
+        assert_eq!(state.win().tabs.len(), 1);
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
         let doc = state.views[&state.win().tabs[0].id].doc;
         assert_eq!(state.docs[doc].syntax_choice.as_deref(), Some("Diff"));
         assert!(state.docs[doc].text.to_string().contains("+changed"));
@@ -12322,6 +12476,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The tab is there while the command is still running, filling as the
+    /// answer arrives — and while it runs, the window says what it is doing
+    /// and can be told to stop.
+    #[test]
+    fn a_run_is_visible_while_it_runs_and_can_be_stopped() {
+        let Some(root) = a_repository("running") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Log { long: false },
+                paths: vec![root.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        // Before anything has come back: the tab exists, holding the command
+        // line and nothing else, and the window says what is running.
+        assert_eq!(state.win().tabs.len(), 1);
+        let doc = state.views[&state.win().tabs[0].id].doc;
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "git log -n 1000 --pretty=format:%h %<(12,trunc)%an %ad %s --date=short --graph --no-color\n\n"
+        );
+        let (what, count) = state.git_running().expect("something is running");
+        assert!(what.starts_with("Log:"), "{what}");
+        assert_eq!(count, 1);
+
+        // It belongs to the window that asked: the one next door has its own
+        // work going on and is not doing this.
+        state.apply(Action::NewWindow, &w);
+        assert!(state.git_running().is_none());
+        state.apply(Action::CloseWindow(state.win().id), &w);
+
+        // Cancel is a store into an atomic, and the worker's reply is what
+        // clears the job — never this thread deciding it has stopped.
+        state.apply(Action::CancelGit, &w);
+        for job in state.git_jobs.values() {
+            match job {
+                GitJob::Run { cancel, .. } => {
+                    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed))
+                }
+                GitJob::Branches { .. } => panic!("nothing was being listed"),
+            }
+        }
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert!(state.git_running().is_none());
+        // Stopped or finished, what arrived is still there to read.
+        assert!(state.docs[doc].text.to_string().starts_with("git log"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// What went wrong is output, and output goes where output goes: a tab
     /// you can scroll, select and copy out of — not a box with an OK button.
     #[test]
@@ -12343,7 +12553,8 @@ mod tests {
             },
             &w,
         );
-        assert!(pump(&mut state, &w, &rx, |state| state.win().tabs.len() == 1));
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert_eq!(state.win().tabs.len(), 1);
         assert!(state.win().dialog.is_none(), "a modal, not a tab");
 
         let doc = state.views[&state.win().tabs[0].id].doc;
@@ -12351,9 +12562,26 @@ mod tests {
         assert!(text.contains("no-such-branch"), "{text}");
         assert!(text.starts_with("git checkout no-such-branch"), "{text}");
         assert!(state.win().status.contains("failed"), "{}", state.win().status);
-        // It is what happened, not something to happen again: reloading a
-        // failed write must not re-run it.
-        assert!(state.docs[doc].git.is_none());
+        // It is what happened, not something to happen again: reloading it
+        // must not re-run a write.
+        state.apply(Action::ReloadTab(0), &w);
+        assert!(state.git_jobs.is_empty(), "reload re-ran a failed checkout");
+        assert!(state.win().status.contains("not something to run again"));
+        // But it is remembered, so failing the same way twice is the same tab
+        // rather than a pile of them.
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Checkout {
+                    to: "no-such-branch".into(),
+                    repo: true,
+                },
+                paths: vec![root.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert_eq!(state.win().tabs.len(), 1);
 
         let _ = std::fs::remove_dir_all(&root);
     }

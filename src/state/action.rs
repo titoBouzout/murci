@@ -597,9 +597,21 @@ pub enum Action {
         paths: Vec<PathBuf>,
         confirmed: bool,
     },
-    /// What a run said, and whether it worked. The request id says which run:
-    /// one whose tab has been closed since is dropped.
-    GitFinished { req: u64, ok: bool, text: String },
+    /// Something a run printed, as it printed it. Chunks rather than lines: a
+    /// patch is fifteen thousand lines and one message each would be fifteen
+    /// thousand messages.
+    GitOutput { req: u64, chunk: String },
+    /// How it ended. The text is already in — this only says whether what
+    /// arrived is an answer, a failure, or as far as it got before the user
+    /// stopped it.
+    GitFinished {
+        req: u64,
+        outcome: crate::git::Outcome,
+    },
+    /// Stop what git is doing for this window. A `pull` against a host that is
+    /// not answering is otherwise the editor's business for as long as TCP
+    /// feels like it, and there was no way to say so.
+    CancelGit,
     /// The branches a repository has, for the list the user picks from. The
     /// operation waiting on the pick is filed under the same request id.
     GitBranchesListed {

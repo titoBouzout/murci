@@ -108,6 +108,33 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             fact(ui, pad, small(state.win().status.clone()));
         }
 
+        // What git is doing, and the way to stop it.
+        //
+        // A subprocess is the one thing the editor does that can take minutes
+        // and cannot be undone by waiting: a `pull` against a host that is not
+        // answering, a `clone` of something enormous. So while one is running
+        // the line says which, and offers the button — not a dim fact you may
+        // click, but a word saying what pressing it does, in the colour the
+        // rest of the line uses for "there is something here". It is gone the
+        // moment nothing is running, which is nearly always.
+        if let Some((what, count)) = state.git_running() {
+            divider(ui, pad);
+            let what = match count {
+                1 => what,
+                n => format!("{what}, and {} more", n - 1),
+            };
+            fact(ui, pad, small(format!("{what}…")));
+            let response = ui.button(
+                egui::RichText::new("cancel")
+                    .size(11.0)
+                    .color(theme.accent),
+            );
+            super::tooltip::on(state, &response, "stop what git is doing in this window");
+            if response.clicked() {
+                actions.push(Action::CancelGit);
+            }
+        }
+
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             actions.extend(syntax_button(state, ui, doc));
             divider(ui, pad);
