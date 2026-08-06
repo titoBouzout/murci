@@ -50,11 +50,17 @@
   // Which sidebar panel a new window opens on: "files", "search" or "diagnostics".
   "panel": "files",
 
+  // Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch.
+  "tree_animation": false,
+
   // How long the pointer rests on a word before it is asked about: the language server, for what the word is, and the prose checker's report, where the word carries a mark. 0 turns both off; the chords still work.
   "hover_delay_ms": 450,
 
   // Let a view scroll past the last line, leaving the end of the file above the bottom.
   "scroll_past_end": false,
+
+  // How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is.
+  "scroll_off": 0,
 
   // Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately.
   "smooth_scrolling": false,

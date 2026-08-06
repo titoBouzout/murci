@@ -1655,8 +1655,13 @@ fn draw(
 
     // Follow the caret. The editor cannot mutate scroll, so it asks.
     if view.scroll_to_cursor {
-        let margin = 3usize;
         let rows = (rect.height() / row_h).floor().max(1.0) as usize;
+        // How much of the file is kept beyond the caret. Zero by default, so a
+        // click near an edge leaves the text exactly where the user aimed at
+        // it; bounded by half the view, because a margin that reaches both
+        // edges at once would have the two branches below pulling against each
+        // other every frame.
+        let margin = state.settings().scroll_off.min(rows.saturating_sub(1) / 2);
         let mut y = view.scroll_y;
         let top = view.scroll_y as usize;
         if view.center_cursor {

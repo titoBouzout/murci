@@ -211,10 +211,15 @@ impl Panel for FileTreePanel {
                 // not its y, so scrolling moves nothing and a reorder moves
                 // everything that changed place. One eased value per visible
                 // row — never per row that exists.
+                // Off unless asked for: a folder opening is an answer to a
+                // click, and the rows below it travelling to their new places
+                // is the most motion the interface makes for the least said.
+                // Zero time still goes through egui, so the value is simply
+                // there this frame and no memory is kept per row.
                 let shown = ui.ctx().animate_value_with_time(
                     ui.id().with(("tree-slot", &row.entry.path)),
                     index as f32,
-                    0.12,
+                    if state.settings().tree_animation { 0.12 } else { 0.0 },
                 );
                 let rect = slot.translate(Vec2::new(0.0, (shown - index as f32) * pitch));
                 // A drag takes hold of the row where the pointer landed on it,

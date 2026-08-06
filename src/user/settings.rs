@@ -77,6 +77,14 @@ pub struct Settings {
     pub sidebar_width: f32,
     pub sidebar_visible: bool,
     pub panel: PanelId,
+    /// Whether a row in the sidebar's tree slides to where it now belongs
+    /// instead of simply being there.
+    ///
+    /// Off by default. Expanding a folder is an answer to a click, and an
+    /// answer that takes an eighth of a second to arrive is one the eye follows
+    /// instead of reads — the rows below the one clicked all move at once, which
+    /// is the most motion the interface ever makes for the least information.
+    pub tree_animation: bool,
     /// How long the pointer has to rest on a word before that word is asked
     /// about, in milliseconds: the language server, for what it is, and the
     /// prose checker's report, where it carries a mark. `0` turns both off,
@@ -86,6 +94,20 @@ pub struct Settings {
     /// file above the bottom of the window. Off means the last line stops at
     /// the bottom, which is where scrolling ends.
     pub scroll_past_end: bool,
+    /// How many lines are kept between a caret and the top or bottom edge of
+    /// the view: put the caret closer than this and the view scrolls to leave
+    /// that much context beyond it.
+    ///
+    /// `0` — the default — means a view only scrolls when the caret would
+    /// otherwise be off screen. Anything else moves the text under a click that
+    /// landed near an edge, which is the pointer asking for a place and the
+    /// editor answering with a different one. It is worth having for the
+    /// keyboard, where the caret walks off the edge a line at a time and the
+    /// lines it is walking towards are the ones you want to see.
+    ///
+    /// Bounded by half the view when it is used, so a number larger than the
+    /// window cannot leave the two edges pulling against each other.
+    pub scroll_off: usize,
     /// Whether a notch of the wheel slides into place or lands there.
     ///
     /// One answer for everything that scrolls: the editor, the sidebar, the
@@ -250,8 +272,10 @@ impl Default for Settings {
             sidebar_width: 260.0,
             sidebar_visible: true,
             panel: PanelId::Files,
+            tree_animation: false,
             hover_delay_ms: 450,
             scroll_past_end: false,
+            scroll_off: 0,
             smooth_scrolling: false,
             caret_blink_ms: 1600,
             caret_blink_smooth: true,
@@ -386,6 +410,10 @@ impl Settings {
             self.bracket_pairs = keep.chars().take(n).collect();
         }
         self.bracket_scan = self.bracket_scan.clamp(64, 1_000_000);
+        // Past this it is no longer a margin, it is centring the caret — which
+        // is what "centre" is for. The view bounds it again by half its own
+        // height, since a margin taller than the window has no answer at all.
+        self.scroll_off = self.scroll_off.min(100);
         // Below a tenth of a second a hover fires while the pointer is still
         // travelling; past a few seconds nobody waits for it.
         if self.hover_delay_ms > 0 {
@@ -472,8 +500,10 @@ pub const DOCS: &[(&str, &str)] = &[
     ("sidebar_width", "How wide the sidebar opens, in points."),
     ("sidebar_visible", "Whether the sidebar is shown at all."),
     ("panel", "Which sidebar panel a new window opens on: \"files\", \"search\" or \"diagnostics\"."),
+    ("tree_animation", "Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch."),
     ("hover_delay_ms", "How long the pointer rests on a word before it is asked about: the language server, for what the word is, and the prose checker's report, where the word carries a mark. 0 turns both off; the chords still work."),
     ("scroll_past_end", "Let a view scroll past the last line, leaving the end of the file above the bottom."),
+    ("scroll_off", "How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is."),
     ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),
     ("caret_blink_smooth", "Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does."),
