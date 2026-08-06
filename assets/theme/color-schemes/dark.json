@@ -2,11 +2,14 @@
   // Behind the text of a document.
   "bg": "#1e2024",
 
-  // Behind the shell: sidebar, status line.
+  // Behind the shell: menus, dialogs, the status line.
   "chrome": "#25282d",
 
   // The same, for the piece of chrome under the pointer or in force.
   "chrome_active": "#2e3238",
+
+  // Behind the sidebar: darker than the document, so the panel beside the text reads as being behind it rather than as more of it.
+  "sidebar": "#1a1c20",
 
   // Behind the tab strip: darker than the document, so the tab in force reads as sitting on the bar rather than in it.
   "tabbar": "#15171a",

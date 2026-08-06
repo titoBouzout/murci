@@ -70,7 +70,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .size_range(egui::Rangef::new(WIDTH_RANGE.min, WIDTH_RANGE.max))
         .frame(
             egui::Frame::NONE
-                .fill(state.theme().chrome)
+                // Its own colour, under the document's, for the reason the tab
+                // bar has one: the sidebar is not part of the text, and a panel
+                // painted in the same shade as the editor beside it reads as a
+                // continuation of the page rather than as the frame around it.
+                .fill(state.theme().sidebar)
                 .inner_margin(state.theme().metrics.sidebar_padding),
         )
         .show(ui, |ui| {
