@@ -1458,14 +1458,23 @@ impl AppState {
             // window with nothing to undo says so rather than reaching into
             // the one next door.
             Action::ReopenClosedTab => match self.win_mut().closed.pop() {
-                Some((path, view)) => {
+                None => self.set_status("no recently closed file"),
+                // Git output comes back the way a restart brings it back: the
+                // command run again, so the tab says what is true now rather
+                // than what it said when it was shut.
+                Some(session::ClosedSession { git: Some(git), view, .. }) => {
+                    self.restore_git_tab(git, &view, w)
+                }
+                Some(session::ClosedSession { path: Some(path), view, .. }) => {
                     // The view goes in first: the read is asynchronous, and by
                     // the time the file lands the only place that remembers
                     // where the tab was looking is here.
                     self.reopening.insert(path.clone(), view);
                     self.open_path(path, w);
                 }
-                None => self.set_status("no recently closed file"),
+                // Neither a path nor a command: nothing is ever pushed like
+                // this, and an old session file that says so is skipped.
+                Some(_) => self.set_status("no recently closed file"),
             },
             Action::ReloadTab(index) => self.reload_tab(index, w),
             Action::PathMoved { from, to } => self.retarget(&from, &to, w),
@@ -3474,14 +3483,7 @@ impl AppState {
             expanded,
             // What this window shut lately, so "reopen closed tab" is still
             // there in the morning. Already bounded where it is kept.
-            closed: win
-                .closed
-                .iter()
-                .map(|(path, view)| session::ClosedSession {
-                    path: path.clone(),
-                    view: view.clone(),
-                })
-                .collect(),
+            closed: win.closed.clone(),
             // What its palette last ran, so the command you were repeating all
             // afternoon is still under the cursor in the morning. By caption,
             // which is the row it selects.
@@ -3649,7 +3651,11 @@ impl AppState {
                 .rev()
                 .take(session::MAX_CLOSED)
                 .rev()
-                .map(|c| (c.path.clone(), c.view.clone()))
+                // An entry that is neither a file nor a command says nothing
+                // about what to reopen — a session file from before git tabs
+                // were kept here, or one edited by hand.
+                .filter(|c| c.path.is_some() || c.git.is_some())
+                .cloned()
                 .collect();
             // And what it last ran, so the palette opens where this window
             // left it. A caption this build no longer lists simply says
@@ -5367,15 +5373,45 @@ impl AppState {
         // or the palette or the command line — lands where this tab was.
         // Composed text a server sent has no file to come back to.
         let composed = doc.and_then(|d| self.docs.get(d)).is_some_and(|d| d.read_only);
-        if let Some(path) = doc
+        // Git output is the exception to "only files": it has no path, but it
+        // has the command that printed it, which is what the session file
+        // keeps for an open one and is enough to bring the tab back. Only the
+        // ones that read — re-running a write to undo a close is the last
+        // thing anybody wants. `places` has nothing to say about it: there is
+        // no file to come back to next week.
+        let git = doc
+            .and_then(|d| self.docs.get(d))
+            .and_then(|d| d.git.as_deref())
+            .filter(|run| run.tab && run.op.reads())
+            .map(|run| session::GitSession {
+                op: run.op.name().to_string(),
+                root: run.root.clone(),
+                rel: run.rel.clone(),
+            });
+        if let Some(git) = git {
+            let closed = &mut self.win_mut().closed;
+            closed.retain(|c| c.git.as_ref() != Some(&git));
+            closed.push(session::ClosedSession {
+                path: None,
+                git: Some(git),
+                view,
+            });
+            if closed.len() > session::MAX_CLOSED {
+                closed.remove(0);
+            }
+        } else if let Some(path) = doc
             .and_then(|d| self.docs.get(d))
             .and_then(|d| d.path.clone())
             .filter(|_| !composed)
         {
             self.places.record(path.clone(), view.clone());
             let closed = &mut self.win_mut().closed;
-            closed.retain(|(p, _)| *p != path);
-            closed.push((path, view));
+            closed.retain(|c| c.path.as_deref() != Some(path.as_path()));
+            closed.push(session::ClosedSession {
+                path: Some(path),
+                git: None,
+                view,
+            });
             if closed.len() > session::MAX_CLOSED {
                 closed.remove(0);
             }
@@ -6441,9 +6477,9 @@ impl AppState {
             // file wherever it was closed, and reopening it by the old name
             // would write it back into existence at the name it left.
             for window in self.windows.iter_mut() {
-                for (path, _) in window.closed.iter_mut() {
-                    if path == old {
-                        *path = new.clone();
+                for closed in window.closed.iter_mut() {
+                    if closed.path.as_deref() == Some(old.as_path()) {
+                        closed.path = Some(new.clone());
                     }
                 }
             }
@@ -11970,7 +12006,7 @@ mod tests {
         // the view it was closed at.
         let written = state.session();
         assert_eq!(written.closed.len(), 1);
-        assert_eq!(written.closed[0].path, path);
+        assert_eq!(written.closed[0].path, Some(path.clone()));
         assert_eq!(written.closed[0].view.scroll_y, 33.0);
         assert!(written.windows[0].closed.is_empty());
 
@@ -12013,7 +12049,7 @@ mod tests {
             state.apply(Action::CloseTab(0), &w);
         }
         assert!(
-            !state.win().closed.iter().any(|(p, _)| *p == path),
+            !state.win().closed.iter().any(|c| c.path.as_deref() == Some(path.as_path())),
             "the tab itself is long gone from the undo-close list"
         );
 
@@ -13123,6 +13159,74 @@ mod tests {
         assert!(back.docs[doc].git.is_some());
         assert!(pump(&mut back, &w, &rx, |back| back.git_jobs.is_empty()));
         assert!(back.docs[doc].text.to_string().contains("a.txt"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// "Reopen closed tab" brings a git tab back, as the command it was — the
+    /// same two ways `session.json` keeps one, because it is the same
+    /// question asked over a shorter interval. A tab with no file behind it is
+    /// exactly the one a path-only stack cannot bring back.
+    #[test]
+    fn a_closed_git_tab_is_reopened_by_running_it_again() {
+        let Some(root) = a_repository("undo-close") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let file = root.join("a.txt");
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Diff { whitespace: false },
+                paths: vec![file.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert_eq!(state.win().tabs.len(), 1);
+
+        state.apply(Action::CloseTab(0), &w);
+        assert_eq!(state.win().tabs.len(), 0);
+        // The command, not a path: there is no file this tab could be read
+        // back from, which is what used to leave the stack with nothing to
+        // pop and reopen showing something else entirely.
+        let closed = state.win().closed.last().expect("the git tab was remembered");
+        assert!(closed.path.is_none());
+        let git = closed.git.as_ref().expect("its command was remembered");
+        assert_eq!(git.op, "git_diff");
+        assert_eq!(git.root, root);
+        assert_eq!(git.rel, vec!["a.txt"]);
+
+        state.apply(Action::ReopenClosedTab, &w);
+        assert_eq!(state.win().tabs.len(), 1, "the git tab did not come back");
+        let doc = state.views[&state.win().tabs[0].id].doc;
+        assert_eq!(state.docs[doc].title(), "Diff: a.txt");
+        assert!(state.docs[doc].git.is_some());
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        assert!(state.docs[doc].text.to_string().contains("a.txt"));
+        assert!(state.win().closed.is_empty(), "reopening did not take it off the stack");
+
+        // A write's output is a record of something that happened, not a
+        // question to ask again: closing it remembers nothing, exactly as the
+        // session file keeps nothing.
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Checkout {
+                    to: "no-such-branch".into(),
+                    repo: true,
+                },
+                paths: vec![root.clone()],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
+        let last = state.win().tabs.len() - 1;
+        state.apply(Action::CloseTab(last), &w);
+        assert!(state.win().closed.is_empty(), "a write's output was remembered");
 
         let _ = std::fs::remove_dir_all(&root);
     }

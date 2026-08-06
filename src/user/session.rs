@@ -152,7 +152,7 @@ pub struct TabSession {
 /// ones that get a tab worth having again, and the only ones it is safe to run
 /// on the way back in. Which is also why `op` is only a name: a `status`, a
 /// `diff` or a `log` carries no typed-in text, so the name is the whole of it.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GitSession {
     /// The command name, as `keymap.json` spells it: `git_status`, `git_diff`.
@@ -169,10 +169,18 @@ pub struct GitSession {
 /// it asks about that work first, so what lands here is always something the
 /// file already says. That is what makes this cheap enough to keep a stack of
 /// — and why "reopen" can be a plain read of the path.
+///
+/// Git output is the one thing here that is not a file, and it is kept the way
+/// an open one is (`TabSession::git`): the command, never the text. Reopening
+/// runs it again, so undoing the close of a `diff` gives the diff now — which
+/// is what the tab would have been showing had it never been closed. A tab
+/// that is neither a path nor a command is not kept at all: `path` and `git`
+/// are never both `None` in the stack.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClosedSession {
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
+    pub git: Option<GitSession>,
     pub view: ViewSession,
 }
 

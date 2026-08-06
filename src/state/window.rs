@@ -111,11 +111,18 @@ pub struct Window {
     /// `undo_close_tab` reopens, each with the scroll, carets and per-view
     /// preferences it had when it went.
     ///
+    /// A file is its path, and git output is the command that printed it —
+    /// the same two ways a tab is written to `session.json`, for the same
+    /// reason: what a command said stopped being true the moment the tab
+    /// went, and the command can say it again. A tab that is neither — a
+    /// composed buffer, an untitled one — has nothing to come back from and
+    /// is not kept.
+    ///
     /// Per window because closing a tab is something you did *here*: undoing
     /// it in the window next door would pull a file onto a screen it was never
     /// on, and leave the window that lost it with nothing to undo. Bounded by
     /// `session::MAX_CLOSED`, so a long session cannot accumulate a list.
-    pub closed: Vec<(std::path::PathBuf, crate::user::session::ViewSession)>,
+    pub closed: Vec<crate::user::session::ClosedSession>,
     /// The command the palette last ran *here*. What it opens on next time, so
     /// a command you use twice in a row is the chord and Enter.
     ///
