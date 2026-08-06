@@ -371,17 +371,10 @@ pub enum LspStatus {
     Failed(String),
 }
 
-impl LspStatus {
-    pub fn label(&self) -> String {
-        match self {
-            LspStatus::NotConfigured => "no server".into(),
-            LspStatus::NotInstalled(c) => format!("{c} not found"),
-            LspStatus::Starting(c) => format!("{c} starting…"),
-            LspStatus::Running(c) => format!("{c}"),
-            LspStatus::Failed(e) => format!("failed: {e}"),
-        }
-    }
-}
+// No `label` here. Each of these reads differently where it is shown — one is
+// a button, one is silence, the rest are a few words on the status line — and a
+// single string for all five is how "rust-analyzer" ended up on the line as if
+// the user had asked which server answered.
 
 /// A position query: one request/response round trip about one character.
 ///

@@ -491,8 +491,23 @@ fn lsp(
                 }
             }
         }
-        _ => {
-            fact(ui, pad, small(format!("LSP: {}", status.label())));
+        // A server that is up needs no room on the line. Which one answered is
+        // the editor talking about itself: it changes nothing the user can do,
+        // it is the same answer every time this file type is opened, and it
+        // sits where the file's own identity is read. Silence here means it
+        // works — the same way nothing is said about the file being readable.
+        LspStatus::Running(_) => {}
+        // The two that are not silence say what is happening, not who: a
+        // server on its way up is why an ask has not answered yet, and one
+        // that fell over is why nothing will.
+        LspStatus::Starting(_) => {
+            fact(ui, pad, small("LSP: starting…".into()));
+        }
+        LspStatus::Failed(error) => {
+            fact(ui, pad, small(format!("LSP: failed: {error}")));
+        }
+        LspStatus::NotConfigured => {
+            fact(ui, pad, small("LSP: no server".into()));
         }
     }
     actions
