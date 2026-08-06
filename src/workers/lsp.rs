@@ -634,9 +634,19 @@ struct Server {
 /// syncs a second. The newest text per path wins.
 const FLUSH_INTERVAL: Duration = Duration::from_millis(150);
 
+/// How long a crash is remembered when counting how badly a server is doing.
+/// One crash an hour is a server that hit something odd and should come back;
+/// three inside a minute is a server that cannot survive what we hand it.
+const CRASH_WINDOW: Duration = Duration::from_secs(60);
+const MAX_CRASHES: u32 = 3;
+
 fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Action>) {
     let mut servers: HashMap<Key, Server> = HashMap::new();
     let mut pending: HashMap<PathBuf, (Key, u64, Rope)> = HashMap::new();
+    // When each server last died, and how many times in a row it has been
+    // dying. One entry per language/root that has ever crashed, which is
+    // bounded by the servers there are, not by the crashes.
+    let mut crashes: HashMap<Key, (Instant, u32)> = HashMap::new();
     // When the edits in hand are due at the server. Set by the first change of
     // a batch and cleared when the batch goes, rather than a ticker that runs
     // for the life of the process: with nothing to send there is nothing to
@@ -781,10 +791,30 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                     }
 
                     LspMessage::Internal(Internal::Exited(key, why)) => {
-                        servers.remove(&key);
+                        let had_files = servers
+                            .remove(&key)
+                            .is_some_and(|server| !server.open.is_empty());
+                        // A crash is not the end of the server, it is the end
+                        // of *that* process: the files are still open in the
+                        // editor and the user is still typing in them. Unless
+                        // it is dying as fast as it starts — a file that makes
+                        // tsserver run out of heap makes it run out again the
+                        // moment we hand it back, and a respawn loop is worse
+                        // than no server at all.
+                        let now = Instant::now();
+                        let strikes = match crashes.get(&key) {
+                            Some((at, n)) if now.duration_since(*at) < CRASH_WINDOW => n + 1,
+                            _ => 1,
+                        };
+                        crashes.insert(key.clone(), (now, strikes));
                         let _ = actions.send(Action::LspStatusChanged {
                             language: key.0,
                             status: LspStatus::Failed(why),
+                        });
+                        let _ = actions.send(Action::LspServerLost {
+                            language: key.0,
+                            root: key.1,
+                            reopen: had_files && strikes <= MAX_CRASHES,
                         });
                     }
                 }

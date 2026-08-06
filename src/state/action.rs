@@ -635,6 +635,18 @@ pub enum Action {
         detail: String,
     },
     LspStatusChanged { language: Language, status: LspStatus },
+    /// A server died with documents announced to it — tsserver runs out of
+    /// heap on a big enough project and node aborts. Nothing on our side
+    /// noticed before: the documents stayed marked as announced, so every
+    /// later `didChange` was dropped for want of a server and the replacement,
+    /// spawned by the next query, had never been told about a single file.
+    ///
+    /// So the crash is reported as what it is — the server knows about nothing
+    /// now — and the documents that were on it are announced again, which is
+    /// what starts the replacement. `reopen` is false when it has been dying
+    /// faster than it can start (see `MAX_CRASHES`): re-announcing then is a
+    /// respawn loop, and the file is left for the next query to announce.
+    LspServerLost { language: Language, root: Option<PathBuf>, reopen: bool },
     /// A language server answered a query. The request id is what says which
     /// document and which version it was about — an answer whose document has
     /// moved on since is dropped, never shown.

@@ -3008,6 +3008,32 @@ impl AppState {
             Action::LspStatusChanged { language, status } => {
                 self.lsp.insert(language, status);
             }
+            Action::LspServerLost { language, root, reopen } => {
+                // The server that knew about these documents is gone, so they
+                // are not announced anywhere any more — say so first, or
+                // `notify_lsp_open` would take them for already announced and
+                // the replacement would never hear of them.
+                //
+                // Bounded by the documents that are open, per the fourth rule:
+                // a crash never walks the project.
+                let lost: Vec<DocId> = self
+                    .docs
+                    .iter()
+                    .filter(|(_, doc)| doc.lsp_open && doc.language == language && doc.lsp_root == root)
+                    .map(|(id, _)| id)
+                    .collect();
+                for id in &lost {
+                    if let Some(doc) = self.docs.get_mut(*id) {
+                        doc.lsp_open = false;
+                        doc.lsp_root = None;
+                    }
+                }
+                if reopen {
+                    for id in lost {
+                        self.notify_lsp_open(id, w);
+                    }
+                }
+            }
             Action::LspReply { request, reply } => self.lsp_reply(request, reply, w),
         }
     }
@@ -6139,6 +6165,12 @@ impl AppState {
             self.offer_install(view, w);
             return;
         }
+
+        // A question about a file the server was never told about is a
+        // question about whatever is on disk, or an error. It normally is
+        // announced already and this does nothing; after a server crashed it
+        // is how the file gets back onto its replacement.
+        self.notify_lsp_open(doc_id, w);
 
         let request = self.next_ask;
         self.next_ask += 1;
@@ -11798,6 +11830,41 @@ mod tests {
         );
         assert!(state.docs[doc].text.to_string().contains("starting the server"));
         assert!(!state.lsp.contains_key(&Language::Rust));
+    }
+
+    /// A server that dies takes its idea of what is open with it, so the file
+    /// has to be announced again — the crash used to leave the document marked
+    /// as announced to a process that no longer existed, and every keystroke
+    /// after it went nowhere.
+    #[test]
+    fn a_crashed_server_gets_the_open_files_announced_again() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.notify_lsp_open(doc, &w);
+        let language = state.docs[doc].language;
+        let root = state.docs[doc].lsp_root.clone();
+        assert!(state.docs[doc].lsp_open);
+
+        state.apply(
+            Action::LspServerLost { language, root: root.clone(), reopen: true },
+            &w,
+        );
+        assert!(
+            state.docs[doc].lsp_open,
+            "the file is announced to the replacement"
+        );
+
+        // Dying faster than it starts: the file is left closed rather than fed
+        // back to a server that cannot keep it, and the next query announces
+        // it — one respawn per question asked, never a loop.
+        state.apply(
+            Action::LspServerLost { language, root, reopen: false },
+            &w,
+        );
+        assert!(
+            !state.docs[doc].lsp_open,
+            "a server that keeps crashing is not handed the file again"
+        );
     }
 
     /// A hand resting on a mouse is never still, and a tremor of a pixel is
