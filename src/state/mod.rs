@@ -183,6 +183,16 @@ pub struct AppState {
     /// A window whose fullscreen state has been asked to change, and what it
     /// was asked for. Only the frame loop can tell the window manager.
     pub should_fullscreen: Option<(WindowId, bool)>,
+    /// A window to send to the taskbar, and one to fill the screen or put back.
+    ///
+    /// Neither carries the state it is toggling *to*, unlike the fullscreen
+    /// above: filling the screen is something the window manager also does on
+    /// its own — a double-clicked title bar, a keyboard shortcut, a tiling rule
+    /// — so a copy of "is it maximized" kept here would be wrong the moment the
+    /// user maximized it any other way. The frame loop reads the answer from
+    /// the viewport, which is the window manager's own, and flips that.
+    pub should_minimize: Option<WindowId>,
+    pub should_maximize: Option<WindowId>,
 
     /// Where the editor was in every file it has been in lately, read once at
     /// start and written once on the way out. `Window::closed` is a list of
@@ -410,6 +420,8 @@ impl Default for AppState {
             should_drag: None,
             should_resize: None,
             should_fullscreen: None,
+            should_minimize: None,
+            should_maximize: None,
             places: crate::user::places::Places::default(),
             opening: HashMap::new(),
             git_asks: HashSet::new(),
@@ -1433,6 +1445,8 @@ impl AppState {
             // left for it to pick up, exactly as `should_raise` is.
             Action::DragWindow(id) => self.should_drag = Some(id),
             Action::ResizeWindow(id, direction) => self.should_resize = Some((id, direction)),
+            Action::MinimizeWindow(id) => self.should_minimize = Some(id),
+            Action::MaximizeWindow(id) => self.should_maximize = Some(id),
             Action::ToggleFullscreen(id) => {
                 if let Some(win) = self.win_by_mut(id) {
                     win.fullscreen = !win.fullscreen;

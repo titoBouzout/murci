@@ -74,6 +74,11 @@ pub enum Command {
     CloseWindow,
     /// The window the command came from, filling the screen — and back.
     ToggleFullscreen,
+    /// Out of the way, and the other one: filling the work area, or back to the
+    /// shape it had. The two buttons a title bar has beside the close cross,
+    /// and — since there is no title bar — the two beside ours.
+    MinimizeWindow,
+    MaximizeWindow,
     Save,
     SaveAs,
     SaveAll,
@@ -390,6 +395,8 @@ impl Command {
             ("Open in New Window".into(), Command::OpenInNewWindow),
             ("Close Window".into(), Command::CloseWindow),
             ("Toggle Fullscreen".into(), Command::ToggleFullscreen),
+            ("Minimize Window".into(), Command::MinimizeWindow),
+            ("Maximize Window".into(), Command::MaximizeWindow),
             ("Save".into(), Command::Save),
             ("Save As…".into(), Command::SaveAs),
             ("Save All".into(), Command::SaveAll),
@@ -727,6 +734,8 @@ impl Command {
             "new_window" => Command::NewWindow,
             "close_window" => Command::CloseWindow,
             "toggle_fullscreen" => Command::ToggleFullscreen,
+            "minimize_window" | "minimize" => Command::MinimizeWindow,
+            "maximize_window" | "maximize" => Command::MaximizeWindow,
             "save" => Command::Save,
             "save_as" => Command::SaveAs,
             "save_all" => Command::SaveAll,
@@ -1102,6 +1111,8 @@ impl Command {
             Command::NewWindow => Action::NewWindow,
             Command::CloseWindow => Action::CloseWindow(state.win().id),
             Command::ToggleFullscreen => Action::ToggleFullscreen(state.win().id),
+            Command::MinimizeWindow => Action::MinimizeWindow(state.win().id),
+            Command::MaximizeWindow => Action::MaximizeWindow(state.win().id),
             Command::Save => match target {
                 Target::Tab(_) => Action::SaveTab(index?),
                 _ => Action::Save,

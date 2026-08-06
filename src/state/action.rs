@@ -192,6 +192,14 @@ pub enum Action {
     /// manager owns the answer, so the state carries what was asked for and
     /// the frame loop is what tells it.
     ToggleFullscreen(crate::state::window::WindowId),
+    /// Put the window out of the way, into whatever the desktop uses for
+    /// windows that are out of the way.
+    MinimizeWindow(crate::state::window::WindowId),
+    /// Fill the work area with this window, or give it its shape back — the
+    /// other half of the pair every window's corner has. A toggle rather than a
+    /// state to set, because which way round it is is the window manager's
+    /// answer and not ours to remember.
+    MaximizeWindow(crate::state::window::WindowId),
     /// Close every tab but this one. `force` closes tabs with unsaved changes
     /// too; without it a modified tab stays open.
     CloseOtherTabs { keep: usize, force: bool },

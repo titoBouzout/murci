@@ -80,20 +80,26 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             Vec2::new(BUTTON_W, h),
         )
     };
-    // The cross is the window's, so it belongs in the window's top-right
-    // corner — and that corner is only this bar's when the sidebar is not
-    // standing in it. With the sidebar on the right it draws the cross, in the
-    // same place on screen, and this bar draws none: one window, one close, and
-    // it does not move about as the sidebar is flipped.
-    let close_rect = (!super::sidebar::owns_window_close(state)).then(|| {
-        Rect::from_center_size(
-            Pos2::new(full.right() - BUTTON_W * 0.5, buttons_y),
-            Vec2::new(BUTTON_W, h),
-        )
+    // The window's buttons, so they belong in the window's top-right corner —
+    // and that corner is only this bar's when the sidebar is not standing in
+    // it. With the sidebar on the right it draws them, in the same place on
+    // screen, and this bar draws none: one window, one set of buttons, and they
+    // do not move about as the sidebar is flipped.
+    //
+    // In the order a title bar has them, counted back from the corner: close in
+    // it, then maximize, then minimize.
+    let corner = (!super::sidebar::owns_window_buttons(state)).then(|| {
+        let at = |back: f32| {
+            Rect::from_center_size(
+                Pos2::new(full.right() - BUTTON_W * (back + 0.5), buttons_y),
+                Vec2::new(BUTTON_W, h),
+            )
+        };
+        [at(2.0), at(1.0), at(0.0)]
     });
     // Where the bar's own controls have to stop. The tabs never claim the room
     // the `+` and the grip need, so a bar full of tabs still has both of them.
-    let tail = close_rect.map_or(full.right(), |r| r.left());
+    let tail = corner.map_or(full.right(), |buttons| buttons[0].left());
     let strip = Rect::from_min_max(
         full.left_top(),
         Pos2::new(
@@ -472,21 +478,45 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     {
         actions.push(Action::NewFile);
     }
-    // The window's close cross, when this bar is the one holding the corner.
-    // A window with no title bar of its own has to put one somewhere, and it is
+    // The window's own buttons, when this bar is the one holding the corner. A
+    // window with no title bar of its own has to put them somewhere, and it is
     // the top-right of the window wherever the sidebar happens to be.
-    if let Some(close_rect) = close_rect {
-        if super::button::icon_at(
-            state,
-            ui,
-            close_rect,
-            ui.id().with("tabbar_close"),
-            super::icon::CLOSE,
-            "Close window",
-        )
-        .clicked()
-        {
-            actions.push(Action::CloseWindow(state.win().id));
+    //
+    // Which mark the middle one wears is asked of the viewport every frame —
+    // the window manager is the one that knows whether the window is maximized,
+    // and it is not only this button that can have maximized it.
+    if let Some([minimize, maximize, close]) = corner {
+        let maximized = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
+        let (icon, tip) = match maximized {
+            true => (super::icon::RESTORE, "Restore window"),
+            false => (super::icon::MAXIMIZE, "Maximize window"),
+        };
+        for (rect, id, icon, tip, action) in [
+            (
+                minimize,
+                "tabbar_minimize",
+                super::icon::MINIMIZE,
+                "Minimize window",
+                Action::MinimizeWindow(state.win().id),
+            ),
+            (
+                maximize,
+                "tabbar_maximize",
+                icon,
+                tip,
+                Action::MaximizeWindow(state.win().id),
+            ),
+            (
+                close,
+                "tabbar_close",
+                super::icon::CLOSE,
+                "Close window",
+                Action::CloseWindow(state.win().id),
+            ),
+        ] {
+            if super::button::icon_at(state, ui, rect, ui.id().with(id), icon, tip).clicked() {
+                actions.push(action);
+            }
         }
     }
 

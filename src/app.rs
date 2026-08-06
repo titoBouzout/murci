@@ -483,6 +483,27 @@ impl eframe::App for App {
             );
         }
 
+        // The other two things a window's corner does. Minimizing is a command
+        // with no state to it; maximizing is a *toggle*, and the state it is
+        // toggling is the window manager's — `ViewportInfo::maximized` is what
+        // it last told us, so the button puts back a window the user maximized
+        // by double-clicking its edge, and nothing here has an answer of its own
+        // to go stale. A desktop that never says (some Wayland compositors)
+        // leaves it `None`, and the first press asks to maximize.
+        if let Some(id) = state.should_minimize.take() {
+            ctx.send_viewport_cmd_to(
+                viewport_of(&windows, id),
+                egui::ViewportCommand::Minimized(true),
+            );
+        }
+        if let Some(id) = state.should_maximize.take() {
+            let viewport = viewport_of(&windows, id);
+            let now = ctx
+                .input_for(viewport, |i| i.viewport().maximized)
+                .unwrap_or(false);
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Maximized(!now));
+        }
+
         // Another process sent us a file one of our windows already holds.
         // Showing it is not enough if the user is looking somewhere else.
         if let Some(id) = state.should_raise.take() {

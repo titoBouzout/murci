@@ -7,15 +7,47 @@ use super::Ctx;
 /// width is clamped to, so a fit and a drag cannot disagree about the limits.
 const WIDTH_RANGE: egui::Rangef = egui::Rangef { min: 140.0, max: 800.0 };
 
-/// Whether the sidebar is the one that draws the window's close cross.
+/// Whether the sidebar is the one that draws the window's buttons — minimize,
+/// maximize, and the close cross.
 ///
-/// With no title bar, the cross belongs in the window's top-right corner — and
-/// the sidebar takes the full height of the window, so when it is showing on
-/// the right that corner is the sidebar's row of icons, not the tab bar's end.
-/// The tab bar asks this and leaves the cross out when the answer is yes, so
-/// there is exactly one of them and it does not move when the sidebar flips.
-pub fn owns_window_close(state: &AppState) -> bool {
+/// With no title bar, they belong in the window's top-right corner — and the
+/// sidebar takes the full height of the window, so when it is showing on the
+/// right that corner is the sidebar's row of icons, not the tab bar's end. The
+/// tab bar asks this and leaves them out when the answer is yes, so there is
+/// exactly one set of them and they do not move when the sidebar flips: the
+/// corner is the corner either way, and the three travel together because they
+/// are one group, not three buttons that happen to be next to each other.
+pub fn owns_window_buttons(state: &AppState) -> bool {
     state.settings().sidebar_visible && state.settings().sidebar_side == Side::Right
+}
+
+/// The three window buttons, drawn right to left into whichever strip is
+/// standing in the window's corner.
+///
+/// One function for both callers, so the pair that follows the cross about
+/// cannot be added to one strip and forgotten in the other. Which way the
+/// middle one reads — fill the screen, or put the window back — is the *window
+/// manager's* answer, read from the viewport each frame rather than remembered
+/// here: the user can maximize a window by double-clicking its edge, and an
+/// icon of ours saying otherwise would be a lie about what pressing it does.
+pub fn window_buttons(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let id = state.win().id;
+    if super::button::icon(state, ui, super::icon::CLOSE, "Close window", false).clicked() {
+        actions.push(Action::CloseWindow(id));
+    }
+    let maximized = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
+    let (icon, tip) = match maximized {
+        true => (super::icon::RESTORE, "Restore window"),
+        false => (super::icon::MAXIMIZE, "Maximize window"),
+    };
+    if super::button::icon(state, ui, icon, tip, false).clicked() {
+        actions.push(Action::MaximizeWindow(id));
+    }
+    if super::button::icon(state, ui, super::icon::MINIMIZE, "Minimize window", false).clicked() {
+        actions.push(Action::MinimizeWindow(id));
+    }
+    actions
 }
 
 /// The sidebar host. Flipping sides is a state read, not a rebuild: the panel
@@ -98,19 +130,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     // First in a right-to-left row is the rightmost: the
-                    // window's corner, which is where the cross lives whenever
-                    // this sidebar is the thing standing in it.
-                    if owns_window_close(state)
-                        && super::button::icon(
-                            state,
-                            ui,
-                            super::icon::CLOSE,
-                            "Close window",
-                            false,
-                        )
-                        .clicked()
-                    {
-                        actions.push(Action::CloseWindow(state.win().id));
+                    // window's corner, which is where the cross and the two
+                    // beside it live whenever this sidebar is the thing
+                    // standing in it.
+                    if owns_window_buttons(state) {
+                        actions.extend(window_buttons(state, ui));
                     }
                     super::button::icon_menu(state, ui, super::icon::FOLDERS, "Folders", |ui| {
                         actions.extend(folders_menu(state, ui));

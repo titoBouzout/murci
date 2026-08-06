@@ -89,6 +89,12 @@ fn load(font: &str) -> Option<(String, egui::FontData)> {
 // The codepoints, from the font's own `.codepoints` table. Private-use area,
 // so none of these can collide with a character a document contains.
 pub const CLOSE: &str = "\u{e5cd}";
+/// The rest of the corner: a bar for minimize, an empty square for maximize,
+/// and the two overlapping squares every desktop draws for "put it back". The
+/// marks are the ones a title bar would have worn, since this is the title bar.
+pub const MINIMIZE: &str = "\u{e931}";
+pub const MAXIMIZE: &str = "\u{e3c6}";
+pub const RESTORE: &str = "\u{e3e0}";
 pub const ADD: &str = "\u{e145}";
 pub const FOLDER: &str = "\u{e2c7}";
 /// A folder standing open — a directory the tree has expanded.
