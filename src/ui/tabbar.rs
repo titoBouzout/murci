@@ -589,7 +589,14 @@ fn paint_tab(
                 Color32::from_black_alpha(60),
             );
         }
-        painter.rect_filled(rect, rounding, theme.bg);
+        // The document's colour, lit a little: the tab you are in is the one
+        // thing on the bar that is *in force*, and at exactly `bg` it says so
+        // only by its shape. Towards white rather than towards the text,
+        // because "brighter" has to mean brighter in both directions — a lift
+        // towards the text colour would darken this tab in a light scheme,
+        // which is the opposite mark. It is a few percent, so the tab still
+        // reads as continuous with the document under it.
+        painter.rect_filled(rect, rounding, theme.bg.lerp_to_gamma(Color32::WHITE, 0.06));
         // The line along the top that says which tab you are in. Not the
         // accent: a bar of grey names with one sky-blue stripe in it reads as a
         // warning, and the stripe is not information — the panel shape under it
