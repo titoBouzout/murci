@@ -171,17 +171,7 @@ fn ask(check: &Check) -> Result<Vec<Correction>, String> {
         return Ok(Vec::new());
     }
 
-    let annotation: Vec<Value> = check
-        .pieces
-        .iter()
-        .map(|piece| match piece.scope {
-            Some(_) => json!({ "text": piece.text }),
-            // Markup rather than dropped: it is what holds the offsets in the
-            // answer lined up with the text on screen.
-            None => json!({ "markup": piece.text }),
-        })
-        .collect();
-    let data = serde_json::to_string(&json!({ "annotation": annotation }))
+    let data = serde_json::to_string(&json!({ "annotation": annotation(&check.pieces) }))
         .map_err(|e| e.to_string())?;
 
     let list = |items: &[String]| items.join(",");
@@ -227,6 +217,56 @@ fn ask(check: &Check) -> Result<Vec<Correction>, String> {
         .map_err(|e| e.to_string())?;
 
     Ok(convert(check, &text, &body))
+}
+
+/// The window as the server is given it: the prose it reads, and the markup
+/// between it, which is what holds the offsets in the answer lined up with the
+/// text on screen. What the markup *reads as* is said as well, or the server
+/// would read straight through it and join two lines into one sentence.
+fn annotation(pieces: &[Piece]) -> Vec<Value> {
+    pieces
+        .iter()
+        .map(|piece| match piece.scope {
+            Some(_) => json!({ "text": piece.text }),
+            None => match interpret_as(&piece.text) {
+                Some(as_text) => json!({ "markup": piece.text, "interpretAs": as_text }),
+                None => json!({ "markup": piece.text }),
+            },
+        })
+        .collect()
+}
+
+/// What a run of markup reads as to the server, or `None` for nothing at all.
+///
+/// Markup with no `interpretAs` is read as zero characters wide, which is right
+/// for a marker inside a sentence — the backticks around `foo`, the `//` before
+/// a comment — and wrong the moment the markup spans the end of a line. A
+/// bulleted list is the case that gives it away:
+///
+/// ```text
+/// - emojis
+/// - identity
+/// ```
+///
+/// where the bullets are markup, the two words are prose, and the server is
+/// handed `emojisidentity` and offers `emojis-identity` as the correction. So
+/// the line structure the markup was hiding is handed over with it:
+///
+/// - **Nothing without a newline.** Markup inside a line is a marker between
+///   words, and standing zero characters wide is what keeps the sentence whole.
+/// - **A single newline and only whitespace around it** is a wrapped line:
+///   the server joins it back up, which is what a paragraph broken across two
+///   lines wants, and it is what a plain `\n` in the text would have done.
+/// - **Anything else is a paragraph break** (`\n\n`): a blank line, a bullet, a
+///   heading marker, or the code between two comments. Whatever it was, the
+///   prose on either side of it was not one sentence.
+fn interpret_as(markup: &str) -> Option<&'static str> {
+    let breaks = markup.bytes().filter(|b| *b == b'\n').count();
+    match breaks {
+        0 => None,
+        1 if markup.chars().all(char::is_whitespace) => Some("\n"),
+        _ => Some("\n\n"),
+    }
 }
 
 /// A connection error as one line a status bar can hold.
@@ -554,6 +594,29 @@ mod tests {
                                     "category": { "id": "TYPOS" } } }]
         });
         assert!(convert(&check, &text, &body).is_empty());
+    }
+
+    /// Markup is invisible to the server, so what it hides has to be said:
+    /// two list items are two lines, not one word with a hyphen missing.
+    #[test]
+    fn markup_that_ends_a_line_says_so() {
+        // Inside a line: still nothing, or the sentence would be cut in two
+        // by its own backticks.
+        assert_eq!(interpret_as("`"), None);
+        assert_eq!(interpret_as("// "), None);
+        // A wrapped paragraph is one sentence: the server joins it back.
+        assert_eq!(interpret_as("\n"), Some("\n"));
+        assert_eq!(interpret_as("\n   "), Some("\n"));
+        // A bullet, a blank line, or the code between two comments is not.
+        assert_eq!(interpret_as("\n- "), Some("\n\n"));
+        assert_eq!(interpret_as("\n\n"), Some("\n\n"));
+        assert_eq!(interpret_as("\nlet b = 2; "), Some("\n\n"));
+
+        // And it travels: the list above goes to the server as two paragraphs.
+        let check = check(vec![prose("emojis"), markup("\n- "), prose("identity")]);
+        let sent = annotation(&check.pieces);
+        assert_eq!(sent[1]["interpretAs"], json!("\n\n"));
+        assert_eq!(sent[1]["markup"], json!("\n- "));
     }
 
     /// The one test that needs the thing this module talks to. Ignored by
