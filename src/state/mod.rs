@@ -3709,6 +3709,12 @@ impl AppState {
         confirmed: bool,
         w: &Workers,
     ) {
+        // Whatever asked is answered: a message typed into the field, a branch
+        // picked out of the list. It goes down *first*, because an operation
+        // that still wants something puts another one up below, and closing
+        // afterwards would take that one with it.
+        self.win_mut().palette = None;
+
         // `init` and `clone` are asked before there is a repository, so they
         // take the folder that was pointed at; everything else needs one.
         let repos = match op.needs_repo() {
@@ -12278,6 +12284,53 @@ mod tests {
         }
         // An empty field is not an answer, so Enter on it does nothing.
         assert!(palette.kind.submit("   ").is_none());
+
+        // Answering puts the field away: an operation that still wants
+        // something puts another one up, so the answer cannot close it after.
+        let answer = state.win().palette.as_ref().unwrap().kind.submit("Fix it").unwrap();
+        state.apply(answer, &w);
+        assert!(state.win().palette.is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A switch with no branch asks the repository what it has and offers the
+    /// answer as a list — and picking one is the operation running, which is
+    /// the same thing typing into the field does.
+    #[test]
+    fn a_switch_with_no_branch_offers_the_repositorys_own() {
+        let Some(root) = a_repository("branches") else {
+            return;
+        };
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::BranchSwitch(String::new()),
+                paths: vec![root.join("a.txt")],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(state.win().palette.is_none(), "it asked before it listed");
+        assert!(pump(&mut state, &w, &rx, |state| state.win().palette.is_some()));
+
+        let palette = state.win().palette.as_ref().expect("a list went up");
+        assert!(!palette.kind.takes_the_query(), "a branch is picked, not typed");
+        let captions: Vec<&str> = palette.rows.iter().map(|r| r.caption.as_str()).collect();
+        assert!(
+            captions.iter().any(|c| *c == "master" || *c == "main"),
+            "{captions:?}"
+        );
+        // And the row carries the operation, so picking it is the switch.
+        match palette.rows[0].action() {
+            Action::GitRun { op, confirmed, .. } => {
+                assert!(confirmed);
+                assert!(matches!(op, crate::git::Op::BranchSwitch(name) if !name.is_empty()));
+            }
+            _ => panic!("not a git run"),
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }
