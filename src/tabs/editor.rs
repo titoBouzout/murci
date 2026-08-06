@@ -519,10 +519,6 @@ fn draw(
     let guides = state.settings().indent_guides.then(|| indents(&layout));
     let tab_stop = state.settings().tab_width.max(1) as u32;
 
-    // The band of squiggle the pointer is on, and what it says: the tooltip is
-    // centred on the band, so the box it explains has to be carried with it.
-    let mut hover_message: Option<(Rect, String)> = None;
-
     for (index, row) in layout.rows.iter().enumerate() {
         let y = top + index as f32 * row_h - frac * row_h;
         if y > rect.bottom() {
@@ -794,19 +790,6 @@ fn draw(
                     ],
                     Stroke::new(1.5, color),
                 );
-                if let Some(pos) = response.hover_pos() {
-                    let band = Rect::from_min_max(
-                        Pos2::new(x1, y),
-                        Pos2::new(x2.max(x1 + char_w), y + row_h),
-                    );
-                    if band.contains(pos) {
-                        let text = match &item.source {
-                            Some(src) => format!("{}: {}", src, item.message),
-                            None => item.message.clone(),
-                        };
-                        hover_message = Some((band, text));
-                    }
-                }
             }
         }
 
@@ -1108,22 +1091,12 @@ fn draw(
         }
     }
 
-    // The diagnostic squiggle's tooltip, for the moment before a hover popup
-    // exists — and only then. Once a hover popup is up it carries the
-    // complaint at the top of the answer, and a tooltip repeating it beside
-    // the popup is the same sentence twice in two places. (The prose checker's
-    // marks have no tooltip at all: clicking one opens the report.)
-    //
-    // *Any* hover popup, not only one the pointer is still holding open:
-    // pinning one, or resizing it, clears `transient` without changing a word
-    // of what it says, and that used to be enough to bring the tooltip back
-    // beside it. What decides is what kind of popup it is.
-    let answered_by_popup = state
-        .popup_for(tab)
-        .is_some_and(|p| matches!(p.kind, crate::state::popup::PopupKind::Info));
-    if let (Some((band, text)), false) = (hover_message, answered_by_popup) {
-        crate::ui::tooltip::show(state, &response, band, text);
-    }
+    // A squiggle used to raise a tooltip of its own for the moment before a
+    // hover popup existed. There is no such moment worth a second kind of box:
+    // a complaint is what the popup opens with, whether or not the server had
+    // anything to add to it and whether or not there is a server at all (see
+    // `AppState::complain_at`). One thing said about one word, in one place,
+    // that can be scrolled, selected and copied — which a tooltip could not be.
 
     if let Some(rail) = &rail {
         if rail.minimap {

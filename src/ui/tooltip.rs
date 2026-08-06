@@ -1,11 +1,17 @@
 //! The one tooltip in the program.
 //!
-//! It started as the box beside a diagnostic squiggle, which is the only place
-//! in the editor that had a tooltip worth the name — themed, capped, readable.
-//! Everything else reached for `Response::on_hover_text` and got egui's, which
-//! is a different width, a different colour and a different size. So the
-//! squiggle's box moved here and the others call it: a tooltip looks the same
-//! wherever it appears, and changing how one looks changes all of them.
+//! It started as the box beside a diagnostic squiggle, which was the only
+//! place in the editor that had a tooltip worth the name — themed, capped,
+//! readable. Everything else reached for `Response::on_hover_text` and got
+//! egui's, which is a different width, a different colour and a different
+//! size. So the squiggle's box moved here and the others call it: a tooltip
+//! looks the same wherever it appears, and changing how one looks changes all
+//! of them.
+//!
+//! The squiggle itself has since stopped using it. A complaint is something
+//! said about the text, and the text answers in a popup — which scrolls,
+//! selects, and holds the server's answer above it; a tooltip is for a *label*
+//! that did not fit, which is what every caller left here is.
 //!
 //! Three rules hold for every one of them:
 //!
@@ -37,23 +43,6 @@ pub fn on(state: &AppState, response: &egui::Response, text: impl AsRef<str>) {
         return;
     }
     raise(state, egui::Tooltip::for_enabled(response), text.to_string());
-}
-
-/// The same box, for something the caller painted rather than allocated: the
-/// editor draws through a painter and decides for itself what the pointer is
-/// on, so it says *when* and *around what* rather than only where.
-pub fn show(state: &AppState, response: &egui::Response, around: egui::Rect, text: impl AsRef<str>) {
-    let text = text.as_ref();
-    if text.is_empty() {
-        return;
-    }
-    let tip = egui::Tooltip::always_open(
-        response.ctx.clone(),
-        response.layer_id,
-        response.id,
-        around,
-    );
-    raise(state, tip, text.to_string());
 }
 
 /// A tooltip's text is very often the *whole* of a name that did not fit — a

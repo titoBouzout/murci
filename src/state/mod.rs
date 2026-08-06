@@ -6165,7 +6165,14 @@ impl AppState {
             }
             None => linked_place(doc, pos),
         };
+        // Every way out of here from now on is a way a squiggle would be left
+        // unexplained, so each of them offers the complaint first: what the
+        // pointer is on says what it says whether or not a server exists to
+        // add to it, and it says it in the popup.
         let Some((path, language, line, character)) = place else {
+            if self.complain_at(view, pos, auto, w) {
+                return;
+            }
             // A pointer crossing the prose of an answer is not a question, so
             // it does not get an answer on the status line.
             if !auto {
@@ -6174,6 +6181,9 @@ impl AppState {
             return;
         };
         if crate::workers::lsp::spec_for(language).is_none() {
+            if self.complain_at(view, pos, auto, w) {
+                return;
+            }
             self.set_status(format!("no language server for {}", language.name()));
             return;
         }
@@ -6182,7 +6192,11 @@ impl AppState {
         // it was actually asked for: a pointer passing over a word must not
         // put an install offer on screen.
         if matches!(self.lsp_status(language), LspStatus::NotInstalled(_)) {
+            // Asked for by name: the offer is the answer, and it wins over the
+            // complaint — somebody who pressed the key wants the server. A
+            // pointer only gets the complaint.
             if auto {
+                self.complain_at(view, pos, auto, w);
                 return;
             }
             self.offer_install(view, w);
@@ -6291,9 +6305,58 @@ impl AppState {
                     self.win_mut().palette = Some(palette);
                 }
             }
+            // A server with nothing to say about a word is not the end of it:
+            // the word may be under a squiggle, and that complaint is the
+            // answer. `open_hover` falls back to the status line when there is
+            // no complaint either, which is what this used to do always.
+            LspReply::Empty if ask.kind == Ask::Hover => self.open_hover(ask, String::new(), w),
             LspReply::Empty => self.set_status(format!("no {} found", ask.kind.label())),
-            LspReply::Failed(err) => self.set_status(format!("{}: {err}", ask.kind.label())),
+            LspReply::Failed(err) => {
+                if ask.kind == Ask::Hover && self.complain_at(ask.view, ask.anchor, ask.auto, w) {
+                    return;
+                }
+                self.set_status(format!("{}: {err}", ask.kind.label()))
+            }
         }
+    }
+
+    /// The complaint at a position on its own, as the popup a hover is.
+    ///
+    /// A squiggle is a thing said about a word, and it is said in the popup —
+    /// never in a tooltip beside it. So every way a hover can come back with
+    /// nothing ends here: no server for this language, none installed, a
+    /// server that answered `null`, one that failed, a word in an answer that
+    /// links nowhere. The mark the user is pointing at has something to say
+    /// even when the server does not.
+    ///
+    /// Whether there was anything to say, so a caller can fall back to the
+    /// status line for the case where there is not.
+    fn complain_at(&mut self, view: TabId, at: usize, auto: bool, w: &Workers) -> bool {
+        let Some(doc) = self.views.get(&view).map(|v| v.doc) else {
+            return false;
+        };
+        let Some(document) = self.docs.get(doc) else {
+            return false;
+        };
+        let anchor = at.min(document.len_chars());
+        let version = document.version;
+        if diagnostics_markdown(document, anchor).0.is_empty() {
+            return false;
+        }
+        // `formatted`, because there is no fenced code in a complaint and
+        // nothing for the formatter to be asked about.
+        let ask = PendingAsk {
+            kind: Ask::Hover,
+            view,
+            anchor,
+            doc,
+            version,
+            peek: false,
+            auto,
+            formatted: true,
+        };
+        self.open_hover(ask, String::new(), w);
+        true
     }
 
     /// Build the popup a hover answer becomes.
@@ -11881,6 +11944,56 @@ mod tests {
         );
         assert!(state.docs[doc].text.to_string().contains("starting the server"));
         assert!(!state.lsp.contains_key(&Language::Rust));
+    }
+
+    /// A squiggle says what it says in the popup, never in a tooltip beside
+    /// it — including when there is no server to add anything to it, which is
+    /// exactly when the tooltip used to be the only thing that appeared.
+    #[test]
+    fn a_squiggle_answers_in_the_popup_with_no_server_to_ask() {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        // Plain text: nothing claims to have a language server for it, so the
+        // query gets no further than the complaint.
+        let path = PathBuf::from("/tmp/does-not-need-to-exist.txt");
+        let doc = state.docs.insert(Document::new(
+            Some(path.clone()),
+            Rope::from_str("teh cat sat\n"),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(
+            Action::Diagnostics {
+                path,
+                items: vec![document::Diagnostic {
+                    line: 0,
+                    start_u16: 0,
+                    end_u16: 3,
+                    end_line: 0,
+                    severity: document::Severity::Error,
+                    message: "unknown word".into(),
+                    source: Some("tester".into()),
+                }],
+            },
+            &workers,
+        );
+
+        state.apply(
+            Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(1), peek: false, auto: true },
+            &workers,
+        );
+        let popup = state.win().popups.last().expect("the complaint opened no popup");
+        assert!(matches!(popup.kind, PopupKind::Info));
+        let text = state.docs[state.views[&popup.id].doc].text.to_string();
+        assert!(text.contains("unknown word"), "the popup says {text:?}");
+
+        // A word with nothing said about it still has nothing to show.
+        state.apply(Action::ClosePopupsOf { view: tab }, &workers);
+        state.apply(
+            Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(9), peek: false, auto: true },
+            &workers,
+        );
+        assert!(state.win().popups.is_empty());
     }
 
     /// An answer is text, not a file — and asking about a word in one used to
