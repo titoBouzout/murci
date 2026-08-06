@@ -350,13 +350,61 @@ impl Op {
         }
     }
 
-    /// The caption, out of the one list above.
+    /// The caption. A match, like `name`, rather than a search of the
+    /// catalogue: building twenty-five operations to read one string off one
+    /// of them is the shape of loop this project exists not to write, and a
+    /// test below keeps the two lists saying the same thing.
     pub fn caption(&self) -> &'static str {
-        Op::catalogue()
-            .into_iter()
-            .find(|(_, op)| op.name() == self.name())
-            .map(|(caption, _)| caption)
-            .unwrap_or("Git")
+        match self {
+            Op::Status => "Status",
+            Op::Diff { whitespace: false } => "Diff",
+            Op::Diff { whitespace: true } => "Diff (whitespace)",
+            Op::LogPatch => "Diff (previous)",
+            Op::Log { long: false } => "Log",
+            Op::Log { long: true } => "Log (long)",
+            Op::Add => "Add",
+            Op::Commit { add: false, .. } => "Commit…",
+            Op::Commit { add: true, .. } => "Add & Commit…",
+            Op::CommitAmend => "Commit Amend",
+            Op::CommitUndo => "Commit Undo",
+            Op::Revert => "Revert",
+            Op::Checkout { repo: false, .. } => "Checkout…",
+            Op::Checkout { repo: true, .. } => "Checkout Repo…",
+            Op::BranchNew { .. } => "Branch: New…",
+            Op::BranchSwitch(_) => "Branch: Switch…",
+            Op::BranchDelete(_) => "Branch: Delete…",
+            Op::Init => "Init",
+            Op::Clone(_) => "Clone…",
+            Op::RemoteAdd(_) => "Remote Add…",
+            Op::Push => "Push",
+            Op::Pull => "Pull",
+            Op::Remove => "Remove",
+            Op::Move(_) => "Rename…",
+            Op::Ignore => "Ignore",
+        }
+    }
+
+    /// Whether this is an operation to do to *one* repository at a time.
+    ///
+    /// Most of them are per-file and say so in the pathspec: adding, diffing
+    /// or ignoring a run of rows across three checkouts is three commands and
+    /// three answers, and that is what was asked for. These are not. They act
+    /// on the repository as a whole and take an argument that only means
+    /// something in one of them — a branch that exists here and not there, a
+    /// path relative to *this* root — so with several picked, "which one?" has
+    /// no answer and guessing is how the wrong checkout ends up on the wrong
+    /// branch. Asked once, refused with a sentence, and nothing runs.
+    pub fn one_repo(&self) -> bool {
+        matches!(
+            self,
+            Op::BranchNew { .. }
+                | Op::BranchSwitch(_)
+                | Op::BranchDelete(_)
+                | Op::Checkout { .. }
+                | Op::Move(_)
+                | Op::Clone(_)
+                | Op::CommitUndo
+        )
     }
 
     /// A name out of a keymap or a menu file. `None` is a name we do not have,
@@ -419,22 +467,35 @@ impl Op {
 
     /// The question to answer before it runs — the operations that throw work
     /// away. `None` for everything else, which simply runs.
-    pub fn confirm(&self, repo: &Repo) -> Option<String> {
-        let what = match repo.rel.is_empty() {
-            true => repo
-                .root
+    ///
+    /// Every repository the answer will reach, not just the first: a question
+    /// naming one folder and a Yes that reverts three is the dialog lying about
+    /// what pressing it does.
+    pub fn confirm(&self, repos: &[Repo]) -> Option<String> {
+        let first = repos.first()?;
+        let name = |repo: &Repo| -> String {
+            repo.root
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| repo.root.display().to_string()),
-            false => repo.rel.join(", "),
+                .unwrap_or_else(|| repo.root.display().to_string())
+        };
+        let what = match (repos.len(), first.rel.is_empty()) {
+            (1, true) => name(first),
+            (1, false) => first.rel.join(", "),
+            (n, _) => {
+                let picked: usize = repos.iter().map(|repo| repo.rel.len()).sum();
+                match picked {
+                    0 => format!("{n} repositories"),
+                    picked => format!("{picked} items, across {n} repositories"),
+                }
+            }
         };
         match self {
             Op::Revert => Some(format!(
                 "Discard uncommitted changes in {what}, and delete untracked files there?"
             )),
             Op::CommitUndo => Some(format!(
-                "Undo the last commit in {}? The changes stay staged.",
-                repo.root.display()
+                "Undo the last commit in {what}? The changes stay staged."
             )),
             Op::Remove => Some(format!(
                 "Remove {what} from the repository? The files stay on disk."
@@ -912,6 +973,43 @@ mod tests {
             vec!["master", "fix/tabs", "remotes/origin/only-there"]
         );
         assert!(parse_branches("").is_empty());
+    }
+
+    /// A question names everything the answer will reach — a dialog naming one
+    /// folder and a Yes that reverts three is the dialog lying about its own
+    /// button. And what only means something in one repository says so rather
+    /// than picking one of them.
+    #[test]
+    fn a_question_names_everything_the_answer_reaches() {
+        let one = Repo {
+            root: PathBuf::from("/p/alpha"),
+            rel: vec!["a.rs".into()],
+        };
+        let two = Repo {
+            root: PathBuf::from("/p/beta"),
+            rel: vec!["b.rs".into()],
+        };
+        let question = Op::Revert.confirm(&[one.clone()]).unwrap();
+        assert!(question.contains("a.rs"), "{question}");
+        let question = Op::Revert.confirm(&[one, two]).unwrap();
+        assert!(question.contains("2 items"), "{question}");
+        assert!(question.contains("2 repositories"), "{question}");
+        // Whole repositories rather than files inside them.
+        let whole = Repo {
+            root: PathBuf::from("/p/alpha"),
+            rel: Vec::new(),
+        };
+        let question = Op::Revert.confirm(&[whole.clone()]).unwrap();
+        assert!(question.contains("alpha"), "{question}");
+        assert!(Op::Status.confirm(&[whole]).is_none(), "reading asks nothing");
+        assert!(Op::Revert.confirm(&[]).is_none());
+
+        // The ones that take an argument only one repository can answer.
+        assert!(Op::BranchSwitch(String::new()).one_repo());
+        assert!(Op::Move(String::new()).one_repo());
+        assert!(!Op::Status.one_repo());
+        assert!(!Op::Add.one_repo(), "adding across checkouts is adding");
+        assert!(!Op::Revert.one_repo());
     }
 
     /// Every operation has a name, and the name round-trips: that is what the

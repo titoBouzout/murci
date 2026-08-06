@@ -3729,10 +3729,23 @@ impl AppState {
             return;
         };
 
+        // Some of them mean one repository or nothing: the branch to switch to
+        // exists in this checkout and not that one, and the path to move to is
+        // relative to *this* root. Rather than pick one and be wrong, it says
+        // so and does nothing.
+        if op.one_repo() && repos.len() > 1 {
+            self.set_status(format!(
+                "{} works on one repository at a time: {} are selected",
+                op.caption().trim_end_matches('…'),
+                repos.len()
+            ));
+            return;
+        }
+
         // Asked once for the whole selection rather than once per repository:
         // one question with one answer is what pressing a menu entry means.
         if !confirmed {
-            if let Some(question) = op.confirm(first) {
+            if let Some(question) = op.confirm(&repos) {
                 let yes = op.caption().trim_end_matches('…').to_string();
                 self.ask(dialog::Dialog::confirm(
                     "Git",
@@ -12292,6 +12305,49 @@ mod tests {
         assert!(state.win().palette.is_none());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What only means something in one repository refuses a selection
+    /// spanning two, rather than picking one of them and being wrong about
+    /// which checkout ends up on which branch.
+    #[test]
+    fn a_branch_is_switched_in_one_repository_at_a_time() {
+        let (Some(alpha), Some(beta)) = (a_repository("alpha"), a_repository("beta")) else {
+            return;
+        };
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::BranchSwitch(String::new()),
+                paths: vec![alpha.join("a.txt"), beta.join("a.txt")],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert!(state.git_jobs.is_empty(), "it asked one of them anyway");
+        assert!(state.win().palette.is_none());
+        assert!(
+            state.win().status.contains("one repository at a time"),
+            "{}",
+            state.win().status
+        );
+
+        // The same selection is fine for something that is per-file: two
+        // repositories, two commands, two answers.
+        state.apply(
+            Action::GitRun {
+                op: crate::git::Op::Status,
+                paths: vec![alpha.join("a.txt"), beta.join("a.txt")],
+                confirmed: false,
+            },
+            &w,
+        );
+        assert_eq!(state.git_jobs.len(), 2);
+
+        let _ = std::fs::remove_dir_all(&alpha);
+        let _ = std::fs::remove_dir_all(&beta);
     }
 
     /// A switch with no branch asks the repository what it has and offers the
