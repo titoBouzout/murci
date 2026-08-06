@@ -54,7 +54,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
             ui.label(
                 egui::RichText::new(&dialog.title)
                     .strong()
-                    .size(state.settings().font_size + 1.0)
+                    .size(state.ui_font_size() + 1.0)
                     .color(theme.text),
             );
             ui.add_space(metrics.dialog_gap);

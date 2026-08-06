@@ -132,7 +132,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     if matches.is_empty() && !palette.kind.takes_the_query() {
                         ui.label(
                             egui::RichText::new("nothing by that name")
-                                .size(11.0)
+                                .size(state.ui_font_size())
                                 .color(theme.text_dim),
                         );
                     }

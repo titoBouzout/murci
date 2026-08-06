@@ -320,6 +320,10 @@ fn resize_grip(ui: &egui::Ui, popup: &Popup, size: Vec2) -> Vec<Action> {
 }
 
 fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec<Action> {
+    // The chrome's one size — the title, the close button and the two buttons
+    // a popup can carry are all captions, and a caption is a caption wherever
+    // it is drawn. It follows the editor's font: see `Metrics::ui_font_scale`.
+    let size = cx.state.ui_font_size();
     let mut actions = Vec::new();
     let theme = cx.state.theme();
     let hint = match &popup.kind {
@@ -339,12 +343,12 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
             ui.add_space(6.0);
             ui.label(
                 egui::RichText::new(&popup.title)
-                    .size(11.0)
+                    .size(size)
                     .color(theme.text_dim),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(egui::Button::new(egui::RichText::new(super::icon::CLOSE).size(11.0)).frame(false))
+                    .add(egui::Button::new(egui::RichText::new(super::icon::CLOSE).size(size)).frame(false))
                     .clicked()
                 {
                     actions.push(Action::ClosePopup);
@@ -361,7 +365,7 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
                     let label = if *running { "installing…" } else { "install" };
                     let response = ui.add_enabled(
                         !*running,
-                        egui::Button::new(egui::RichText::new(label).size(10.0)),
+                        egui::Button::new(egui::RichText::new(label).size(size)),
                     );
                     super::tooltip::on(cx.state, &response, format!("into {}", plan.root.display()));
                     if response.clicked() {
@@ -374,7 +378,7 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
                 // popup cannot do by being one.
                 if let PopupKind::Peek(path) = &popup.kind {
                     let response = ui
-                        .add(egui::Button::new(egui::RichText::new("open").size(10.0)).frame(false));
+                        .add(egui::Button::new(egui::RichText::new("open").size(size)).frame(false));
                     super::tooltip::on(cx.state, &response, path.display().to_string());
                     if response.clicked() {
                         actions.push(Action::OpenPath(path.clone()));
@@ -384,7 +388,7 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
                 if let Some(hint) = hint {
                     ui.label(
                         egui::RichText::new(hint)
-                            .size(10.0)
+                            .size(size)
                             .color(theme.text_dim),
                     );
                 }

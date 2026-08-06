@@ -123,6 +123,22 @@ pub struct Metrics {
     pub item_spacing: f32,
     /// Air inside an ordinary button.
     pub button_padding: Edges,
+    /// How big the chrome's text is, as a fraction of the editor's `font_size`.
+    ///
+    /// Every caption the editor draws that is *not* a document — a tab, a row
+    /// in the sidebar, the status line, a menu, a popup's title, the prose
+    /// checker's complaint — is one size, and that size follows the code. It
+    /// has to follow something: an editor read at 18 points with a status bar
+    /// nailed to 11 is two programs sharing a window, and the reason somebody
+    /// turned the code up is usually the reason they want to be able to read
+    /// the rest of it too.
+    ///
+    /// A fraction rather than a size, because chrome is subordinate: it says
+    /// where you are, and the document says what you came for. The default is
+    /// about the ratio the fixed sizes used to sit at — three quarters is 10.5
+    /// points against the default 14-point font, and they were at 11 — so a
+    /// reader who never touched either sees very nearly what they saw before.
+    pub ui_font_scale: f32,
 
     // ---- the tab bar -----------------------------------------------------
     pub tabbar_height: f32,
@@ -225,6 +241,11 @@ impl Default for Metrics {
             border: 1.0,
             item_spacing: 6.0,
             button_padding: Edges::symmetric(3.0, 6.0),
+            // Three quarters: 10.5 points of chrome against the default
+            // 14-point editor, within half a point of where the fixed sizes it
+            // replaces already sat. A fraction this file can hold exactly —
+            // 0.8 is not one, and would be written back as 0.800000011920929.
+            ui_font_scale: 0.75,
 
             tabbar_height: 30.0,
             tabbar_padding: Edges::new(3.0, 0.0, 0.0, 3.0),
@@ -353,6 +374,10 @@ impl Metrics {
         self.border = self.border.clamp(0.0, 8.0);
         self.item_spacing = self.item_spacing.clamp(0.0, 40.0);
         self.button_padding = edges(self.button_padding);
+        // Never larger than the code — chrome that shouts over the document is
+        // the thing this is a fraction for — and never so small that the status
+        // line becomes a grey smudge at a readable font size.
+        self.ui_font_scale = self.ui_font_scale.clamp(0.4, 1.0);
 
         self.tabbar_height = self.tabbar_height.clamp(16.0, 120.0);
         self.tabbar_padding = edges(self.tabbar_padding);
@@ -478,6 +503,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("border", "Thickness of the hairline between one section of the shell and the next."),
     ("item_spacing", "Space between two things laid out side by side anywhere in the chrome."),
     ("button_padding", "Air inside an ordinary button."),
+    ("ui_font_scale", "How big the text in the chrome is — tabs, sidebar, status line, menus, popups — as a fraction of the editor's font_size, so turning the code up turns the rest up with it."),
     ("tabbar_height", "Height of the tab strip."),
     ("tabbar_padding", "Air around the tabs inside that strip."),
     ("tab_padding", "Air inside one tab, around its name."),

@@ -25,7 +25,7 @@ use crate::workers::lsp::LspStatus;
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
-    let small = |text: String| egui::RichText::new(text).size(11.0).color(theme.text_dim);
+    let small = |text: String| egui::RichText::new(text).size(state.ui_font_size()).color(theme.text_dim);
     let pad = theme.metrics.statusbar_item_padding;
 
     ui.horizontal(|ui| {
@@ -107,7 +107,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     ui.selectable_label(
                         false,
                         egui::RichText::new(format!("{} {branch}", super::icon::BRANCH))
-                            .size(11.0)
+                            .size(state.ui_font_size())
                             .color(theme.text_dim),
                     )
                 })
@@ -151,7 +151,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             fact(ui, pad, small(format!("{what}…")));
             let response = ui.button(
                 egui::RichText::new("cancel")
-                    .size(11.0)
+                    .size(state.ui_font_size())
                     .color(theme.accent),
             );
             super::tooltip::on(state, &response, "stop what git is doing in this window");
@@ -253,7 +253,7 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
     let response = ui.selectable_label(
         false,
         egui::RichText::new(caption)
-            .size(11.0)
+            .size(state.ui_font_size())
             .color(state.theme().text_dim),
     );
     super::tooltip::on(
@@ -329,7 +329,7 @@ fn syntax_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
     let response = ui.selectable_label(
         false,
         egui::RichText::new(named)
-            .size(11.0)
+            .size(state.ui_font_size())
             .color(state.theme().text_dim),
     );
     super::tooltip::on(state, &response, "what is colouring this file");
@@ -492,14 +492,14 @@ fn lsp(
                 ui,
                 pad,
                 egui::RichText::new(format!("{} {warnings}", super::icon::WARNING))
-                    .size(11.0)
+                    .size(state.ui_font_size())
                     .color(theme.warning),
             );
             fact(
                 ui,
                 pad,
                 egui::RichText::new(format!("{} {errors}", super::icon::ERROR))
-                    .size(11.0)
+                    .size(state.ui_font_size())
                     .color(theme.error),
             );
         }
@@ -529,7 +529,7 @@ fn lsp(
             let first = tried.split(',').next().unwrap_or(&tried).trim();
             let response = ui.button(
                 egui::RichText::new(format!("{} install {first} lsp", super::icon::DOWNLOAD))
-                    .size(11.0)
+                    .size(state.ui_font_size())
                     .color(theme.accent),
             );
             super::tooltip::on(

@@ -29,6 +29,9 @@ pub struct App {
     /// built at. Windows may wear different ones, so this is per *pass* rather
     /// than per frame, and only when it changed: see `dress`.
     applied_scheme: (String, u64),
+    /// And the size egui's own text styles were last set to, for the same
+    /// reason: it is a window's, so it is per pass rather than per frame.
+    applied_ui_font: f32,
 }
 
 impl App {
@@ -47,6 +50,7 @@ impl App {
             applied_zoom: 1.0,
             applied_font: String::new(),
             applied_scheme: (String::new(), 0),
+            applied_ui_font: 0.0,
         };
 
         // The user's maps, layered over the built-in ones.
@@ -242,6 +246,42 @@ fn dress(ctx: &egui::Context, state: &AppState, applied: &mut (String, u64)) {
     state.theme().apply(ctx);
 }
 
+/// Size egui's own text styles from this window's `ui_font_size`, so the parts
+/// egui lays out for us — a menu row, a button's caption, the text in a
+/// `TextEdit` — come out the same size as the parts the editor draws itself.
+///
+/// egui ships fixed point sizes for these (12.5 for body and buttons, 9 for
+/// small), which meant the chrome had a size of its own that the editor's font
+/// could not reach: turn the code up to eighteen and the menus stayed where
+/// they were. There is only one size in the chrome now, and it follows the
+/// document — see `Metrics::ui_font_scale`.
+///
+/// Only when it changed, and `applied` is per *pass* like `dress`, because
+/// `ui_font_size` is a window's: two windows at different font sizes each set
+/// it once as they are drawn.
+fn text_sizes(ctx: &egui::Context, state: &AppState, applied: &mut f32) {
+    let size = state.ui_font_size();
+    if *applied == size {
+        return;
+    }
+    *applied = size;
+    // Both of egui's styles: it keeps one per light/dark theme, and the sizes
+    // in them are not a colour question — a window that switched scheme would
+    // otherwise pick up the sizes it was born with.
+    ctx.all_styles_mut(|style| {
+        for (text_style, font) in style.text_styles.iter_mut() {
+            font.size = match text_style {
+                // Its one job is to be quieter than the rest, and egui's own
+                // ratio for that (9 against 12.5) is the one to keep.
+                egui::TextStyle::Small => size * 0.72,
+                // A heading in the chrome is a section label, not a title page.
+                egui::TextStyle::Heading => size * 1.25,
+                _ => size,
+            };
+        }
+    });
+}
+
 /// Push it only when it changes: setting a title is a round trip to the window
 /// manager, and it is the same string on all but a handful of frames.
 /// Make every list, menu and panel scroll the way this window's editors do.
@@ -310,6 +350,7 @@ impl eframe::App for App {
             applied_zoom,
             applied_font,
             applied_scheme,
+            applied_ui_font,
         } = self;
 
         // 1. Worker replies. Bounded per frame so a flood of diagnostics can
@@ -337,6 +378,7 @@ impl eframe::App for App {
 
         state.apply(Action::FocusWindow(windows[0]), workers);
         dress(&ctx, state, applied_scheme);
+        text_sizes(&ctx, state, applied_ui_font);
         scrolling(&ctx, state);
         let actions = ui::render(state, ui);
         dirty |= !actions.is_empty();
@@ -369,6 +411,7 @@ impl eframe::App for App {
             ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
                 state.apply(Action::FocusWindow(id), workers);
                 dress(ctx, state, applied_scheme);
+                text_sizes(ctx, state, applied_ui_font);
                 scrolling(ctx, state);
                 let mut actions = Vec::new();
                 egui::CentralPanel::default()

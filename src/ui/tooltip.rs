@@ -103,11 +103,12 @@ fn raise(state: &AppState, mut tip: egui::Tooltip<'_>, text: String) {
         .gap(metrics.tooltip_gap)
         .frame(frame);
     let color = theme.text;
-    tip.show(|ui| body(ui, color, &text));
+    let size = state.ui_font_size();
+    tip.show(|ui| body(ui, color, size, &text));
 }
 
 /// What is inside one.
-fn body(ui: &mut egui::Ui, color: egui::Color32, text: &str) {
+fn body(ui: &mut egui::Ui, color: egui::Color32, size: f32, text: &str) {
     ui.set_max_width(MAX_WIDTH);
     // egui turns selection off inside tooltips, on the grounds that a tooltip
     // you can interact with is a tooltip that sticks around. Both halves of
@@ -116,7 +117,7 @@ fn body(ui: &mut egui::Ui, color: egui::Color32, text: &str) {
     // long enough for the pointer to arrive.
     ui.style_mut().interaction.selectable_labels = true;
     let label = ui.add(
-        egui::Label::new(egui::RichText::new(text).size(11.5).color(color))
+        egui::Label::new(egui::RichText::new(text).size(size).color(color))
             .selectable(true)
             // Click *and* drag: the drag is what selects part of the text, and
             // asking only for clicks would trade the finer gesture for the

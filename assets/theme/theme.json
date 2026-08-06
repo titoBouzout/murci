@@ -8,6 +8,9 @@
   // Air inside an ordinary button.
   "button_padding": [3.0,6.0,3.0,6.0],
 
+  // How big the text in the chrome is — tabs, sidebar, status line, menus, popups — as a fraction of the editor's font_size, so turning the code up turns the rest up with it.
+  "ui_font_scale": 0.75,
+
   // Height of the tab strip.
   "tabbar_height": 30.0,
 

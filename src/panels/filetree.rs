@@ -96,7 +96,7 @@ impl Panel for FileTreePanel {
             ui.label(
                 egui::RichText::new("No folder open")
                     .color(theme.text_dim)
-                    .size(12.0),
+                    .size(cx.state.ui_font_size()),
             );
             ui.add_space(6.0);
             if ui.button("Open Folder…").clicked() {
@@ -121,7 +121,7 @@ impl Panel for FileTreePanel {
                 .get(root)
                 .and_then(|l| l.error.as_ref())
             {
-                ui.label(egui::RichText::new(error).size(11.0).color(theme.error));
+                ui.label(egui::RichText::new(error).size(cx.state.ui_font_size()).color(theme.error));
             }
         }
 

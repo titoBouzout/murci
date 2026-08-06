@@ -517,6 +517,18 @@ impl AppState {
         &self.win().theme.metrics
     }
 
+    /// The size of any text the editor draws that is not a document: a tab, a
+    /// row in the sidebar, the status line, a menu, a popup's title bar, the
+    /// prose checker's complaint. One number, derived from the editor's own
+    /// font, so there is nowhere for a widget to invent a size of its own and
+    /// nothing that can be left behind when the font changes.
+    ///
+    /// Not `Derived`: it is two floats multiplied, cheaper than remembering the
+    /// answer, and both of the numbers it reads are this window's.
+    pub fn ui_font_size(&self) -> f32 {
+        (self.settings().font_size * self.metrics().ui_font_scale).max(1.0)
+    }
+
     fn settings_mut(&mut self) -> &mut Settings {
         &mut self.win_mut().settings
     }
@@ -13374,6 +13386,29 @@ mod tests {
         assert!(state.watching[&WatchScope::Repos].is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The chrome's text size is the editor's, one remove back: turning the
+    /// code up turns the tabs, the sidebar, the status line and the popups up
+    /// with it, and neither number is anybody's but this window's.
+    #[test]
+    fn the_chrome_follows_the_editors_font() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+
+        let before = state.ui_font_size();
+        assert_eq!(before, state.settings().font_size * 0.75);
+
+        state.apply(Action::AdjustFontSize(4.0), &w);
+        assert!(state.ui_font_size() > before, "the chrome was left behind");
+        assert_eq!(state.ui_font_size(), state.settings().font_size * 0.75);
+
+        // And the scale is a metric, so a theme may say the chrome is the same
+        // size as the code — but never larger than it.
+        state.metrics_mut().ui_font_scale = 4.0;
+        let clamped = state.metrics().clone().clamped();
+        *state.metrics_mut() = clamped;
+        assert_eq!(state.ui_font_size(), state.settings().font_size);
     }
 
     /// Two writes to one repository go one at a time. Git locks the index, so

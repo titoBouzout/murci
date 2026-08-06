@@ -108,12 +108,12 @@ pub fn show(
     // real one is not known until the rows have been laid out. Only for the
     // box that hangs under a mark: a pointer-placed one is already where the
     // measurement says it goes.
-    let guess = state.settings().font_size * 9.0;
+    let guess = state.ui_font_size() * 9.0;
     if pointer.is_none()
         && screen.bottom() - pos.y < guess
         && pos.y - screen.top() > screen.bottom() - pos.y
     {
-        pos.y = (pos.y - state.settings().font_size - guess).max(screen.top());
+        pos.y = (pos.y - state.ui_font_size() - guess).max(screen.top());
     }
 
     let mut first_button: Option<Rect> = None;
@@ -193,7 +193,12 @@ fn rows(
 ) -> Option<Rect> {
     let theme = state.theme();
     let gap = theme.metrics.report_gap;
-    let size = state.settings().font_size;
+    // The chrome's size, not the document's: this is a box of captions about a
+    // word, and it stands next to the tab bar and the status line, which are
+    // set at `ui_font_size`. Drawn at the editor's own font it was the largest
+    // text on screen — a sentence about a spelling mistake shouting over the
+    // code it is about. It still follows the editor, one remove back.
+    let size = state.ui_font_size();
 
     // The title, with the language the server decided it was reading in
     // brackets after it. Worth the room: the language is detected sentence by
@@ -411,8 +416,8 @@ pub const IGNORE: &str = "Ignore";
 /// the box, because a line of prose set across half a screen is one nobody
 /// reads to the end of.
 fn content_width(ui: &egui::Ui, state: &AppState, correction: &Correction, cap: f32) -> f32 {
-    let quiet = egui::FontId::proportional(state.settings().font_size - 2.0);
-    let reading = egui::FontId::proportional(state.settings().font_size);
+    let quiet = egui::FontId::proportional((state.ui_font_size() - 2.0).max(1.0));
+    let reading = egui::FontId::proportional(state.ui_font_size());
     let padding = ui.spacing().button_padding.x * 2.0;
     let gap = ui.spacing().item_spacing.x;
     let offered = correction.replacements.len().min(SUGGESTIONS);
@@ -443,7 +448,7 @@ fn content_width(ui: &egui::Ui, state: &AppState, correction: &Correction, cap: 
 fn button(ui: &mut egui::Ui, caption: &str, state: &AppState) -> egui::Response {
     ui.add(egui::Button::new(
         egui::RichText::new(caption)
-            .size(state.settings().font_size - 2.0)
+            .size((state.ui_font_size() - 2.0).max(1.0))
             .color(state.theme().text_dim),
     ))
 }
@@ -469,7 +474,7 @@ fn answer(
 ) -> egui::Response {
     let button = egui::Button::new(
         egui::RichText::new(caption)
-            .size(state.settings().font_size)
+            .size(state.ui_font_size())
             .color(state.theme().text),
     )
     .min_size(egui::vec2(0.0, height));

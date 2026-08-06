@@ -35,7 +35,7 @@ impl Panel for SearchPanel {
                 "{} in {scope}",
                 if names { "file names" } else { "contents" }
             ))
-            .size(11.0)
+            .size(cx.state.ui_font_size())
             .color(theme.text_dim),
         );
 
@@ -96,7 +96,7 @@ impl Panel for SearchPanel {
             } else {
                 format!("{count} results")
             })
-            .size(11.0)
+            .size(cx.state.ui_font_size())
             .color(theme.text_dim),
         );
         ui.separator();
@@ -125,12 +125,12 @@ impl Panel for SearchPanel {
                                     } else {
                                         format!("{name}:{}", hit.line + 1)
                                     })
-                                    .size(11.0)
+                                    .size(cx.state.ui_font_size())
                                     .color(theme.accent),
                                 );
                                 ui.label(
                                     egui::RichText::new(hit.text.trim())
-                                        .size(11.0)
+                                        .size(cx.state.ui_font_size())
                                         .monospace()
                                         .color(theme.text_dim),
                                 );
