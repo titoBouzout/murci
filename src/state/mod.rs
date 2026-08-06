@@ -6126,6 +6126,10 @@ impl AppState {
     /// each other, which is not a more multi-caret feature, only an unusable
     /// one. `primary()` is defined as what the view follows and what gets
     /// reported, and that is exactly what this is.
+    ///
+    /// The document queried about is not always the one under the pointer:
+    /// see [`linked_place`], which is what makes a word inside an answer
+    /// something that can be asked about in its turn.
     fn lsp_query(
         &mut self,
         view: TabId,
@@ -6143,13 +6147,32 @@ impl AppState {
         let Some(doc) = self.docs.get(doc_id) else {
             return;
         };
-        let Some(path) = doc.path.clone() else {
-            self.set_status("no file: a language server has nothing to answer about");
+        let pos = cursor.min(doc.len_chars());
+        let version = doc.version;
+        // Which file, and where in it, the question is about. A document with
+        // a file of its own answers for itself.
+        //
+        // A composed one — a hover reply — has none, and used to answer "no
+        // file" to a word in it. But a server names the things it talks about
+        // by linking them, so the word under the pointer usually carries the
+        // declaration it came from: a real position in a real file, which is
+        // exactly what a query needs. A word in composed text that links
+        // nowhere still has nothing to ask about, and says so.
+        let place = match doc.path.clone() {
+            Some(path) => {
+                let (line, character) = doc.lsp_position(pos);
+                Some((path, doc.language, line, character))
+            }
+            None => linked_place(doc, pos),
+        };
+        let Some((path, language, line, character)) = place else {
+            // A pointer crossing the prose of an answer is not a question, so
+            // it does not get an answer on the status line.
+            if !auto {
+                self.set_status("no file: a language server has nothing to answer about");
+            }
             return;
         };
-        let pos = cursor.min(doc.len_chars());
-        let (line, character) = doc.lsp_position(pos);
-        let (language, version) = (doc.language, doc.version);
         if crate::workers::lsp::spec_for(language).is_none() {
             self.set_status(format!("no language server for {}", language.name()));
             return;
@@ -7995,6 +8018,34 @@ fn word_right(text: &Rope, mut pos: usize) -> usize {
 /// deliberate action already, and one action is one undo. A newline in
 /// particular ends the run rather than extending it: a line finished is the
 /// natural place for Ctrl+Z to stop.
+/// The file and position a word in a composed document points at, for asking a
+/// language server about a word inside its own answer.
+///
+/// A hover reply is text, not a file, so nothing in it has a position anything
+/// could be asked about — except that a server links what it names, with the
+/// declaration it came from: `searchValue` in the answer for `"".replace` is a
+/// link to a place in `lib.es5.d.ts`. That place is what the question is about.
+///
+/// Absolute only, and only with a line: a relative name would have to be
+/// resolved against the folders the popup could be about, which is a question
+/// for the fs worker and an answer that arrives too late to be this one. The
+/// file need not be open — a server answers about the files of its project,
+/// and this one is in it by definition, having been named by the server.
+fn linked_place(doc: &Document, at: usize) -> Option<(PathBuf, Language, usize, usize)> {
+    let (_, _, document::LinkTarget::Path(spec)) = doc.link_at(at)? else {
+        return None;
+    };
+    let path = PathBuf::from(&spec.text);
+    if !path.is_absolute() {
+        return None;
+    }
+    // A link counts from one, the protocol from zero.
+    let line = spec.line?.saturating_sub(1);
+    let character = spec.col.unwrap_or(1).saturating_sub(1);
+    let language = Language::from_path(&path);
+    Some((path, language, line, character))
+}
+
 fn grouping(op: &EditOp) -> document::Grouping {
     match op {
         EditOp::Insert(text) if !text.contains('\n') => document::Grouping::Typing,
@@ -11830,6 +11881,52 @@ mod tests {
         );
         assert!(state.docs[doc].text.to_string().contains("starting the server"));
         assert!(!state.lsp.contains_key(&Language::Rust));
+    }
+
+    /// An answer is text, not a file — and asking about a word in one used to
+    /// be "no file: a language server has nothing to answer about". The words
+    /// a server names in an answer carry where they were declared, and that is
+    /// a place a server can be asked about in its turn.
+    #[test]
+    fn a_word_in_an_answer_is_asked_about_where_it_was_declared() {
+        let (mut state, w, _tab) = with_a_file();
+        let answer = state.docs.insert(Document::new(
+            None,
+            Rope::from_str("(method) String.replace(searchValue: string): string\n"),
+        ));
+        let at = state.docs[answer].text.to_string().find("searchValue").unwrap();
+        state.docs[answer].links = vec![crate::syntax::Link {
+            line: 0,
+            start: at as u32,
+            end: (at + "searchValue".len()) as u32,
+            url: "file:///usr/lib/typescript/lib.es5.d.ts#L1234%2C33".into(),
+        }];
+        state.open_doc_tab(answer);
+        let view = state.active_tab_id().unwrap();
+
+        // The linked word: a question, filed and waiting for an answer.
+        state.apply(
+            Action::LspQuery { view, kind: Ask::Hover, at: Some(at + 3), peek: false, auto: false },
+            &w,
+        );
+        assert_eq!(state.asks.len(), 1, "the linked word was not asked about");
+        assert!(!state.win().status.starts_with("no file"));
+
+        // The prose around it links nowhere, so there is still nothing to ask
+        // — and a pointer merely crossing it is not a question, so it says so
+        // only when somebody actually asked.
+        state.set_status("");
+        state.apply(
+            Action::LspQuery { view, kind: Ask::Hover, at: Some(1), peek: false, auto: true },
+            &w,
+        );
+        assert_eq!(state.asks.len(), 1);
+        assert_eq!(state.win().status, "");
+        state.apply(
+            Action::LspQuery { view, kind: Ask::Hover, at: Some(1), peek: false, auto: false },
+            &w,
+        );
+        assert!(state.win().status.starts_with("no file"));
     }
 
     /// A server that dies takes its idea of what is open with it, so the file
