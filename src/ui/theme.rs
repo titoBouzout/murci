@@ -86,6 +86,7 @@ colors! {
     invisible = "invisible", "The name a character with no glyph of its own is drawn under, like a zero-width space.", 0xb9 0x7d 0x4a;
     spelling = "spelling", "The dotted mark under a word the prose checker cannot spell.", 0xb0 0x7c 0xd8;
     grammar = "grammar", "The same, for a matter of grammar, style or punctuation rather than spelling.", 0x5c 0xa8 0x9e;
+    occurrence = "occurrence", "The line under the other places the name the caret is in is used.", 0xa6 0xe2 0x2e;
 }
 
 /// The syntax colours, in the order `Style` declares them. A scheme names

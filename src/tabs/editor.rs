@@ -915,19 +915,19 @@ fn draw(
         }
     }
 
-    // The other places the name under the caret is used. In the text's own
-    // colour, at full strength: it was drawn in a dimmed grey first, on the
-    // reasoning that nobody asked for it — and a one-pixel line at half the
-    // brightness of the *dim* colour is a line you cannot see at all against
-    // code. A mark that has to be hunted for is a mark that is not there. Its
-    // quietness comes from its shape instead: a thin line under the word,
-    // which is out of the way of every colour the syntax puts on the glyphs.
+    // The other places the name under the caret is used, in `occurrence` —
+    // a colour of the scheme's own, so it can be tuned or turned into the
+    // background like any other. It was a dimmed grey first, on the reasoning
+    // that nobody asked for it, and a one-pixel line at half the brightness of
+    // the *dim* colour is a line you cannot see against code at all. A mark
+    // that has to be hunted for is a mark that is not there; a colour no glyph
+    // under it is wearing is what makes it findable without being loud.
     //
     // Bounded by the ranges on screen, which were found by binary search
     // above, and each one is drawn per visual row it covers so a name that
     // wraps is still one underline.
     for range in occurrences {
-        underline(&painter, &m, &layout, *range, theme.text);
+        underline(&painter, &m, &layout, *range, theme.occurrence);
     }
 
     // Gutter, painted last so text scrolled horizontally slides under it.

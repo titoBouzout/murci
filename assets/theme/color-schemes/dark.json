@@ -77,6 +77,9 @@
   // The same, for a matter of grammar, style or punctuation rather than spelling.
   "grammar": "#5ca89e",
 
+  // The line under the other places the name the caret is in is used.
+  "occurrence": "#a6e22e",
+
   // A syntax colour.
   "syntax.default": "#c8ccd4",
 
