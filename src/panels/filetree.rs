@@ -216,8 +216,16 @@ impl Panel for FileTreePanel {
                 // is the most motion the interface makes for the least said.
                 // Zero time still goes through egui, so the value is simply
                 // there this frame and no memory is kept per row.
+                //
+                // Keyed by the root it was reached through as well as by its
+                // path: a folder promoted out of a root that is still on
+                // screen is in the list twice, and two rows on one animated
+                // value pull it between their two places every frame — the
+                // row lands under the wrong one, so the highlight follows the
+                // pointer onto a row it is not over and the indentation of
+                // everything under it reads as jumping about.
                 let shown = ui.ctx().animate_value_with_time(
-                    ui.id().with(("tree-slot", &row.entry.path)),
+                    ui.id().with(("tree-slot", row.root, &row.entry.path)),
                     index as f32,
                     if state.settings().tree_animation { 0.12 } else { 0.0 },
                 );

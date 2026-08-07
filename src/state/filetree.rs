@@ -109,6 +109,16 @@ pub struct Row<'a> {
     pub depth: usize,
     pub expanded: bool,
     pub loading: bool,
+    /// Which root this row was reached through.
+    ///
+    /// A path is not enough to say which row this is: promote a folder that
+    /// lives inside a root you are already showing and it is on screen twice —
+    /// once as a root of its own and once where it has always been — and so is
+    /// everything under it. Both are the same folder and share everything a
+    /// folder has (it is expanded in both places, selected in both places),
+    /// but they are two *places in a list*, and anything a place owns —
+    /// where it is sliding to, above all — has to be told apart by this.
+    pub root: usize,
 }
 
 impl FileTree {
@@ -373,7 +383,7 @@ impl FileTree {
         // Every root carries a row of its own — the workspace included. It is a
         // folder like any other: it can be collapsed, selected, right-clicked
         // and acted on, which a title bar above the list could never be.
-        for root in &self.roots {
+        for (index, root) in self.roots.iter().enumerate() {
             let expanded = self.expanded.contains(root);
             out.push(Row {
                 entry: std::borrow::Cow::Owned(FsEntry {
@@ -389,9 +399,10 @@ impl FileTree {
                 depth: 0,
                 expanded,
                 loading: cache.loading.contains(root),
+                root: index,
             });
             if expanded {
-                self.push_rows(root, 1, cache, &mut out);
+                self.push_rows(root, 1, index, cache, &mut out);
             }
         }
         out
@@ -401,6 +412,7 @@ impl FileTree {
         &'a self,
         dir: &Path,
         depth: usize,
+        root: usize,
         cache: &'a TreeCache,
         out: &mut Vec<Row<'a>>,
     ) {
@@ -414,9 +426,10 @@ impl FileTree {
                 depth,
                 expanded,
                 loading: cache.loading.contains(&entry.path),
+                root,
             });
             if expanded {
-                self.push_rows(&entry.path, depth + 1, cache, out);
+                self.push_rows(&entry.path, depth + 1, root, cache, out);
             }
         }
     }
@@ -668,6 +681,47 @@ mod tests {
         assert!(tree.remove_root(Path::new("/project")));
         assert!(!tree.covered(Path::new("/project/src")));
         assert!(tree.rows(&TreeCache::default()).is_empty());
+    }
+
+    /// A folder promoted out of a root that stays on screen is in the list
+    /// twice — once where it has always been, once as a root of its own — and
+    /// so is everything under it. They are the same folder and one path, so
+    /// what tells the two rows apart is the root each was reached through.
+    /// Without that, whatever the panel files per row (where the row is
+    /// sliding to) is one thing shared by two places in the list.
+    #[test]
+    fn a_root_inside_a_root_is_two_places_not_one_row() {
+        let mut tree = FileTree::default();
+        let mut cache = TreeCache::default();
+        let (root, root_listing) = listing("/text-editor", &[("user", true)]);
+        tree.reset(root.clone());
+        cache.listings.insert(root.clone(), root_listing);
+        let (user, user_listing) = listing("/text-editor/user", &[("readme.md", false)]);
+        assert!(tree.add_root(user.clone(), false));
+        cache.listings.insert(user.clone(), user_listing);
+        tree.expanded.insert(user.clone());
+
+        let rows = tree.rows(&cache);
+        let places: Vec<(usize, &Path, usize)> = rows
+            .iter()
+            .map(|row| (row.root, row.entry.path.as_path(), row.depth))
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (0, root.as_path(), 0),
+                (0, user.as_path(), 1),
+                (0, Path::new("/text-editor/user/readme.md"), 2),
+                (1, user.as_path(), 0),
+                (1, Path::new("/text-editor/user/readme.md"), 1),
+            ]
+        );
+        // Two rows for one path, and no two rows that are the same place.
+        let mut keys: Vec<(usize, &Path)> = places.iter().map(|(r, p, _)| (*r, *p)).collect();
+        keys.sort();
+        let before = keys.len();
+        keys.dedup();
+        assert_eq!(keys.len(), before, "two rows cannot be one place");
     }
 
     /// Two checkouts of one project are two rows saying the same word. Each

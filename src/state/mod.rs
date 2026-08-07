@@ -12703,7 +12703,15 @@ mod tests {
                 state.apply(action, &workers);
             }
         }
-        let request = *state.asks.keys().next().expect("the first word was asked about");
+        // The hover's own question, by name: the caret standing in a word asks
+        // one of its own (`Ask::Occurrences`) from the same frames, and which
+        // of the two a map hands over first is not a thing to depend on.
+        let request = *state
+            .asks
+            .iter()
+            .find(|(_, ask)| ask.kind == Ask::Hover)
+            .map(|(id, _)| id)
+            .expect("the first word was asked about");
         assert!(asked_at.is_some());
         state.apply(
             Action::LspReply { request, reply: LspReply::Hover("the first one".into()) },
