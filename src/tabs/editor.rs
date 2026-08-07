@@ -474,6 +474,20 @@ fn draw(
         .marked_symbol
         .filter(|m| m.view == tab && m.version == doc.version)
         .map(|m| (m.start, m.end));
+    // Where else the name the caret is standing in is used, as the server
+    // answered it — and only while it is still that name in this text, which
+    // is what `caret_occurrences` checks. Sorted, so the ones on screen are a
+    // contiguous slice: found once here rather than walked per row.
+    let occurrences = state
+        .caret_occurrences(tab)
+        .map(|found| found.ranges.as_slice())
+        .map(|ranges| {
+            let (from, to) = layout.span();
+            let first = ranges.partition_point(|(_, end)| *end <= from);
+            let last = ranges.partition_point(|(start, _)| *start < to);
+            &ranges[first..last]
+        })
+        .unwrap_or(&[]);
     // A popup answers what its own preference says, because what it shows is
     // read rather than edited: a band across a hover is a caret nobody put
     // there.
@@ -899,6 +913,17 @@ fn draw(
                 underline(&painter, &m, &layout, (start, end), theme.accent);
             }
         }
+    }
+
+    // The other places the name under the caret is used. A dim line in the
+    // text's own colour, quieter than the mark a jump leaves: it is not
+    // something the user asked for and it must not be the first thing the eye
+    // lands on — the point is that the answer is *there* when it is looked
+    // for. Bounded by the ranges on screen, which were found by binary search
+    // above, and each one is drawn per visual row it covers so a name that
+    // wraps is still one underline.
+    for range in occurrences {
+        underline(&painter, &m, &layout, *range, theme.text_dim.gamma_multiply(0.55));
     }
 
     // Gutter, painted last so text scrolled horizontally slides under it.
@@ -1601,6 +1626,7 @@ fn draw(
     }
 
     actions.extend(hover_watch(cx, ui, &response, tab, doc, &layout, &m, gutter_w));
+    actions.extend(occurrence_watch(cx, ui, response.id, tab));
 
     // Anything this view opened hangs off the character it was asked about,
     // and draws through this very function: a popup is a view like any other,
@@ -1974,6 +2000,88 @@ fn link_under(
             None
         }
     }
+}
+
+/// What the caret came to rest inside, and whether it has been asked about.
+/// Beside [`Rest`] in egui's memory and for the same reason: the clock is the
+/// widget's, not the document's, and it restarts whenever the answer would be
+/// about something else.
+#[derive(Copy, Clone, PartialEq)]
+struct Standing {
+    word: (usize, usize),
+    version: u64,
+    since: f64,
+    asked: bool,
+}
+
+/// Ask where else the name the caret is standing in is used, once it has stood
+/// there long enough.
+///
+/// The shape of `hover_watch`, for the same reason and with the same cost: the
+/// question is one round trip, so it is asked about the word the caret stopped
+/// in rather than every word it walked through. Nothing opens — the answer is
+/// underlines, drawn by the paint pass — so unlike a hover this has nothing to
+/// take back down. What stops being drawn is decided at the draw
+/// (`AppState::caret_occurrences`), which is what keeps the underlines from
+/// outliving the caret being there by even one frame.
+fn occurrence_watch(cx: &Ctx<'_>, ui: &egui::Ui, id: egui::Id, tab: TabId) -> Vec<Action> {
+    let state = cx.state;
+    let id = id.with("occurrence_rest");
+    let delay = state.lsp_settings.occurrence_delay_ms;
+    // Off, or a view that is not the one being typed in: underlines follow the
+    // caret, and a view whose caret is not the one moving has nothing to say.
+    // A popup is read rather than edited, and a second layer of dim lines
+    // under an answer is noise over prose.
+    if delay == 0 || !cx.is_active_tab || state.is_popup(tab) {
+        return Vec::new();
+    }
+    let Some(word) = state.caret_word(tab) else {
+        ui.data_mut(|d| d.remove::<Standing>(id));
+        return Vec::new();
+    };
+    // Already answered, about this word and this text. Nothing to ask, and the
+    // answer is on screen or was the word "nothing".
+    if state.caret_occurrences(tab).is_some() {
+        return Vec::new();
+    }
+    // The text the clock is about: an edit is a new question, even when the
+    // caret ends up inside a run of the same characters.
+    let version = state
+        .views
+        .get(&tab)
+        .and_then(|view| state.docs.get(view.doc))
+        .map(|doc| doc.version)
+        .unwrap_or(0);
+    let now = ui.input(|i| i.time);
+    let previous: Option<Standing> = ui.data(|d| d.get_temp(id));
+    let mut standing = match previous {
+        // The same word in the same text: the clock that started when the
+        // caret arrived keeps running.
+        Some(standing) if (standing.word, standing.version) == (word, version) => standing,
+        _ => Standing { word, version, since: now, asked: false },
+    };
+    let mut actions = Vec::new();
+    if !standing.asked {
+        let waited = (now - standing.since) * 1000.0;
+        if waited >= delay as f64 {
+            standing.asked = true;
+            actions.push(Action::LspQuery {
+                view: tab,
+                kind: crate::workers::lsp::Ask::Occurrences,
+                at: None,
+                peek: false,
+                auto: true,
+            });
+        } else {
+            // A caret that is not moving is no input at all, and no input is
+            // no frame — the same reason the hover asks for one.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(
+                (delay as f64 - waited).max(16.0) as u64,
+            ));
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, standing));
+    actions
 }
 
 /// Underline a character range, one segment per visual row it covers — a

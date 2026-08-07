@@ -72,6 +72,25 @@ impl Caret {
     }
 }
 
+/// Where else in this file the name the caret is standing in is used, as the
+/// language server answered it — the dim underlines under the other places.
+///
+/// Derived, and it says what it was derived from: the run the caret was in and
+/// the version of the buffer at the time. Both are checked before it is drawn
+/// (`AppState::occurrences`), so a caret that moved off the word or an edit
+/// that moved the text takes the underlines away in the same frame rather than
+/// leaving them under whatever is there now. An answer of *nothing* is kept as
+/// an empty list rather than thrown away: it is the difference between "not a
+/// symbol, stop asking" and "not asked yet".
+#[derive(Clone, Debug)]
+pub struct Occurrences {
+    /// The run of word characters the caret was in when it was asked.
+    pub word: (usize, usize),
+    pub version: u64,
+    /// Character ranges, sorted and inside this document.
+    pub ranges: Vec<(usize, usize)>,
+}
+
 /// Per-tab editor view state. Authoritative: mutated only through `apply`.
 #[derive(Clone, Debug)]
 pub struct EditorView {
@@ -119,6 +138,10 @@ pub struct EditorView {
     /// walk. Per view rather than per document, because two views of one file
     /// are two things being read, each with its own trail.
     pub jumps: History<usize>,
+    /// The underlines the language server put under the name the caret is in.
+    /// Per view, like the carets that decide it: two views of one file have
+    /// their carets in two different names.
+    pub occurrences: Option<Occurrences>,
 }
 
 impl EditorView {
@@ -136,6 +159,7 @@ impl EditorView {
             minimap: true,
             current_line: true,
             jumps: History::default(),
+            occurrences: None,
         }
     }
 

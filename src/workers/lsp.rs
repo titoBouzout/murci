@@ -397,6 +397,13 @@ pub enum Ask {
     /// here that is not about a position: it asks about the whole document, so
     /// there is nothing to point at and the position sent with it is ignored.
     Symbols,
+    /// Where else in *this file* the thing at the caret appears
+    /// (`textDocument/documentHighlight`). Not `References`, which is the same
+    /// question asked of the whole project and answered with a list to walk:
+    /// this one never leaves the file and is never read as a list. It is an
+    /// underline under the other places the name you are standing in is used,
+    /// and it is drawn instead of being reported.
+    Occurrences,
 }
 
 impl Ask {
@@ -409,6 +416,7 @@ impl Ask {
             Ask::Declaration => "textDocument/declaration",
             Ask::References => "textDocument/references",
             Ask::Symbols => "textDocument/documentSymbol",
+            Ask::Occurrences => "textDocument/documentHighlight",
         }
     }
 
@@ -422,6 +430,7 @@ impl Ask {
             Ask::Declaration => "declaration",
             Ask::References => "references",
             Ask::Symbols => "symbols",
+            Ask::Occurrences => "occurrences",
         }
     }
 }
@@ -433,6 +442,18 @@ pub struct Loc {
     pub path: PathBuf,
     pub line: usize,
     pub character: usize,
+}
+
+/// A run of text in a file already known, in the same LSP-native coordinates
+/// [`Loc`] uses: a document turns them into offsets, and the document is not
+/// here. No path, because the question it answers never leaves the file it was
+/// asked about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub line: usize,
+    pub character: usize,
+    pub end_line: usize,
+    pub end_character: usize,
 }
 
 /// One thing a file declares, as `textDocument/documentSymbol` reports it.
@@ -473,6 +494,9 @@ pub enum LspReply {
     /// Markdown, as the server wrote it.
     Hover(String),
     Locations(Vec<Loc>),
+    /// Runs of text in the file that was asked about, and only that file:
+    /// what `textDocument/documentHighlight` answers.
+    Ranges(Vec<Span>),
     /// What a file declares, in the order the server listed it — which is the
     /// order they appear in the file for every server worth using.
     Symbols(Vec<Symbol>),
@@ -1295,6 +1319,7 @@ fn provides(caps: &Value, kind: Ask) -> bool {
         Ask::Declaration => "declarationProvider",
         Ask::References => "referencesProvider",
         Ask::Symbols => "documentSymbolProvider",
+        Ask::Occurrences => "documentHighlightProvider",
     };
     !matches!(caps.get(field), Some(Value::Bool(false)))
 }
@@ -1660,6 +1685,13 @@ fn read_loop(
                                     false => LspReply::Symbols(symbols),
                                 }
                             }
+                            Ask::Occurrences => {
+                                let ranges = parse_ranges(result);
+                                match ranges.is_empty() {
+                                    true => LspReply::Empty,
+                                    false => LspReply::Ranges(ranges),
+                                }
+                            }
                             _ => {
                                 let locations = parse_locations(result);
                                 if locations.is_empty() {
@@ -1869,6 +1901,38 @@ fn parse_symbols(result: &Value) -> Vec<Symbol> {
 }
 
 /// `Location`, `Location[]` or `LocationLink[]` — one list of places either way.
+/// What `documentHighlight` answers: an array of `{ range, kind }`, where the
+/// kind says read, write or plain text. The kind is dropped — the underline is
+/// one colour, because "this name, here too" is the whole message, and three
+/// colours under a line of code is a legend to learn rather than a thing to
+/// see.
+///
+/// Sorted by where they start, so the ones on screen are a contiguous slice
+/// found by binary search rather than a list scanned every frame.
+fn parse_ranges(result: &Value) -> Vec<Span> {
+    let Some(items) = result.as_array() else {
+        return Vec::new();
+    };
+    let number = |value: Option<&Value>| value.and_then(Value::as_u64).unwrap_or(0) as usize;
+    let mut out: Vec<Span> = items
+        .iter()
+        .filter_map(|item| {
+            // A `range` of its own, or the highlight *is* the range: servers
+            // have answered both, and the second costs one `or_else`.
+            let range = item.get("range").unwrap_or(item);
+            let (start, end) = (range.get("start")?, range.get("end")?);
+            Some(Span {
+                line: number(start.get("line")),
+                character: number(start.get("character")),
+                end_line: number(end.get("line")),
+                end_character: number(end.get("character")),
+            })
+        })
+        .collect();
+    out.sort_by_key(|span| (span.line, span.character));
+    out
+}
+
 fn parse_locations(result: &Value) -> Vec<Loc> {
     fn one(value: &Value, out: &mut Vec<Loc>) {
         // A LocationLink spells its target differently; prefer the selection
@@ -2061,6 +2125,36 @@ mod tests {
         // Nothing to say is not an empty popup.
         assert!(parse_hover(&json!({ "contents": "" })).is_none());
         assert!(parse_hover(&Value::Null).is_none());
+    }
+
+    /// Document highlights come back in file order, whatever order the server
+    /// listed them in: what reads them draws the ones on screen, and it finds
+    /// those by binary search.
+    #[test]
+    fn highlights_come_back_sorted_and_without_their_kind() {
+        let result = json!([
+            { "range": { "start": { "line": 9, "character": 4 },
+                         "end": { "line": 9, "character": 9 } }, "kind": 2 },
+            { "range": { "start": { "line": 1, "character": 3 },
+                         "end": { "line": 1, "character": 8 } }, "kind": 1 },
+        ]);
+        let out = parse_ranges(&result);
+        assert_eq!(
+            out,
+            [
+                Span { line: 1, character: 3, end_line: 1, end_character: 8 },
+                Span { line: 9, character: 4, end_line: 9, end_character: 9 },
+            ]
+        );
+
+        // A server that answers with bare ranges is answering the same thing.
+        let bare = json!([{ "start": { "line": 0, "character": 0 },
+                            "end": { "line": 0, "character": 2 } }]);
+        assert_eq!(parse_ranges(&bare).len(), 1);
+
+        // And nothing at all is no ranges rather than a panic.
+        assert!(parse_ranges(&Value::Null).is_empty());
+        assert!(parse_ranges(&json!([{ "kind": 1 }])).is_empty());
     }
 
     /// `Location`, `Location[]` and `LocationLink[]` are one list of places.

@@ -36,6 +36,16 @@ pub struct Lsp {
     /// between asking about the word you stopped on and asking about every
     /// word you passed over on the way there.
     pub hover_delay_ms: u64,
+    /// How long the caret has to sit in a name before the server is asked
+    /// where else in the file that name is used, in milliseconds. `0` turns
+    /// the underlines off entirely.
+    ///
+    /// Shorter than the hover on purpose: nothing opens, nothing covers the
+    /// text, and what appears is a dim line under the other places the thing
+    /// you are standing in appears. Long enough, still, that walking the caret
+    /// through a line with the arrow keys asks about the word you stopped in
+    /// rather than every word you passed through.
+    pub occurrence_delay_ms: u64,
     /// Whether the code in an answer is run through the formatter that
     /// language already has (rustfmt, black, prettier, gofmt…), so a signature
     /// written as one enormous line arrives broken into lines that fit.
@@ -70,6 +80,7 @@ impl Default for Lsp {
     fn default() -> Lsp {
         Lsp {
             hover_delay_ms: 450,
+            occurrence_delay_ms: 250,
             format_code: true,
             popup_code_width: 60,
             answer_timeout_ms: 30_000,
@@ -110,6 +121,11 @@ impl Lsp {
         if self.hover_delay_ms > 0 {
             self.hover_delay_ms = self.hover_delay_ms.clamp(100, 5_000);
         }
+        // The same reasoning as the hover's, and the same `0`: below a tenth
+        // of a second it fires while the caret is still travelling.
+        if self.occurrence_delay_ms > 0 {
+            self.occurrence_delay_ms = self.occurrence_delay_ms.clamp(100, 5_000);
+        }
         // Narrower than this a formatter produces a column of fragments.
         self.popup_code_width = self.popup_code_width.clamp(20, 400);
         // A second is not enough for a server that is still indexing, and past
@@ -134,6 +150,7 @@ impl Lsp {
 #[cfg(test)]
 pub const DOCS: &[(&str, &str)] = &[
     ("hover_delay_ms", "How long the pointer rests on a word before the language server is asked what it is. 0 turns the hover off; the chord still asks."),
+    ("occurrence_delay_ms", "How long the caret sits in a name before the server is asked where else in the file that name is used, and those places are underlined. 0 turns the underlines off."),
     ("format_code", "Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped."),
     ("popup_code_width", "How many columns that formatter is told to fit into."),
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),

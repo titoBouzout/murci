@@ -47,7 +47,7 @@ use filetree::{FileTree, SearchState, SelectMode};
 use jumps::{Jump, JUMP_LINES};
 use popup::{Job, Popup, PopupKind};
 use window::{Pane, Window, WindowId};
-use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Tab, TabId};
+use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 
 /// A query in flight: what it was about, and what to do with the answer.
 struct PendingAsk {
@@ -6233,11 +6233,29 @@ impl AppState {
             }
             None => linked_place(doc, pos),
         };
+        // One question here is not asked *by* anybody: the underlines under
+        // the name the caret is in are drawn or they are not, and every way
+        // this can come to nothing is a way it comes to nothing quietly. A
+        // complaint popped up over the code because the caret came to rest on
+        // a squiggle would be a popup nobody asked for, and "no language
+        // server for Markdown" on the status line every time the caret stops
+        // would be the status line saying it forever.
+        let quiet = kind == Ask::Occurrences;
+        // And a quiet question that cannot be asked still answers, with
+        // nothing: the caret is in a word this file has no server to ask
+        // about, and saying so is what stops the clock coming round and asking
+        // again about the same word for as long as it rests there.
+        let nothing_here = |state: &mut AppState| {
+            state.mark_occurrences(view, doc_id, pos, Vec::new());
+        };
         // Every way out of here from now on is a way a squiggle would be left
         // unexplained, so each of them offers the complaint first: what the
         // pointer is on says what it says whether or not a server exists to
         // add to it, and it says it in the popup.
         let Some((path, language, line, character)) = place else {
+            if quiet {
+                return nothing_here(self);
+            }
             if self.complain_at(view, pos, auto, w) {
                 return;
             }
@@ -6249,6 +6267,9 @@ impl AppState {
             return;
         };
         if crate::workers::lsp::spec_for(language).is_none() {
+            if quiet {
+                return nothing_here(self);
+            }
             if self.complain_at(view, pos, auto, w) {
                 return;
             }
@@ -6260,6 +6281,9 @@ impl AppState {
         // it was actually asked for: a pointer passing over a word must not
         // put an install offer on screen.
         if matches!(self.lsp_status(language), LspStatus::NotInstalled(_)) {
+            if quiet {
+                return nothing_here(self);
+            }
             // Asked for by name: the offer is the answer, and it wins over the
             // complaint — somebody who pressed the key wants the server. A
             // pointer only gets the complaint.
@@ -6399,6 +6423,17 @@ impl AppState {
                     self.win_mut().palette = Some(palette);
                 }
             }
+            // Where else this name is used, under the name. Not a popup, not a
+            // list, not the status line: it is drawn, and the only thing that
+            // happens here is that the view is told where.
+            LspReply::Ranges(spans) => self.mark_occurrences(ask.view, ask.doc, ask.anchor, spans),
+            // Nothing to underline — the caret is in a word the server does not
+            // think is a symbol, or in one it will not answer about. Kept as an
+            // empty answer rather than no answer, or the same word would be
+            // asked about again every time the clock came round.
+            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Occurrences => {
+                self.mark_occurrences(ask.view, ask.doc, ask.anchor, Vec::new())
+            }
             // A server with nothing to say about a word is not the end of it:
             // the word may be under a squiggle, and that complaint is the
             // answer. `open_hover` falls back to the status line when there is
@@ -6453,6 +6488,72 @@ impl AppState {
             Some(document) => document.lsp_root.clone(),
             None => self.root_for(path),
         }
+    }
+
+    /// File the server's answer about where a name is used, in the view that
+    /// asked, in this document's own coordinates.
+    ///
+    /// The ranges are turned into offsets here, once, rather than at every
+    /// frame that draws them: `char_of_lsp` is a walk along a line, and paying
+    /// for it per range per frame is paying for the same answer sixty times a
+    /// second. They are already sorted by where they start (`parse_ranges`),
+    /// which is what lets the painter find the ones on screen by binary search.
+    fn mark_occurrences(
+        &mut self,
+        view: TabId,
+        doc: DocId,
+        anchor: usize,
+        spans: Vec<crate::workers::lsp::Span>,
+    ) {
+        let Some(document) = self.docs.get(doc) else {
+            return;
+        };
+        let doc = document;
+        let word = word_at(&doc.text, anchor, &self.settings().word_separators);
+        let ranges = spans
+            .iter()
+            .map(|span| {
+                let start = doc.char_of_lsp(span.line, span.character);
+                (start, doc.char_of_lsp(span.end_line, span.end_character).max(start))
+            })
+            .filter(|(start, end)| end > start)
+            .collect();
+        let version = doc.version;
+        if let Some(editor) = self.views.get_mut(&view) {
+            editor.occurrences = Some(Occurrences { word, version, ranges });
+        }
+    }
+
+    /// The run of word characters the primary caret of `view` is standing in,
+    /// or `None` when it is not standing in one.
+    ///
+    /// The primary caret, and only it — the exception the third rule asks to
+    /// be argued at the site. This asks a server one question about one
+    /// position; one per caret would be one round trip per caret, unbounded by
+    /// anything on screen, to underline several different names at once in the
+    /// same dim colour. Which name is the one being read is exactly what
+    /// `primary()` means.
+    pub fn caret_word(&self, view: TabId) -> Option<(usize, usize)> {
+        let editor = self.views.get(&view)?;
+        let doc = self.docs.get(editor.doc)?;
+        let at = editor.cursor().min(doc.len_chars());
+        let word = word_at(&doc.text, at, &self.settings().word_separators);
+        (word.1 > word.0).then_some(word)
+    }
+
+    /// What to underline in `view` *now*: the answer the server gave, if it is
+    /// still about the word the caret is in and the text that is there.
+    ///
+    /// Checked at the read rather than thrown away at the write, so there is no
+    /// frame in which the caret has moved on and the underlines have not: the
+    /// same frame that moves the caret out of the word stops drawing them, and
+    /// the answer is still there if it moves back before anything is asked
+    /// again.
+    pub fn caret_occurrences(&self, view: TabId) -> Option<&Occurrences> {
+        let editor = self.views.get(&view)?;
+        let doc = self.docs.get(editor.doc)?;
+        let found = editor.occurrences.as_ref()?;
+        (found.version == doc.version && Some(found.word) == self.caret_word(view)).then_some(found)
     }
 
     /// The complaint at a position on its own, as the popup a hover is.
@@ -12411,6 +12512,113 @@ mod tests {
             }
         }
         assert_eq!(asked.len(), 1, "asked {asked:?} — one word, one question");
+    }
+
+    /// The caret comes to rest inside a name, and the server is asked where
+    /// else that name is used — once, however many frames it stands there.
+    #[test]
+    fn a_caret_standing_in_a_name_asks_where_else_it_is_used() {
+        let (_workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Rope::from_str("fn total() {}\nfn other() { total() }\n"),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.views.get_mut(&tab).unwrap().set_cursor(5, false);
+        let ctx = egui::Context::default();
+        let frame = |state: &AppState, ctx: &egui::Context, time: f64| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let _ = ctx.run_ui(raw, |ui| actions = crate::ui::render(state, ui));
+            actions
+        };
+
+        let mut asked = 0;
+        let mut time = 1.0;
+        for _ in 0..12 {
+            time += 0.1;
+            for action in frame(&state, &ctx, time) {
+                if let Action::LspQuery { kind: Ask::Occurrences, .. } = &action {
+                    asked += 1;
+                }
+            }
+        }
+        // Standing still is not asking again: the answer has not arrived, and
+        // a question per frame would be sixty a second.
+        assert_eq!(asked, 1, "one rest, one question");
+    }
+
+    /// What the answer does, and how it goes away. Nothing is drawn for a word
+    /// the caret is no longer in, and nothing is drawn against text that has
+    /// been edited since — both decided at the read, so neither survives the
+    /// frame that changed it.
+    #[test]
+    fn underlines_last_exactly_as_long_as_the_caret_is_in_the_name() {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let text = "fn total() {}\nfn other() { total() }\n";
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Rope::from_str(text),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let inside = text.find("total").unwrap() + 2;
+        state.views.get_mut(&tab).unwrap().set_cursor(inside, false);
+
+        let request = state.next_ask;
+        state.next_ask += 1;
+        state.asks.insert(
+            request,
+            PendingAsk {
+                kind: Ask::Occurrences,
+                view: tab,
+                anchor: inside,
+                doc,
+                version: state.docs[doc].version,
+                peek: false,
+                auto: true,
+                formatted: true,
+            },
+        );
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Ranges(vec![
+                    crate::workers::lsp::Span { line: 0, character: 3, end_line: 0, end_character: 8 },
+                    crate::workers::lsp::Span { line: 1, character: 13, end_line: 1, end_character: 18 },
+                ]),
+            },
+            &workers,
+        );
+        let found = state.caret_occurrences(tab).expect("both places are underlined");
+        assert_eq!(found.ranges, vec![(3, 8), (27, 32)]);
+        assert_eq!(&text[27..32], "total", "the second use, in offsets");
+
+        // Somewhere else in the line: the same buffer, a different name, and
+        // there is nothing to draw until that one has been asked about.
+        state.views.get_mut(&tab).unwrap().set_cursor(1, false);
+        assert!(state.caret_occurrences(tab).is_none(), "a caret elsewhere underlines nothing");
+        // Back in the name it was asked about, and the answer is still good:
+        // nothing was thrown away, it simply stopped being drawn.
+        state.views.get_mut(&tab).unwrap().set_cursor(inside, false);
+        assert!(state.caret_occurrences(tab).is_some());
+
+        // An edit moves the text the answer was about.
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &workers);
+        assert!(
+            state.caret_occurrences(tab).is_none(),
+            "an answer about the text before the edit is not drawn against the text after it"
+        );
     }
 
     /// The pointer goes from one symbol to another in one movement and stops.
