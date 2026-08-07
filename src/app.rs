@@ -37,6 +37,9 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let (workers, inbox) = Workers::new();
+        // A worker reply is only seen by a frame, so a worker reply has to be
+        // able to cause one.
+        workers.wakes(&cc.egui_ctx);
         let state = AppState::default();
         state.theme().apply(&cc.egui_ctx);
         // Before anything is drawn: it rebuilds the font atlas, and every

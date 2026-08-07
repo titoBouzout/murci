@@ -12413,6 +12413,120 @@ mod tests {
         assert_eq!(asked.len(), 1, "asked {asked:?} — one word, one question");
     }
 
+    /// The pointer goes from one symbol to another in one movement and stops.
+    /// The answer for the second one has to arrive without being asked twice:
+    /// what makes a hover happen is the pointer being *still*, and a pointer
+    /// that is still generates no events at all.
+    #[test]
+    fn a_pointer_that_jumps_to_another_symbol_and_stops_still_gets_an_answer() {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Rope::from_str("fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\n"),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let ctx = egui::Context::default();
+        let frame = |state: &AppState, ctx: &egui::Context, time: f64, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let _ = ctx.run_ui(raw, |ui| actions = crate::ui::render(state, ui));
+            actions
+        };
+
+        // Where a word is on screen, in the editor's own geometry rather than
+        // this test's arithmetic: a popup anchored to it hangs just under its
+        // row, so the row is just above the popup.
+        let point_of = |state: &mut AppState, anchor: usize| {
+            let request = state.next_ask;
+            state.next_ask += 1;
+            state.asks.insert(
+                request,
+                PendingAsk {
+                    kind: Ask::Hover,
+                    view: tab,
+                    anchor,
+                    doc,
+                    version: state.docs[doc].version,
+                    peek: false,
+                    auto: true,
+                    formatted: true,
+                },
+            );
+            state.apply(
+                Action::LspReply { request, reply: LspReply::Hover("what it is".into()) },
+                &workers,
+            );
+            frame(state, &ctx, 0.0, Vec::new());
+            let area = ctx
+                .memory(|m| m.area_rect(egui::Id::new(("popup", state.win().popups[0].id))))
+                .expect("the popup was not drawn");
+            state.apply(Action::CloseAllPopups, &workers);
+            egui::Pos2::new(area.left() + 4.0, area.top() - 8.0)
+        };
+        // Two words, the second one *above* the first: nothing to do with a
+        // popup covering anything, this is about the clock alone.
+        let on_third = state.docs[doc].line_range(3).0 + 4;
+        let on_first = state.docs[doc].line_range(1).0 + 4;
+        let first = point_of(&mut state, on_third);
+        let second = point_of(&mut state, on_first);
+
+        // Rest on the first word until it is asked about, and answer it.
+        let mut time = 1.0;
+        let mut asked_at = None;
+        for step in 0..8 {
+            time += 0.2;
+            let events = (step == 0)
+                .then(|| vec![egui::Event::PointerMoved(first)])
+                .unwrap_or_default();
+            for action in frame(&state, &ctx, time, events) {
+                if let Action::LspQuery { at: Some(at), auto: true, .. } = &action {
+                    asked_at = Some(*at);
+                }
+                state.apply(action, &workers);
+            }
+        }
+        let request = *state.asks.keys().next().expect("the first word was asked about");
+        assert!(asked_at.is_some());
+        state.apply(
+            Action::LspReply { request, reply: LspReply::Hover("the first one".into()) },
+            &workers,
+        );
+        assert_eq!(state.win().popups.len(), 1, "the first answer is on screen");
+
+        // Now the pointer jumps to the other word in a single movement and
+        // stops dead. Nothing else happens: no more events, and only the
+        // frames the editor asked for.
+        let mut asked = Vec::new();
+        for step in 0..30 {
+            time += 0.05;
+            let events = (step == 0)
+                .then(|| vec![egui::Event::PointerMoved(second)])
+                .unwrap_or_default();
+            for action in frame(&state, &ctx, time, events) {
+                if let Action::LspQuery { at: Some(at), auto: true, .. } = &action {
+                    asked.push(*at);
+                }
+                state.apply(action, &workers);
+            }
+        }
+        let (start, end) = state.docs[doc].line_range(1);
+        assert!(
+            asked.iter().any(|at| (start..end).contains(at)),
+            "the second word was never asked about: {asked:?}"
+        );
+    }
+
+
     /// A hover the pointer asked for stays out of the way: it never takes the
     /// keyboard, so typing goes on into the document underneath — and clicking
     /// it says you are reading it, which makes it an ordinary popup.

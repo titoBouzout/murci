@@ -9,6 +9,8 @@ pub mod lsp;
 pub mod os;
 pub mod syntaxes;
 
+use std::sync::{Arc, OnceLock};
+
 use crossbeam_channel::{Receiver, Sender};
 
 use crate::state::action::Action;
@@ -26,11 +28,47 @@ pub struct Workers {
     pub ipc: ipc::IpcHandle,
     /// Kept so the UI can push synthetic actions (e.g. from a file dialog).
     pub actions: Sender<Action>,
+    /// The window to wake when a reply is posted. See [`Workers::wakes`].
+    wake: Arc<OnceLock<egui::Context>>,
 }
 
 impl Workers {
     pub fn new() -> (Workers, Receiver<Action>) {
-        let (tx, rx) = crossbeam_channel::unbounded();
+        // A reply is drained at the top of a frame — so a reply that arrives
+        // when no frame is coming is a reply nobody reads. egui only paints
+        // when something asks it to, and the thing that usually asks is the
+        // user moving the pointer; a pointer resting on a word is perfectly
+        // still, which is exactly when a hover answer arrives. That is why the
+        // popup for a word appeared only after nudging the mouse a pixel.
+        //
+        // So the channel the workers send on is not the one the frame loop
+        // reads: this thread sits between them and wakes the window for what
+        // it passes across. It is one hop and no lock, and no worker has to
+        // know a window exists.
+        let (tx, rx) = crossbeam_channel::unbounded::<Action>();
+        let (out, inbox) = crossbeam_channel::unbounded::<Action>();
+        let wake: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
+        std::thread::spawn({
+            let wake = wake.clone();
+            move || {
+                while let Ok(action) = rx.recv() {
+                    if out.send(action).is_err() {
+                        break;
+                    }
+                    // Whatever is already queued goes across with it, so a
+                    // flood of diagnostics wakes the window once and not once
+                    // per reply — the frame it wakes drains all of them.
+                    while let Ok(more) = rx.try_recv() {
+                        if out.send(more).is_err() {
+                            return;
+                        }
+                    }
+                    if let Some(ctx) = wake.get() {
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        });
         let workers = Workers {
             fs: fs::spawn(tx.clone()),
             highlight: highlight::spawn(tx.clone()),
@@ -38,7 +76,47 @@ impl Workers {
             prose: languagetool::spawn(tx.clone()),
             ipc: ipc::spawn(tx.clone()),
             actions: tx,
+            wake,
         };
-        (workers, rx)
+        (workers, inbox)
+    }
+
+    /// Name the window a reply has to wake. Said once, at startup, before any
+    /// worker can have answered; until it is said, replies still arrive, they
+    /// just wait for a frame — which is what tests want and what the first
+    /// frame does anyway.
+    pub fn wakes(&self, ctx: &egui::Context) {
+        let _ = self.wake.set(ctx.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The symptom this exists for: the pointer rests on a word, the answer
+    /// comes back, and nothing paints — because a still pointer is no input,
+    /// and no input is no frame. A reply has to be able to ask for one.
+    #[test]
+    fn a_reply_wakes_the_window() {
+        let ctx = egui::Context::default();
+        let (workers, inbox) = Workers::new();
+        workers.wakes(&ctx);
+        // Settle: egui asks for repaints of its own over the first few frames.
+        for _ in 0..8 {
+            let _ = ctx.run_ui(Default::default(), |_| {});
+        }
+        assert!(!ctx.has_requested_repaint(), "nothing is waiting to paint");
+
+        workers.actions.send(Action::DropTabGaveUp).unwrap();
+        inbox
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the reply crossed to the frame loop");
+        // The wake follows the reply across, so it may be an instant behind it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ctx.has_requested_repaint() && std::time::Instant::now() < deadline {
+            std::hint::spin_loop();
+        }
+        assert!(ctx.has_requested_repaint(), "the reply asked for a frame");
     }
 }
