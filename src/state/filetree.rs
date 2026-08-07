@@ -330,6 +330,42 @@ impl FileTree {
         out
     }
 
+    /// What a root's row is called: its own name, and as much of the path
+    /// above it as it takes to tell it from the other roots.
+    ///
+    /// Two checkouts of one project are the case this exists for. Both rows
+    /// said `text-editor`, and which was which was a thing to remember rather
+    /// than a thing to read — so they say `www/text-editor` and
+    /// `Linux/text-editor` instead, and a third one under `Linux/old/` would
+    /// say `old/text-editor` while the other two stayed as short as they can
+    /// be. Only the ones that collide grow: a name that is already unique is
+    /// never lengthened to keep a column tidy.
+    ///
+    /// Costed against the roots, which are the folders the user opened by
+    /// hand — a handful, never a project's worth of files — and worked out on
+    /// the way to a row rather than kept anywhere, so there is no second copy
+    /// of a name to fall out of step when a root is added or dropped.
+    fn root_label(&self, root: &Path) -> String {
+        let depth = root.components().count();
+        for take in 1..=depth {
+            let label = tail(root, take);
+            // Compared against the *same* number of components of every other
+            // root: two roots are told apart by their tails, and a tail that
+            // is nobody else's is as short as this one can be.
+            let mine = self
+                .roots
+                .iter()
+                .all(|other| other == root || tail(other, take) != label);
+            if mine {
+                return label;
+            }
+        }
+        // Two roots that are the same path, which `add_root` does not allow —
+        // or one with nothing to name it by. Either way the whole path says
+        // the most that can be said.
+        root.display().to_string()
+    }
+
     /// Flatten the open subtree into display order, reading the shared cache
     /// for what each open directory contains.
     pub fn rows<'a>(&'a self, cache: &'a TreeCache) -> Vec<Row<'a>> {
@@ -342,7 +378,7 @@ impl FileTree {
             out.push(Row {
                 entry: std::borrow::Cow::Owned(FsEntry {
                     path: root.clone(),
-                    name: display_name(root),
+                    name: self.root_label(root),
                     is_dir: true,
                     // A root's own row is synthesised here rather than read
                     // from a listing, and answering this would be a stat per
@@ -386,10 +422,26 @@ impl FileTree {
     }
 }
 
-fn display_name(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
+/// The last `take` named components of a path, as a row would show them:
+/// `text-editor`, then `www/text-editor`, then `Data/www/text-editor`.
+///
+/// Only the named ones, so the leading `/` — and a Windows `C:\` — is never
+/// one of them: they say nothing about which folder this is, and a label that
+/// grew to `/` would be a label that grew for nothing.
+fn tail(path: &Path, take: usize) -> String {
+    let named: Vec<String> = path
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    let from = named.len().saturating_sub(take.max(1));
+    match named[from..].join("/") {
+        // A path with no name in it at all — `/`, or a drive on its own.
+        joined if joined.is_empty() => path.display().to_string(),
+        joined => joined,
+    }
 }
 
 #[derive(Default)]
@@ -616,6 +668,57 @@ mod tests {
         assert!(tree.remove_root(Path::new("/project")));
         assert!(!tree.covered(Path::new("/project/src")));
         assert!(tree.rows(&TreeCache::default()).is_empty());
+    }
+
+    /// Two checkouts of one project are two rows saying the same word. Each
+    /// row says as much of the path above it as it takes to be told from the
+    /// others, and no more.
+    #[test]
+    fn roots_that_share_a_name_say_where_they_are() {
+        let name_of = |tree: &FileTree, path: &str| {
+            tree.rows(&TreeCache::default())
+                .into_iter()
+                .find(|row| row.entry.path == PathBuf::from(path))
+                .map(|row| row.entry.name.clone())
+                .expect("no row for that root")
+        };
+
+        let mut tree = FileTree::default();
+        tree.reset(PathBuf::from("/mnt/Data/www/text-editor"));
+        assert_eq!(name_of(&tree, "/mnt/Data/www/text-editor"), "text-editor");
+
+        // The second one arrives, and both rows grow by exactly one folder.
+        tree.add_root(PathBuf::from("/mnt/Data/Software/Linux/text-editor"), false);
+        assert_eq!(name_of(&tree, "/mnt/Data/www/text-editor"), "www/text-editor");
+        assert_eq!(
+            name_of(&tree, "/mnt/Data/Software/Linux/text-editor"),
+            "Linux/text-editor"
+        );
+
+        // A root that is nobody else's name is left alone by both of them.
+        tree.add_root(PathBuf::from("/home/tito/notes"), false);
+        assert_eq!(name_of(&tree, "/home/tito/notes"), "notes");
+
+        // A third with the same *parent* name too keeps going until it is its
+        // own — and takes only the one that shares it along.
+        tree.add_root(PathBuf::from("/backup/www/text-editor"), false);
+        assert_eq!(
+            name_of(&tree, "/mnt/Data/www/text-editor"),
+            "Data/www/text-editor"
+        );
+        assert_eq!(
+            name_of(&tree, "/backup/www/text-editor"),
+            "backup/www/text-editor"
+        );
+        assert_eq!(
+            name_of(&tree, "/mnt/Data/Software/Linux/text-editor"),
+            "Linux/text-editor"
+        );
+
+        // And when the clash goes, the name goes back to being short.
+        tree.remove_root(Path::new("/backup/www/text-editor"));
+        tree.remove_root(Path::new("/mnt/Data/Software/Linux/text-editor"));
+        assert_eq!(name_of(&tree, "/mnt/Data/www/text-editor"), "text-editor");
     }
 
     /// A folder the user has just asked for lands at the top, where the tree
