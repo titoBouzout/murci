@@ -915,15 +915,19 @@ fn draw(
         }
     }
 
-    // The other places the name under the caret is used. A dim line in the
-    // text's own colour, quieter than the mark a jump leaves: it is not
-    // something the user asked for and it must not be the first thing the eye
-    // lands on — the point is that the answer is *there* when it is looked
-    // for. Bounded by the ranges on screen, which were found by binary search
+    // The other places the name under the caret is used. In the text's own
+    // colour, at full strength: it was drawn in a dimmed grey first, on the
+    // reasoning that nobody asked for it — and a one-pixel line at half the
+    // brightness of the *dim* colour is a line you cannot see at all against
+    // code. A mark that has to be hunted for is a mark that is not there. Its
+    // quietness comes from its shape instead: a thin line under the word,
+    // which is out of the way of every colour the syntax puts on the glyphs.
+    //
+    // Bounded by the ranges on screen, which were found by binary search
     // above, and each one is drawn per visual row it covers so a name that
     // wraps is still one underline.
     for range in occurrences {
-        underline(&painter, &m, &layout, *range, theme.text_dim.gamma_multiply(0.55));
+        underline(&painter, &m, &layout, *range, theme.text);
     }
 
     // Gutter, painted last so text scrolled horizontally slides under it.
