@@ -168,18 +168,22 @@ pub fn open(actions: &Sender<Action>, paths: Vec<PathBuf>) {
                 continue;
             }
             let mut candidates: Vec<Command> = Vec::new();
-            let mut add = |program: &str, args: &[&str]| {
+            let mut add = |program: &str| {
                 let mut c = Command::new(program);
-                c.args(args);
+                // Said twice on purpose, because neither alone is enough: the
+                // flag for the terminals that have one, and the working
+                // directory of the process for the ones that do not.
+                c.args(where_it_starts(program, &path));
                 c.current_dir(&path);
                 candidates.push(c);
             };
             if let Some(term) = std::env::var_os("TERMINAL") {
-                add(&term.to_string_lossy(), &[]);
+                add(&term.to_string_lossy());
             }
             for term in [
                 "x-terminal-emulator",
                 "kgx",
+                "ptyxis",
                 "gnome-terminal",
                 "konsole",
                 "xfce4-terminal",
@@ -189,11 +193,77 @@ pub fn open(actions: &Sender<Action>, paths: Vec<PathBuf>) {
                 "wezterm",
                 "xterm",
             ] {
-                add(term, &[]);
+                add(term);
             }
             spawn_first(&actions, candidates, "open terminal");
         }
     });
+}
+
+/// How a terminal is *told* which folder to start in, on top of being started
+/// there.
+///
+/// Inheriting the working directory is not enough, and the reason it fails is
+/// the reason it fails only sometimes. A terminal that draws its own window
+/// forks the shell itself and the shell inherits our directory; a terminal that
+/// hands the request to a copy of itself already running — konsole, GNOME's
+/// Console and Terminal, Ptyxis, wezterm's gui server — is a *client* that
+/// exits immediately, and the shell is forked by that other process, in
+/// whatever directory it was started in. So the first folder you open lands
+/// right (there was no server, ours became it) and every one after it lands in
+/// the home directory. Konsole has a second way to lose it even without a
+/// server: a profile with an initial directory of its own overrides the one it
+/// inherited, and `--workdir` overrides the profile.
+///
+/// Naming the folder is the only form that survives all of that. A terminal not
+/// in this list gets nothing rather than a guess: an unknown flag is a terminal
+/// that starts, prints a usage message and exits, which looks exactly like the
+/// menu entry doing nothing.
+fn where_it_starts(program: &str, path: &Path) -> Vec<std::ffi::OsString> {
+    // What it *is*, rather than what it was called: `x-terminal-emulator` is
+    // the system's alternative and is a symlink to one of the others, and
+    // `$TERMINAL` may name any of them by path. Asking konsole for a folder
+    // works; asking the name konsole is reached by does not.
+    let name = real_name(program);
+    let args: &[&str] = match name.as_str() {
+        "konsole" => &["--workdir"],
+        "gnome-terminal" | "kgx" | "ptyxis" | "xfce4-terminal" | "foot" | "tilix"
+        | "mate-terminal" | "lxterminal" | "alacritty" => &["--working-directory"],
+        "kitty" => &["--directory"],
+        "wezterm" => &["start", "--cwd"],
+        // xterm, urxvt, st and `x-terminal-emulator` (which is whichever of
+        // them the system picked) have no such flag — and no server either, so
+        // the directory they are started in is the one they use.
+        _ => &[],
+    };
+    if args.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
+    out.push(path.as_os_str().to_os_string());
+    out
+}
+
+/// The name of the program a command line would actually run: found on `PATH`
+/// when it is a bare name, then followed to the end of its symlinks. Falls back
+/// to the name as written, which is all a lookup that finds nothing can say.
+fn real_name(program: &str) -> String {
+    let written = Path::new(program);
+    let found = if written.components().count() > 1 {
+        written.to_path_buf()
+    } else {
+        std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+            .map(|dir| dir.join(program))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| written.to_path_buf())
+    };
+    let resolved = found.canonicalize().unwrap_or(found);
+    resolved
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| program.to_string())
 }
 
 /// Hand paths to the desktop's *chooser* rather than to the default
@@ -682,6 +752,46 @@ fn free_name(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folder is named, not merely inherited: a terminal that hands the
+    /// request to one already running forks the shell over there, where our
+    /// working directory means nothing.
+    #[test]
+    fn a_terminal_is_told_where_to_start() {
+        let folder = Path::new("/tmp/some project");
+        assert_eq!(
+            where_it_starts("konsole", folder),
+            ["--workdir", "/tmp/some project"]
+        );
+        assert_eq!(
+            where_it_starts("gnome-terminal", folder),
+            ["--working-directory", "/tmp/some project"]
+        );
+        assert_eq!(where_it_starts("kitty", folder), ["--directory", "/tmp/some project"]);
+        assert_eq!(where_it_starts("wezterm", folder), ["start", "--cwd", "/tmp/some project"]);
+        // No flag invented for one we do not know: it would start, print a
+        // usage message and exit, which looks like the menu doing nothing.
+        assert!(where_it_starts("xterm", folder).is_empty());
+        assert!(where_it_starts("some-terminal-nobody-here-has", folder).is_empty());
+    }
+
+    /// `x-terminal-emulator` is not a terminal, it is a symlink to one — and
+    /// which one decides how it is asked.
+    #[test]
+    fn the_system_alternative_is_asked_as_what_it_points_at() {
+        let dir = std::env::temp_dir().join(format!("te-term-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("konsole"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("konsole"), dir.join("x-terminal-emulator")).unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            where_it_starts(&dir.join("x-terminal-emulator").to_string_lossy(), Path::new("/tmp")),
+            ["--workdir", "/tmp"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn reads_what_a_file_manager_writes() {
