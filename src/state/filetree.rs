@@ -80,19 +80,63 @@ pub struct FileTree {
     /// had to reach for. They are roots side by side rather than one tree with
     /// guests, so one flatten and one virtualized list still covers the screen.
     pub roots: Vec<PathBuf>,
-    pub expanded: HashSet<PathBuf>,
-    /// Everything selected, sorted and unique. Sorted because `Path`'s order is
-    /// component-wise, which puts a folder immediately before everything under
-    /// it — that is what makes both "is this row selected" a binary search and
-    /// [`FileTree::targets`] a single pass.
-    pub selected: Vec<PathBuf>,
+    /// Which folders are open, *per root*, and what is picked, per root.
+    ///
+    /// A folder promoted out of a root that is still on screen has a row in
+    /// two places, and so does everything under it. They are the same folder
+    /// on disk but two things being looked at: opening `src/` under one of
+    /// them is not a statement about the other, and the row you clicked is the
+    /// one that should look clicked. So neither of these is keyed by a path —
+    /// they are keyed by a [`Place`], which is a path *and the root it was
+    /// reached through*.
+    ///
+    /// Kept as a map from root to what is open under it rather than as a set
+    /// of pairs, because the question is asked once per row per frame: the
+    /// root's own entry is found once on the way into the recursion and every
+    /// row under it is one hash of a path with nothing allocated. A set of
+    /// pairs would have to build a `Place` — two path clones — for every row
+    /// on screen just to ask whether it is open.
+    expanded: HashMap<PathBuf, HashSet<PathBuf>>,
+    /// What is picked, per root: each list sorted and unique. Sorted because
+    /// `Path`'s order is component-wise, which puts a folder immediately
+    /// before everything under it — that is what makes both "is this row
+    /// selected" a binary search and [`FileTree::targets`] a single pass.
+    selected: HashMap<PathBuf, Vec<PathBuf>>,
     /// Where a shift-click measures its run from: the row the last plain or
-    /// ctrl-click landed on.
-    pub anchor: Option<PathBuf>,
+    /// ctrl-click landed on — the row, so the place and not just the path.
+    anchor: Option<Place>,
     /// A path the panel should scroll into view. Set by a locate and cleared by
     /// the panel once the row exists — the ancestors are still being listed
     /// when the request is made, so there is nothing to scroll to yet.
     pub reveal: Option<PathBuf>,
+}
+
+/// A row's identity: a path, and the root it was reached through.
+///
+/// The pair is the identity because the path alone is not one. Promote a
+/// folder that lives inside a root you are already showing and it is on screen
+/// twice, and so is everything under it; both rows are the same folder, and
+/// everything about *looking* at it — open or shut, picked or not — belongs to
+/// the row you are looking at rather than to the folder.
+///
+/// The root is its path rather than its number in the list: the list is the
+/// user's to drag around, and a number would mean every reorder rewriting
+/// every key it holds.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct Place {
+    pub root: PathBuf,
+    pub path: PathBuf,
+}
+
+impl Place {
+    pub fn new(root: impl Into<PathBuf>, path: impl Into<PathBuf>) -> Place {
+        Place { root: root.into(), path: path.into() }
+    }
+    /// A root's own row.
+    pub fn root(root: impl Into<PathBuf>) -> Place {
+        let root = root.into();
+        Place { path: root.clone(), root }
+    }
 }
 
 /// One flattened, visible row. Built each frame from `expanded`, so it costs
@@ -131,53 +175,177 @@ impl FileTree {
         self.selected.clear();
         self.anchor = None;
         self.reveal = None;
-        self.expanded.insert(root.clone());
+        self.expand(&Place::root(root.clone()));
         self.roots = vec![root];
     }
 
-    pub fn is_selected(&self, path: &Path) -> bool {
+    /// Which row a bare path means, for everything that names one without
+    /// having pointed at it: a command, a menu entry, a locate, a session.
+    ///
+    /// The deepest root that holds it, which is the row nearest to it — the
+    /// same rule [`FileTree::ancestors_within_roots`] reveals along, so a
+    /// locate opens the folders it then scrolls to. `None` for a path no root
+    /// shows, which is not a row at all.
+    pub fn place(&self, path: &Path) -> Option<Place> {
+        self.roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count())
+            .map(|root| Place::new(root.clone(), path))
+    }
+
+    /// The same, honouring a root the caller already knows — the panel knows
+    /// which row was clicked, and that is the row this is about.
+    pub fn place_in(&self, root: Option<&Path>, path: &Path) -> Option<Place> {
+        match root.filter(|root| path.starts_with(root) && self.is_root(root)) {
+            Some(root) => Some(Place::new(root.to_path_buf(), path)),
+            None => self.place(path),
+        }
+    }
+
+    pub fn is_expanded(&self, root: &Path, path: &Path) -> bool {
+        self.expanded
+            .get(root)
+            .is_some_and(|open| open.contains(path))
+    }
+
+    /// Open one row. `true` when it was shut, which is what says a listing is
+    /// worth asking for.
+    pub fn expand(&mut self, place: &Place) -> bool {
+        self.expanded
+            .entry(place.root.clone())
+            .or_default()
+            .insert(place.path.clone())
+    }
+
+    pub fn collapse(&mut self, place: &Place) -> bool {
+        self.expanded
+            .get_mut(&place.root)
+            .is_some_and(|open| open.remove(&place.path))
+    }
+
+    /// Whether this directory is open *somewhere* the user can see it — the
+    /// question a change on disk asks, because the rows to correct are the
+    /// rows on screen, wherever they are. One pass over the roots.
+    pub fn shows_open(&self, dir: &Path) -> bool {
+        self.roots
+            .iter()
+            .any(|root| self.is_expanded(root, dir) && self.is_shown(root, dir))
+    }
+
+    pub fn is_selected(&self, root: &Path, path: &Path) -> bool {
         self.selected
-            .binary_search_by(|p| p.as_path().cmp(path))
-            .is_ok()
+            .get(root)
+            .is_some_and(|picked| picked.binary_search_by(|p| p.as_path().cmp(path)).is_ok())
+    }
+
+    /// The first picked row's path, in list order — what a command that wants
+    /// "the selection" as one place falls back to.
+    pub fn first_selected(&self) -> Option<&Path> {
+        self.roots
+            .iter()
+            .find_map(|root| self.selected.get(root)?.first())
+            .map(|path| path.as_path())
+    }
+
+    pub fn anchor(&self) -> Option<&Place> {
+        self.anchor.as_ref()
+    }
+
+    /// Every picked row, root by root — for the session, which has to put the
+    /// same rows back rather than the same paths.
+    pub fn selection(&self) -> Vec<Place> {
+        let mut out: Vec<Place> = Vec::new();
+        for root in &self.roots {
+            if let Some(picked) = self.selected.get(root) {
+                out.extend(picked.iter().map(|path| Place::new(root.clone(), path)));
+            }
+        }
+        out
+    }
+
+    /// Every open folder, root by root, for the same reason.
+    pub fn open_folders(&self) -> Vec<Place> {
+        let mut out: Vec<Place> = Vec::new();
+        for root in &self.roots {
+            if let Some(open) = self.expanded.get(root) {
+                let mut under: Vec<&PathBuf> = open.iter().collect();
+                // A set has no order and a session file that reshuffles itself
+                // every exit is a file nobody can read a diff of.
+                under.sort();
+                out.extend(under.into_iter().map(|path| Place::new(root.clone(), path)));
+            }
+        }
+        out
+    }
+
+    /// Put a selection back, as places. Sorted per root, which is what
+    /// `is_selected` and `targets` expect of it.
+    pub fn set_selection(&mut self, places: Vec<Place>) {
+        self.selected.clear();
+        for place in places {
+            let picked = self.selected.entry(place.root).or_default();
+            if let Err(index) = picked.binary_search_by(|p| p.as_path().cmp(&place.path)) {
+                picked.insert(index, place.path);
+            }
+        }
+    }
+
+    pub fn set_anchor(&mut self, place: Option<Place>) {
+        self.anchor = place;
     }
 
     /// Apply a click to the selection. Everything a command later acts on comes
     /// out of here, so the three gestures live in one place rather than in the
     /// panel that happens to draw the rows.
-    pub fn select(&mut self, path: PathBuf, mode: SelectMode, cache: &TreeCache) {
+    pub fn select(&mut self, place: Place, mode: SelectMode, cache: &TreeCache) {
         match mode {
             SelectMode::Replace => {
                 self.selected.clear();
-                self.selected.push(path.clone());
-                self.anchor = Some(path);
+                self.selected
+                    .insert(place.root.clone(), vec![place.path.clone()]);
+                self.anchor = Some(place);
             }
             SelectMode::Toggle => {
-                match self.selected.binary_search_by(|p| p.as_path().cmp(&path)) {
+                let picked = self.selected.entry(place.root.clone()).or_default();
+                match picked.binary_search_by(|p| p.as_path().cmp(&place.path)) {
                     Ok(index) => {
-                        self.selected.remove(index);
+                        picked.remove(index);
                     }
-                    Err(index) => self.selected.insert(index, path.clone()),
+                    Err(index) => picked.insert(index, place.path.clone()),
                 }
-                self.anchor = Some(path);
+                self.anchor = Some(place);
             }
             // A run is a run *on screen*, so it is measured in flattened rows
             // rather than in path order: the anchor stays put, so dragging the
             // shift-click about re-picks the run instead of growing it forever.
+            //
+            // And a row is a place, so a run that starts in one copy of a
+            // folder and ends in the other takes in the rows between them —
+            // which is what the list looks like, and the only reading of
+            // "everything from here to there" that is true of the screen.
             SelectMode::Range => {
                 let Some(anchor) = self.anchor.clone() else {
-                    return self.select(path, SelectMode::Replace, cache);
+                    return self.select(place, SelectMode::Replace, cache);
                 };
                 let rows = self.rows(cache);
-                let index = |wanted: &Path| rows.iter().position(|r| r.entry.path == wanted);
-                let (Some(from), Some(to)) = (index(&anchor), index(&path)) else {
-                    return self.select(path, SelectMode::Replace, cache);
+                let index = |wanted: &Place| {
+                    rows.iter().position(|row| {
+                        row.entry.path == wanted.path
+                            && self.roots.get(row.root) == Some(&wanted.root)
+                    })
+                };
+                let (Some(from), Some(to)) = (index(&anchor), index(&place)) else {
+                    return self.select(place, SelectMode::Replace, cache);
                 };
                 let (first, last) = (from.min(to), from.max(to));
-                self.selected = rows[first..=last]
+                let run: Vec<Place> = rows[first..=last]
                     .iter()
-                    .map(|r| r.entry.path.clone())
+                    .filter_map(|row| {
+                        Some(Place::new(self.roots.get(row.root)?.clone(), &row.entry.path))
+                    })
                     .collect();
-                self.selected.sort();
+                self.set_selection(run);
             }
         }
     }
@@ -185,9 +353,17 @@ impl FileTree {
     /// What a command should act on: the selection with everything an already
     /// selected folder covers dropped, so deleting `folder/` and `folder/a.rs`
     /// together is one delete, not two — the second of which would fail.
+    ///
+    /// Paths, not places: two rows for one folder are one folder to delete,
+    /// and a command acts on the disk. So the places are flattened to paths
+    /// and sorted here rather than per root — a folder picked under one root
+    /// still swallows a file picked under the other, because on disk it does.
     pub fn targets(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<&PathBuf> = self.selected.values().flatten().collect();
+        paths.sort();
+        paths.dedup();
         let mut out: Vec<PathBuf> = Vec::new();
-        for path in &self.selected {
+        for path in paths {
             // Sorted component-wise, so a folder always precedes its contents
             // and the only candidate ancestor is the one kept last.
             if out.last().is_some_and(|kept| path.starts_with(kept)) {
@@ -243,11 +419,64 @@ impl FileTree {
     /// opened and clicked, never what is on disk.
     fn prune(&mut self) {
         let roots = &self.roots;
-        let covered = |path: &Path| roots.iter().any(|root| path.starts_with(root));
-        self.expanded.retain(|dir| covered(dir));
-        self.selected.retain(|path| covered(path));
-        if self.anchor.as_deref().is_some_and(|a| !covered(a)) {
+        // A root that is gone takes everything filed under it with it, whether
+        // or not another root happens to show the same folders: those are that
+        // root's rows, and its rows are gone.
+        self.expanded.retain(|root, _| roots.contains(root));
+        self.selected.retain(|root, _| roots.contains(root));
+        if self
+            .anchor
+            .as_ref()
+            .is_some_and(|place| !roots.contains(&place.root))
+        {
             self.anchor = None;
+        }
+    }
+
+    /// Rewrite every path here through `moved` — a folder was renamed, and the
+    /// rows under it are the same rows at a new name (the fifth rule). Roots
+    /// are keys as well as rows, so they move on both sides.
+    ///
+    /// Bounded by what is open and picked, never by what is on disk.
+    pub fn moved(&mut self, moved: &dyn Fn(&Path) -> Option<PathBuf>) {
+        let rekey = |map: &mut HashMap<PathBuf, Vec<PathBuf>>| {
+            *map = map
+                .drain()
+                .map(|(root, paths)| {
+                    let root = moved(&root).unwrap_or(root);
+                    let mut paths: Vec<PathBuf> = paths
+                        .into_iter()
+                        .map(|path| moved(&path).unwrap_or(path))
+                        .collect();
+                    paths.sort();
+                    paths.dedup();
+                    (root, paths)
+                })
+                .collect();
+        };
+        for root in self.roots.iter_mut() {
+            if let Some(new) = moved(root) {
+                *root = new;
+            }
+        }
+        self.expanded = self
+            .expanded
+            .drain()
+            .map(|(root, open)| {
+                let root = moved(&root).unwrap_or(root);
+                let open = open
+                    .into_iter()
+                    .map(|path| moved(&path).unwrap_or(path))
+                    .collect();
+                (root, open)
+            })
+            .collect();
+        rekey(&mut self.selected);
+        if let Some(place) = self.anchor.take() {
+            self.anchor = Some(Place {
+                root: moved(&place.root).unwrap_or(place.root),
+                path: moved(&place.path).unwrap_or(place.path),
+            });
         }
     }
 
@@ -279,16 +508,19 @@ impl FileTree {
     /// Whether `path` has a row on screen: it is a root, or every directory
     /// between it and its root is expanded. A walk *up* one path — bounded by
     /// depth, never by the size of the tree.
-    pub fn is_shown(&self, path: &Path) -> bool {
-        if self.is_root(path) {
+    pub fn is_shown(&self, root: &Path, path: &Path) -> bool {
+        if path == root {
             return true;
+        }
+        if !path.starts_with(root) {
+            return false;
         }
         let mut current = path;
         while let Some(parent) = current.parent() {
-            if !self.expanded.contains(parent) {
+            if !self.is_expanded(root, parent) {
                 return false;
             }
-            if self.is_root(parent) {
+            if parent == root {
                 return true;
             }
             current = parent;
@@ -302,11 +534,18 @@ impl FileTree {
     /// and an inotify watch on something nobody can see is waste.
     pub fn visible_dirs(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = self.roots.clone();
-        for dir in &self.expanded {
-            if !self.is_root(dir) && self.is_shown(dir) {
-                out.push(dir.clone());
+        for root in &self.roots {
+            let Some(open) = self.expanded.get(root) else {
+                continue;
+            };
+            for dir in open {
+                if dir != root && self.is_shown(root, dir) {
+                    out.push(dir.clone());
+                }
             }
         }
+        // One watch per directory however many places show it: a watch is on
+        // the disk, and the disk does not care which row you got there by.
         out.sort();
         out.dedup();
         out
@@ -384,7 +623,11 @@ impl FileTree {
         // folder like any other: it can be collapsed, selected, right-clicked
         // and acted on, which a title bar above the list could never be.
         for (index, root) in self.roots.iter().enumerate() {
-            let expanded = self.expanded.contains(root);
+            // This root's open folders, found once: every row under it asks
+            // whether it is open, and that is now one hash of a path rather
+            // than a `Place` built to be thrown away.
+            let open = self.expanded.get(root);
+            let expanded = open.is_some_and(|open| open.contains(root));
             out.push(Row {
                 entry: std::borrow::Cow::Owned(FsEntry {
                     path: root.clone(),
@@ -402,7 +645,7 @@ impl FileTree {
                 root: index,
             });
             if expanded {
-                self.push_rows(root, 1, index, cache, &mut out);
+                self.push_rows(root, 1, index, open, cache, &mut out);
             }
         }
         out
@@ -413,6 +656,7 @@ impl FileTree {
         dir: &Path,
         depth: usize,
         root: usize,
+        open: Option<&HashSet<PathBuf>>,
         cache: &'a TreeCache,
         out: &mut Vec<Row<'a>>,
     ) {
@@ -420,7 +664,7 @@ impl FileTree {
             return;
         };
         for entry in &listing.entries {
-            let expanded = entry.is_dir && self.expanded.contains(&entry.path);
+            let expanded = entry.is_dir && open.is_some_and(|open| open.contains(&entry.path));
             out.push(Row {
                 entry: std::borrow::Cow::Borrowed(entry),
                 depth,
@@ -429,7 +673,7 @@ impl FileTree {
                 root,
             });
             if expanded {
-                self.push_rows(&entry.path, depth + 1, root, cache, out);
+                self.push_rows(&entry.path, depth + 1, root, open, cache, out);
             }
         }
     }
@@ -528,7 +772,7 @@ mod tests {
         assert_eq!(names, ["project", "src", "main.rs", "user"]);
         assert_eq!(tree.rows(&cache)[1].depth, 1);
 
-        tree.expanded.insert(user);
+        tree.expand(&Place::root(user));
         let rows = tree.rows(&cache);
         assert_eq!(rows.last().unwrap().entry.name, "keymap.json");
         assert_eq!(rows.last().unwrap().depth, 1);
@@ -542,7 +786,7 @@ mod tests {
         let (root, root_listing) = listing("/project", &[("src", true)]);
         tree.reset(root.clone());
         cache.listings.insert(root.clone(), root_listing);
-        tree.expanded.remove(&root);
+        tree.collapse(&Place::root(root.clone()));
 
         let names: Vec<String> =
             tree.rows(&cache).iter().map(|r| r.entry.name.clone()).collect();
@@ -553,13 +797,19 @@ mod tests {
     #[test]
     fn targets_drop_what_a_selected_folder_covers() {
         let mut tree = FileTree::default();
-        tree.selected = vec![
-            PathBuf::from("/p/folder"),
-            PathBuf::from("/p/folder/deep/x.rs"),
-            PathBuf::from("/p/folder/file.js"),
-            PathBuf::from("/p/folderly/a.rs"),
-            PathBuf::from("/p/other.rs"),
-        ];
+        tree.reset(PathBuf::from("/p"));
+        tree.set_selection(
+            [
+                "/p/folder",
+                "/p/folder/deep/x.rs",
+                "/p/folder/file.js",
+                "/p/folderly/a.rs",
+                "/p/other.rs",
+            ]
+            .into_iter()
+            .map(|path| Place::new("/p", path))
+            .collect(),
+        );
         assert_eq!(
             tree.targets(),
             [
@@ -580,25 +830,30 @@ mod tests {
         tree.reset(root.clone());
         cache.listings.insert(root, root_listing);
 
-        tree.select(PathBuf::from("/p/a.rs"), SelectMode::Replace, &cache);
-        assert_eq!(tree.selected, [PathBuf::from("/p/a.rs")]);
+        let at = |path: &str| Place::new("/p", path);
+        let picked = |tree: &FileTree| -> Vec<PathBuf> {
+            tree.selection().into_iter().map(|place| place.path).collect()
+        };
 
-        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Toggle, &cache);
+        tree.select(at("/p/a.rs"), SelectMode::Replace, &cache);
+        assert_eq!(picked(&tree), [PathBuf::from("/p/a.rs")]);
+
+        tree.select(at("/p/c.rs"), SelectMode::Toggle, &cache);
         assert_eq!(
-            tree.selected,
+            picked(&tree),
             [PathBuf::from("/p/a.rs"), PathBuf::from("/p/c.rs")]
         );
         // Ctrl-clicking the same row again takes it back out.
-        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Toggle, &cache);
-        assert_eq!(tree.selected, [PathBuf::from("/p/a.rs")]);
-        assert!(!tree.is_selected(Path::new("/p/c.rs")));
+        tree.select(at("/p/c.rs"), SelectMode::Toggle, &cache);
+        assert_eq!(picked(&tree), [PathBuf::from("/p/a.rs")]);
+        assert!(!tree.is_selected(Path::new("/p"), Path::new("/p/c.rs")));
 
         // The anchor is the last click — the run reaches back to it, and the
         // root row above `a.rs` is not in it.
-        tree.select(PathBuf::from("/p/a.rs"), SelectMode::Replace, &cache);
-        tree.select(PathBuf::from("/p/c.rs"), SelectMode::Range, &cache);
+        tree.select(at("/p/a.rs"), SelectMode::Replace, &cache);
+        tree.select(at("/p/c.rs"), SelectMode::Range, &cache);
         assert_eq!(
-            tree.selected,
+            picked(&tree),
             [
                 PathBuf::from("/p/a.rs"),
                 PathBuf::from("/p/b.rs"),
@@ -606,9 +861,9 @@ mod tests {
             ]
         );
         // Re-picking the run shrinks it rather than growing it.
-        tree.select(PathBuf::from("/p/b.rs"), SelectMode::Range, &cache);
+        tree.select(at("/p/b.rs"), SelectMode::Range, &cache);
         assert_eq!(
-            tree.selected,
+            picked(&tree),
             [PathBuf::from("/p/a.rs"), PathBuf::from("/p/b.rs")]
         );
     }
@@ -699,7 +954,9 @@ mod tests {
         let (user, user_listing) = listing("/text-editor/user", &[("readme.md", false)]);
         assert!(tree.add_root(user.clone(), false));
         cache.listings.insert(user.clone(), user_listing);
-        tree.expanded.insert(user.clone());
+        tree.expand(&Place::root(user.clone()));
+        // Open under the project as well, so both copies show their contents.
+        tree.expand(&Place::new(root.clone(), user.clone()));
 
         let rows = tree.rows(&cache);
         let places: Vec<(usize, &Path, usize)> = rows
@@ -722,6 +979,69 @@ mod tests {
         let before = keys.len();
         keys.dedup();
         assert_eq!(keys.len(), before, "two rows cannot be one place");
+    }
+
+    /// The two copies are two rows all the way down: opening one is not
+    /// opening the other, and clicking one is not clicking the other.
+    #[test]
+    fn the_two_copies_of_a_folder_are_opened_and_picked_apart() {
+        let mut tree = FileTree::default();
+        let mut cache = TreeCache::default();
+        let (root, root_listing) = listing("/text-editor", &[("user", true)]);
+        tree.reset(root.clone());
+        cache.listings.insert(root.clone(), root_listing);
+        let (user, user_listing) = listing("/text-editor/user", &[("readme.md", false)]);
+        tree.add_root(user.clone(), false);
+        cache.listings.insert(user.clone(), user_listing);
+
+        // Open the copy that is a root of its own. The one under the project
+        // stays shut, so `readme.md` has exactly one row.
+        tree.expand(&Place::root(user.clone()));
+        let rows = tree.rows(&cache);
+        let readme: Vec<usize> = rows
+            .iter()
+            .filter(|row| row.entry.name == "readme.md")
+            .map(|row| row.root)
+            .collect();
+        assert_eq!(readme, [1], "only the root's own copy is open");
+        assert!(!tree.is_expanded(&root, &user));
+
+        // Open the other one too and there are two of it, one per place.
+        tree.expand(&Place::new(root.clone(), user.clone()));
+        let rows = tree.rows(&cache);
+        let readme: Vec<usize> = rows
+            .iter()
+            .filter(|row| row.entry.name == "readme.md")
+            .map(|row| row.root)
+            .collect();
+        assert_eq!(readme, [0, 1]);
+
+        // And picking one row picks that row. The file is one file — a
+        // command still acts on it once — but only the row clicked is drawn
+        // as chosen.
+        let readme_path = user.join("readme.md");
+        tree.select(
+            Place::new(user.clone(), readme_path.clone()),
+            SelectMode::Replace,
+            &cache,
+        );
+        assert!(tree.is_selected(&user, &readme_path));
+        assert!(!tree.is_selected(&root, &readme_path));
+        assert_eq!(tree.targets(), [readme_path.clone()]);
+
+        // Selected in both places is still one thing to act on.
+        tree.select(
+            Place::new(root.clone(), readme_path.clone()),
+            SelectMode::Toggle,
+            &cache,
+        );
+        assert!(tree.is_selected(&root, &readme_path));
+        assert_eq!(tree.targets(), [readme_path]);
+
+        // A root leaving takes its own rows and leaves the other's alone.
+        tree.remove_root(&user);
+        assert!(tree.is_expanded(&root, &user));
+        assert!(!tree.is_expanded(&user, &user));
     }
 
     /// Two checkouts of one project are two rows saying the same word. Each
@@ -801,32 +1121,42 @@ mod tests {
         let mut tree = FileTree::default();
         tree.reset(PathBuf::from("/project"));
         tree.add_root(PathBuf::from("/elsewhere"), false);
-        for dir in ["/project/src", "/elsewhere/lib", "/elsewhere/lib/deep"] {
-            tree.expanded.insert(PathBuf::from(dir));
+        for dir in ["/project/src"] {
+            tree.expand(&Place::new("/project", dir));
         }
-        tree.selected = vec![
-            PathBuf::from("/elsewhere/lib/deep/file.rs"),
-            PathBuf::from("/project/src/main.rs"),
-        ];
-        tree.selected.sort();
-        tree.anchor = Some(PathBuf::from("/elsewhere/lib/deep/file.rs"));
+        for dir in ["/elsewhere/lib", "/elsewhere/lib/deep"] {
+            tree.expand(&Place::new("/elsewhere", dir));
+        }
+        tree.set_selection(vec![
+            Place::new("/elsewhere", "/elsewhere/lib/deep/file.rs"),
+            Place::new("/project", "/project/src/main.rs"),
+        ]);
+        tree.set_anchor(Some(Place::new("/elsewhere", "/elsewhere/lib/deep/file.rs")));
 
         assert!(tree.remove_root(Path::new("/elsewhere")));
         assert_eq!(
-            tree.expanded,
-            [PathBuf::from("/project"), PathBuf::from("/project/src")]
-                .into_iter()
-                .collect()
+            tree.open_folders(),
+            [
+                Place::root("/project"),
+                Place::new("/project", "/project/src"),
+            ]
         );
-        assert_eq!(tree.selected, [PathBuf::from("/project/src/main.rs")]);
-        assert_eq!(tree.anchor, None);
+        assert_eq!(
+            tree.selection(),
+            [Place::new("/project", "/project/src/main.rs")]
+        );
+        assert_eq!(tree.anchor(), None);
 
-        // Promoted out of a root that stays: nothing left the screen, so
-        // nothing it remembered is dropped.
+        // Promoted out of a root that stays: the project's own rows are the
+        // project's, and the row that left took only what it was told about
+        // itself.
         tree.add_root(PathBuf::from("/project/src"), false);
         assert!(tree.remove_root(Path::new("/project/src")));
-        assert!(tree.expanded.contains(Path::new("/project/src")));
-        assert_eq!(tree.selected, [PathBuf::from("/project/src/main.rs")]);
+        assert!(tree.is_expanded(Path::new("/project"), Path::new("/project/src")));
+        assert_eq!(
+            tree.selection(),
+            [Place::new("/project", "/project/src/main.rs")]
+        );
     }
 
     /// Only what is on screen is watched — never a whole tree.
@@ -835,7 +1165,7 @@ mod tests {
         let mut tree = FileTree::default();
         tree.reset(PathBuf::from("/project"));
         tree.add_root(PathBuf::from("/user"), false);
-        tree.expanded.insert(PathBuf::from("/project/src"));
+        tree.expand(&Place::new("/project", "/project/src"));
 
         assert_eq!(
             tree.visible_dirs(),
@@ -848,9 +1178,9 @@ mod tests {
 
         // A folder remembered as expanded inside a collapsed one is not on
         // screen, so it is not watched either.
-        tree.expanded.insert(PathBuf::from("/project/src/ui"));
-        tree.expanded.remove(&PathBuf::from("/project/src"));
-        assert!(!tree.is_shown(Path::new("/project/src/ui")));
+        tree.expand(&Place::new("/project", "/project/src/ui"));
+        tree.collapse(&Place::new("/project", "/project/src"));
+        assert!(!tree.is_shown(Path::new("/project"), Path::new("/project/src/ui")));
         assert_eq!(
             tree.visible_dirs(),
             [PathBuf::from("/project"), PathBuf::from("/user")]
@@ -858,9 +1188,9 @@ mod tests {
 
         // Collapsing the root takes everything under it off screen; the root's
         // own row stays, and so does its watch.
-        tree.expanded.insert(PathBuf::from("/project/src"));
-        tree.expanded.remove(&PathBuf::from("/project"));
-        assert!(!tree.is_shown(Path::new("/project/src")));
+        tree.expand(&Place::new("/project", "/project/src"));
+        tree.collapse(&Place::root("/project"));
+        assert!(!tree.is_shown(Path::new("/project"), Path::new("/project/src")));
         assert_eq!(
             tree.visible_dirs(),
             [PathBuf::from("/project"), PathBuf::from("/user")]

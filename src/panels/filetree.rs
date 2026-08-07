@@ -242,7 +242,12 @@ impl Panel for FileTreePanel {
                         });
                     }
                 }
-                let selected = state.tree().is_selected(&row.entry.path);
+                // The row the pointer is on, as a row: which root it hangs
+                // under decides whether *this* copy of the folder is picked.
+                let root = state.tree().roots.get(row.root).cloned();
+                let selected = root
+                    .as_deref()
+                    .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
                 let rounding = crate::user::theme::rounding(metrics.row_rounding);
                 if selected {
                     ui.painter().rect_filled(rect, rounding, theme.chrome_active);
@@ -289,6 +294,7 @@ impl Panel for FileTreePanel {
                 // never acts on something the user cannot see is chosen.
                 if response.secondary_clicked() && !selected {
                     actions.push(Action::SelectPath {
+                        root: root.clone(),
                         path: row.entry.path.clone(),
                         mode: SelectMode::Replace,
                     });
@@ -315,9 +321,13 @@ impl Panel for FileTreePanel {
                         .interact_pointer_pos()
                         .is_some_and(|pos| pos.x < rect.left() + indent + offset);
                     if row.entry.is_dir && on_icon {
-                        actions.push(Action::ToggleDir(row.entry.path.clone()));
+                        actions.push(Action::ToggleDir {
+                            root: root.clone(),
+                            path: row.entry.path.clone(),
+                        });
                     } else {
                         actions.push(Action::SelectPath {
+                            root: root.clone(),
                             path: row.entry.path.clone(),
                             mode: if modifiers.command {
                                 SelectMode::Toggle
@@ -331,7 +341,10 @@ impl Panel for FileTreePanel {
                 }
                 if response.double_clicked() {
                     actions.push(if row.entry.is_dir {
-                        Action::ToggleDir(row.entry.path.clone())
+                        Action::ToggleDir {
+                            root: root.clone(),
+                            path: row.entry.path.clone(),
+                        }
                     } else {
                         Action::OpenPath(row.entry.path.clone())
                     });

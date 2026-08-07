@@ -1203,11 +1203,14 @@ impl Command {
                 op: *op,
                 paths: some_paths()?,
             },
+            // A command names a path; it has not pointed at a row, so the
+            // row nearest to that path is the one it means.
             Command::Select(mode) => Action::SelectPath {
+                root: None,
                 path: path()?,
                 mode: *mode,
             },
-            Command::ToggleDir => Action::ToggleDir(dir()?),
+            Command::ToggleDir => Action::ToggleDir { root: None, path: dir()? },
             Command::SetLanguage(language) => Action::SetLanguage(*language),
             Command::SetSyntax(name) => {
                 Action::SetSyntax(name.as_deref().map(std::sync::Arc::from))

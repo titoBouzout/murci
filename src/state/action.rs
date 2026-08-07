@@ -443,9 +443,15 @@ pub enum Action {
     ClearSymbolMark,
 
     // ---- file tree -------------------------------------------------------
-    ToggleDir(PathBuf),
-    /// What a click in the tree means, modifiers included.
-    SelectPath { path: PathBuf, mode: SelectMode },
+    /// Open or shut a folder. `root` is the row it was asked of — the sidebar
+    /// can show one folder under two roots, and opening the row you clicked is
+    /// not a statement about the other one. `None` from everything that names
+    /// a path without having pointed at a row (a command, a menu, a locate),
+    /// which means the row nearest to it: see `FileTree::place`.
+    ToggleDir { root: Option<PathBuf>, path: PathBuf },
+    /// What a click in the tree means, modifiers included. `root` says which
+    /// row was clicked, for the same reason as `ToggleDir`.
+    SelectPath { root: Option<PathBuf>, path: PathBuf, mode: SelectMode },
     RefreshTree,
     /// Expand the tree down to a path, select it, and scroll it into view.
     RevealInTree(PathBuf),

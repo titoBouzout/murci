@@ -49,7 +49,15 @@ pub struct Session {
     /// and can still read them.
     pub tree_roots: Vec<PathBuf>,
     /// Expanded directories, so the tree comes back the shape you left it.
+    /// Paths, which is what a build before the sidebar knew a folder can be on
+    /// screen twice wrote and can still read; `open` says the same thing more
+    /// exactly and is what this build reads when it is there.
     pub expanded: Vec<PathBuf>,
+    /// The open folders as *rows*: the root each one was open under, and the
+    /// folder. Two roots showing one folder are two rows, and which of them
+    /// you had open is not a thing a list of paths can say.
+    #[serde(default)]
+    pub open: Vec<(PathBuf, PathBuf)>,
     /// The first window's recently closed tabs, oldest first — what
     /// `undo_close_tab` walks back through. Here for the same reason as the
     /// other first-window fields.
@@ -63,6 +71,9 @@ pub struct Session {
     /// file is; every other window's are in its own entry.
     pub last_dir: Option<PathBuf>,
     pub selected: Vec<PathBuf>,
+    /// And the selection as rows, for the reason `open` gives.
+    #[serde(default)]
+    pub picked: Vec<(PathBuf, PathBuf)>,
     pub tab_scroll: f32,
 }
 
@@ -95,6 +106,9 @@ pub struct WindowSession {
     pub tabs: Vec<TabSession>,
     pub tree_roots: Vec<PathBuf>,
     pub expanded: Vec<PathBuf>,
+    /// The open folders as rows — see the same field at the top level.
+    #[serde(default)]
+    pub open: Vec<(PathBuf, PathBuf)>,
     /// What this window closed lately, oldest first.
     pub closed: Vec<ClosedSession>,
     /// The command this window's palette last ran, by the caption the palette
@@ -123,6 +137,9 @@ pub struct WindowSession {
     /// nothing selected, so the keyboard has no row to move from and every
     /// command that acts on the selection has nothing to act on.
     pub selected: Vec<PathBuf>,
+    /// And the selection as rows.
+    #[serde(default)]
+    pub picked: Vec<(PathBuf, PathBuf)>,
     /// How far this window's tab strip was scrolled, in points. Only ever
     /// non-zero once the tabs no longer fit, and clamped to what fits on the
     /// first frame back — a strip that fits comes back at zero either way.
