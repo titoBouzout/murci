@@ -527,6 +527,11 @@ pub enum Action {
     FileIsBinary { path: PathBuf },
     /// A file re-read from disk for a document that is already open.
     FileReloaded { path: PathBuf, text: String, disk: Option<u64> },
+    /// What a file holds, for a buffer that has never agreed with it: a
+    /// document put back from the session with unsaved work in it. Nothing is
+    /// read into the buffer — this is only what makes "has it changed since?"
+    /// answerable at all.
+    FileMark { path: PathBuf, mark: u64 },
     /// One of the editor's own files has been written, and this is the mark of
     /// what was written. What the watcher is about to report is *this*, and
     /// recognising it by its contents is what keeps a preference the user just

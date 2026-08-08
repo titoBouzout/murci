@@ -91,6 +91,15 @@ pub enum FsRequest {
     /// so the reload it might lead to is a second read of a file the user has
     /// by then had time to change again.
     CheckFile { path: PathBuf, binary: bool, known: Option<u64> },
+    /// Read a file for its mark alone, and say nothing else about it.
+    ///
+    /// For a buffer that was put back from the session with work in it that was
+    /// never saved: the disk is deliberately not read into it — what the user
+    /// had is what they get — but "has this file changed since?" has to be
+    /// answerable, and it is not without knowing what the file held. Otherwise
+    /// the first thing to ask is answered with a modal question about a file
+    /// nobody touched.
+    MarkFile { path: PathBuf },
     WriteFile(PathBuf, Rope),
     /// The whole set of directories a scope wants watched, replacing whatever
     /// it asked for last. Declarative rather than incremental: the worker
@@ -186,6 +195,11 @@ impl FsHandle {
     /// `None` says answer whatever the file holds. See `FsRequest::ReloadFile`.
     pub fn reload_file(&self, path: PathBuf, binary: bool, known: Option<u64>) {
         let _ = self.io.send(FsRequest::ReloadFile { path, binary, known, asked: false });
+    }
+    /// Learn what a file holds without reading it into anything. See
+    /// `FsRequest::MarkFile`.
+    pub fn mark_file(&self, path: PathBuf) {
+        let _ = self.io.send(FsRequest::MarkFile { path });
     }
     /// The same read, asked for by a person: a revert, or the answer to "it
     /// changed on disk, reload it?". Whatever the file holds is what is wanted,
@@ -724,6 +738,12 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                             // change forever.
                             let _ = actions.send(Action::FileDiffers { path, disk: Some(disk) });
                         }
+                    }
+                }
+                FsRequest::MarkFile { path } => {
+                    if let Ok(Some(text)) = read_file(&path, true) {
+                        let mark = mark(&text);
+                        let _ = actions.send(Action::FileMark { path, mark });
                     }
                 }
                 FsRequest::WriteFile(path, text) => {

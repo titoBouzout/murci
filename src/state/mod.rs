@@ -711,6 +711,25 @@ impl AppState {
             .map(|w| w.id)
     }
 
+    /// The window to put a question about this document in: the one the user is
+    /// in when it is showing the file, else any window that is.
+    ///
+    /// A dialog and a status line belong to a window, and a document does not —
+    /// it can be open in two of them, or in one the user is not looking at. A
+    /// question about work that would be lost has to appear where that work is,
+    /// or it is a modal in front of a window that has nothing to do with it,
+    /// answering for a buffer somewhere else.
+    fn window_showing(&self, doc: DocId) -> Option<WindowId> {
+        let shows = |win: &Window| {
+            let ids = win.tabs.iter().map(|tab| tab.id).chain(win.popups.iter().map(|p| p.id));
+            ids.filter_map(|id| self.views.get(&id)).any(|view| view.doc == doc)
+        };
+        if self.win_by(self.window).is_some_and(shows) {
+            return Some(self.window);
+        }
+        self.windows.iter().find(|win| shows(win)).map(|win| win.id)
+    }
+
     /// The status line is a window's, so a message about what just happened
     /// appears in the window it happened in.
     pub fn set_status(&mut self, status: impl Into<String>) {
@@ -2732,8 +2751,16 @@ impl AppState {
                 // whoever had the bytes. A re-read carries it back out, and one
                 // that answers with the same mark is a notification about
                 // nothing.
-                if let Some(doc) = self.docs.get_mut(doc) {
-                    doc.disk = disk;
+                if let Some(document) = self.docs.get_mut(doc) {
+                    document.disk = disk;
+                }
+                // Unless this text never came off the disk at all — a buffer
+                // put back from the session with work in it that was never
+                // saved. The file is not read into it, but what the file *holds*
+                // still has to be knowable, or the first thing to write it gets
+                // a modal question about a change nobody made.
+                if disk.is_none() {
+                    w.fs.mark_file(path.clone());
                 }
                 // A file read to be peeked at gets a popup and no tab: peeking
                 // is exactly "show me this without taking over my screen".
@@ -2962,7 +2989,14 @@ impl AppState {
                         self.reload_user_file(kind, w);
                     }
                 }
+                // In the window that is showing it, which is not necessarily
+                // the one being typed in.
+                let was = self.window;
+                if let Some(window) = self.window_showing(id) {
+                    self.window = window;
+                }
                 self.set_status(format!("reloaded {}", path.display()));
+                self.window = was;
             }
             // The worker read the file and it is not what this buffer had —
             // the only shape of watcher event that is worth a modal question,
@@ -3013,6 +3047,16 @@ impl AppState {
                 for path in crate::user::our_files() {
                     let known = self.user_marks.get(&path).copied();
                     w.fs.check_file(path, binaries, known);
+                }
+            }
+            // What the file held when we looked, for a buffer that never read
+            // it: only if nothing better is known by now, since a save or a
+            // reload that landed while this was in flight is the newer truth.
+            Action::FileMark { path, mark } => {
+                if let Some(doc) = self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
+                    if doc.disk.is_none() {
+                        doc.disk = Some(mark);
+                    }
                 }
             }
             // A file of ours has been written, and this is what it holds. The
@@ -3076,6 +3120,14 @@ impl AppState {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
+                // In the window the buffer is in. The unsaved work this is
+                // about belongs to one window, and a modal in front of another
+                // one is a question about a file that window is not showing,
+                // answered by somebody who cannot see what they would lose.
+                let was = self.window;
+                if let Some(window) = self.window_showing(id) {
+                    self.window = window;
+                }
                 self.ask(dialog::Dialog {
                     title: "Changed on disk".into(),
                     message: format!(
@@ -3092,6 +3144,7 @@ impl AppState {
                     default: 1,
                     cancel: 1,
                 });
+                self.window = was;
             }
             Action::FileSaved { path, disk } => {
                 if let Some(version) = self.saving.remove(&path) {
@@ -5388,6 +5441,11 @@ impl AppState {
         // A file was open in this window and nowhere else: nobody watches its
         // folder for it any more.
         self.sync_doc_watches(w);
+        // And the folders its sidebar was showing are nobody's either. The
+        // watch set is the union of every window's, so a window that has gone
+        // leaves its folders in it — watched, and letting everything written in
+        // them through — until something else happens to redeclare the set.
+        self.sync_tree_watches(w);
     }
 
     // ---- where the caret has been ----------------------------------------
@@ -11003,16 +11061,6 @@ mod tests {
         }
     }
 
-    /// What the workers answered, applied. A change on disk is a question the
-    /// worker asks now — it is the one that has the bytes, and therefore the
-    /// only one that can say whether anything changed at all.
-    fn answer(state: &mut AppState, w: &Workers, rx: &crossbeam_channel::Receiver<Action>) {
-        let first = rx.recv_timeout(std::time::Duration::from_secs(5));
-        for action in first.into_iter().chain(rx.try_iter()) {
-            state.apply(action, w);
-        }
-    }
-
     /// And that it answered nothing at all, which is what a notification about
     /// a file nobody changed is worth.
     fn quiet(rx: &crossbeam_channel::Receiver<Action>) -> bool {
@@ -11084,10 +11132,10 @@ mod tests {
         // it, and the buffer would sit on text that is no longer the file.
         std::fs::write(&path, "changed while nobody looked\n").unwrap();
         state.apply(Action::FsLostTrack, &w);
-        answer(&mut state, &w, &rx);
-        assert_eq!(
-            state.docs[doc].text.to_string(),
-            "changed while nobody looked\n",
+        assert!(
+            pump(&mut state, &w, &rx, |state| {
+                state.docs[doc].text.to_string() == "changed while nobody looked\n"
+            }),
             "the buffer was left on a version of the file that is gone"
         );
 
@@ -11132,10 +11180,14 @@ mod tests {
         // Clean: it follows the disk, and asks nothing.
         std::fs::write(&path, "theirs\n").unwrap();
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
-        answer(&mut state, &w, &rx);
+        assert!(
+            pump(&mut state, &w, &rx, |state| {
+                state.docs[doc].text.to_string() == "theirs\n"
+            }),
+            "an untouched buffer did not follow the disk"
+        );
         assert!(state.win().dialog.is_none(), "nothing to lose, nothing to ask");
         assert!(state.conflicts.is_empty());
-        assert_eq!(state.docs[doc].text.to_string(), "theirs\n");
 
         // A notification about a file nobody changed is not a change. This is
         // the whole of it: the buffer is edited, so there would be something to
@@ -11150,15 +11202,14 @@ mod tests {
         // is the default.
         std::fs::write(&path, "theirs again\n").unwrap();
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
-        answer(&mut state, &w, &rx);
+        assert!(pump(&mut state, &w, &rx, |state| state.win().dialog.is_some()));
         let dialog = state.win().dialog.as_ref().expect("it asks");
         assert_eq!(dialog.buttons.len(), 2);
         assert_eq!(dialog.default, dialog.cancel, "Enter and Escape both keep the work");
 
         // A second event about the same change does not ask again.
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
-        answer(&mut state, &w, &rx);
-        assert!(state.win().dialog.is_some());
+        assert!(pump(&mut state, &w, &rx, |state| state.win().dialog.is_some()));
 
         // "Keep Mine" leaves the buffer alone and lets the *next* change ask.
         state.apply(Action::AnswerDialog(1), &w);
@@ -11168,8 +11219,10 @@ mod tests {
 
         std::fs::write(&path, "theirs once more\n").unwrap();
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
-        answer(&mut state, &w, &rx);
-        assert!(state.win().dialog.is_some(), "a new change is a new question");
+        assert!(
+            pump(&mut state, &w, &rx, |state| state.win().dialog.is_some()),
+            "a new change is a new question"
+        );
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
@@ -11203,15 +11256,12 @@ mod tests {
         // Something appears in it while the other window is in front.
         std::fs::write(dir.join("two.txt"), "two\n").unwrap();
         state.apply(Action::FsChanged(vec![dir.join("two.txt")]), &w);
-        answer(&mut state, &w, &rx);
-
-        let listing = state
-            .tree_cache
-            .listings
-            .get(&dir)
-            .expect("the folder was never listed");
         assert!(
-            listing.entries.iter().any(|e| e.name == "two.txt"),
+            pump(&mut state, &w, &rx, |state| {
+                state.tree_cache.listings.get(&dir).is_some_and(|listing| {
+                    listing.entries.iter().any(|entry| entry.name == "two.txt")
+                })
+            }),
             "the window behind is still drawing the folder as it was"
         );
 
@@ -11288,6 +11338,137 @@ mod tests {
         assert!(state.win().dialog.is_none(), "asked about our own save");
     }
 
+    /// The folders a window was showing stop being watched when it closes.
+    ///
+    /// The watch set is the union of every window's, so a window that has gone
+    /// leaves its folders in it: watched for nobody, and — since the sidebar's
+    /// folders are watched for their whole contents — letting everything
+    /// written in them through to be looked up and dropped.
+    #[test]
+    fn closing_a_window_takes_its_folders_out_of_the_watch_set() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let mine = std::env::temp_dir().join("te-win-one");
+        let theirs = std::env::temp_dir().join("te-win-two");
+        state.win_mut().tree.reset(mine.clone());
+        state.sync_tree_watches(&w);
+
+        state.apply(Action::NewWindow, &w);
+        let second = state.window;
+        state.win_mut().tree.reset(theirs.clone());
+        state.sync_tree_watches(&w);
+        let watched = |state: &AppState| state.watching[&WatchScope::Tree].0.clone();
+        assert!(watched(&state).contains(&theirs));
+
+        state.apply(Action::CloseWindow(second), &w);
+        assert!(
+            !watched(&state).contains(&theirs),
+            "a window that has gone is still watching its folders"
+        );
+        assert!(watched(&state).contains(&mine), "and the one still open kept its own");
+    }
+
+    /// A question about work that would be lost appears in the window that
+    /// window holds it, not in whichever one happens to be in front.
+    ///
+    /// A document is not a window's — it can be open in two of them, or in one
+    /// nobody is looking at. A modal in the wrong window is a question about a
+    /// file that window is not showing, answered by somebody who cannot see
+    /// what they would lose.
+    #[test]
+    fn a_question_about_a_buffer_lands_in_the_window_holding_it() {
+        let dir = std::env::temp_dir().join(format!("te-askwin-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "on disk\n").unwrap();
+        let path = path.canonicalize().unwrap();
+
+        let (w, rx) = Workers::new();
+        let (mut state, _, _) = with_a_file();
+        // A second window, and the file with unsaved work is open only there.
+        state.apply(Action::NewWindow, &w);
+        let windows: Vec<WindowId> = state.windows.iter().map(|win| win.id).collect();
+        assert_eq!(windows.len(), 2);
+        let doc = state
+            .docs
+            .insert(Document::new(Some(path.clone()), Rope::from_str("on disk\n")));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("mine".into()) }, &w);
+        state.docs[doc].disk = Some(crate::workers::fs::mark("on disk\n"));
+        let holder = state.window;
+
+        // The user goes back to the first window, and the file changes.
+        state.window = windows[0];
+        std::fs::write(&path, "theirs\n").unwrap();
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        assert!(
+            pump(&mut state, &w, &rx, |state| {
+                state.win_by(holder).is_some_and(|win| win.dialog.is_some())
+            }),
+            "the question was not put where the work is"
+        );
+        assert!(
+            state.win_by(windows[0]).is_some_and(|win| win.dialog.is_none()),
+            "the window in front was asked about a file it is not showing"
+        );
+        // And answering it is still the focused window's business only in the
+        // sense that the state is one: the buffer keeps its work.
+        assert_eq!(state.window, windows[0], "the focus was moved by a question");
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// A buffer put back from the session with unsaved work in it learns what
+    /// its file holds, without reading it into the buffer.
+    ///
+    /// Otherwise "has this file changed since?" has no answer for exactly the
+    /// buffers where the question matters most, and the first thing to ask —
+    /// a watcher event, or the editor noticing it lost track — is answered with
+    /// a modal about a change nobody made.
+    #[test]
+    fn a_restored_buffer_learns_what_its_file_holds() {
+        let dir = std::env::temp_dir().join(format!("te-restored-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "on disk\n").unwrap();
+        let path = path.canonicalize().unwrap();
+
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        // What the session restore does: the buffer is the text that was never
+        // saved, and the disk is not read into it.
+        state.restoring.insert(path.clone(), "mine, unsaved\n".into());
+        state.apply(Action::PathClaimed { path: path.clone(), elsewhere: false }, &w);
+        assert!(
+            pump(&mut state, &w, &rx, |state| {
+                state
+                    .doc_by_path(&path)
+                    .is_some_and(|id| state.docs[id].disk.is_some())
+            }),
+            "the buffer has no idea what its file holds"
+        );
+
+        let doc = state.doc_by_path(&path).expect("the buffer was restored");
+        assert_eq!(state.docs[doc].text.to_string(), "mine, unsaved\n");
+        assert!(state.docs[doc].is_dirty(), "restored work is unsaved work");
+        assert_eq!(state.docs[doc].disk, Some(crate::workers::fs::mark("on disk\n")));
+
+        // So losing track asks nothing about it: the file is what it was.
+        state.apply(Action::FsLostTrack, &w);
+        let mut asked = false;
+        while let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
+            asked |= matches!(&action, Action::FileDiffers { path: at, .. } if *at == path);
+            state.apply(action, &w);
+        }
+        assert!(!asked, "asked about a file that is exactly what it was");
+        assert!(state.win().dialog.is_none());
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
     /// A write of ours is recognised by what is in the file, not by a clock.
     ///
     /// A buffer going to disk is settled by the save itself: while the write is
@@ -11339,9 +11520,8 @@ mod tests {
         // the tab has unsaved work in it, so it is asked about.
         std::fs::write(&path, "theirs\n").unwrap();
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
-        answer(&mut state, &w, &rx);
         assert!(
-            state.win().dialog.is_some(),
+            pump(&mut state, &w, &rx, |state| state.win().dialog.is_some()),
             "the file changed under the tab, unsaved work is at stake"
         );
 
