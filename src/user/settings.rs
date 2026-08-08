@@ -94,6 +94,14 @@ pub struct Settings {
     /// instead of reads — the rows below the one clicked all move at once, which
     /// is the most motion the interface ever makes for the least information.
     pub tree_animation: bool,
+    /// Whether the folders a row hangs under stay pinned to the top of the
+    /// sidebar once they have scrolled off it, so what you are looking at
+    /// always says where it is.
+    ///
+    /// The pinned stack costs one row per level of depth, and the levels are
+    /// found by walking up from the first row on screen — never by scanning
+    /// the tree.
+    pub tree_sticky_parents: bool,
     /// Whether a view may scroll past the last line, leaving the end of the
     /// file above the bottom of the window. Off means the last line stops at
     /// the bottom, which is where scrolling ends.
@@ -285,6 +293,7 @@ impl Default for Settings {
             sidebar_visible: true,
             panel: PanelId::Files,
             tree_animation: false,
+            tree_sticky_parents: true,
             scroll_past_end: true,
             scroll_off: 0,
             smooth_scrolling: false,
@@ -510,7 +519,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("sidebar_visible", "Whether the sidebar is shown at all."),
     ("panel", "Which sidebar panel a new window opens on: \"files\" or \"search\"."),
     ("tree_animation", "Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch."),
-    ("scroll_past_end", "Let a view scroll past the last line, leaving the end of the file above the bottom."),
+    ("tree_sticky_parents", "Whether the folders a row hangs under stay pinned to the top of the sidebar once they have scrolled off it. Off: a folder scrolls away like any other row, and what is on screen does not say what it is inside."),
+    ("scroll_past_end","Let a view scroll past the last line, leaving the end of the file above the bottom."),
     ("scroll_off", "How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is."),
     ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),

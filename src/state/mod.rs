@@ -1123,6 +1123,11 @@ impl AppState {
                 let on = self.settings().show_line_numbers;
                 self.set_status(format!("line numbers {}", if on { "shown" } else { "hidden" }));
             }
+            Action::ToggleTreeStickyParents => {
+                self.settings_mut().tree_sticky_parents = !self.settings().tree_sticky_parents;
+                let on = self.settings().tree_sticky_parents;
+                self.set_status(format!("sticky folders {}", if on { "on" } else { "off" }));
+            }
             Action::ToggleSmoothScrolling => {
                 self.settings_mut().smooth_scrolling = !self.settings().smooth_scrolling;
                 let on = self.settings().smooth_scrolling;

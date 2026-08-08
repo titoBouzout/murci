@@ -79,6 +79,9 @@ pub enum Action {
     /// Slide into place on a notch of the wheel, or land there — in the
     /// editor and in every list, menu and panel alike.
     ToggleSmoothScrolling,
+    /// Pin the folders a sidebar row hangs under to the top of the tree, or
+    /// let them scroll away like any other row.
+    ToggleTreeStickyParents,
     /// What shape the caret is drawn as.
     SetCaretStyle(crate::user::settings::CaretStyle),
     /// The width the minimap strip was dragged to, in points.

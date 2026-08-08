@@ -190,6 +190,9 @@ pub enum Command {
     ToggleLineNumbers,
     /// Slide into place on a notch of the wheel, or land there.
     ToggleSmoothScrolling,
+    /// Keep the folders a sidebar row is inside pinned to the top of the tree
+    /// as it scrolls, or let them go.
+    ToggleTreeStickyParents,
     /// What shape the caret is: a line, a block, or a bar underneath.
     CaretStyle(CaretStyle),
     ToggleWordWrap,
@@ -641,6 +644,10 @@ impl Command {
             ("Toggle Gutter".into(), Command::ToggleGutter),
             ("Toggle Line Numbers".into(), Command::ToggleLineNumbers),
             ("Toggle Smooth Scrolling".into(), Command::ToggleSmoothScrolling),
+            (
+                "Toggle Sticky Folders".into(),
+                Command::ToggleTreeStickyParents,
+            ),
             ("Caret Thin".into(), Command::CaretStyle(CaretStyle::Thin)),
             ("Caret Line".into(), Command::CaretStyle(CaretStyle::Line)),
             ("Caret Block".into(), Command::CaretStyle(CaretStyle::Block)),
@@ -753,6 +760,7 @@ impl Command {
             Command::ToggleGutter => state.settings().show_gutter,
             Command::ToggleLineNumbers => state.settings().show_line_numbers,
             Command::ToggleSmoothScrolling => state.settings().smooth_scrolling,
+            Command::ToggleTreeStickyParents => state.settings().tree_sticky_parents,
             Command::CaretStyle(style) => state.settings().caret_style == *style,
             Command::ToggleWordWrap => view.and_then(|v| state.views.get(&v))?.word_wrap,
             _ => return None,
@@ -879,6 +887,9 @@ impl Command {
             "toggle_gutter" | "gutter" => Command::ToggleGutter,
             "toggle_line_numbers" | "line_numbers" => Command::ToggleLineNumbers,
             "toggle_smooth_scrolling" | "smooth_scrolling" => Command::ToggleSmoothScrolling,
+            "toggle_sticky_folders" | "sticky_folders" | "tree_sticky_parents" => {
+                Command::ToggleTreeStickyParents
+            }
             "caret_style" => Command::CaretStyle(match string("style")?.as_str() {
                 "thin" | "hairline" => CaretStyle::Thin,
                 "line" | "bar" | "beam" => CaretStyle::Line,
@@ -1360,6 +1371,7 @@ impl Command {
             Command::ToggleGutter => Action::ToggleGutter,
             Command::ToggleLineNumbers => Action::ToggleLineNumbers,
             Command::ToggleSmoothScrolling => Action::ToggleSmoothScrolling,
+            Command::ToggleTreeStickyParents => Action::ToggleTreeStickyParents,
             Command::CaretStyle(style) => Action::SetCaretStyle(*style),
             Command::ToggleWordWrap => Action::ToggleWordWrap,
             Command::ShowPanel(id) => Action::ActivatePanel(*id),

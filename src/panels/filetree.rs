@@ -182,7 +182,6 @@ impl Panel for FileTreePanel {
         let out = area.show_rows(ui, row_h, rows.len(), |ui, range| {
             for index in range {
                 let row = &rows[index];
-                let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
 
                 // A root can be dragged up and down the list; everything else
                 // is a click. Dragging a file is not a gesture this tree has,
@@ -221,6 +220,12 @@ impl Panel for FileTreePanel {
                     if state.settings().tree_animation { 0.12 } else { 0.0 },
                 );
                 let rect = slot.translate(Vec2::new(0.0, (shown - index as f32) * pitch));
+                // The row the pointer is on, as a row: which root it hangs
+                // under decides whether *this* copy of the folder is picked.
+                let root = state.tree().roots.get(row.root).cloned();
+                let selected = root
+                    .as_deref()
+                    .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
                 // A drag takes hold of the row where the pointer landed on it,
                 // and remembers where on the row that was: the row rides under
                 // the pointer for as long as the gesture lasts instead of
@@ -233,124 +238,139 @@ impl Panel for FileTreePanel {
                         });
                     }
                 }
-                // The row the pointer is on, as a row: which root it hangs
-                // under decides whether *this* copy of the folder is picked.
-                let root = state.tree().roots.get(row.root).cloned();
-                let selected = root
-                    .as_deref()
-                    .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
-                let rounding = crate::user::theme::rounding(metrics.row_rounding);
-                if selected {
-                    ui.painter().rect_filled(rect, rounding, theme.chrome_active);
-                } else if response.hovered() {
-                    ui.painter()
-                        .rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(0.6));
-                }
-
-                // The icon column. A folder's icon *is* its disclosure control
-                // — open or shut is the picture, not an arrow beside it — so
-                // there is one glyph per row and it comes from the same font
-                // as every other icon in the chrome.
-                // A file is quieter than a folder, which is what makes the
-                // shape of a directory readable at a glance — but not when it
-                // is the row you picked: the selection paints the row in
-                // `chrome_active`, and dim text on it is the one combination
-                // here with nothing between the letters and their background.
-                // A chosen file says so at the folders' weight.
-                let color: Color32 = if row.entry.is_dir || selected {
-                    theme.text
-                } else {
-                    theme.text_dim
-                };
-                let offset = name_offset(metrics);
-                let icon_at = rect.left_center() + Vec2::new(indent + offset * 0.5, 0.0);
-                if row.loading {
-                    ui.painter()
-                        .circle_stroke(icon_at, 3.5, egui::Stroke::new(1.2, theme.text_dim));
-                } else {
-                    ui.painter().text(
-                        icon_at,
-                        egui::Align2::CENTER_CENTER,
-                        glyph(&row.entry, row.expanded),
-                        egui::FontId::proportional(metrics.icon_size),
-                        theme.text_dim,
-                    );
-                }
-                let name_at =
-                    rect.left_center() + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0);
-                ui.painter().text(
-                    name_at,
-                    egui::Align2::LEFT_CENTER,
-                    &row.entry.name,
-                    egui::FontId::proportional(13.0),
-                    color,
+                paint_row(
+                    ui.painter(),
+                    rect,
+                    row,
+                    selected,
+                    response.hovered(),
+                    metrics,
+                    theme,
                 );
-
-                // Right-clicking inside the selection acts on the whole of it;
-                // right-clicking outside it selects that row first, so the menu
-                // never acts on something the user cannot see is chosen.
-                if response.secondary_clicked() && !selected {
-                    actions.push(Action::SelectPath {
-                        root: root.clone(),
-                        path: row.entry.path.clone(),
-                        mode: SelectMode::Replace,
-                    });
-                }
-                let targets = if selected {
-                    state.tree().targets()
-                } else {
-                    vec![row.entry.path.clone()]
-                };
-                crate::ui::context_menu::attach(
+                row_input(
                     state,
                     &response,
-                    MenuId::Tree,
-                    Target::Paths(targets),
+                    rect,
+                    row,
+                    root,
+                    selected,
+                    modifiers,
+                    metrics,
                     &mut actions,
                 );
-
-                // The icon column expands, the name selects — with the same
-                // three gestures a file manager has. Opening a file is still a
-                // double click, so walking the tree with the mouse does not
-                // litter the tab bar with files you were only looking at.
-                if response.clicked() {
-                    let on_icon = response
-                        .interact_pointer_pos()
-                        .is_some_and(|pos| pos.x < rect.left() + indent + offset);
-                    if row.entry.is_dir && on_icon {
-                        actions.push(Action::ToggleDir {
-                            root: root.clone(),
-                            path: row.entry.path.clone(),
-                        });
-                    } else {
-                        actions.push(Action::SelectPath {
-                            root: root.clone(),
-                            path: row.entry.path.clone(),
-                            mode: if modifiers.command {
-                                SelectMode::Toggle
-                            } else if modifiers.shift {
-                                SelectMode::Range
-                            } else {
-                                SelectMode::Replace
-                            },
-                        });
-                    }
-                }
-                if response.double_clicked() {
-                    actions.push(if row.entry.is_dir {
-                        Action::ToggleDir {
-                            root: root.clone(),
-                            path: row.entry.path.clone(),
-                        }
-                    } else {
-                        Action::OpenPath(row.entry.path.clone())
-                    });
-                }
             }
         });
 
         if let Some(begun) = started {
             drag = Some(begun);
+        }
+
+        // The folders the top row is inside, pinned above it: scrolled deep
+        // into a project, the sidebar still says where what you are looking at
+        // lives. Painted after the list and in the same layer, so the pinned
+        // rows are over the ones sliding under them, and interacted with after
+        // them too, so a click on one is a click on the folder and not on
+        // whatever it is covering.
+        //
+        // Costs one row per level of depth. The chain is found by walking *up*
+        // from the first row on screen for a shallower depth — the rows above
+        // it are its ancestors and its ancestors' children, and nothing is
+        // scanned that is not between the two.
+        if state.settings().tree_sticky_parents && !rows.is_empty() {
+            let visible = out.inner_rect;
+            let top_of = |index: f32| visible.top() - out.state.offset.y + index * pitch;
+            // The row the top edge cuts through: the one whose ancestors are
+            // the ones that have gone. Everything above it is off screen, so
+            // every ancestor of it is off screen too.
+            let first = ((out.state.offset.y / pitch).floor().max(0.0) as usize)
+                .min(rows.len().saturating_sub(1));
+            let mut chain: Vec<usize> = Vec::new();
+            let mut want = rows[first].depth;
+            let mut index = first;
+            while want > 0 && index > 0 {
+                index -= 1;
+                if rows[index].depth < want {
+                    want = rows[index].depth;
+                    chain.push(index);
+                }
+            }
+            chain.reverse();
+
+            if !chain.is_empty() {
+                let stack = chain.len() as f32 * pitch;
+                // The deepest pinned folder gives its place up when its own
+                // list ends: the row that follows it pushes the whole stack off
+                // the top rather than appearing underneath a heading it is not
+                // inside. That row is only ever within a stack's height of the
+                // top — further down and there is nothing to push — so this
+                // looks at that many rows and no more.
+                let deepest = rows[*chain.last().unwrap()].depth;
+                let end = (first + chain.len() + 2).min(rows.len());
+                let leaves = rows[first..end].iter().position(|row| row.depth <= deepest);
+                let push = leaves
+                    .map(|at| (top_of((first + at) as f32) - (visible.top() + stack)).min(0.0))
+                    .unwrap_or(0.0);
+
+                let painter = ui.painter().with_clip_rect(visible);
+                // Opaque, or the rows going by underneath would read through
+                // the pinned ones.
+                painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        visible.left_top(),
+                        egui::pos2(visible.right(), visible.top() + stack + push),
+                    ),
+                    0.0,
+                    theme.sidebar,
+                );
+                for (place, &index) in chain.iter().enumerate() {
+                    let row = &rows[index];
+                    let rect = egui::Rect::from_min_size(
+                        egui::pos2(visible.left(), visible.top() + place as f32 * pitch + push),
+                        Vec2::new(visible.width(), row_h),
+                    );
+                    let root = state.tree().roots.get(row.root).cloned();
+                    let selected = root
+                        .as_deref()
+                        .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
+                    // Pinned rows take clicks — collapsing the folder you are
+                    // inside from the top of the list is the whole point of
+                    // being able to see it — but never drags: a root being
+                    // carried is drawn by the gesture below, and a second copy
+                    // of it up here would be one to grab by mistake.
+                    let response = ui.interact(
+                        rect,
+                        ui.id().with(("tree-sticky", place)),
+                        Sense::click(),
+                    );
+                    paint_row(
+                        &painter,
+                        rect,
+                        row,
+                        selected,
+                        response.hovered(),
+                        metrics,
+                        theme,
+                    );
+                    row_input(
+                        state,
+                        &response,
+                        rect,
+                        row,
+                        root,
+                        selected,
+                        modifiers,
+                        metrics,
+                        &mut actions,
+                    );
+                }
+                // The line under the stack, saying the rows above it are not
+                // where they belong in the list.
+                painter.hline(
+                    visible.x_range(),
+                    visible.top() + stack + push,
+                    egui::Stroke::new(metrics.border, theme.border),
+                );
+            }
         }
 
         // Dragging a root does not reorder anything until it is dropped. The
@@ -480,6 +500,143 @@ impl Panel for FileTreePanel {
         }
 
         actions
+    }
+}
+
+/// Draw one row into the rectangle it has been given: the background it has
+/// earned, its icon and its name.
+///
+/// Shared by the list and by the folders pinned above it, so a pinned folder is
+/// the same row it was a moment ago rather than a heading that resembles one —
+/// same indent, same glyph, same colours, and it lights up under the pointer
+/// the way it did in the list.
+fn paint_row(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    row: &crate::state::filetree::Row<'_>,
+    selected: bool,
+    hovered: bool,
+    metrics: &crate::user::theme::Metrics,
+    theme: &crate::ui::theme::Theme,
+) {
+    let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
+    let rounding = crate::user::theme::rounding(metrics.row_rounding);
+    if selected {
+        painter.rect_filled(rect, rounding, theme.chrome_active);
+    } else if hovered {
+        painter.rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(0.6));
+    }
+
+    // The icon column. A folder's icon *is* its disclosure control — open or
+    // shut is the picture, not an arrow beside it — so there is one glyph per
+    // row and it comes from the same font as every other icon in the chrome.
+    // A file is quieter than a folder, which is what makes the shape of a
+    // directory readable at a glance — but not when it is the row you picked:
+    // the selection paints the row in `chrome_active`, and dim text on it is
+    // the one combination here with nothing between the letters and their
+    // background. A chosen file says so at the folders' weight.
+    let color: Color32 = if row.entry.is_dir || selected {
+        theme.text
+    } else {
+        theme.text_dim
+    };
+    let offset = name_offset(metrics);
+    let icon_at = rect.left_center() + Vec2::new(indent + offset * 0.5, 0.0);
+    if row.loading {
+        painter.circle_stroke(icon_at, 3.5, egui::Stroke::new(1.2, theme.text_dim));
+    } else {
+        painter.text(
+            icon_at,
+            egui::Align2::CENTER_CENTER,
+            glyph(&row.entry, row.expanded),
+            egui::FontId::proportional(metrics.icon_size),
+            theme.text_dim,
+        );
+    }
+    painter.text(
+        rect.left_center() + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
+        egui::Align2::LEFT_CENTER,
+        &row.entry.name,
+        egui::FontId::proportional(13.0),
+        color,
+    );
+}
+
+/// What a click, a double click or a right click on a row means. Shared with
+/// the pinned folders for the same reason the painting is: a folder at the top
+/// of the list answers the pointer the way it does anywhere else in it.
+#[allow(clippy::too_many_arguments)]
+fn row_input(
+    state: &crate::state::AppState,
+    response: &egui::Response,
+    rect: egui::Rect,
+    row: &crate::state::filetree::Row<'_>,
+    root: Option<std::path::PathBuf>,
+    selected: bool,
+    modifiers: egui::Modifiers,
+    metrics: &crate::user::theme::Metrics,
+    actions: &mut Vec<Action>,
+) {
+    // Right-clicking inside the selection acts on the whole of it;
+    // right-clicking outside it selects that row first, so the menu never acts
+    // on something the user cannot see is chosen.
+    if response.secondary_clicked() && !selected {
+        actions.push(Action::SelectPath {
+            root: root.clone(),
+            path: row.entry.path.clone(),
+            mode: SelectMode::Replace,
+        });
+    }
+    let targets = if selected {
+        state.tree().targets()
+    } else {
+        vec![row.entry.path.clone()]
+    };
+    crate::ui::context_menu::attach(
+        state,
+        response,
+        MenuId::Tree,
+        Target::Paths(targets),
+        actions,
+    );
+
+    // The icon column expands, the name selects — with the same three gestures
+    // a file manager has. Opening a file is still a double click, so walking
+    // the tree with the mouse does not litter the tab bar with files you were
+    // only looking at.
+    let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
+    if response.clicked() {
+        let on_icon = response
+            .interact_pointer_pos()
+            .is_some_and(|pos| pos.x < rect.left() + indent + name_offset(metrics));
+        if row.entry.is_dir && on_icon {
+            actions.push(Action::ToggleDir {
+                root: root.clone(),
+                path: row.entry.path.clone(),
+            });
+        } else {
+            actions.push(Action::SelectPath {
+                root: root.clone(),
+                path: row.entry.path.clone(),
+                mode: if modifiers.command {
+                    SelectMode::Toggle
+                } else if modifiers.shift {
+                    SelectMode::Range
+                } else {
+                    SelectMode::Replace
+                },
+            });
+        }
+    }
+    if response.double_clicked() {
+        actions.push(if row.entry.is_dir {
+            Action::ToggleDir {
+                root,
+                path: row.entry.path.clone(),
+            }
+        } else {
+            Action::OpenPath(row.entry.path.clone())
+        });
     }
 }
 
