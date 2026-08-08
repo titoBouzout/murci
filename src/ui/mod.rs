@@ -176,6 +176,25 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     actions
 }
 
+/// Let go of a drag the window manager has just taken over.
+///
+/// `StartDrag` and `BeginResize` hand the pointer to the display server, which
+/// grabs it for the move and keeps the button release: it never arrives here.
+/// egui clears its dragged widget on that release and on nothing else, so the
+/// handle the drag started from stays "being dragged" indefinitely — and while
+/// a widget is dragged egui hovers nothing else and starts no new drag, so the
+/// next grab of the same strip, and every click on a tab beside it, is dropped
+/// until some unrelated press-release pair happens to come in. That is the
+/// "debounce" the user feels; there is no timer anywhere.
+///
+/// So the frame the window manager takes over is the frame we stop dragging:
+/// the drag is no longer ours to be in the middle of. It has to be called from
+/// inside the window it belongs to — `dragged` is per viewport, and by the time
+/// the command is sent in `app`, the viewport being drawn is the root one.
+pub fn handed_over_drag(ctx: &egui::Context) {
+    ctx.stop_dragging();
+}
+
 /// How far in from the window's own edge the resize handles reach.
 const EDGE: f32 = 5.0;
 
@@ -226,6 +245,7 @@ fn edges(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         }
         if response.drag_started() {
             actions.push(Action::ResizeWindow(id, direction));
+            handed_over_drag(ui.ctx());
         }
     }
     actions

@@ -418,6 +418,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // the compositor to drag while the menu was coming up.
         if response.drag_started_by(egui::PointerButton::Primary) {
             actions.push(Action::DragWindow(state.win().id));
+            crate::ui::handed_over_drag(ui.ctx());
         }
         // The grip is a control, not a gap, so it answers the pointer the way
         // the icons beside it do: a wash behind it, and the hand that says this

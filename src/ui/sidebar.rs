@@ -123,6 +123,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             );
             if grip.drag_started() {
                 actions.push(Action::DragWindow(state.win().id));
+                crate::ui::handed_over_drag(ui.ctx());
             }
             // The strip is exactly one button tall, and said so rather than
             // left to `ui.horizontal`, which sizes a row to egui's
