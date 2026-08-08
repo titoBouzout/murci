@@ -39,7 +39,7 @@ pub const PLACES: &str = "session/places.bin";
 /// Magic and version in one: the last byte is the format, so a file written by
 /// a build that laid the fields out differently reads as "not ours" and is
 /// skipped rather than misparsed.
-const MAGIC: &[u8; 8] = b"TEPLACE1";
+const MAGIC: &[u8; 8] = b"TEPLACE2";
 
 /// How many files are remembered. Around 80 bytes each in the ordinary case,
 /// so this is a megabyte and change — a number chosen to be more files than
@@ -54,6 +54,10 @@ pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 /// where they are the arrangement you were working in; this is a file you
 /// closed, and coming back to a handful is coming back to the same place.
 pub const MAX_CARETS: usize = 32;
+/// And folds, for the same reason: a file you closed with three hundred blocks
+/// collapsed is one you are coming back to read, not one whose every fold has
+/// to survive the trip.
+pub const MAX_FOLDS: usize = 64;
 
 /// One file's place, and when it was last put here — what decides which
 /// entries survive the ceiling.
@@ -80,6 +84,7 @@ impl Places {
     /// the last look at a file is the one worth coming back to.
     pub fn record(&mut self, path: PathBuf, mut view: ViewSession) {
         view.carets.truncate(MAX_CARETS);
+        view.folds.truncate(MAX_FOLDS);
         self.at.insert(path, Place { view, seen: now() });
     }
 
@@ -201,6 +206,14 @@ fn encode_one(out: &mut Vec<u8>, path: &str, place: &Place) {
         out.extend_from_slice(&(*anchor as u64).to_le_bytes());
         out.extend_from_slice(&(*cursor as u64).to_le_bytes());
     }
+    // The line each fold starts on, and nothing about where it ends: the file
+    // is very likely to have changed since, and the block is measured again
+    // against the text it comes back to.
+    let folds = &view.folds[..view.folds.len().min(MAX_FOLDS)];
+    out.extend_from_slice(&(folds.len() as u16).to_le_bytes());
+    for head in folds {
+        out.extend_from_slice(&(*head as u64).to_le_bytes());
+    }
 }
 
 fn finite(v: f32) -> f32 {
@@ -259,6 +272,11 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
     for _ in 0..count {
         carets.push((r.u64()? as usize, r.u64()? as usize));
     }
+    let folded = (r.u16()? as usize).min(MAX_FOLDS);
+    let mut folds = Vec::with_capacity(folded);
+    for _ in 0..folded {
+        folds.push(r.u64()? as usize);
+    }
     let view = ViewSession {
         scroll_y: finite(scroll_y),
         scroll_x: finite(scroll_x),
@@ -266,6 +284,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
         word_wrap: unbits(flags),
         minimap: unbits(flags >> 2),
         current_line: unbits(flags >> 4),
+        folds,
     };
     Some((PathBuf::from(path), Place { view, seen }))
 }
@@ -311,6 +330,7 @@ mod tests {
             word_wrap: Some(true),
             minimap: None,
             current_line: Some(false),
+            folds: vec![7, 40],
         }
     }
 

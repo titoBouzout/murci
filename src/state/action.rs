@@ -10,7 +10,7 @@ use crate::panels::PanelId;
 use crate::state::document::{Correction, DocId, Diagnostic};
 use crate::state::filetree::{DirListing, SearchHit, SelectMode};
 use crate::state::popup::Job;
-use crate::state::tab::{EditOp, Motion, Occurrence, TabId};
+use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
 use crate::workers::lsp::{Ask, Loc, LspReply, LspStatus};
 
@@ -384,6 +384,25 @@ pub enum Action {
     /// or the one after the last found. What is searched for is what the
     /// primary caret has selected — the word it sits in when nothing is.
     SelectOccurrence { tab: TabId, mode: Occurrence },
+    /// Hide the block at a place in the text, show it again, or swap the two.
+    /// `at` is the character that was pointed at — a click on the gutter's
+    /// arrow — and every caret's line when nothing was pointed at, because a
+    /// view holds carets and a command acts on all of them.
+    Fold { tab: TabId, at: Option<usize>, how: FoldOp },
+    /// Show everything this view is hiding. Costs nothing: it is a list being
+    /// emptied, not a document being read.
+    UnfoldAll { tab: TabId },
+    /// Fold every block in the file. The one folding operation that is
+    /// proportional to the document rather than to the screen, so it is worked
+    /// out on a thread of its own and arrives as `FoldsFound`.
+    FoldAll { tab: TabId },
+    /// What that thread found, against the version of the buffer it was given.
+    /// A reply for text that has since been typed into is dropped, not shown.
+    FoldsFound {
+        tab: TabId,
+        version: u64,
+        heads: Vec<usize>,
+    },
     Undo { tab: TabId },
     Redo { tab: TabId },
     /// Ask the language server about a position: hover text, or where a

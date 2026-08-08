@@ -210,12 +210,23 @@ pub struct ViewSession {
     pub word_wrap: Option<bool>,
     pub minimap: Option<bool>,
     pub current_line: Option<bool>,
+    /// The lines the view had folded, by the line each fold *starts* on — and
+    /// only that. Where a fold ends is worked out again from the text it comes
+    /// back to: the file may have been edited by something else since, and a
+    /// range written down last week would then cover the wrong lines. Capped
+    /// like the carets, and for the same reason.
+    pub folds: Vec<usize>,
 }
 
 /// A view whose carets number more than this is one something generated, and
 /// carrying every one of them across a restart is a session file that grows
 /// without bound. The first of them is what you came back for anyway.
 pub const MAX_CARETS: usize = 512;
+
+/// And how many folds. Fold All over a large file makes as many as the file
+/// has blocks, and a session that carries every one of them is a session file
+/// proportional to the project — which is the one thing it may not be.
+pub const MAX_FOLDS: usize = 512;
 
 /// Restoring must never cost more than opening the same things by hand would,
 /// so the two unbounded lists are capped.

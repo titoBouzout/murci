@@ -4,6 +4,7 @@ pub mod derived;
 pub mod dialog;
 pub mod document;
 pub mod filetree;
+pub mod fold;
 pub mod jumps;
 pub mod palette;
 pub mod paths;
@@ -2246,6 +2247,23 @@ impl AppState {
                     view.set_carets(carets);
                 }
             }
+            Action::Fold { tab, at, how } => self.fold(tab, at, how),
+            Action::UnfoldAll { tab } => self.refold(tab, |folds, _, _, _| folds.clear()),
+            Action::FoldAll { tab } => self.fold_all(tab, w),
+            Action::FoldsFound { tab, version, heads } => {
+                // The buffer it was measured against is the buffer that is
+                // here, or the answer describes lines that have moved.
+                let now = self
+                    .views
+                    .get(&tab)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .map(|d| d.version);
+                if now == Some(version) {
+                    self.refold(tab, |folds, text, version, tab_width| {
+                        folds.set_heads(text, version, tab_width, &heads)
+                    });
+                }
+            }
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
             Action::LspQuery { view, kind, at, peek, auto } => {
@@ -2891,7 +2909,10 @@ impl AppState {
                     .filter(|(_, v)| v.doc == id)
                     .filter_map(|(tab, v)| {
                         let doc = self.docs.get(id)?;
-                        let line = (v.scroll_y.max(0.0) as usize).min(doc.len_lines().saturating_sub(1));
+                        // A row, turned into the line it shows and then into a
+                        // character, all while the old text is still here.
+                        let row = v.folds.to_doc(v.scroll_y.max(0.0) as usize);
+                        let line = row.min(doc.len_lines().saturating_sub(1));
                         Some((*tab, doc.line_range(line).0))
                     })
                     .collect();
@@ -2947,7 +2968,15 @@ impl AppState {
                 // a rewrite above them moves the text under them, and a caret
                 // that kept its offset would have moved on its own. Every view
                 // of this document, and every caret in each of them.
+                // The folds are offsets like the carets, so they move the same
+                // way; the rebuild below turns them back into lines against
+                // the text that is now here, and any that no longer cover
+                // anything are dropped.
+                let reloaded = self.docs.get(id).map(|d| (d.text.clone(), d.version));
                 for view in self.views.values_mut().filter(|v| v.doc == id) {
+                    if let Some((text, version)) = reloaded.as_ref() {
+                        view.folds.moved(&moved, text, *version);
+                    }
                     let carets = view
                         .carets()
                         .iter()
@@ -2964,7 +2993,7 @@ impl AppState {
                 // And the line at the top of each view moves the same way, or a
                 // rewrite that added a line above it would push what the user
                 // is reading down the screen.
-                let tops: Vec<(TabId, f32)> = self
+                let tops: Vec<(TabId, usize)> = self
                     .docs
                     .get(id)
                     .map(|doc| {
@@ -2972,14 +3001,16 @@ impl AppState {
                         tops.into_iter()
                             .map(|(tab, at)| {
                                 let line = doc.text.char_to_line(moved.map(at).min(len));
-                                (tab, line.min(max) as f32)
+                                (tab, line.min(max))
                             })
                             .collect()
                     })
                     .unwrap_or_default();
                 for (tab, top) in tops {
                     if let Some(view) = self.views.get_mut(&tab) {
-                        view.scroll_y = top;
+                        // Back into rows, which is what a scroll is: the folds
+                        // it counts past are the ones that survived the reload.
+                        view.scroll_y = view.folds.to_visible(top) as f32;
                     }
                 }
                 self.request_highlight(id, w);
@@ -4396,13 +4427,15 @@ impl AppState {
                 // right here — the tab that was just opened is the active one.
                 if let Some(pending) = pending {
                     let id = self.win().active_tab_id();
-                    if let Some(view) = id.and_then(|id| self.views.get(&id)) {
-                        let len = self.docs.get(view.doc).map(|d| d.text.len_chars());
-                        if let (Some(len), Some(view)) =
-                            (len, id.and_then(|id| self.views.get_mut(&id)))
-                        {
-                            view.restore(&pending, len);
-                        }
+                    let tab_width = self.settings().tab_width;
+                    let doc = id
+                        .and_then(|id| self.views.get(&id))
+                        .map(|view| view.doc);
+                    if let (Some(doc), Some(view)) = (
+                        doc.and_then(|doc| self.docs.get(doc)),
+                        id.and_then(|id| self.views.get_mut(&id)),
+                    ) {
+                        view.restore(&pending, doc, tab_width);
                     }
                 }
             }
@@ -4438,13 +4471,13 @@ impl AppState {
         let Some(id) = self.win().active_tab_id() else {
             return;
         };
-        let len = self
-            .views
-            .get(&id)
-            .and_then(|v| self.docs.get(v.doc))
-            .map(|d| d.len_chars());
-        if let (Some(len), Some(view_mut)) = (len, self.views.get_mut(&id)) {
-            view_mut.restore(view, len);
+        let tab_width = self.settings().tab_width;
+        let doc = self.views.get(&id).map(|v| v.doc);
+        if let (Some(doc), Some(view_mut)) = (
+            doc.and_then(|doc| self.docs.get(doc)),
+            self.views.get_mut(&id),
+        ) {
+            view_mut.restore(view, doc, tab_width);
         }
     }
 
@@ -5253,8 +5286,10 @@ impl AppState {
                 .then(|| self.places.get(&path).cloned())
                 .flatten();
             if let Some(session) = self.reopening.remove(&path).or(remembered) {
-                let len = self.docs.get(doc).map(|d| d.text.len_chars()).unwrap_or(0);
-                view.restore(&session, len);
+                let tab_width = self.settings().tab_width;
+                if let Some(document) = self.docs.get(doc) {
+                    view.restore(&session, document, tab_width);
+                }
             }
         }
         self.views.insert(id, view);
@@ -8111,7 +8146,11 @@ impl AppState {
         let Some(view) = self.views.get(&tab) else {
             return 0.0;
         };
-        let lines = self.docs.get(view.doc).map(|d| d.len_lines()).unwrap_or(0);
+        // Rows, not lines: a scroll offset counts what the view can show, and a
+        // view hiding half a file has half as far to go.
+        let lines = view.folds.visible_lines(
+            self.docs.get(view.doc).map(|d| d.len_lines()).unwrap_or(0),
+        );
         if self.settings().scroll_past_end {
             return lines.saturating_sub(1) as f32;
         }
@@ -8123,6 +8162,205 @@ impl AppState {
         // never before the line-count bound, which is the floor either way.
         let lines_bound = lines.saturating_sub(view.rows.max(1)) as f32;
         lines_bound.max(view.tail.min(lines.saturating_sub(1) as f32))
+    }
+
+    // ---- folding ---------------------------------------------------------
+
+    /// Bring every view's folds back in step with the buffer it is looking at,
+    /// and bring any caret that has ended up inside one back into sight.
+    ///
+    /// Once a frame, after the actions are drained and before anything is
+    /// drawn — the same shape `sync_settings` has, and for the same reason: a
+    /// fold's line numbers are derived from offsets an edit moved, and this is
+    /// the point where "as late as possible" is still not "wrong for a frame".
+    ///
+    /// A view with nothing folded — which is nearly all of them, nearly all
+    /// the time — costs one `is_empty`.
+    pub fn sync_folds(&mut self) {
+        let stale: Vec<TabId> = self
+            .views
+            .iter()
+            .filter(|(_, v)| !v.folds.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale {
+            let Some(doc_id) = self.views.get(&id).map(|v| v.doc) else {
+                continue;
+            };
+            let Some((text, version)) =
+                self.docs.get(doc_id).map(|d| (d.text.clone(), d.version))
+            else {
+                continue;
+            };
+            let Some(view) = self.views.get_mut(&id) else {
+                continue;
+            };
+            view.folds.sync(&text, version);
+            // A caret can arrive inside a fold from anywhere — a search hit, a
+            // symbol picked out of a list, a definition jumped to, an undo that
+            // put the text back. Rather than teach every one of those about
+            // folding, the fold gives way here: it is one walk of two sorted
+            // lists, and the folds a caret is in are opened before the frame
+            // that would have typed into the dark.
+            let heads = view
+                .folds
+                .heads_hiding(view.carets().iter().map(|c| c.cursor));
+            for head in heads {
+                view.folds.unfold(&text, version, head);
+            }
+        }
+    }
+
+    /// Do something to a view's folds, with the text they are about, and put
+    /// the view back where it was looking: folding lines above the top of the
+    /// screen would otherwise slide the code the user is reading up the window.
+    fn refold(&mut self, tab: TabId, f: impl FnOnce(&mut fold::Folds, &Rope, u64, usize)) {
+        let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
+            return;
+        };
+        let Some((text, version)) = self.docs.get(doc_id).map(|d| (d.text.clone(), d.version))
+        else {
+            return;
+        };
+        let tab_width = self.settings().tab_width;
+        let Some(view) = self.views.get_mut(&tab) else {
+            return;
+        };
+        let top = view.folds.to_doc(view.scroll_y.max(0.0) as usize);
+        f(&mut view.folds, &text, version, tab_width);
+        // A caret the fold just swallowed comes back to the line that is still
+        // on screen — the head — rather than being revealed again a frame
+        // later by `sync_folds`. Every caret, and the ones outside stay put.
+        let mut carets = view.carets().to_vec();
+        let mut swallowed = false;
+        for caret in carets.iter_mut() {
+            let Some(head) = view
+                .folds
+                .head_hiding(caret.cursor)
+                .or_else(|| view.folds.head_hiding(caret.anchor))
+            else {
+                continue;
+            };
+            let end = line_end(&text, head);
+            caret.cursor = end;
+            caret.anchor = end;
+            caret.goal_col = None;
+            swallowed = true;
+        }
+        if swallowed {
+            view.set_carets(carets);
+        }
+        view.scroll_y = view.folds.to_visible(top) as f32;
+        let max = self.max_scroll_line(tab);
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.scroll_y = view.scroll_y.clamp(0.0, max);
+        }
+    }
+
+    /// Fold, unfold or toggle at each of the lines a fold command names.
+    fn fold(&mut self, tab: TabId, at: Option<usize>, how: tab::FoldOp) {
+        let lines = self.fold_lines(tab, at);
+        if lines.is_empty() {
+            return;
+        }
+        self.refold(tab, |folds, text, version, tab_width| {
+            for line in lines {
+                // A line already folded, or hidden inside a fold, names that
+                // fold: the arrow in the gutter and a caret parked on a head
+                // both mean "this one".
+                let folded = folds.fold_at(line).is_some() || folds.hides(line);
+                let open = match how {
+                    tab::FoldOp::Fold => false,
+                    tab::FoldOp::Unfold => true,
+                    tab::FoldOp::Toggle => folded,
+                };
+                if open {
+                    folds.unfold(text, version, line);
+                    continue;
+                }
+                if folded {
+                    continue;
+                }
+                // The block this line heads, or — with the caret out in the
+                // body of one — the block it is in. Bounded by the block,
+                // which is what a person putting a caret in one meant.
+                let head = match fold::foldable(text, tab_width, line) {
+                    true => Some(line),
+                    false => fold::enclosing(text, tab_width, line),
+                };
+                if let Some((head, end)) =
+                    head.and_then(|h| Some((h, fold::extent(text, tab_width, h)?)))
+                {
+                    folds.fold(text, version, head, end);
+                }
+            }
+        });
+    }
+
+    /// Every block in the file, worked out on a thread of its own.
+    ///
+    /// The one folding operation proportional to the document: it has to read
+    /// the indentation of every line, which is exactly the kind of walk that
+    /// may not happen on the UI thread. The rope goes across as it is — a
+    /// snapshot, shared rather than copied — and the answer arrives as an
+    /// `Action` like every other worker's, carrying the version it was
+    /// measured at so a reply for text that has moved on is dropped.
+    ///
+    /// What comes back is the *outermost* blocks: a fold that lands inside
+    /// another is absorbed by it, so folding everything folds the file to its
+    /// top level, which is what a person asking to fold everything is looking
+    /// at.
+    fn fold_all(&mut self, tab: TabId, w: &Workers) {
+        let Some((text, version)) = self
+            .views
+            .get(&tab)
+            .and_then(|v| self.docs.get(v.doc))
+            .map(|d| (d.text.clone(), d.version))
+        else {
+            return;
+        };
+        let tab_width = self.settings().tab_width;
+        let tx = w.actions.clone();
+        std::thread::spawn(move || {
+            let mut heads: Vec<usize> = Vec::new();
+            let mut line = 0usize;
+            while line < text.len_lines() {
+                match fold::extent(&text, tab_width, line) {
+                    // Past the block, not into it: everything inside would be
+                    // absorbed anyway, and skipping it is what keeps this one
+                    // pass over the file rather than one per level.
+                    Some(end) => {
+                        heads.push(line);
+                        line = end + 1;
+                    }
+                    None => line += 1,
+                }
+            }
+            let _ = tx.send(Action::FoldsFound { tab, version, heads });
+        });
+    }
+
+    /// The lines a fold command acts on: the one that was pointed at, or the
+    /// line of every caret — one command, every caret, like every other
+    /// motion and edit here.
+    fn fold_lines(&self, tab: TabId, at: Option<usize>) -> Vec<usize> {
+        let Some(view) = self.views.get(&tab) else {
+            return Vec::new();
+        };
+        let Some(doc) = self.docs.get(view.doc) else {
+            return Vec::new();
+        };
+        let len = doc.len_chars();
+        let mut lines: Vec<usize> = match at {
+            Some(pos) => vec![doc.text.char_to_line(pos.min(len))],
+            None => view
+                .carets()
+                .iter()
+                .map(|c| doc.text.char_to_line(c.cursor.min(len)))
+                .collect(),
+        };
+        lines.dedup();
+        lines
     }
 
     fn undo_redo(&mut self, tab: TabId, undo: bool, w: &Workers) {
@@ -8413,6 +8651,22 @@ impl AppState {
     /// document; nothing here walks the document.
     fn follow_edits(&mut self, edited: TabId, doc: DocId, edits: &[Edit]) {
         let len = self.docs.get(doc).map(|d| d.len_chars()).unwrap_or(0);
+        // The folds move with the text exactly as the carets do, and in every
+        // view of it including the one that typed: a fold is the user saying
+        // "hide these lines", which is authoritative, so it is stored as
+        // offsets and shifted rather than worked out again. The rope clone is
+        // an `Arc` bump — the loop below needs the text while `self.views` is
+        // borrowed mutably.
+        if let Some((text, version)) = self
+            .docs
+            .get(doc)
+            .map(|d| (d.text.clone(), d.version))
+            .filter(|_| self.views.values().any(|v| v.doc == doc && !v.folds.is_empty()))
+        {
+            for view in self.views.values_mut().filter(|v| v.doc == doc) {
+                view.folds.edited(edits, &text, version);
+            }
+        }
         // The places the caret has been move with the text as well — a history
         // of offsets that no longer mean what they meant is the same "lazy
         // became stale" failure as a caret left behind. Bounded by the entries
@@ -8490,7 +8744,7 @@ impl AppState {
                         };
                     }
                 }
-                let (pos, goal) = resolve_motion(doc, caret, motion);
+                let (pos, goal) = resolve_motion(doc, &view.folds, caret, motion);
                 Caret {
                     cursor: pos,
                     anchor: if extend { caret.anchor } else { pos },
@@ -8567,7 +8821,15 @@ impl AppState {
         let Some(edge) = edge else { return };
 
         let line = doc.text.char_to_line(edge.cursor.min(doc.len_chars()));
-        let target = if down { line + 1 } else { line.wrapping_sub(1) };
+        // The next line *on screen*, which past a folded block is the line
+        // after the block: a caret added onto a line nobody can see would be
+        // one nobody could find again.
+        let row = view.folds.to_visible(line);
+        let row = if down { row + 1 } else { row.wrapping_sub(1) };
+        if row >= view.folds.visible_lines(doc.len_lines()) {
+            return;
+        }
+        let target = view.folds.to_doc(row);
         // Off either end of the document there is no line to put a caret on.
         if target >= doc.len_lines() {
             return;
@@ -9565,15 +9827,45 @@ fn occurrences(
     Some(carets)
 }
 
-fn resolve_motion(doc: &Document, caret: &Caret, motion: Motion) -> (usize, Option<usize>) {
+/// Where a line's text ends, its terminator not counted — `Document::line_range`
+/// for the callers that have the rope in hand and not the document.
+fn line_end(text: &Rope, line: usize) -> usize {
+    if line >= text.len_lines() {
+        return text.len_chars();
+    }
+    let slice = text.line(line);
+    let mut end = text.line_to_char(line) + slice.len_chars();
+    let mut chars = slice.chars_at(slice.len_chars());
+    if let Some('\n') = chars.prev() {
+        end -= 1;
+        if let Some('\r') = chars.prev() {
+            end -= 1;
+        }
+    }
+    end
+}
+
+fn resolve_motion(
+    doc: &Document,
+    folds: &fold::Folds,
+    caret: &Caret,
+    motion: Motion,
+) -> (usize, Option<usize>) {
     let text = &doc.text;
     let len = text.len_chars();
     let pos = caret.cursor.min(len);
     let line = text.char_to_line(pos);
 
-    let vertical = |target_line: isize, goal: Option<usize>| -> (usize, Option<usize>) {
-        let last = doc.len_lines().saturating_sub(1) as isize;
-        let target = target_line.clamp(0, last) as usize;
+    // Up and down move by *rows*, not by lines: the line below a folded block
+    // is the next line the eye meets, which is the line after the block. So the
+    // step is taken in the coordinates the screen counts in and turned back
+    // into a line at the end — the same two maps the widget lays rows out with,
+    // and the identity when nothing is folded.
+    let vertical = |rows: isize, goal: Option<usize>| -> (usize, Option<usize>) {
+        let last = folds
+            .visible_lines(doc.len_lines())
+            .saturating_sub(1) as isize;
+        let target = folds.to_doc((folds.to_visible(line) as isize + rows).clamp(0, last) as usize);
         let col = goal.unwrap_or_else(|| pos - text.line_to_char(line));
         let (start, end) = doc.line_range(target);
         ((start + col).min(end), Some(col))
@@ -9582,10 +9874,10 @@ fn resolve_motion(doc: &Document, caret: &Caret, motion: Motion) -> (usize, Opti
     match motion {
         Motion::Left => (pos.saturating_sub(1), None),
         Motion::Right => ((pos + 1).min(len), None),
-        Motion::Up => vertical(line as isize - 1, caret.goal_col),
-        Motion::Down => vertical(line as isize + 1, caret.goal_col),
-        Motion::PageUp(rows) => vertical(line as isize - rows as isize, caret.goal_col),
-        Motion::PageDown(rows) => vertical(line as isize + rows as isize, caret.goal_col),
+        Motion::Up => vertical(-1, caret.goal_col),
+        Motion::Down => vertical(1, caret.goal_col),
+        Motion::PageUp(rows) => vertical(-(rows as isize), caret.goal_col),
+        Motion::PageDown(rows) => vertical(rows as isize, caret.goal_col),
         Motion::WordLeft => (word_left(text, pos), None),
         Motion::WordRight => (word_right(text, pos), None),
         Motion::LineStart => {
@@ -10758,6 +11050,7 @@ mod tests {
         assert_eq!(diagnostics_markdown(&doc, 0).0, "");
     }
     use ropey::Rope;
+    use super::tab::Transform;
 
     /// Typing that writes no tag of its own — what these tests are about is
     /// the operation, not what a `>` does on the way. Close Tag is a command
@@ -13205,6 +13498,181 @@ mod tests {
             }
         }
         (carets, bars, actions)
+    }
+
+    // ---- folding --------------------------------------------------------
+
+    /// A little file with two blocks in it, open in one tab.
+    fn folded_state() -> (AppState, TabId, DocId) {
+        let text = "fn a() {\n    one();\n    two();\n}\n\nfn b() {\n    three();\n}\n";
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/f.rs")),
+            Rope::from_str(text),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        (state, tab, doc)
+    }
+
+    fn at_line(state: &AppState, doc: DocId, line: usize) -> usize {
+        state.docs[doc].line_range(line).0
+    }
+
+    /// Folding hides the block under the line pointed at, and what is below it
+    /// moves up the screen — which is what a scroll offset counts in.
+    #[test]
+    fn folding_a_block_takes_its_lines_off_the_screen() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let head = at_line(&state, doc, 0);
+        state.apply(
+            Action::Fold { tab, at: Some(head), how: tab::FoldOp::Toggle },
+            &workers,
+        );
+        let folds = &state.views[&tab].folds;
+        assert_eq!(folds.heads(), vec![0], "the block the first line opens");
+        assert_eq!(folds.visible_lines(9), 7, "two lines hidden");
+        // What follows the block is the next row, and a hidden line is drawn
+        // where the head that hides it is.
+        assert_eq!(folds.to_visible(3), 1);
+        assert_eq!(folds.to_doc(1), 3);
+        assert_eq!(folds.to_visible(2), 0);
+
+        // The same arrow again brings them back.
+        state.apply(
+            Action::Fold { tab, at: Some(head), how: tab::FoldOp::Toggle },
+            &workers,
+        );
+        assert!(state.views[&tab].folds.is_empty());
+    }
+
+    /// With no character pointed at, a fold command acts at every caret — the
+    /// third rule, which folding is subject to like everything else.
+    #[test]
+    fn a_fold_command_folds_at_every_caret() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let carets = vec![
+            Caret::at(at_line(&state, doc, 0)),
+            Caret::at(at_line(&state, doc, 5)),
+        ];
+        state.views.get_mut(&tab).unwrap().set_carets(carets);
+        state.apply(Action::Fold { tab, at: None, how: tab::FoldOp::Fold }, &workers);
+        assert_eq!(state.views[&tab].folds.heads(), vec![0, 5]);
+
+        state.apply(Action::UnfoldAll { tab }, &workers);
+        assert!(state.views[&tab].folds.is_empty());
+    }
+
+    /// A caret the fold swallowed comes back to the line still on show, and
+    /// Down from there lands past the whole block rather than inside it.
+    #[test]
+    fn a_caret_never_ends_up_in_folded_text() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let inside = at_line(&state, doc, 1) + 4;
+        state.views.get_mut(&tab).unwrap().set_cursor(inside, false);
+        state.apply(Action::Fold { tab, at: None, how: tab::FoldOp::Fold }, &workers);
+        assert_eq!(state.views[&tab].folds.heads(), vec![0]);
+        assert_eq!(
+            state.views[&tab].cursor(),
+            state.docs[doc].line_range(0).1,
+            "the caret came back to the line that is still on show"
+        );
+
+        state.apply(
+            Action::MoveCursor { tab, motion: Motion::Down, extend: false },
+            &workers,
+        );
+        assert_eq!(
+            state.docs[doc].line_of(state.views[&tab].cursor()),
+            3,
+            "down is a row, so it clears the block"
+        );
+    }
+
+    /// A caret arriving inside a fold from somewhere else — a search hit, a
+    /// definition jumped to — opens it, which is the whole of what `sync_folds`
+    /// is for.
+    #[test]
+    fn arriving_inside_a_fold_opens_it() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let head = at_line(&state, doc, 0);
+        state.apply(
+            Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        assert!(!state.views[&tab].folds.is_empty());
+        let inside = at_line(&state, doc, 2) + 2;
+        state.views.get_mut(&tab).unwrap().set_cursor(inside, false);
+        state.sync_folds();
+        assert!(
+            state.views[&tab].folds.is_empty(),
+            "the fold gave way to the caret"
+        );
+        assert_eq!(state.views[&tab].cursor(), inside);
+    }
+
+    /// Folding is a view's own — a clone of the tab folds what it likes — and
+    /// typing in either of them moves both views' folds with the text.
+    #[test]
+    fn folds_belong_to_a_view_and_follow_the_text() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        state.apply(Action::CloneTab(0), &workers);
+        let other = state.active_tab_id().unwrap();
+        assert_ne!(other, tab);
+
+        state.apply(
+            Action::Fold {
+                tab,
+                at: Some(at_line(&state, doc, 5)),
+                how: tab::FoldOp::Fold,
+            },
+            &workers,
+        );
+        assert_eq!(state.views[&tab].folds.heads(), vec![5]);
+        assert!(
+            state.views[&other].folds.is_empty(),
+            "the other view of the same rope folded nothing"
+        );
+
+        // A line typed in above the fold carries it down.
+        state.views.get_mut(&other).unwrap().set_cursor(0, false);
+        state.apply(
+            Action::Edit { tab: other, op: EditOp::Insert("// a note\n".into()) },
+            &workers,
+        );
+        state.sync_folds();
+        assert_eq!(state.views[&tab].folds.heads(), vec![6]);
+    }
+
+    /// The whole file at once, which is the one folding operation proportional
+    /// to the document — so it arrives as a reply, and one measured against a
+    /// buffer that has since been typed into is dropped.
+    #[test]
+    fn folding_everything_folds_the_outermost_blocks() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let version = state.docs[doc].version;
+        state.apply(
+            Action::FoldsFound { tab, version, heads: vec![0, 5] },
+            &workers,
+        );
+        assert_eq!(state.views[&tab].folds.heads(), vec![0, 5]);
+        assert_eq!(state.views[&tab].folds.visible_lines(9), 6);
+
+        state.apply(Action::UnfoldAll { tab }, &workers);
+        state.apply(
+            Action::FoldsFound { tab, version: version + 7, heads: vec![0] },
+            &workers,
+        );
+        assert!(
+            state.views[&tab].folds.is_empty(),
+            "an answer about text that has moved on is dropped"
+        );
     }
 
     /// The caret is drawn where it can be seen, whatever the window's height

@@ -442,6 +442,13 @@ impl eframe::App for App {
             }
         }
 
+        // 1b. Whatever those replies moved, the folds move with: a fold is
+        //     stored as offsets an edit shifts, and the line numbers the screen
+        //     counts in are derived from them. Here, once, after everything has
+        //     been applied and before anything is drawn — so the rows a widget
+        //     lays out are never a version behind the text they are of.
+        state.sync_folds();
+
         // 2. Render, one window at a time. Each is named before its pass, so
         //    `state.win()` is the window being drawn and the actions it returns
         //    are applied to it — and `state` is borrowed immutably for the

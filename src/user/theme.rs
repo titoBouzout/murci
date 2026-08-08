@@ -189,6 +189,10 @@ pub struct Metrics {
     // ---- the editor ------------------------------------------------------
     pub editor_padding: Edges,
     pub gutter_padding: Edges,
+    /// The column between the line numbers and the text, where the arrow that
+    /// folds a block is drawn. Zero takes the column away altogether, arrows
+    /// and all — folding is then whatever the keyboard and the menu say it is.
+    pub fold_width: f32,
     /// Extra height given to every line of text, on top of the font's own.
     pub line_spacing: f32,
     /// How wide the minimap strip is. Dragged by its left edge, like the
@@ -281,6 +285,7 @@ impl Default for Metrics {
 
             editor_padding: Edges::new(3.0, 0.0, 0.0, 5.0),
             gutter_padding: Edges::symmetric(0.0, 8.0),
+            fold_width: 12.0,
             line_spacing: 0.0,
             minimap_width: 90.0,
 
@@ -417,6 +422,7 @@ impl Metrics {
 
         self.editor_padding = edges(self.editor_padding);
         self.gutter_padding = edges(self.gutter_padding);
+        self.fold_width = self.fold_width.clamp(0.0, 40.0);
         self.line_spacing = self.line_spacing.clamp(0.0, 20.0);
         // Narrower than this the diagram is a smear; wider and it is a second
         // editor nobody can read.
@@ -536,6 +542,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("statusbar_item_padding", "Air inside one thing on the status line — what a clickable one highlights around its caption, and what a plain fact wears too so the gaps stay even."),
     ("editor_padding", "Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code."),
     ("gutter_padding", "Air on each side of the line numbers."),
+    ("fold_width", "How wide the column of fold arrows beside the line numbers is, in points. Zero hides the arrows."),
     ("line_spacing", "Extra height given to every line of text, on top of the font's own."),
     ("minimap_width", "How wide the miniature of the document is, in points. Dragged by its left edge."),
     ("popup_rounding", "Corner radius of a popup's frame."),

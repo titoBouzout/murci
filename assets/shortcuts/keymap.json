@@ -50,6 +50,12 @@
   { "keys": "alt+f3", "command": "select_all_occurrences" },
   { "keys": "ctrl+k", "command": "skip_occurrence" },
 
+  { "keys": "ctrl+shift+[", "command": "fold" },
+  { "keys": "ctrl+shift+]", "command": "unfold" },
+  { "keys": "ctrl+shift+\\", "command": "toggle_fold" },
+  { "keys": "ctrl+alt+[", "command": "fold_all" },
+  { "keys": "ctrl+alt+]", "command": "unfold_all" },
+
   { "keys": "ctrl+alt+up", "command": "add_caret_above" },
   { "keys": "ctrl+alt+down", "command": "add_caret_below" },
   { "keys": "ctrl+shift+l", "command": "split_into_lines" },

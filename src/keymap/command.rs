@@ -242,6 +242,15 @@ pub enum Command {
     DeleteLine,
     /// Swap them with the line above or below.
     MoveLines { down: bool },
+    /// Hide the block at each caret, show it again, or swap the two. Pointed
+    /// at a character — the arrow in the gutter, a right click — the block at
+    /// that line instead.
+    Fold,
+    Unfold,
+    ToggleFold,
+    /// Every block in the file, and everything the view is hiding.
+    FoldAll,
+    UnfoldAll,
     /// Select the lines the selection touches, terminator included. Pointed at
     /// a character, the line that holds it — as another caret when `add`.
     SelectLine { add: bool },
@@ -442,6 +451,11 @@ impl Command {
             ("Cut".into(), Command::Cut),
             ("Copy".into(), Command::Copy),
             ("Paste".into(), Command::Paste),
+            ("Fold".into(), Command::Fold),
+            ("Unfold".into(), Command::Unfold),
+            ("Toggle Fold".into(), Command::ToggleFold),
+            ("Fold All".into(), Command::FoldAll),
+            ("Unfold All".into(), Command::UnfoldAll),
             ("Select All".into(), Command::SelectAll),
             ("Select Line".into(), Command::SelectLine { add: false }),
             ("Select Word".into(), Command::SelectWord { add: false }),
@@ -934,6 +948,11 @@ impl Command {
             "close_tag" => Command::CloseTag,
             "move_line_up" | "move_lines_up" => Command::MoveLines { down: false },
             "move_line_down" | "move_lines_down" => Command::MoveLines { down: true },
+            "fold" => Command::Fold,
+            "unfold" => Command::Unfold,
+            "toggle_fold" => Command::ToggleFold,
+            "fold_all" => Command::FoldAll,
+            "unfold_all" => Command::UnfoldAll,
             "select_line" | "select_lines" => Command::SelectLine { add: flag("add")? },
             "select_word" => Command::SelectWord { add: flag("add")? },
             "select_next_occurrence" | "find_under_expand" => {
@@ -1412,6 +1431,23 @@ impl Command {
             Command::SwapQuotes => edit(EditOp::SwapQuotes)?,
             Command::CloseTag => edit(EditOp::CloseTag)?,
             Command::MoveLines { down } => edit(EditOp::MoveLines { down: *down })?,
+            Command::Fold => Action::Fold {
+                tab: view?,
+                at: at(),
+                how: crate::state::tab::FoldOp::Fold,
+            },
+            Command::Unfold => Action::Fold {
+                tab: view?,
+                at: at(),
+                how: crate::state::tab::FoldOp::Unfold,
+            },
+            Command::ToggleFold => Action::Fold {
+                tab: view?,
+                at: at(),
+                how: crate::state::tab::FoldOp::Toggle,
+            },
+            Command::FoldAll => Action::FoldAll { tab: view? },
+            Command::UnfoldAll => Action::UnfoldAll { tab: view? },
             Command::SelectLine { add } => Action::SelectLine {
                 tab: view?,
                 pos: at(),

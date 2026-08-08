@@ -153,6 +153,11 @@ pub struct EditorView {
     /// Per view, like the carets that decide it: two views of one file have
     /// their carets in two different names.
     pub occurrences: Option<Occurrences>,
+    /// The lines this view is hiding, and the map between what the document
+    /// counts in and what the screen does. Per view for the same reason word
+    /// wrap is: folding a function is a thing you do to the window you are
+    /// reading through, not to the file.
+    pub folds: super::fold::Folds,
 }
 
 impl EditorView {
@@ -171,6 +176,7 @@ impl EditorView {
             current_line: true,
             jumps: History::default(),
             occurrences: None,
+            folds: super::fold::Folds::default(),
         }
     }
 
@@ -192,13 +198,38 @@ impl EditorView {
             word_wrap: Some(self.word_wrap),
             minimap: Some(self.minimap),
             current_line: Some(self.current_line),
+            folds: {
+                let mut heads = self.folds.heads();
+                heads.truncate(crate::user::session::MAX_FOLDS);
+                heads
+            },
         }
     }
 
     /// Put one back. Clamped to the document, because the file on disk may
     /// have changed since it was written — a caret past the end is a number
     /// from a file, not a place in this text.
-    pub fn restore(&mut self, session: &crate::user::session::ViewSession, len: usize) {
+    ///
+    /// The folds are put back the same way: the head lines are what was
+    /// written down, and each block is measured again against the text that is
+    /// actually here.
+    pub fn restore(
+        &mut self,
+        session: &crate::user::session::ViewSession,
+        doc: &super::document::Document,
+        tab_width: usize,
+    ) {
+        let len = doc.len_chars();
+        if !session.folds.is_empty() {
+            let heads: Vec<usize> = session
+                .folds
+                .iter()
+                .copied()
+                .take(crate::user::session::MAX_FOLDS)
+                .collect();
+            self.folds
+                .set_heads(&doc.text, doc.version, tab_width, &heads);
+        }
         self.scroll_y = session.scroll_y.max(0.0);
         self.scroll_x = session.scroll_x.max(0.0);
         if let Some(wrap) = session.word_wrap {
@@ -455,6 +486,16 @@ pub enum EditOp {
     /// The `>` writes one as a tag is finished; this is the same answer asked
     /// for later, from wherever the caret has got to.
     CloseTag,
+}
+
+/// What a fold command does to the block it is aimed at.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum FoldOp {
+    Fold,
+    Unfold,
+    /// Whichever of the two the block is not already: what the arrow in the
+    /// gutter does, and the chord worth having if there is only one.
+    Toggle,
 }
 
 /// Which way to ask for another place the selection appears.

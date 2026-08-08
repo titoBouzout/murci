@@ -11,6 +11,7 @@ use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use crate::state::action::Action;
 use crate::state::AppState;
 use crate::state::document::{DocId, Document};
+use crate::state::fold::Folds;
 use crate::state::tab::{Caret, EditOp, EditorView, Motion, TabId};
 use crate::syntax::Style;
 use crate::ui::theme::Theme;
@@ -77,6 +78,9 @@ const MAP_DIM: f32 = 0.55;
 /// Characters read per minimap line. Bounds the cost of one absurdly long line,
 /// however wide the strip has been dragged.
 const MAP_MAX_CHARS: usize = 400;
+/// The most lines one request for colours will cover. Only a view with folds
+/// can ask for more than a window's worth — see where it is used.
+const MAX_COLOURED: usize = 4096;
 /// The strip of the minimap's left edge that resizes it, in points. The same
 /// gesture the sidebar's edge offers, and the same width, so the two feel like
 /// one idea.
@@ -301,7 +305,13 @@ fn draw(
         )
     });
 
+    let folds = &view.folds;
     let line_count = doc.len_lines();
+    // What the *screen* counts in: a view hiding a hundred lines is a view of a
+    // shorter document as far as the scrollbar, the minimap and the end of the
+    // file are concerned. Every row number below is one of these, and
+    // `Folds::to_doc` is what turns it back into a line.
+    let visible_count = folds.visible_lines(line_count).max(1);
     // Two numbers, because the gutter's own edge and where the text starts are
     // not the same place: `editor_padding.left` is the air between them, so the
     // line numbers are not pressed against the first character of the code.
@@ -314,10 +324,16 @@ fn draw(
     // the carets are on, which is the smallest thing the gutter is for.
     let has_gutter = chrome.gutter && state.settings().show_gutter;
     let numbers = has_gutter && state.settings().show_line_numbers;
+    // The column the fold arrows live in, between the numbers and the text —
+    // the side of the gutter the blocks they open are on. It is part of the
+    // gutter, so a click in it is a click on a line and not on a character.
+    let fold_w = if has_gutter { metrics.fold_width } else { 0.0 };
     let gutter_edge = match (has_gutter, numbers) {
         (false, _) => 0.0,
-        (true, true) => digits(line_count) as f32 * char_w + metrics.gutter_padding.horizontal() + 2.0,
-        (true, false) => metrics.gutter_padding.horizontal(),
+        (true, true) => {
+            digits(line_count) as f32 * char_w + metrics.gutter_padding.horizontal() + 2.0 + fold_w
+        }
+        (true, false) => metrics.gutter_padding.horizontal() + fold_w,
     };
     let gutter_w = gutter_edge + metrics.editor_padding.left;
 
@@ -335,8 +351,9 @@ fn draw(
     // "the last line at the bottom" means. Reported only when it changes, so a
     // resize costs one action and a still frame costs none.
     let rows_fit = (room / row_h).floor().max(1.0) as usize;
-    let first_line = view.scroll_y.floor().max(0.0) as usize;
-    let frac = view.scroll_y - first_line as f32;
+    let first_row = view.scroll_y.floor().max(0.0) as usize;
+    let first_line = folds.to_doc(first_row);
+    let frac = view.scroll_y - first_row as f32;
     // Wrapped text has nowhere to go sideways, so it always starts at the
     // gutter regardless of what `scroll_x` last was.
     let scroll_x = if view.word_wrap { 0.0 } else { view.scroll_x };
@@ -376,9 +393,9 @@ fn draw(
     // plain bar — the same shape `Rail::layout` reads.
     let minimap = (view.minimap && chrome.minimap).then_some(state.metrics().minimap_width);
     let coarse = if state.settings().scroll_past_end {
-        (line_count as f32).max(1.0) - 1.0
+        (visible_count as f32).max(1.0) - 1.0
     } else {
-        (line_count.saturating_sub(rows_fit) as f32).max(0.0)
+        (visible_count.saturating_sub(rows_fit) as f32).max(0.0)
     };
     // The minimap and the bar are two strips, not two spellings of one: with
     // `minimap_scrollbar` on, the bar keeps the edge and the map sits inside it,
@@ -392,11 +409,11 @@ fn draw(
     // whatever the bar took.
     let strips = |max_scroll: f32| {
         let bar = with_bar
-            .then(|| Rail::layout(&m, view, line_count, max_scroll, None, 0.0))
+            .then(|| Rail::layout(&m, view, visible_count, max_scroll, None, 0.0))
             .flatten();
         let inset = bar.as_ref().map(|b| b.rect.width()).unwrap_or(0.0);
         let map = minimap
-            .and_then(|w| Rail::layout(&m, view, line_count, max_scroll, Some(w), inset));
+            .and_then(|w| Rail::layout(&m, view, visible_count, max_scroll, Some(w), inset));
         (map, bar)
     };
     // How many columns the text area is worth — the wrap width, and the window
@@ -417,7 +434,7 @@ fn draw(
     let max_scroll = if state.settings().scroll_past_end {
         coarse
     } else {
-        tail_line(doc, state.settings().tab_width, probe_wrap, rows_fit) as f32
+        tail_line(doc, folds, state.settings().tab_width, probe_wrap, rows_fit) as f32
     };
     let (map, bar) = strips(max_scroll);
     let text_right = map
@@ -447,15 +464,26 @@ fn draw(
     // Asked for only when the colours in hand fall short of it and nothing is
     // already on its way: a frame that can paint what it has costs no action,
     // and therefore no repaint.
+    //
+    // In *document* lines, because that is what a colourer reads: a fold means
+    // the rows on screen can straddle a wider span of the file than they used
+    // to, so the span is capped at `MAX_COLOURED`. Past that the deep rows of a
+    // heavily folded file are drawn in the plain colour until the view is
+    // scrolled — the top of the screen is always right, which is the part being
+    // read, and the alternative is a map of the whole document built for fifty
+    // visible lines.
     {
-        let (mut first, mut last) = (first_line, first_line + visible_rows + 1);
+        let (mut first, mut last) = (
+            first_line,
+            folds.to_doc(first_row + visible_rows + 1).min(line_count),
+        );
         if let Some(rail) = map.as_ref() {
             let map_rows = (rail.rect.height() / MAP_ROW_H).floor().max(1.0) as usize;
-            let map_first = rail.map_top.floor() as usize;
+            let map_first = folds.to_doc(rail.map_top.floor() as usize);
             first = first.min(map_first);
-            last = last.max(map_first + map_rows + 1);
+            last = last.max(folds.to_doc(rail.map_top.floor() as usize + map_rows + 1));
         }
-        last = last.min(line_count);
+        last = last.min(line_count).min(first + MAX_COLOURED);
         let covered = doc
             .highlights
             .get()
@@ -475,12 +503,40 @@ fn draw(
     // testing all read this, and it is bounded by the rows that fit.
     let layout = Layout::visible(
         doc,
+        folds,
         state.settings().tab_width,
         first_line,
         visible_rows,
         wrap,
         state.settings().show_whitespace,
     );
+
+    // Where the folded-away blocks are marked in the text, filled in as the
+    // rows are painted and read again by the press handling below. At most one
+    // per row on screen.
+    let mut fold_marks: Vec<(Rect, usize)> = Vec::new();
+    // The arrows appear when the gutter is pointed at — an editor is mostly
+    // read, and a column of arrows down the side of code nobody is folding is
+    // decoration. A fold that *is* closed keeps its arrow either way.
+    let over_gutter = has_gutter
+        && response
+            .hover_pos()
+            .is_some_and(|p| rect.contains(p) && p.x < rect.left() + gutter_edge);
+    // And the one the pointer is actually on, which lights up: the arrow has to
+    // say it is a thing that can be pressed before it is pressed.
+    let fold_hover = response
+        .hover_pos()
+        .filter(|p| {
+            fold_w > 0.0
+                && rect.contains(*p)
+                && p.x >= rect.left() + gutter_edge - fold_w
+                && p.x < rect.left() + gutter_edge
+        })
+        .and_then(|p| {
+            let rel = (p.y - m.top) / m.row_h + m.frac;
+            let row = layout.rows.get(rel.max(0.0).floor() as usize)?;
+            Some(layout.lines[row.line].line)
+        });
 
     // Carets are sorted and disjoint, so the ones a row touches are a
     // contiguous slice found by binary search: the paint pass stays
@@ -931,6 +987,34 @@ fn draw(
                 // be clicked.
             }
         }
+
+        // The mark that says a block was folded away here, at the end of the
+        // line that is still on show. It is the only thing on the screen that
+        // says the lines are missing rather than gone, so it is drawn *in the
+        // text*, where the eye reading the line will meet it — the arrow in the
+        // gutter is off in the margin and says the same thing to nobody who is
+        // reading the code.
+        //
+        // Clickable, and remembered as a rect rather than worked out again from
+        // the pointer: the press that lands on it is answered next to the one
+        // that lands on the arrow, so the two behave alike.
+        if line.folded.is_some() && row_end == n {
+            let x = x_of(n) + char_w * 0.5;
+            let w = char_w * 2.5;
+            let mark = Rect::from_min_size(
+                Pos2::new(x, y + lead * 0.5 + 1.0),
+                Vec2::new(w, (row_h - lead - 2.0).max(4.0)),
+            );
+            painter.rect_filled(mark, 3.0, theme.selection);
+            painter.text(
+                mark.center(),
+                Align2::CENTER_CENTER,
+                "…",
+                font.clone(),
+                theme.text_dim,
+            );
+            fold_marks.push((mark, line.line));
+        }
     }
 
     // The rules a composed document marked: an empty line the renderer left
@@ -1026,6 +1110,51 @@ fn draw(
                 painter.rect_filled(band, 0.0, theme.bg);
                 painter.rect_filled(band, 0.0, theme.current_line);
             }
+            // The arrow that folds this line's block, if it has one. A line
+            // already folded always wears it — that is state, and state has to
+            // be on the screen — and one that merely *could* be folded shows it
+            // while the pointer is somewhere in the gutter, the way a tab shows
+            // its cross. So the question "does a block start here" is asked of
+            // the rows on screen and only while somebody is pointing at them.
+            //
+            // On the first row of a line, like the number: a wrapped line has
+            // one block, not one per row it takes.
+            if fold_w > 0.0 && row.range.0 == 0 {
+                let folded = entry.folded.is_some();
+                let arrow = folded
+                    || (over_gutter
+                        && crate::state::fold::foldable(
+                            &doc.text,
+                            state.settings().tab_width,
+                            entry.line,
+                        ));
+                if arrow {
+                    let mid = Pos2::new(rect.left() + gutter_edge - fold_w * 0.5, y + row_h * 0.5);
+                    let r = (fold_w * 0.3).min(row_h * 0.3);
+                    let on_it = fold_hover == Some(entry.line);
+                    let color = if folded || on_it || active {
+                        theme.gutter_text_active
+                    } else {
+                        theme.gutter_text
+                    };
+                    // Pointing down at the block it would swallow, and to the
+                    // right — at the line it left behind — once it has.
+                    let points = if folded {
+                        vec![
+                            Pos2::new(mid.x - r * 0.6, mid.y - r),
+                            Pos2::new(mid.x + r * 0.8, mid.y),
+                            Pos2::new(mid.x - r * 0.6, mid.y + r),
+                        ]
+                    } else {
+                        vec![
+                            Pos2::new(mid.x - r, mid.y - r * 0.6),
+                            Pos2::new(mid.x + r, mid.y - r * 0.6),
+                            Pos2::new(mid.x, mid.y + r * 0.8),
+                        ]
+                    };
+                    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+                }
+            }
             // A wrapped line is numbered once: continuation rows carry no
             // number, exactly as they carry no new line.
             if !numbers || row.range.0 != 0 {
@@ -1038,7 +1167,10 @@ fn draw(
                 theme.gutter_text
             };
             painter.text(
-                Pos2::new(rect.left() + gutter_edge - metrics.gutter_padding.right, y + lead),
+                Pos2::new(
+                    rect.left() + gutter_edge - fold_w - metrics.gutter_padding.right,
+                    y + lead,
+                ),
                 Align2::RIGHT_TOP,
                 format!("{}", line + 1),
                 font.clone(),
@@ -1210,8 +1342,9 @@ fn draw(
             theme,
             rail,
             doc,
+            folds,
             state.settings().tab_width,
-            line_count,
+            visible_count,
             carets,
             banding,
         );
@@ -1346,6 +1479,52 @@ fn draw(
     if let Some(hrail) = &hrail {
         if let Some(action) = hrail_input(ui, &response, hrail, tab, view) {
             actions.push(action);
+            on_rail = true;
+        }
+    }
+
+    // The arrow in the gutter, and the mark left in the text where a block was
+    // folded away. Both say the same thing, so both resolve the same command —
+    // a chord, a menu entry and these two arrows are one behaviour, and a
+    // mousemap that moves "toggle fold" moves the arrows with it.
+    //
+    // It takes the press before the text does, the way the rails do: the column
+    // is a control, and a click on a control is not a click on the line behind
+    // it.
+    if let Some(pos) = response.interact_pointer_pos().filter(|_| !on_rail) {
+        let arrow = (fold_w > 0.0
+            && pos.x >= rect.left() + gutter_edge - fold_w
+            && pos.x < rect.left() + gutter_edge)
+            .then(|| {
+                let rel = (pos.y - m.top) / m.row_h + m.frac;
+                let row = layout.rows.get(rel.max(0.0).floor() as usize)?;
+                let entry = &layout.lines[row.line];
+                // Only where there is an arrow to hit. Elsewhere in the column
+                // the press belongs to the gutter, which selects the line.
+                let has = entry.folded.is_some()
+                    || crate::state::fold::foldable(
+                        &doc.text,
+                        state.settings().tab_width,
+                        entry.line,
+                    );
+                has.then_some(entry.start)
+            })
+            .flatten();
+        let mark = fold_marks
+            .iter()
+            .find(|(r, _)| r.contains(pos))
+            .map(|(_, line)| doc.line_range(*line).0);
+        if let Some(at) = arrow.or(mark) {
+            if response.clicked_by(egui::PointerButton::Primary)
+                || response.drag_started_by(egui::PointerButton::Primary)
+            {
+                let clicked = crate::keymap::command::Target::Char { view: tab, pos: at };
+                if let Some(action) =
+                    crate::keymap::command::Command::ToggleFold.to_action_for(state, &clicked)
+                {
+                    actions.push(action);
+                }
+            }
             on_rail = true;
         }
     }
@@ -1624,6 +1803,14 @@ fn draw(
 
     // An I-beam over the text, an arrow over the gutter and the rails: the
     // pointer says what a press would do.
+    // And a pointing hand over an arrow that would fold something, so the
+    // column says it can be pressed before it is.
+    if fold_hover.is_some_and(|line| {
+        folds.fold_at(line).is_some()
+            || crate::state::fold::foldable(&doc.text, state.settings().tab_width, line)
+    }) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     if let Some(pos) = response.hover_pos() {
         let over_text = pos.x >= rect.left() + gutter_w
             && pos.x < text_right
@@ -1778,7 +1965,7 @@ fn draw(
             // rather than one row inside whichever edge it came in through.
             // `ScrollTo` clamps, so the top and the bottom of a file simply do
             // not centre, which is the only sensible thing they can do.
-            y = cursor_line.saturating_sub(rows / 2) as f32;
+            y = folds.to_visible(cursor_line).saturating_sub(rows / 2) as f32;
         } else if !row.is_some_and(on_screen) {
             // The window of scrolls this view may sit in: `low` holds the
             // caret's own row off the bottom edge, `high` holds its line's top
@@ -1789,13 +1976,14 @@ fn draw(
             // disagree with itself two frames running.
             let low = first_line_showing(
                 doc,
+                folds,
                 state.settings().tab_width,
                 wrap,
                 rows.saturating_sub(margin),
                 cursor_line,
                 cursor,
             ) as f32;
-            let high = cursor_line.saturating_sub(margin) as f32;
+            let high = folds.to_visible(cursor_line).saturating_sub(margin) as f32;
             // A line that is taller than the window has no scroll that answers
             // both — scrolling is in whole lines — so the bottom edge wins and
             // the caret stays on screen.
@@ -2295,6 +2483,11 @@ struct LineLayout {
     /// Sorted by column, and usually empty: what this line has that the text
     /// pass will not draw.
     marks: Vec<Mark>,
+    /// The last line of the block folded away under this one, when this line
+    /// heads a fold. What the gutter's arrow and the mark at the end of the
+    /// text are drawn from — read off the folds once, here, rather than looked
+    /// up again by each of them.
+    folded: Option<usize>,
 }
 
 struct VisualRow {
@@ -2568,8 +2761,13 @@ impl Layout {
         }
     }
 
+    /// `first_line` is a *document* line — the one the top row shows. What
+    /// follows it is what the view is not hiding: a fold's head is laid out and
+    /// the walk resumes past its last line, so the rows are the rows on screen
+    /// and nothing below a collapsed block is read at all.
     fn visible(
         doc: &Document,
+        folds: &Folds,
         tab_width: usize,
         first_line: usize,
         max_rows: usize,
@@ -2599,6 +2797,7 @@ impl Layout {
                 chars,
                 cols,
                 marks,
+                folded: folds.fold_at(line),
             });
             for range in ranges {
                 if layout.rows.len() >= max_rows {
@@ -2606,7 +2805,7 @@ impl Layout {
                 }
                 layout.rows.push(VisualRow { line: index, range });
             }
-            line += 1;
+            line = folds.next_line(line);
         }
         layout
     }
@@ -2777,11 +2976,19 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize) -> Vec<(usize, usi
 /// that nothing could scroll to. Walked backwards from the end and stopped the
 /// moment the window is full, so it costs the height of the window and never
 /// the length of the file.
-fn tail_line(doc: &Document, tab_width: usize, wrap: Option<usize>, rows: usize) -> usize {
+fn tail_line(
+    doc: &Document,
+    folds: &Folds,
+    tab_width: usize,
+    wrap: Option<usize>,
+    rows: usize,
+) -> usize {
     // The end of the file is the last character of the last line: the whole of
-    // that line has to fit, however many rows it wraps to.
+    // that line has to fit, however many rows it wraps to. A last line hidden
+    // inside a fold is not the end of anything on screen — the head that hides
+    // it is, and `to_visible` says so.
     let last = doc.len_lines().saturating_sub(1);
-    first_line_showing(doc, tab_width, wrap, rows, last, doc.line_range(last).1)
+    first_line_showing(doc, folds, tab_width, wrap, rows, last, doc.line_range(last).1)
 }
 
 /// The first line to scroll to for `cursor` to be on the bottom row of a window
@@ -2797,29 +3004,33 @@ fn tail_line(doc: &Document, tab_width: usize, wrap: Option<usize>, rows: usize)
 /// with the line above would put the caret further down still.
 fn first_line_showing(
     doc: &Document,
+    folds: &Folds,
     tab_width: usize,
     wrap: Option<usize>,
     rows: usize,
     cursor_line: usize,
     cursor: usize,
 ) -> usize {
+    // Counted in the rows the view *has*, which is what a scroll is measured
+    // in: a folded block above the caret is not a screenful of anything.
+    let here = folds.to_visible(cursor_line);
     let Some(width) = wrap else {
-        return (cursor_line + 1).saturating_sub(rows);
+        return (here + 1).saturating_sub(rows);
     };
     let width = width.max(1);
     // The caret's own line counts only as far as the caret: the rows of it that
     // hang below are not what has to be on screen.
     let offset = cursor.saturating_sub(doc.line_range(cursor_line).0);
     let mut used = line_rows(doc, tab_width, width, cursor_line, Some(offset));
-    let mut line = cursor_line;
-    while line > 0 {
-        used += line_rows(doc, tab_width, width, line - 1, None);
+    let mut visible = here;
+    while visible > 0 {
+        used += line_rows(doc, tab_width, width, folds.to_doc(visible - 1), None);
         if used > rows {
             break;
         }
-        line -= 1;
+        visible -= 1;
     }
-    line
+    visible
 }
 
 /// How many rows a line takes when wrapped at `width`, or — given a character
@@ -2987,8 +3198,9 @@ fn draw_minimap(
     theme: &Theme,
     rail: &Rail,
     doc: &Document,
+    folds: &Folds,
     tab_width: usize,
-    line_count: usize,
+    visible_count: usize,
     carets: &[Caret],
     current_line: bool,
 ) {
@@ -3012,9 +3224,12 @@ fn draw_minimap(
     // The strip slides by pixels, so the first row drawn is the line above the
     // fractional one the rail is at, and one extra row fills the gap at the
     // bottom that the part-row at the top leaves.
+    // Rows, not lines: the diagram shows what the view shows, so a folded block
+    // is one row in the map exactly as it is one row on screen. Nothing hidden
+    // is drawn, and nothing hidden is read.
     let map_first = rail.map_top.floor() as usize;
-    let last = (map_first + map_rows + 1).min(line_count);
-    let y_of = |line: usize| rail.rect.top() + (line as f32 - rail.map_top) * MAP_ROW_H;
+    let last = (map_first + map_rows + 1).min(visible_count);
+    let y_of = |row: usize| rail.rect.top() + (row as f32 - rail.map_top) * MAP_ROW_H;
     let highlights = doc.highlights.get();
 
     // The caret's line, banded here as it is in the text — the minimap is a
@@ -3022,14 +3237,14 @@ fn draw_minimap(
     // carets touching the rows on screen are looked at, so this costs what the
     // strip shows rather than how many carets exist.
     if current_line && map_first < last {
-        let from = doc.line_range(map_first).0;
-        let to = doc.line_range(last - 1).1;
+        let from = doc.line_range(folds.to_doc(map_first)).0;
+        let to = doc.line_range(folds.to_doc(last - 1)).1;
         for caret in carets_touching(carets, from, to) {
-            let line = doc.line_of(caret.cursor.min(doc.len_chars()));
-            if line < map_first || line >= last {
+            let row = folds.to_visible(doc.line_of(caret.cursor.min(doc.len_chars())));
+            if row < map_first || row >= last {
                 continue;
             }
-            let y = y_of(line);
+            let y = y_of(row);
             painter.rect_filled(
                 Rect::from_min_size(
                     Pos2::new(rail.rect.left() + 1.0, y),
@@ -3041,8 +3256,9 @@ fn draw_minimap(
         }
     }
 
-    for line in map_first..last {
-        let y = y_of(line);
+    for row in map_first..last {
+        let line = folds.to_doc(row);
+        let y = y_of(row);
         let (line_start, line_end) = doc.line_range(line);
         let end = line_end.min(line_start + MAP_MAX_CHARS);
         let raw = doc.text.slice(line_start..end);
@@ -3454,6 +3670,7 @@ mod tests {
                 chars,
                 cols,
                 marks,
+                folded: None,
             });
         }
         // The blank between 4 and 8 takes the narrower of the two; the one
@@ -3565,16 +3782,17 @@ mod tests {
         );
         // Unwrapped: five one-row lines, three of them fit, so the third from
         // the end is as far as it goes.
-        assert_eq!(tail_line(&doc, 4, None, 3), 2);
+        let none = Folds::default();
+        assert_eq!(tail_line(&doc, &none, 4, None, 3), 2);
         // Wrapped at two columns every line is two rows, so three rows of the
         // tail is the last line and half of the one before it: only the last
         // line may sit at the top.
-        assert_eq!(tail_line(&doc, 4, Some(2), 3), 4);
+        assert_eq!(tail_line(&doc, &none, 4, Some(2), 3), 4);
         // A window taller than the whole document does not scroll at all.
-        assert_eq!(tail_line(&doc, 4, Some(2), 40), 0);
+        assert_eq!(tail_line(&doc, &none, 4, Some(2), 40), 0);
         // And a single line taller than the window is still reachable.
         let long = crate::state::document::Document::new(None, ropey::Rope::from_str("x".repeat(200).as_str()));
-        assert_eq!(tail_line(&long, 4, Some(10), 3), 0);
+        assert_eq!(tail_line(&long, &none, 4, Some(10), 3), 0);
     }
 
     /// A layout of plain one-row lines, which is what an unwrapped document
@@ -3592,6 +3810,7 @@ mod tests {
                 chars: "abcd".chars().collect(),
                 cols: vec![0, 1, 2, 3, 4],
                 marks: Vec::new(),
+                folded: None,
             });
             layout.rows.push(VisualRow {
                 line: i,
@@ -3670,6 +3889,7 @@ mod tests {
                 chars,
                 cols,
                 marks: Vec::new(),
+                folded: None,
             }],
             rows: rows
                 .into_iter()
@@ -3707,6 +3927,7 @@ mod tests {
                 chars,
                 cols,
                 marks: Vec::new(),
+                folded: None,
             }],
             rows: vec![VisualRow { line: 0, range: (0, n) }],
         };
