@@ -1503,6 +1503,23 @@ fn draw(
     // It takes the press before the text does, the way the rails do: the column
     // is a control, and a click on a control is not a click on the line behind
     // it.
+    //
+    // *Which press* is the point. Whether this gesture belongs to an arrow is
+    // decided when the button goes down and remembered for the rest of it, in
+    // egui's transient memory like the other properties of a gesture — because
+    // a selection dragged out of the text and up into the gutter passes over
+    // this column on its way, and asking where the pointer is *now* would stop
+    // that drag dead at the arrows. It is also why the command fires on the
+    // press rather than on the click: a control acts when it is pressed, and a
+    // press that egui reports as both a drag and a click would otherwise fold
+    // and unfold in one gesture.
+    // Cleared whenever the button is simply not down, rather than on the
+    // release event: a press and release inside one frame would otherwise leave
+    // the flag set with nothing holding it, and swallow the next press.
+    let fold_press = response.id.with("fold_press");
+    if !ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)) {
+        ui.data_mut(|d| d.remove::<bool>(fold_press));
+    }
     if let Some(pos) = response.interact_pointer_pos().filter(|_| !on_rail) {
         let arrow = (fold_w > 0.0
             && pos.x >= rect.left() + gutter_edge - fold_w
@@ -1526,20 +1543,20 @@ fn draw(
             .iter()
             .find(|(r, _)| r.contains(pos))
             .map(|(_, line)| doc.line_range(*line).0);
-        if let Some(at) = arrow.or(mark) {
-            if response.clicked_by(egui::PointerButton::Primary)
-                || response.drag_started_by(egui::PointerButton::Primary)
+        let down = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+        if let Some(at) = arrow.or(mark).filter(|_| down) {
+            ui.data_mut(|d| d.insert_temp(fold_press, true));
+            let clicked = crate::keymap::command::Target::Char { view: tab, pos: at };
+            if let Some(action) =
+                crate::keymap::command::Command::ToggleFold.to_action_for(state, &clicked)
             {
-                let clicked = crate::keymap::command::Target::Char { view: tab, pos: at };
-                if let Some(action) =
-                    crate::keymap::command::Command::ToggleFold.to_action_for(state, &clicked)
-                {
-                    actions.push(action);
-                }
+                actions.push(action);
             }
-            on_rail = true;
         }
     }
+    // And the rest of that gesture is the arrow's, wherever the pointer wanders
+    // to: no caret is placed by it, and no selection is dragged out of it.
+    on_rail |= ui.data(|d| d.get_temp::<bool>(fold_press)) == Some(true);
 
     // A click that landed on one of the prose checker's marks, which asks about
     // the mark — the same question resting on it asks, answered without the

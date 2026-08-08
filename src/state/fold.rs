@@ -465,11 +465,14 @@ impl Folds {
             span.at = (shift(span.at.0), shift(span.at.1));
         }
         if same_lines {
-            // The rows keep their line numbers; only the character ranges they
-            // answer "is this caret out of sight" with have moved.
+            // The rows keep their line numbers; every character offset they
+            // carry has moved. All of them — `out` is where a motion steps to,
+            // and one left behind sends the caret a few characters short of
+            // where the block ends.
             for row in self.rows.iter_mut() {
                 row.from = shift(row.from);
                 row.to = shift(row.to);
+                row.out = shift(row.out);
             }
             self.version = version;
             return;

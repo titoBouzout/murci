@@ -8233,31 +8233,47 @@ impl AppState {
         let Some(view) = self.views.get_mut(&tab) else {
             return;
         };
+        // Where the view is looking, so it can be put back there: folding lines
+        // above the top of the screen would otherwise slide the code being read
+        // up the window. The part-row is kept too, or a fold made while
+        // smooth-scrolling would snap the text.
+        let frac = view.scroll_y.max(0.0).fract();
         let top = view.folds.to_doc(view.scroll_y.max(0.0) as usize);
         f(&mut view.folds, &text, version, tab_width);
-        // A caret the fold just swallowed comes back to the line that is still
-        // on screen — the head — rather than being revealed again a frame
-        // later by `sync_folds`. Every caret, and the ones outside stay put.
+        // A caret the fold just swallowed comes back out of it, rather than
+        // being revealed again a frame later by `sync_folds`. Every caret.
         let mut carets = view.carets().to_vec();
         let mut swallowed = false;
         for caret in carets.iter_mut() {
-            let Some(head) = view
-                .folds
-                .head_hiding(caret.cursor)
-                .or_else(|| view.folds.head_hiding(caret.anchor))
-            else {
+            let (a, b) = (
+                view.folds.head_hiding(caret.anchor),
+                view.folds.head_hiding(caret.cursor),
+            );
+            if a.is_none() && b.is_none() {
                 continue;
-            };
-            let end = fold::line_end(&text, head);
-            caret.cursor = end;
-            caret.anchor = end;
-            caret.goal_col = None;
+            }
             swallowed = true;
+            caret.goal_col = None;
+            // Both ends inside the same block: there is no selection left to
+            // save — all of it is out of sight — so it collapses onto the line
+            // that is still on show.
+            if a.is_some() && a == b {
+                let end = fold::line_end(&text, a.unwrap_or_default());
+                caret.cursor = end;
+                caret.anchor = end;
+                continue;
+            }
+            // Otherwise the selection survives the fold: each end steps out the
+            // way that keeps it, so a selection reaching into a block still
+            // covers the block after it closes.
+            let forward = caret.cursor > caret.anchor;
+            caret.cursor = view.folds.step_out(caret.cursor, forward);
+            caret.anchor = view.folds.step_out(caret.anchor, !forward);
         }
         if swallowed {
             view.set_carets(carets);
         }
-        view.scroll_y = view.folds.to_visible(top) as f32;
+        view.scroll_y = view.folds.to_visible(top) as f32 + frac;
         let max = self.max_scroll_line(tab);
         if let Some(view) = self.views.get_mut(&tab) {
             view.scroll_y = view.scroll_y.clamp(0.0, max);
@@ -13624,6 +13640,91 @@ mod tests {
         assert_eq!(folds.visible_lines(7), 5);
         assert_eq!(folds.fold_at(1), Some(3), "the method is the fold that is left");
         assert!(folds.fold_at(0).is_none());
+    }
+
+    /// Typing above a fold moves every offset it holds, including the one a
+    /// motion steps out to. It used to move all but that one, so a Right at the
+    /// end of a folded line landed a character short for every character typed
+    /// above it — and the fast path that skips the rebuild is exactly where a
+    /// missed offset hides, because nothing else recomputes it.
+    #[test]
+    fn typing_above_a_fold_moves_where_a_motion_steps_out_to() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        state.apply(
+            Action::Fold { tab, at: Some(at_line(&state, doc, 5)), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        assert_eq!(state.views[&tab].folds.heads(), vec![5]);
+
+        // A word typed on the first line: no newline, so no fold moves line —
+        // but every character below it moves by two.
+        state.views.get_mut(&tab).unwrap().set_cursor(0, false);
+        state.apply(
+            Action::Edit { tab, op: EditOp::Insert("xy".into()) },
+            &workers,
+        );
+        state.sync_folds();
+
+        let head_end = state.docs[doc].line_range(5).1;
+        let after = at_line(&state, doc, 7);
+        state.views.get_mut(&tab).unwrap().set_cursor(head_end, false);
+        state.apply(
+            Action::MoveCursor { tab, motion: Motion::Right, extend: false },
+            &workers,
+        );
+        state.sync_folds();
+        assert_eq!(state.views[&tab].cursor(), after, "stepped out to a stale offset");
+        assert!(!state.views[&tab].folds.is_empty(), "and it stayed shut");
+    }
+
+    /// A selection reaching into a block still covers the block once it closes:
+    /// only the end that went out of sight moves, and it moves the way that
+    /// keeps the selection rather than collapsing it.
+    #[test]
+    fn folding_under_a_selection_keeps_the_selection() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        // From the start of the file into the middle of the first block.
+        let into = at_line(&state, doc, 2) + 3;
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret {
+            anchor: 0,
+            cursor: into,
+            goal_col: None,
+            primary: true,
+        }]);
+        state.apply(
+            Action::Fold { tab, at: Some(at_line(&state, doc, 0)), how: tab::FoldOp::Fold },
+            &workers,
+        );
+
+        let caret = state.views[&tab].carets()[0];
+        assert_eq!(caret.anchor, 0, "the end that was in plain sight did not move");
+        assert_eq!(
+            caret.cursor,
+            at_line(&state, doc, 3),
+            "and the one that went out of sight is past the block"
+        );
+        assert!(!state.views[&tab].folds.is_empty());
+
+        // A selection wholly inside the block has nothing left to show, so it
+        // collapses onto the line that is still on screen.
+        state.apply(Action::UnfoldAll { tab }, &workers);
+        let a = at_line(&state, doc, 1) + 2;
+        let b = at_line(&state, doc, 2) + 3;
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret {
+            anchor: a,
+            cursor: b,
+            goal_col: None,
+            primary: true,
+        }]);
+        state.apply(
+            Action::Fold { tab, at: Some(at_line(&state, doc, 0)), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        let caret = state.views[&tab].carets()[0];
+        let head_end = state.docs[doc].line_range(0).1;
+        assert_eq!((caret.anchor, caret.cursor), (head_end, head_end));
     }
 
     /// Moving over a fold steps past it and leaves it shut. Right at the end of

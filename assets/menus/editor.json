@@ -10,6 +10,7 @@
   { "caption": "Fold", "command": "fold" },
   { "caption": "Unfold", "command": "unfold" },
   { "caption": "Unfold All", "command": "unfold_all" },
+  { "caption": "Folding", "command": "toggle_folding" },
   { "caption": "-" },
   { "caption": "Comment / Uncomment", "command": "toggle_comment" },
   { "caption": "-" },
