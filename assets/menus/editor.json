@@ -13,5 +13,7 @@
   { "caption": "Upper Case", "command": "uppercase" },
   { "caption": "Lower Case", "command": "lowercase" },
   { "caption": "-" },
-  { "caption": "Language Tool", "command": "toggle_language_tool" }
+  { "caption": "Language Tool", "command": "toggle_language_tool" },
+  { "caption": "-" },
+  { "caption": "Git", "file": "menus/git.json" }
 ]

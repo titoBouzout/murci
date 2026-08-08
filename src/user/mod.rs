@@ -96,6 +96,9 @@ const TEMPLATES: &[(&str, &str)] = &[
         menus::MenuId::Tree.file_name(),
         menus::MenuId::Tree.default_json(),
     ),
+    // Not a menu a right-click opens: the list two of them include, which is
+    // why it is named here rather than by a `MenuId`.
+    (menus::GIT, menus::DEFAULT_GIT),
     (
         SYNTAXES_README,
         include_str!("../../assets/syntaxes/README.md"),
@@ -456,10 +459,14 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     if folders::is_folders_file(path) {
         return Some(UserFile::Folders);
     }
-    let menu = menus::MenuId::ALL
-        .iter()
-        .any(|id| is(dir().map(|d| d.join(id.file_name()))));
-    menu.then_some(UserFile::Menus)
+    // Any file in `menus/`, not the three by name: a menu may keep a submenu
+    // in a file of its own (`"file": "menus/git.json"`), and the editor holds
+    // that file's contents in memory exactly as it holds the menu that
+    // included it — so saving it has to reach the screen the same way.
+    if dir().is_some_and(|d| path.parent() == Some(d.join("menus").as_path())) {
+        return Some(UserFile::Menus);
+    }
+    None
 }
 
 /// Carry a folder from before the editor was portable into the install.

@@ -324,7 +324,8 @@ assets/           laid out as the user folder is, so a template and the file it
                   how it behaves
   theme/          theme.json, and color-schemes/ with the built-in schemes
   shortcuts/      keymap.json + mousemap.json: the default bindings
-  menus/          tab.json, editor.json, tree.json: the context menus
+  menus/          tab.json, editor.json, tree.json: the context menus,
+                  plus git.json, the submenu two of them include by `file`
   session/        folders.json and language-tool.json, the empty lists a fresh
                   folder starts with
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
@@ -346,7 +347,8 @@ its top level: it is one folder per question, `settings/` (`settings.json`,
 `language-tool.json` and the words it accepts in
 `language-tool-ignore.json`, `lsp.json`) for how the editor behaves, `theme/` (`theme.json` and
 `color-schemes/`) for how it looks, `shortcuts/` (`keymap.json`,
-`mousemap.json`) and `menus/` (`tab.json`, `editor.json`, `tree.json`) for what
+`mousemap.json`) and `menus/` (`tab.json`, `editor.json`, `tree.json`, and
+`git.json`, which the last two pull in with `"file"`) for what
 an input means, `session/` (`session.json`, `folders.json`,
 `language-tool.json` — the files on this machine the prose checker is to leave
 alone — and the two files

@@ -1051,10 +1051,17 @@ impl Command {
         // The files a command acts on: the tree selection that was clicked,
         // else the clicked or active tab's document — one file, but the same
         // shape, so nothing downstream needs to know which it was.
+        //
+        // The *view* first, then the tab: the same menu entry hangs off a row
+        // of the file tree and off the text of a file, and in the text the
+        // thing pointed at is the view that was clicked — a popup showing
+        // another file is that file, not the tab behind it. `tab` is the
+        // fallback for a command resolved with nothing focused at all.
         let paths = || -> Vec<PathBuf> {
             match target {
                 Target::Paths(paths) if !paths.is_empty() => paths.clone(),
-                _ => tab
+                _ => view
+                    .or(tab)
                     .and_then(|t| state.doc_of(t))
                     .and_then(|d| d.path.clone())
                     .into_iter()
@@ -1576,7 +1583,8 @@ impl Command {
                 // about that repository rather than about nothing.
                 let paths = match some_paths() {
                     Some(paths) => paths,
-                    None => vec![tab
+                    None => vec![view
+                        .or(tab)
                         .and_then(|t| state.doc_of(t))
                         .and_then(|doc| doc.git.as_ref())
                         .map(|run| run.root.clone())?],

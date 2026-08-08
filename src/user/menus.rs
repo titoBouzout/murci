@@ -8,11 +8,34 @@
 //! Unlike the keymap, a user file **replaces** the default list rather than
 //! layering onto it: merging two menus entry by entry has no meaning a user
 //! could predict, and a menu you can empty is a menu you control.
+//!
+//! An entry may also be `file`, which is `children` kept somewhere else: the
+//! named file, relative to the user folder, is a list of entries exactly like
+//! this one and becomes the submenu under that caption. The Git menu is the
+//! reason — it is thirty entries that mean the same thing whether you got to
+//! them from a row of the file tree or from the text of the file itself, and a
+//! menu written twice is a menu that is edited once. A file that is not there
+//! is not an error and not an empty submenu: the caption simply does not
+//! appear, so a menu that names something optional degrades to a menu without
+//! it.
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::keymap::Command;
+
+/// The one included menu that ships with the editor, named here because it is
+/// in [`super::TEMPLATES`] and in two of the three menus below.
+pub const GIT: &str = "menus/git.json";
+pub const DEFAULT_GIT: &str = include_str!("../../assets/menus/git.json");
+
+/// The built-in text of an included file, for the copies the editor ships:
+/// the user folder gets `menus/git.json` written into it, but a folder from
+/// before it existed has not got it yet, and the entry that names it must not
+/// vanish for the one run that notices.
+fn built_in(name: &str) -> Option<&'static str> {
+    (name == GIT).then_some(DEFAULT_GIT)
+}
 
 /// Which menu a right-click opens.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -73,6 +96,9 @@ struct RawEntry {
     args: Value,
     #[serde(default)]
     children: Vec<RawEntry>,
+    /// A submenu kept in a file of its own, named relative to the user folder.
+    #[serde(default)]
+    file: Option<String>,
 }
 
 impl Menus {
@@ -118,6 +144,15 @@ impl Menus {
 }
 
 pub(crate) fn parse(text: &str, origin: &str, errors: &mut Vec<String>) -> Vec<Entry> {
+    parse_within(text, origin, errors, &mut Vec::new())
+}
+
+fn parse_within(
+    text: &str,
+    origin: &str,
+    errors: &mut Vec<String>,
+    open: &mut Vec<String>,
+) -> Vec<Entry> {
     let raw: Vec<RawEntry> = match super::jsonc::from_str(text) {
         Ok(raw) => raw,
         Err(err) => {
@@ -125,11 +160,57 @@ pub(crate) fn parse(text: &str, origin: &str, errors: &mut Vec<String>) -> Vec<E
             return Vec::new();
         }
     };
-    convert(raw, origin, errors)
+    convert(raw, origin, errors, open)
+}
+
+/// The entries of an included file, or nothing at all.
+///
+/// Nothing at all covers three things that are all "there is no such submenu
+/// here": no user folder to look in, no such file, and a file that has been
+/// emptied. Only a file that *is* there and cannot be read or parsed is worth
+/// a complaint — those are reported like every other menu error rather than
+/// leaving the user with a caption that quietly does nothing.
+///
+/// `open` is the chain of files being included right now, so a file that
+/// includes itself — directly or round a longer loop — costs one error rather
+/// than the stack.
+fn include(name: &str, errors: &mut Vec<String>, open: &mut Vec<String>) -> Vec<Entry> {
+    if open.iter().any(|seen| seen == name) {
+        errors.push(format!("{name}: included from itself"));
+        return Vec::new();
+    }
+    let path = super::dir().map(|d| d.join(name));
+    let text = match path.as_ref().map(|path| std::fs::read_to_string(path)) {
+        Some(Ok(text)) => Some(text),
+        // Not there is not an error: the entry that named it goes, and the
+        // menu around it is unchanged.
+        Some(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Some(Err(err)) => {
+            errors.push(format!("{}: {err}", path.as_ref().unwrap().display()));
+            return Vec::new();
+        }
+        None => None,
+    };
+    let (text, origin) = match text {
+        Some(text) => (text, path.map_or_else(|| name.to_string(), |p| p.display().to_string())),
+        None => match built_in(name) {
+            Some(text) => (text.to_string(), format!("built-in {name}")),
+            None => return Vec::new(),
+        },
+    };
+    open.push(name.to_string());
+    let entries = parse_within(&text, &origin, errors, open);
+    open.pop();
+    entries
 }
 
 /// One bad entry costs you that entry, never the rest of the menu.
-fn convert(raw: Vec<RawEntry>, origin: &str, errors: &mut Vec<String>) -> Vec<Entry> {
+fn convert(
+    raw: Vec<RawEntry>,
+    origin: &str,
+    errors: &mut Vec<String>,
+    open: &mut Vec<String>,
+) -> Vec<Entry> {
     let mut out = Vec::with_capacity(raw.len());
     for entry in raw {
         if entry.caption.trim() == "-" && entry.command.is_none() {
@@ -139,13 +220,25 @@ fn convert(raw: Vec<RawEntry>, origin: &str, errors: &mut Vec<String>) -> Vec<En
         if !entry.children.is_empty() {
             out.push(Entry::Submenu {
                 caption: entry.caption,
-                children: convert(entry.children, origin, errors),
+                children: convert(entry.children, origin, errors, open),
             });
+            continue;
+        }
+        if let Some(file) = entry.file {
+            let children = include(&file, errors, open);
+            // A file that is not there, or has nothing in it, is not a
+            // submenu that opens onto nothing — it is not a row at all.
+            if !children.is_empty() {
+                out.push(Entry::Submenu {
+                    caption: entry.caption,
+                    children,
+                });
+            }
             continue;
         }
         let Some(name) = entry.command else {
             errors.push(format!(
-                "{origin}: `{}` has neither a command nor children",
+                "{origin}: `{}` has no command, children or file",
                 entry.caption
             ));
             continue;
@@ -173,6 +266,56 @@ mod tests {
             assert!(errors.is_empty(), "{:?}: {:?}", id, errors);
             assert!(!entries.is_empty(), "{id:?} is empty");
         }
+        let mut errors = Vec::new();
+        let entries = parse(DEFAULT_GIT, "test", &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(!entries.is_empty(), "the git menu is empty");
+    }
+
+    /// A `file` that names nothing takes its own caption with it: no submenu,
+    /// and no error either — the menu around it is exactly what it was.
+    #[test]
+    fn an_include_of_nothing_is_not_a_row() {
+        let mut errors = Vec::new();
+        let entries = parse(
+            r#"[
+                { "caption": "Save", "command": "save" },
+                { "caption": "Nope", "file": "menus/no-such-menu.json" }
+            ]"#,
+            "test",
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(entries[0], Entry::Item { .. }));
+    }
+
+    /// The one the editor ships is found whether or not the user folder has a
+    /// copy of it yet, and it is a submenu like any other.
+    #[test]
+    fn the_git_menu_is_included_by_name() {
+        let mut errors = Vec::new();
+        let entries = parse(
+            r#"[{ "caption": "Git", "file": "menus/git.json" }]"#,
+            "test",
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let [Entry::Submenu { caption, children }] = &entries[..] else {
+            panic!("expected one submenu, got {} entries", entries.len());
+        };
+        assert_eq!(caption, "Git");
+        assert!(children.len() > 1);
+    }
+
+    /// A file that includes itself is one error, not a stack overflow.
+    #[test]
+    fn a_cycle_costs_one_error() {
+        let mut errors = Vec::new();
+        let mut open = vec![GIT.to_string()];
+        let entries = include(GIT, &mut errors, &mut open);
+        assert!(entries.is_empty());
+        assert_eq!(errors.len(), 1);
     }
 
     #[test]
