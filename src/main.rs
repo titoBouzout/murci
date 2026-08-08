@@ -15,11 +15,6 @@ fn main() -> eframe::Result<()> {
     // Everything else in `settings.json` is read again by `App::new` and
     // reloaded whenever the file changes; these two cannot be, so changing one
     // of them restarts the editor — see `restart` at the bottom of this file.
-    // Before anything is read: an install that predates the editor being
-    // portable still keeps its files in the home directory, and this is the
-    // one moment where moving them into the install cannot race a reader.
-    user::adopt_legacy();
-
     // Before a window is made, and before any of it is read: if this install
     // is already running, this launch is that process's. It opens the folder
     // and the files, raises itself, and we exit without ever painting a frame.

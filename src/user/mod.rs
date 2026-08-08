@@ -112,38 +112,6 @@ const TEMPLATES: &[(&str, &str)] = &[
     (FONTS_README, include_str!("../../assets/fonts/README.md")),
 ];
 
-/// Where a file used to live, and where it lives now.
-///
-/// The user folder grew flat — `keymap.json`, `settings.json`, `theme.json`
-/// all at the top level — and is now sorted into one folder per question:
-/// `settings/`, `theme/`, `session/`, `shortcuts/`, `menus/`. A folder that predates any of that is
-/// carried across rather than left behind: `ensure` only ever *adds* missing
-/// templates, so without this a user who had customised their keymap would
-/// quietly be handed a fresh default one and never be told where theirs went.
-/// The move happens once; after it the old names are simply absent.
-const MOVED: &[(&str, &str)] = &[
-    ("keymap.json", KEYMAP),
-    // The prose checker's file, named for what it configures rather than for
-    // the word "language", which in an editor means the language of the code.
-    ("language.json", language_tool::LANGUAGE_TOOL),
-    ("language-tool.json", language_tool::LANGUAGE_TOOL),
-    ("mousemap.json", MOUSEMAP),
-    ("menu-tab.json", "menus/tab.json"),
-    ("menu-editor.json", "menus/editor.json"),
-    ("menu-tree.json", "menus/tree.json"),
-    // The rest of the flat folder, sorted by the question each file answers:
-    // how it behaves, how it looks, and where you were.
-    ("settings.json", SETTINGS),
-    ("theme.json", THEME),
-    ("session.json", SESSION),
-    ("places.bin", places::PLACES),
-    ("folders.json", folders::FOLDERS),
-];
-
-/// The same, for a folder: `color-schemes/` is now `theme/color-schemes/`,
-/// and the user's own schemes are in it. Separate from [`MOVED`] because a
-/// directory moves by rename or by copying its contents, never by `fs::copy`.
-const MOVED_DIRS: &[(&str, &str)] = &[("color-schemes", SCHEMES_DIR)];
 
 /// Files the folder is created *with* but that are not defaults of ours to put
 /// back: they hold what the user has accumulated, not what the editor does.
@@ -481,92 +449,6 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     None
 }
 
-/// Carry a folder from before the editor was portable into the install.
-///
-/// The editor used to keep the user's files in `~/.config/text-editor` and its
-/// language servers in `~/.local/share/text-editor`; it now keeps both beside
-/// the binary. Without this, an existing install would come up on the day of
-/// that change with default settings, an empty session and no servers, and the
-/// files it stopped reading would sit in the home directory forever.
-///
-/// A *move*, not a copy: leaving the old folder behind would mean two folders
-/// that disagree, and the whole point of a portable install is that there is
-/// one. The old folder only goes when everything in it arrived, and nothing
-/// happens at all once the new one exists — which, after the first run, is
-/// always. Best effort and silent: the worst outcome is the editor coming up
-/// with its defaults, which is what it would have done anyway.
-///
-/// Called from `main`, before anything is read. It costs one `exists` on a
-/// path that is there, every run after the first.
-pub fn adopt_legacy() {
-    if std::env::var_os("TEXTEDITOR_USER_DIR").is_none() {
-        if let (Some(new), Some(old)) = (dir(), platform_dir(true)) {
-            move_tree(&old, &new);
-        }
-    }
-    if std::env::var_os("TEXTEDITOR_SERVERS_DIR").is_none() {
-        if let (Some(new), Some(old)) = (servers_dir(), platform_dir(false).map(|d| d.join("servers")))
-        {
-            move_tree(&old, &new);
-        }
-    }
-}
-
-/// Move a directory, contents and all, when the destination does not exist yet
-/// and the source does. Renamed if the two are on one filesystem — an install
-/// on another disk is the case this exists for, so usually they are not, and
-/// then it is a copy followed by taking the original away.
-fn move_tree(from: &Path, to: &Path) {
-    if from == to || !from.is_dir() || to.exists() {
-        return;
-    }
-    if let Some(parent) = to.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if std::fs::rename(from, to).is_ok() {
-        return;
-    }
-    if copy_tree(from, to, 0) {
-        let _ = std::fs::remove_dir_all(from);
-    }
-}
-
-/// How deep the copy will go. A user folder is two levels and a `servers` tree
-/// is a package manager's, so this is far past either — it is here so that a
-/// symlink pointing at its own ancestor ends the walk instead of the process.
-const MAX_DEPTH: usize = 32;
-
-/// Copy a directory recursively. True when every entry arrived — the original
-/// is only removed on a true, so a half-copy leaves the user's files where
-/// they are and the editor reading its defaults.
-///
-/// Recursion is bounded by the user folder, which is `settings`, `theme` (and
-/// the schemes inside it), `session`, `shortcuts`, `menus` and `syntaxes` — and
-/// by an install's `servers`,
-/// which is a package tree. Neither is walked per frame or ever again: this
-/// runs once in the life of an install.
-fn copy_tree(from: &Path, to: &Path, depth: usize) -> bool {
-    if depth > MAX_DEPTH || std::fs::create_dir_all(to).is_err() {
-        return false;
-    }
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return false;
-    };
-    let mut ok = true;
-    for entry in entries.flatten() {
-        let target = to.join(entry.file_name());
-        // What a link points *at*, rather than the link: a `servers` tree made
-        // by npm is full of them, and a copy of a link into a folder that is
-        // about to be deleted is a copy of nothing.
-        ok &= match std::fs::metadata(entry.path()) {
-            Ok(meta) if meta.is_dir() => copy_tree(&entry.path(), &target, depth + 1),
-            Ok(_) => std::fs::copy(entry.path(), &target).is_ok(),
-            Err(_) => false,
-        };
-    }
-    ok
-}
-
 /// Create the folder and any missing template file, then hand back the folder.
 /// Existing files are never rewritten — this is the user's copy.
 pub fn ensure() -> Result<PathBuf, String> {
@@ -575,7 +457,6 @@ pub fn ensure() -> Result<PathBuf, String> {
 
 fn ensure_in(dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    migrate_in(dir);
     for (name, template) in TEMPLATES.iter().chain(DATA_FILES) {
         let path = dir.join(name);
         if !path.exists() {
@@ -588,36 +469,6 @@ fn ensure_in(dir: &Path) -> Result<PathBuf, String> {
         }
     }
     Ok(dir.to_path_buf())
-}
-
-/// Carry a folder laid out the old way across to the new one.
-///
-/// Best effort and silent: a move that fails leaves the old file exactly where
-/// it was, and the worst outcome is the default of that file being used until
-/// the user moves it themselves. Nothing is overwritten — a folder that
-/// already has the new file keeps it.
-fn migrate_in(dir: &Path) {
-    for (old, new) in MOVED {
-        let from = dir.join(old);
-        let to = dir.join(new);
-        if !from.is_file() || to.exists() {
-            continue;
-        }
-        if let Some(parent) = to.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        // Rename first: it keeps the file's identity, so an editor with it
-        // open is looking at the same inode. A copy is the fallback for the
-        // folder living across a mount point from itself, which it does not.
-        if std::fs::rename(&from, &to).is_err() && std::fs::copy(&from, &to).is_ok() {
-            let _ = std::fs::remove_file(&from);
-        }
-    }
-    for (old, new) in MOVED_DIRS {
-        // `move_tree` already answers "not there", "already arrived" and
-        // "across a mount point" the way this wants them answered.
-        move_tree(&dir.join(old), &dir.join(new));
-    }
 }
 
 /// Put every template back the way it ships, overwriting what is there.
@@ -722,55 +573,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A flat folder is sorted into the folders it is now, edits and all —
-    /// the file the user customised is the one they had, in its new place,
-    /// and `ensure` does not hand them a fresh default beside it.
-    #[test]
-    fn a_flat_folder_is_sorted_into_folders() {
-        let dir = std::env::temp_dir().join(format!("text-editor-sort-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("color-schemes")).unwrap();
-        for (name, text) in [
-            ("settings.json", "{ \"font_size\": 30 }"),
-            ("theme.json", "{ \"tabbar_height\": 12 }"),
-            ("language-tool.json", "{ \"enabled\": false }"),
-            ("session.json", "{}"),
-            ("folders.json", "[\"/tmp\"]"),
-            ("places.bin", "not really"),
-            ("color-schemes/mine.json", "{}"),
-        ] {
-            std::fs::write(dir.join(name), text).unwrap();
-        }
-
-        ensure_in(&dir).unwrap();
-
-        assert_eq!(
-            std::fs::read_to_string(dir.join(SETTINGS)).unwrap(),
-            "{ \"font_size\": 30 }"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join(THEME)).unwrap(),
-            "{ \"tabbar_height\": 12 }"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join(language_tool::LANGUAGE_TOOL)).unwrap(),
-            "{ \"enabled\": false }"
-        );
-        assert_eq!(std::fs::read_to_string(dir.join(SESSION)).unwrap(), "{}");
-        assert_eq!(
-            std::fs::read_to_string(dir.join(folders::FOLDERS)).unwrap(),
-            "[\"/tmp\"]"
-        );
-        assert!(dir.join(places::PLACES).is_file());
-        assert!(dir.join(SCHEMES_DIR).join("mine.json").is_file());
-        // And nothing is left at the top level pretending to still be read.
-        for stale in ["settings.json", "theme.json", "session.json", "color-schemes"] {
-            assert!(!dir.join(stale).exists(), "{stale} is still there");
-        }
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// A restore puts our files back however they had been edited, and leaves
     /// everything else in the folder exactly where it was: the schemes and
     /// syntaxes dropped in, the session, and the lists that grew.
@@ -822,31 +624,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A folder from before the editor was portable arrives whole, and does
-    /// not stay behind — one install, one copy of the user's files.
-    #[test]
-    fn a_legacy_folder_is_moved_in_whole() {
-        let root = std::env::temp_dir().join(format!("text-editor-move-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (old, new) = (root.join("old"), root.join("new"));
-        std::fs::create_dir_all(old.join("shortcuts")).unwrap();
-        std::fs::write(old.join("settings.json"), "{}").unwrap();
-        std::fs::write(old.join("shortcuts/keymap.json"), "[]").unwrap();
-
-        move_tree(&old, &new);
-        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
-        assert_eq!(std::fs::read_to_string(new.join("shortcuts/keymap.json")).unwrap(), "[]");
-        assert!(!old.exists(), "the old folder is gone, not duplicated");
-
-        // And a second run is a no-op: what is already there is the user's.
-        std::fs::create_dir_all(old.join("shortcuts")).unwrap();
-        std::fs::write(old.join("settings.json"), "stale").unwrap();
-        move_tree(&old, &new);
-        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
-        assert!(old.exists(), "a destination that exists is never overwritten");
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
 }
 
 fn path_for(name: &str) -> Option<PathBuf> {

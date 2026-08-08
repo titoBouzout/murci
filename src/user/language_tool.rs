@@ -22,11 +22,11 @@ use serde::{Deserialize, Serialize};
 /// A scope selector, however it was written down.
 ///
 /// One string is what the editor writes and what the template ships. A list of
-/// strings is what it used to write, and a folder that has one is not an error
-/// to shout about: the terms are joined with the comma that divides them and
-/// the file means exactly what it meant before. Anything else falls back to
-/// nothing rather than taking the whole file down with it — a mistyped scope
-/// costs the checking, not the settings.
+/// strings is the obvious way to hand-write a list of scopes, so it is read as
+/// one: the terms are joined with the comma that divides them and the file
+/// means what it looks like it means. Anything else falls back to nothing
+/// rather than taking the whole file down with it — a mistyped scope costs the
+/// checking, not the settings.
 fn selector<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
@@ -155,32 +155,6 @@ fn list_json(doc: &str, list: &[String]) -> Result<String, String> {
     }
     out.push_str("]\n");
     Ok(out)
-}
-
-/// One of the two lists, out of the file it lives in now — or, while that file
-/// is still empty and `language-tool.json` still has the entry it used to be,
-/// out of there.
-///
-/// The two lists used to sit in the middle of the settings, so a folder that
-/// predates the split has them there. `ensure` writes an empty list into the
-/// new file the first time the editor starts, which is why "the new file does
-/// not exist yet" is not the test: an empty list and a full old entry means the
-/// move has not happened, and it happens here, once. The new file is written
-/// straight away, so the next start reads it from its own place.
-fn adopt(name: &str, doc: &str, legacy: &Option<serde_json::Value>, key: &str) -> Vec<String> {
-    let list = load_list(name);
-    if !list.is_empty() {
-        return list;
-    }
-    let moved: Vec<String> = legacy
-        .as_ref()
-        .and_then(|value| value.get(key))
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
-        .unwrap_or_default();
-    if !moved.is_empty() {
-        let _ = save_list(name, doc, &moved);
-    }
-    moved
 }
 
 fn save_list(name: &str, doc: &str, list: &[String]) -> Result<(), String> {
@@ -326,23 +300,17 @@ impl LanguageTool {
     pub fn load() -> LanguageTool {
         let mut config: LanguageTool =
             super::jsonc::from_str(DEFAULT_LANGUAGE_TOOL).unwrap_or_default();
-        let mut legacy = None;
         if let Some(path) = super::dir().map(|d| d.join(LANGUAGE_TOOL)) {
             if let Ok(text) = std::fs::read_to_string(path) {
                 if let Ok(user) = super::jsonc::from_str(&text) {
                     config = user;
                 }
-                // The two lists used to be entries in this file, and a folder
-                // written before they moved still has them. Read out here
-                // because the fields they land in are `skip`ped — serde will
-                // not look at them — and adopted below only when the file they
-                // moved to is not there yet, so this costs one parse of a
-                // small file at startup and never overwrites what has moved.
-                legacy = super::jsonc::from_str::<serde_json::Value>(&text).ok();
             }
         }
-        config.ignored_words = adopt(IGNORED_WORDS, IGNORED_WORDS_DOC, &legacy, "ignored_words");
-        config.skipped_files = adopt(SKIPPED_FILES, SKIPPED_FILES_DOC, &legacy, "skipped_files");
+        // The two lists are files of their own — the fields they land in are
+        // `skip`ped, so nothing in the file above can have filled them.
+        config.ignored_words = load_list(IGNORED_WORDS);
+        config.skipped_files = load_list(SKIPPED_FILES);
         config.clamped()
     }
 

@@ -274,6 +274,13 @@ and two ways of saying the same thing are one more thing that can disagree.
   the struct and the code that fills it, and let a file already on disk lose
   that part. `session.json` is rewritten on exit, and the rest of the folder is
   the user's to edit or restore.
+- **No migrations.** Not a file moved to where it lives now, not a folder
+  relaid out on the next start, not an entry adopted out of the file it used to
+  be in. Every one of them is code that runs on every start of every install
+  forever to fix a folder that stopped existing months ago, and it has to be
+  right about a layout nobody has any more. A file the editor no longer reads
+  is left exactly where it is, and the user moves it, edits it, or restores the
+  defaults over it.
 - **Say what a change costs**, in one line — "sessions written before this come
   back without their sidebar" — so the user knows what to expect on the next
   start.
@@ -392,9 +399,10 @@ what the language server is asked — including how long the pointer rests on a
 word before it is asked at all — in `lsp.json`; the argv the Git menu runs, one
 list of words per operation, in `git.json`;
 colours in a scheme; `session.json` holds only what was open. It is created on
-demand from the compiled-in templates in `assets/`, existing files are never
-rewritten, and a folder laid out an older way is migrated on the next start
-(`user::MOVED`, `user::MOVED_DIRS`).
+demand from the compiled-in templates in `assets/`, and existing files are
+never rewritten. A folder laid out the way an older build wanted is not
+migrated — see the twelfth rule; what it holds that this build no longer reads
+simply sits there, and the templates it is missing are written beside it.
 
 **Every file here is JSON with comments**, read through `user::jsonc` — `//`,
 `/* … */` and a trailing comma. `settings.json` and `theme.json` are *written*
