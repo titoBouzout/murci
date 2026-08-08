@@ -2754,6 +2754,31 @@ impl AppState {
             }
             Action::FileReloaded { path, text } => {
                 let Some(id) = self.doc_by_path(&path) else { return };
+                let Some(doc) = self.docs.get(id) else { return };
+                // Where everything in this buffer moved to. Worked out before
+                // the rope is replaced, because it is the two texts that say
+                // it — and once for the buffer, not once per caret.
+                let new = Rope::from_str(&text);
+                let moved = document::Reload::new(&doc.text, &new);
+                // A notification is not a change. A program that writes a file
+                // twice, one that rewrites it byte for byte, a touch, a
+                // permission change: each arrives as something to read, and
+                // reading it is how we find out it was nothing. Comparing is
+                // what `Reload` did anyway — both texts are in hand, so it is
+                // exact where a timestamp or a hash would be a guess — and
+                // stopping here is what keeps a file being written in the
+                // background from costing this buffer its undo history and its
+                // colours over and over. The buffer *does* match the disk now,
+                // which is the one thing worth recording.
+                if moved.unchanged() {
+                    let version = doc.version;
+                    if let Some(doc) = self.docs.get_mut(id) {
+                        doc.saved_version = version;
+                        doc.touched.saved();
+                    }
+                    self.conflicts.remove(&path);
+                    return;
+                }
                 // The character each view is scrolled to, while the old text is
                 // still here to ask: a line number means nothing across a
                 // rewrite that added a line above it.
@@ -2771,11 +2796,6 @@ impl AppState {
                 // A reload is not an edit: the undo history described a file
                 // that no longer exists, and keeping it would let one Ctrl+Z
                 // reinstate text that was never on disk.
-                // Where everything in this buffer moved to. Worked out before
-                // the rope is replaced, because it is the two texts that say
-                // it — and once for the buffer, not once per caret.
-                let new = Rope::from_str(&text);
-                let moved = document::Reload::new(&doc.text, &new);
                 doc.text = new;
                 // The file on disk may have been rewritten with different
                 // terminators; the status line has to say what is there now.
@@ -11075,6 +11095,32 @@ mod tests {
         assert!(out.get(&path).is_none());
 
         let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// A notification is not a change. A file rewritten byte for byte — a
+    /// formatter that had nothing to do, a program that saves twice, a touch —
+    /// is read like any other, and what makes it nothing is comparing it with
+    /// what is already here. Stopping there is what keeps a buffer's undo
+    /// history and its colours from being thrown away over and over by
+    /// something writing in the background.
+    #[test]
+    fn a_reload_that_brings_the_same_text_back_costs_the_buffer_nothing() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        // Something to lose: an edit, so there is a history and a version.
+        state.apply(Action::Edit { tab, op: EditOp::Newline }, &w);
+        let text = state.docs[doc].text.to_string();
+        let version = state.docs[doc].version;
+        assert!(!state.docs[doc].undo.is_empty());
+
+        state.apply(Action::FileReloaded { path, text }, &w);
+
+        let doc = &state.docs[state.views[&tab].doc];
+        assert_eq!(doc.version, version, "the buffer was rewritten with itself");
+        assert!(!doc.undo.is_empty(), "the undo history went with it");
+        assert!(!doc.replaced, "a buffer nothing replaced");
+        assert!(!doc.is_dirty(), "it matches the disk now, and says so");
     }
 
     /// A file rewritten under the tab it is open in must not move the user's

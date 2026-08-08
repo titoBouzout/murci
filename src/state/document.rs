@@ -117,6 +117,13 @@ impl Reload {
         Reload { head, tail, old_len, new_len }
     }
 
+    /// Whether the file came back exactly as the buffer already had it — the
+    /// two texts agree from the front all the way to the end of both. Free:
+    /// the prefix scan that answers it is the one the mapping needed anyway.
+    pub fn unchanged(&self) -> bool {
+        self.head == self.old_len && self.old_len == self.new_len
+    }
+
     /// A position above the change stays where it is, one below it moves with
     /// the text, and one *inside* what was replaced keeps its offset within
     /// what replaced it, clamped to the ends of it.
