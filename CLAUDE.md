@@ -248,6 +248,17 @@ delete, the overwrite, the discard, the reset.
   Never a native message box, which answers to the desktop's habits about
   Enter, not to this rule.
 
+## The eleventh hard rule: the user folder is the user's
+
+Never write anything in `<install>/user/`. Not a new default, not a template
+that gained an entry, not a file that "is only an untouched copy anyway". The
+user keeps that folder and resets it themselves.
+
+- **Change `assets/` only.** That is the template, and it is in the repository.
+- **Then say what changed**, in one line, so the user can merge or reset it.
+- **Reading it is fine** — to see what they have. Writing, creating and
+  deleting are not, whatever the file is.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a
@@ -287,17 +298,8 @@ what is active, so the same name works from a chord and from a right-click.
 2. **Commit after each change.** One logical change per commit, with a message
    describing what changed and why. Don't batch unrelated changes into one
    commit, and don't leave work uncommitted at the end of a task.
-3. **A change to a template in `assets/` must reach the user folder.** The user
-   folder's copies are layered *on top of* the built-in defaults and are only
-   written when absent, so a user who already has `keymap.json` will never see
-   a new default binding. Whenever you add or change a file in `assets/` that
-   has a user-folder counterpart, update `<install>/user/<file>` in the
-   same change so the user can see it and edit it.
-   Never clobber their edits: compare their copy against the *previous*
-   template (`git show HEAD:assets/<file>`). Identical means it is an untouched
-   copy — rewrite it freely. Different means they customised it — leave it
-   alone, and tell them what changed so they can merge it themselves.
-   Adding a brand-new template file means creating it in their folder too.
+3. **Change the template, say what changed, and stop** — see the eleventh rule.
+   `<install>/user/` is not ours to write.
 4. Build must be clean — no warnings introduced. `make check` runs a debug build
    plus clippy.
 
