@@ -8969,6 +8969,14 @@ fn apply_at_carets(
             }
             None => op,
         };
+        // Shifting a block of lines leaves it selected, so Tab can be pressed
+        // again — and shift+Tab can take back the level it just added. Asked
+        // before the edits land, of the document they were built against, and
+        // per caret: `line_scoped` is what separates a selection that shifts
+        // its lines from one a tab stop simply replaces.
+        let keep_selection = caret.has_selection()
+            && matches!(op, EditOp::Indent | EditOp::Outdent)
+            && line_scoped(op, doc, &caret);
         let Some((built, cursor)) =
             build_edits(doc, &caret, op, tab_width, separators, close_tags)
         else {
@@ -8993,6 +9001,19 @@ fn apply_at_carets(
                 goal_col: None,
                 primary: caret.primary,
             },
+            _ if keep_selection => {
+                // The same span, where the indentation left it. A selection
+                // pinned to the start of a line stays there — `map_position`
+                // leaves a position that an insertion begins at alone — so the
+                // block still covers whole lines however many times it moves.
+                let (start, end) = caret.range();
+                Caret {
+                    anchor: document::map_position(start, &built),
+                    cursor: document::map_position(end, &built),
+                    goal_col: None,
+                    primary: caret.primary,
+                }
+            }
             _ => Caret {
                 cursor,
                 anchor: cursor,
@@ -9955,6 +9976,25 @@ mod tests {
         // On its own, a bare caret still types rather than indenting.
         let (text, _) = at_carets("ab\n", &[(1, 1)], EditOp::Indent);
         assert_eq!(text, "a   b\n");
+    }
+
+    /// Tab over a block shifts it and leaves it selected, so the next Tab
+    /// shifts the same block again and shift+Tab takes the level back.
+    #[test]
+    fn indenting_a_block_keeps_it_selected() {
+        let (text, carets) = at_carets("ab\ncd\nef\n", &[(0, 6)], EditOp::Indent);
+        assert_eq!(text, "    ab\n    cd\n    ef\n");
+        // Still the same lines: the start of a line stays at the start of it,
+        // and the end moved by what went in above it.
+        assert_eq!(carets, [(0, 14)]);
+        let (text, carets) = at_carets("    ab\n    cd\n    ef\n", &[(0, 14)], EditOp::Outdent);
+        assert_eq!(text, "ab\ncd\nef\n");
+        assert_eq!(carets, [(0, 6)]);
+        // A selection inside one line is a block too, for outdent: it keeps
+        // its columns, less what came off the front.
+        let (text, carets) = at_carets("    abcd\n", &[(6, 8)], EditOp::Outdent);
+        assert_eq!(text, "abcd\n");
+        assert_eq!(carets, [(2, 4)]);
     }
 
     /// Recasing rewrites text in place, so the selections have to survive it —
