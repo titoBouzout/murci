@@ -2905,6 +2905,34 @@ impl AppState {
             // The worker read the file and it is not what this buffer had —
             // the only shape of watcher event that is worth a modal question,
             // and the only one that gets here.
+            // The watcher lost events. What was missed cannot be known, so
+            // what is on screen is asked again — and only what is on screen:
+            // the folders the tree shows and the files that are open. Both are
+            // the bound everything else here works to, and both are quiet when
+            // nothing changed, so a lost event costs a listing per visible
+            // folder and a read per open file, once.
+            Action::FsLostTrack => {
+                // The watches themselves may be what was lost — a directory
+                // replaced under its own name has a live watch on a dead inode
+                // — so they go back on first, before anything is read through
+                // them.
+                w.fs.rewatch();
+                for dir in self.tree().visible_dirs() {
+                    w.fs.list_dir(dir);
+                }
+                let open: Vec<(PathBuf, bool, Option<u64>)> = self
+                    .docs
+                    .values()
+                    .filter_map(|d| Some((d.path.clone()?, d.is_dirty(), d.disk)))
+                    .collect();
+                let binaries = self.reads_binaries();
+                for (path, dirty, known) in open {
+                    match dirty {
+                        false => w.fs.reload_file(path, binaries, known),
+                        true => w.fs.check_file(path, binaries, known),
+                    }
+                }
+            }
             Action::FileDiffers { path } => {
                 let Some(id) = self.doc_by_path(&path) else { return };
                 // Whatever this file was when its history was stored, it is not
@@ -10892,6 +10920,45 @@ mod tests {
     /// a file nobody changed is worth.
     fn quiet(rx: &crossbeam_channel::Receiver<Action>) -> bool {
         rx.recv_timeout(std::time::Duration::from_millis(250)).is_err()
+    }
+
+    /// A watcher that lost events says so, and what is on screen is asked
+    /// again — the files that are open and the folders the tree shows. The
+    /// kernel's queue overflows under a checkout or an unpack, and everything
+    /// derived from the events that were dropped is a guess until something
+    /// asks; nothing else ever will.
+    #[test]
+    fn a_watcher_that_lost_track_asks_again_for_what_is_on_screen() {
+        let dir = std::env::temp_dir().join(format!("te-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "on disk\n").unwrap();
+        let path = path.canonicalize().unwrap();
+
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state
+            .docs
+            .insert(Document::new(Some(path.clone()), Rope::from_str("on disk\n")));
+        state.open_doc_tab(doc);
+
+        // Changed while the watcher was not looking: no event will ever name
+        // it, and the buffer would sit on text that is no longer the file.
+        std::fs::write(&path, "changed while nobody looked\n").unwrap();
+        state.apply(Action::FsLostTrack, &w);
+        answer(&mut state, &w, &rx);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "changed while nobody looked\n",
+            "the buffer was left on a version of the file that is gone"
+        );
+
+        // And a second one, with nothing having changed, is silent: asking
+        // again is not the same as reloading.
+        state.apply(Action::FsLostTrack, &w);
+        assert!(quiet(&rx), "asking again answered a file that did not change");
+
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// A file changed by something else follows the disk when nothing here

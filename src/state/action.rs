@@ -527,6 +527,13 @@ pub enum Action {
     FileIsBinary { path: PathBuf },
     /// A file re-read from disk for a document that is already open.
     FileReloaded { path: PathBuf, text: String, disk: Option<u64> },
+    /// The watcher missed something: the kernel's event queue overflowed, or a
+    /// watch failed. What was missed is unknowable, so what is *on screen* is
+    /// asked again — the folders the tree shows and the files that are open,
+    /// which is the same bound everything else here works to. Neither costs
+    /// anything when nothing changed: a listing is one call per visible folder,
+    /// and a re-read that finds the same text is answered with silence.
+    FsLostTrack,
     /// The file at this path is no longer what the buffer holding it last
     /// agreed with it on, and that buffer has been edited here — so this is a
     /// question, not a reload. Carries no text: what to do about it is the

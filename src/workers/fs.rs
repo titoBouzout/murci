@@ -386,6 +386,30 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
         Duration::from_millis(100),
         None,
         move |res: DebounceEventResult| {
+            // The watcher lost track. The kernel's queue overflowed, or a
+            // backend went away and came back: events happened that will never
+            // be delivered, and everything derived from them is now a guess.
+            // Notify says so with a flag rather than with a path, and an error
+            // says the same thing more loudly — either way what is on screen
+            // has to be asked again, because nothing else will ever mention it.
+            let lost = match &res {
+                Ok(events) => events.iter().any(|e| e.need_rescan()),
+                Err(errors) => {
+                    for error in errors {
+                        if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+                            let _ = watch_actions.send(Action::Error(
+                                "the system ran out of file watches: changes on \
+                                 disk may go unnoticed"
+                                    .into(),
+                            ));
+                        }
+                    }
+                    true
+                }
+            };
+            if lost {
+                let _ = watch_actions.send(Action::FsLostTrack);
+            }
             if let Ok(events) = res {
                 // A rename another program performed, when the platform is
                 // kind enough to report both halves of it as one event. That
