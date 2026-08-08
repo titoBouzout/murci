@@ -1513,13 +1513,7 @@ fn draw(
     // press rather than on the click: a control acts when it is pressed, and a
     // press that egui reports as both a drag and a click would otherwise fold
     // and unfold in one gesture.
-    // Cleared whenever the button is simply not down, rather than on the
-    // release event: a press and release inside one frame would otherwise leave
-    // the flag set with nothing holding it, and swallow the next press.
     let fold_press = response.id.with("fold_press");
-    if !ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)) {
-        ui.data_mut(|d| d.remove::<bool>(fold_press));
-    }
     if let Some(pos) = response.interact_pointer_pos().filter(|_| !on_rail) {
         let arrow = (fold_w > 0.0
             && pos.x >= rect.left() + gutter_edge - fold_w
@@ -1828,6 +1822,19 @@ fn draw(
                 }
             }
         }
+    }
+
+    // The arrow has had the whole gesture. Cleared *here* rather than where it
+    // is set, because the frame that releases the button is the frame egui
+    // reports the click on: clearing it up there would hand that click straight
+    // to the gutter behind the arrow, which selects the line — which is exactly
+    // what a press on the arrow was supposed not to do.
+    //
+    // On "the button is not down" rather than on the release event, so a
+    // release that never arrives — the window losing focus mid-press — cannot
+    // leave the flag set and swallow the next press.
+    if !ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary)) {
+        ui.data_mut(|d| d.remove::<bool>(fold_press));
     }
 
     // An I-beam over the text, an arrow over the gutter and the rails: the

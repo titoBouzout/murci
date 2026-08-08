@@ -13663,6 +13663,118 @@ mod tests {
         assert!(folds.fold_at(0).is_none());
     }
 
+    /// A press on the fold arrow folds, and does *nothing else*.
+    ///
+    /// The gutter's own meaning for a click is "select this line", and the
+    /// arrow sits inside the gutter — so a press that reaches both leaves the
+    /// line selected under a block that just closed. It has gone wrong twice:
+    /// once because the gesture was judged by where the pointer is *now*, and
+    /// once because the flag saying "this one is the arrow's" was cleared at
+    /// the top of the very frame egui reports the click on.
+    ///
+    /// So this drives real frames — hover, press, release — and asserts the
+    /// invariant across the whole width of the gutter rather than at one
+    /// carefully computed pixel: wherever a press lands, it either folds or
+    /// selects, never both. And at least one of them has to fold, or the sweep
+    /// missed the arrows and the test is saying nothing.
+    #[test]
+    fn a_press_on_the_fold_arrow_folds_and_does_not_also_select_the_line() {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/f.rs")),
+            Rope::from_str("fn a() {\n    one();\n    two();\n}\n"),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+
+        let ctx = egui::Context::default();
+        let frame = |state: &AppState, events: Vec<egui::Event>| -> Vec<Action> {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let _ = ctx.run_ui(raw, |ui| actions = crate::ui::render(state, ui));
+            actions
+        };
+
+        // Where the first line is on screen, in the editor's own geometry: a
+        // hover popup anchored to a character hangs just under its row, so the
+        // row is just above the popup and the text starts at its left edge.
+        let request = state.next_ask;
+        state.next_ask += 1;
+        state.asks.insert(
+            request,
+            PendingAsk {
+                kind: Ask::Hover,
+                view: tab,
+                anchor: 1,
+                doc,
+                version: state.docs[doc].version,
+                peek: false,
+                auto: true,
+                formatted: true,
+            },
+        );
+        state.apply(
+            Action::LspReply { request, reply: LspReply::Hover("what it is".into()) },
+            &workers,
+        );
+        frame(&state, Vec::new());
+        let area = ctx
+            .memory(|m| m.area_rect(egui::Id::new(("popup", state.win().popups[0].id))))
+            .expect("the popup was not drawn");
+        state.apply(Action::CloseAllPopups, &workers);
+        let (text_x0, row_y) = (area.left(), area.top() - 8.0);
+
+        let press = |state: &mut AppState, at: egui::Pos2| -> Vec<Action> {
+            let button = |pressed: bool| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            // Hover first: egui reports no interaction for a press on a widget
+            // the pointer has not arrived at.
+            frame(state, vec![egui::Event::PointerMoved(at)]);
+            let mut actions = frame(state, vec![egui::Event::PointerMoved(at), button(true)]);
+            actions.extend(frame(state, vec![egui::Event::PointerMoved(at), button(false)]));
+            actions
+        };
+
+        let mut folded_anywhere = false;
+        // Across the gutter, from its outer edge to the first character.
+        let mut x = text_x0 - 60.0;
+        while x < text_x0 {
+            let at = egui::Pos2::new(x, row_y);
+            let actions = press(&mut state, at);
+            let folds = actions
+                .iter()
+                .filter(|a| matches!(a, Action::Fold { .. }))
+                .count();
+            let selects = actions
+                .iter()
+                .any(|a| matches!(a, Action::SelectLine { .. } | Action::PlaceCursor { .. }));
+            if folds > 0 {
+                folded_anywhere = true;
+                assert!(!selects, "a press at {x} folded and selected the line");
+                assert_eq!(folds, 1, "a press at {x} toggled the fold twice");
+            }
+            // Whatever it did, put the view back for the next press.
+            state.apply(Action::UnfoldAll { tab }, &workers);
+            x += 2.0;
+        }
+        assert!(
+            folded_anywhere,
+            "the sweep never hit an arrow: text starts at {text_x0}"
+        );
+    }
+
     /// Typing above a fold moves every offset it holds, including the one a
     /// motion steps out to. It used to move all but that one, so a Right at the
     /// end of a folded line landed a character short for every character typed
