@@ -1655,8 +1655,9 @@ impl AppState {
                 if self.doc_by_path(&path).is_some() {
                     // The buffer differs from the disk on purpose here — that
                     // is what was asked about — so the answer is wanted
-                    // whatever the file holds.
-                    w.fs.reload_file(path, self.reads_binaries(), None);
+                    // whatever the file holds, and worth complaining about if
+                    // it cannot be read.
+                    w.fs.revert_file(path, self.reads_binaries());
                 }
             }
             Action::MoveTab { from, to } => {
@@ -2799,6 +2800,13 @@ impl AppState {
             }
             Action::FileReloaded { path, text, disk } => {
                 let Some(id) = self.doc_by_path(&path) else { return };
+                // A save of this buffer went out after the read did. What the
+                // read found is the file *before* that write, so following it
+                // would put the buffer back to what the disk is about to stop
+                // holding — and the save's own reply is the one that knows.
+                if self.saving.contains_key(&path) {
+                    return;
+                }
                 let Some(doc) = self.docs.get(id) else { return };
                 // Where everything in this buffer moved to. Worked out before
                 // the rope is replaced, because it is the two texts that say
@@ -2971,13 +2979,25 @@ impl AppState {
                 // — so they go back on first, before anything is read through
                 // them.
                 w.fs.rewatch();
-                for dir in self.tree().visible_dirs() {
+                // Every window's folders, because the watches were every
+                // window's. The listings are shared, so this is one call per
+                // folder however many windows are showing it.
+                let mut dirs: Vec<PathBuf> = self
+                    .windows
+                    .iter()
+                    .flat_map(|win| win.tree.visible_dirs())
+                    .collect();
+                dirs.sort();
+                dirs.dedup();
+                for dir in dirs {
                     w.fs.list_dir(dir);
                 }
                 let open: Vec<(PathBuf, bool, Option<u64>)> = self
                     .docs
                     .values()
                     .filter_map(|d| Some((d.path.clone()?, d.is_dirty(), d.disk)))
+                    // A write of ours in flight will say what that file holds.
+                    .filter(|(path, _, _)| !self.saving.contains_key(path))
                     .collect();
                 let binaries = self.reads_binaries();
                 for (path, dirty, known) in open {
@@ -2985,6 +3005,14 @@ impl AppState {
                         false => w.fs.reload_file(path, binaries, known),
                         true => w.fs.check_file(path, binaries, known),
                     }
+                }
+                // And the editor's own files, which are in force whether or not
+                // a tab is showing them: a keymap edited during the events that
+                // were lost would otherwise stay unread until it was edited
+                // again. A handful of files, each answered only if it changed.
+                for path in crate::user::our_files() {
+                    let known = self.user_marks.get(&path).copied();
+                    w.fs.check_file(path, binaries, known);
                 }
             }
             // A file of ours has been written, and this is what it holds. The
@@ -2999,6 +3027,12 @@ impl AppState {
             // one of the editor's own files, which is a setting to read again.
             // Both, when a config file is also open in a tab.
             Action::FileDiffers { path, disk } => {
+                // Same as a reload: a save that went out after the read did
+                // makes this answer about a version of the file that is on its
+                // way to being replaced by ours.
+                if self.saving.contains_key(&path) {
+                    return;
+                }
                 if let Some(kind) = crate::user::user_file(&path) {
                     // Differs from what the *buffer* had, but it may still be
                     // exactly what the editor wrote a moment ago — a tab open
@@ -3161,7 +3195,13 @@ impl AppState {
                     // A write of ours still in flight settles this itself: its
                     // reply says what the file holds, and reading it half
                     // written would answer about neither version.
-                    if self.saving.contains_key(path) || !path.is_file() {
+                    //
+                    // Whether the file is still there is not asked here — that
+                    // is a `stat` per path on the UI thread, and the worker is
+                    // about to open it anyway. A file that has gone answers
+                    // with silence, because `known` says this read came from a
+                    // notification rather than from somebody asking.
+                    if self.saving.contains_key(path) {
                         continue;
                     }
                     // What we last agreed this file held — the buffer's, or,
@@ -3187,13 +3227,21 @@ impl AppState {
                 // Relist only what is actually on screen. A change in a folder
                 // watched for an open file's sake, or remembered as expanded
                 // inside a collapsed one, has no rows to correct.
+                //
+                // Every window, not the focused one: the watches are the union
+                // of what all of them show, so a folder open in the window
+                // behind this one is a folder whose rows have to keep up. The
+                // listing is shared, so one relist answers for all of them.
+                let shown = |state: &AppState, path: &Path| {
+                    state.windows.iter().any(|win| win.tree.shows_open(path))
+                };
                 for path in &paths {
                     if let Some(parent) = path.parent() {
-                        if self.tree().shows_open(parent) {
+                        if shown(self, parent) {
                             dirs.insert(parent.to_path_buf());
                         }
                     }
-                    if self.tree().shows_open(path) {
+                    if shown(self, path) {
                         dirs.insert(path.clone());
                     }
                 }
@@ -3812,7 +3860,7 @@ impl AppState {
         match path {
             // Reverting: the disk is wanted whatever it holds, because what
             // is being thrown away is the buffer.
-            Some(path) => w.fs.reload_file(path, self.reads_binaries(), None),
+            Some(path) => w.fs.revert_file(path, self.reads_binaries()),
             None => self.set_status("nothing to reload: this buffer has no file"),
         }
     }
@@ -10971,6 +11019,47 @@ mod tests {
         rx.recv_timeout(std::time::Duration::from_millis(250)).is_err()
     }
 
+    /// A save of ours in flight is not re-read, even when the watcher has just
+    /// admitted it lost track. The file is half written by definition, and its
+    /// own reply is about to say what it holds.
+    #[test]
+    fn losing_track_does_not_read_a_file_we_are_in_the_middle_of_writing() {
+        let dir = std::env::temp_dir().join(format!("te-lost-saving-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "on disk\n").unwrap();
+        let path = path.canonicalize().unwrap();
+
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state
+            .docs
+            .insert(Document::new(Some(path.clone()), Rope::from_str("mine\n")));
+        state.open_doc_tab(doc);
+        state.saving.insert(path.clone(), state.docs[doc].version);
+
+        state.apply(Action::FsLostTrack, &w);
+        // The tree relists — that is what losing track means — but nothing
+        // answers about the file being written.
+        // Only about *this* file: losing track also asks about the editor's
+        // own files, which is the point of it.
+        let mut answered = false;
+        while let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
+            answered |= match &action {
+                Action::FileReloaded { path: at, .. } | Action::FileDiffers { path: at, .. } => {
+                    *at == path
+                }
+                _ => false,
+            };
+            state.apply(action, &w);
+        }
+        assert!(!answered, "a file we are in the middle of writing was read");
+        assert_eq!(state.docs[doc].text.to_string(), "mine\n");
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
     /// A watcher that lost events says so, and what is on screen is asked
     /// again — the files that are open and the folders the tree shows. The
     /// kernel's queue overflows under a checkout or an unpack, and everything
@@ -11002,10 +11091,21 @@ mod tests {
             "the buffer was left on a version of the file that is gone"
         );
 
-        // And a second one, with nothing having changed, is silent: asking
-        // again is not the same as reloading.
+        // And a second one, with nothing having changed, says nothing about
+        // that file: asking again is not the same as reloading. (It does ask
+        // about the editor's own files, which is the other half of what losing
+        // track means, so this looks only at the one that matters here.)
         state.apply(Action::FsLostTrack, &w);
-        assert!(quiet(&rx), "asking again answered a file that did not change");
+        let mut answered = false;
+        while let Ok(action) = rx.recv_timeout(std::time::Duration::from_millis(300)) {
+            answered |= match &action {
+                Action::FileReloaded { path: at, .. } | Action::FileDiffers { path: at, .. } => {
+                    *at == path
+                }
+                _ => false,
+            };
+        }
+        assert!(!answered, "asking again answered a file that did not change");
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
@@ -11072,6 +11172,120 @@ mod tests {
         assert!(state.win().dialog.is_some(), "a new change is a new question");
 
         let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// A folder shown by a window that is not the focused one still keeps up.
+    ///
+    /// The watches are the union of every window's, so events arrive for
+    /// folders the window in front is not showing — and the listing they
+    /// correct is shared, so one relist answers for all of them. Asking only
+    /// the focused window left the other one drawing rows for files that were
+    /// no longer there.
+    #[test]
+    fn a_folder_shown_by_another_window_is_relisted_too() {
+        let dir = std::env::temp_dir().join(format!("te-twowin-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("one.txt"), "one\n").unwrap();
+        let dir = dir.canonicalize().unwrap();
+
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        // The second window is the one showing the folder; the first is
+        // focused and shows nothing.
+        state.apply(Action::NewWindow, &w);
+        let windows: Vec<WindowId> = state.windows.iter().map(|win| win.id).collect();
+        assert_eq!(windows.len(), 2);
+        state.window = windows[1];
+        state.win_mut().tree.reset(dir.clone());
+        state.window = windows[0];
+
+        // Something appears in it while the other window is in front.
+        std::fs::write(dir.join("two.txt"), "two\n").unwrap();
+        state.apply(Action::FsChanged(vec![dir.join("two.txt")]), &w);
+        answer(&mut state, &w, &rx);
+
+        let listing = state
+            .tree_cache
+            .listings
+            .get(&dir)
+            .expect("the folder was never listed");
+        assert!(
+            listing.entries.iter().any(|e| e.name == "two.txt"),
+            "the window behind is still drawing the folder as it was"
+        );
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// A file that was deleted is not read back, and says nothing.
+    ///
+    /// The watcher reports the deletion like any other change; the buffer keeps
+    /// what it has, and the row goes from the tree. What must not happen is an
+    /// error in front of the user about a file they just deleted — and the
+    /// question of whether it is still there is not asked on the UI thread at
+    /// all, since the worker is about to open it anyway.
+    #[test]
+    fn a_deleted_file_is_not_read_back_and_says_nothing() {
+        let dir = std::env::temp_dir().join(format!("te-deleted-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gone.txt");
+        std::fs::write(&path, "here\n").unwrap();
+        let path = path.canonicalize().unwrap();
+
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state
+            .docs
+            .insert(Document::new(Some(path.clone()), Rope::from_str("here\n")));
+        state.open_doc_tab(doc);
+        // It has been read once, so the editor knows what it held.
+        state.docs[doc].disk = Some(crate::workers::fs::mark("here\n"));
+
+        crate::workers::delete::file(&path).unwrap();
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        assert!(quiet(&rx), "a deleted file was answered");
+        assert_eq!(state.docs[doc].text.to_string(), "here\n", "the buffer kept it");
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// A read that was already on its way when the user saved does not land on
+    /// top of the save.
+    ///
+    /// The triage will not ask for a read while a write is in flight, but a
+    /// read asked for a moment *before* the save can still be in the worker
+    /// when it goes out. What it found is the file as it was before our write,
+    /// so following it would put the buffer back to what the disk is about to
+    /// stop holding — and would leave the file and the buffer disagreeing about
+    /// which is which.
+    #[test]
+    fn an_answer_that_crossed_a_save_of_ours_is_dropped() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("mine".into()) }, &w);
+        let mine = state.docs[doc].text.to_string();
+
+        // The save goes out; the reply has not come back yet.
+        state.saving.insert(path.clone(), state.docs[doc].version);
+
+        // A read that started before it, arriving now.
+        state.apply(
+            Action::FileReloaded {
+                path: path.clone(),
+                text: "what was on disk before\n".into(),
+                disk: None,
+            },
+            &w,
+        );
+        assert_eq!(state.docs[doc].text.to_string(), mine, "the save was undone by a read");
+
+        // And the question form of it, which would have asked about a change
+        // that is ours.
+        state.apply(Action::FileDiffers { path, disk: None }, &w);
+        assert!(state.win().dialog.is_none(), "asked about our own save");
     }
 
     /// A write of ours is recognised by what is in the file, not by a clock.

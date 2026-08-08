@@ -516,6 +516,22 @@ fn templates_at() -> Option<Vec<(PathBuf, &'static str)>> {
         .collect()
 }
 
+/// Every file the editor keeps: the ones it ships a template for and the ones
+/// it creates empty and then writes to. What "one of ours" means when the
+/// question is asked about a set rather than about one path — a watcher that
+/// lost events has to ask about all of them, since it cannot know which one it
+/// missed.
+///
+/// The paths honour the per-file overrides, so it names the files the editor
+/// actually reads.
+pub fn our_files() -> Vec<PathBuf> {
+    TEMPLATES
+        .iter()
+        .chain(DATA_FILES)
+        .filter_map(|(name, _)| path_for(name))
+        .collect()
+}
+
 /// Same, but hand back one file inside it — what a menu entry that opens the
 /// keymap needs. Honours the per-file overrides, so `$TEXTEDITOR_KEYMAP` opens
 /// the file the editor actually reads.

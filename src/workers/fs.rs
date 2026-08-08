@@ -77,7 +77,13 @@ pub enum FsRequest {
     /// there is nothing for the UI thread to be told. `None` forces the answer,
     /// which is what a revert asks for — there the buffer differs from the disk
     /// on purpose, and the disk is what is wanted.
-    ReloadFile { path: PathBuf, binary: bool, known: Option<u64> },
+    ///
+    /// `asked` is whether somebody is waiting for the answer. A read that came
+    /// from a notification and finds the file gone says nothing — the deletion
+    /// is the tree's news, not an error to put in front of the person who
+    /// deleted it — while a revert reports what went wrong, because it was
+    /// asked for and an answer is expected.
+    ReloadFile { path: PathBuf, binary: bool, known: Option<u64>, asked: bool },
     /// The same read, for a buffer that has been edited here: the file is not
     /// followed, it is *asked about*, and only when it really differs from what
     /// the buffer and it last agreed on. The text is not sent — the question is
@@ -179,7 +185,13 @@ impl FsHandle {
     /// `known` is the mark of the text the buffer and the disk last agreed on;
     /// `None` says answer whatever the file holds. See `FsRequest::ReloadFile`.
     pub fn reload_file(&self, path: PathBuf, binary: bool, known: Option<u64>) {
-        let _ = self.io.send(FsRequest::ReloadFile { path, binary, known });
+        let _ = self.io.send(FsRequest::ReloadFile { path, binary, known, asked: false });
+    }
+    /// The same read, asked for by a person: a revert, or the answer to "it
+    /// changed on disk, reload it?". Whatever the file holds is what is wanted,
+    /// and if it cannot be read that is worth saying.
+    pub fn revert_file(&self, path: PathBuf, binary: bool) {
+        let _ = self.io.send(FsRequest::ReloadFile { path, binary, known: None, asked: true });
     }
     /// Is this file still what the buffer and it last agreed on? Answered only
     /// when it is not, with `FileDiffers` and no text. See `FsRequest::CheckFile`.
@@ -644,7 +656,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         let _ = actions.send(Action::FileFailed { path, error });
                     }
                 },
-                FsRequest::ReloadFile { path, binary, known } => {
+                FsRequest::ReloadFile { path, binary, known, asked } => {
                     let read = read_file(&path, binary);
                     // The read took as long as it took, and the file may have
                     // been written again while it ran. Whatever arrived
@@ -681,9 +693,14 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                             path.display()
                         )));
                     }
-                    Err(e) => {
+                    // Gone, or unreadable. Only worth saying to somebody who
+                    // asked: a file deleted while the editor happened to be
+                    // watching its folder is a row disappearing from the tree,
+                    // not an error.
+                    Err(e) if asked => {
                         let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
                     }
+                    Err(_) => {}
                     }
                 }
                 // Read, marked, and thrown away: what is wanted is the one bit of
@@ -1405,6 +1422,101 @@ mod tests {
         assert_eq!(answers.last().map(String::as_str), Some("the last word\n"));
 
         let _ = delete::dir_all(&root);
+    }
+
+    /// A read that came from a notification and finds nothing says nothing; one
+    /// a person asked for says what went wrong.
+    ///
+    /// Deleting a file is not an error, and the folder it was in reports it
+    /// like any other change — the row goes, the buffer keeps what it has. A
+    /// revert is the other way round: somebody is waiting for an answer.
+    #[test]
+    fn a_file_that_is_gone_is_only_reported_to_whoever_asked() {
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!("te-gone-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("deleted.txt");
+
+        let (workers, rx) = crate::workers::Workers::new();
+        workers.fs.reload_file(path.clone(), false, Some(1));
+        assert!(
+            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "a file the user deleted was reported as an error"
+        );
+        // And with nothing known about it either: what makes it quiet is that
+        // nobody was waiting, not what we happened to know.
+        workers.fs.reload_file(path.clone(), false, None);
+        assert!(rx.recv_timeout(Duration::from_millis(250)).is_err());
+
+        workers.fs.revert_file(path, false);
+        assert!(
+            matches!(
+                rx.recv_timeout(Duration::from_secs(5)),
+                Ok(Action::Error(_))
+            ),
+            "a revert of a file that is not there said nothing"
+        );
+
+        let _ = delete::dir_all(&root);
+    }
+
+    /// A folder the sidebar stops showing stops letting its contents through.
+    ///
+    /// The set the watcher filters against is rebuilt whenever a scope changes
+    /// its mind, so collapsing a folder is the same act as dropping its watch:
+    /// what is on screen decides, at every moment.
+    #[test]
+    fn what_gets_through_follows_what_the_scopes_still_want() {
+        let dir = |s: &str| PathBuf::from(s);
+        let mut watches = Watches::default();
+        watches.declare(WatchScope::Tree, vec![dir("/p"), dir("/p/src")], Vec::new());
+        assert!(watches.interest().wants(&dir("/p/src/main.rs")));
+
+        // `/p/src` is collapsed. Nothing here has anything in it open, so its
+        // contents stop mattering — and the watch on it goes too.
+        watches.declare(WatchScope::Tree, vec![dir("/p")], Vec::new());
+        assert!(!watches.interest().wants(&dir("/p/src/main.rs")));
+        assert!(watches.interest().wants(&dir("/p/src")), "the row for it is still drawn");
+
+        // A file opened inside it puts that one file back, and nothing else.
+        watches.declare(
+            WatchScope::Docs,
+            vec![dir("/p/src")],
+            vec![dir("/p/src/main.rs")],
+        );
+        assert!(watches.interest().wants(&dir("/p/src/main.rs")));
+        assert!(!watches.interest().wants(&dir("/p/src/other.rs")));
+    }
+
+    /// Only a re-read is ever coalesced away. A write, a rename, a delete is
+    /// something the user asked for once, and two of them are two things that
+    /// have to happen — dropping one because another request names the same
+    /// path would lose work.
+    #[test]
+    fn only_a_re_read_is_ever_dropped() {
+        let path = PathBuf::from("/p/a.rs");
+        let follows = |req: FsRequest| req.follows().is_some();
+        assert!(follows(FsRequest::ReloadFile {
+            path: path.clone(),
+            binary: false,
+            known: None,
+            asked: false,
+        }));
+        assert!(follows(FsRequest::CheckFile {
+            path: path.clone(),
+            binary: false,
+            known: None,
+        }));
+        // Opening a file is not a re-read of it: its answer *is* the tab.
+        assert!(!follows(FsRequest::ReadFile { path: path.clone(), binary: false }));
+        assert!(!follows(FsRequest::WriteFile(path.clone(), Rope::from_str("x"))));
+        assert!(!follows(FsRequest::Create { path: path.clone(), dir: false }));
+        assert!(!follows(FsRequest::Remove {
+            paths: vec![path.clone()],
+            permanent: false,
+        }));
+        assert!(!follows(FsRequest::Rename { from: path.clone(), to: path }));
     }
 
     /// A re-read that finds the same text says nothing at all.
