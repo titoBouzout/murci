@@ -430,7 +430,18 @@ pub enum Action {
     /// colours in hand do not already cover it.
     HighlightWindow { doc: DocId, first: usize, last: usize },
     Scroll { tab: TabId, dx: f32, dy: f32 },
-    ScrollTo { tab: TabId, y: f32, x: f32 },
+    /// Put the view here. `follow` says whose idea it was: the editor
+    /// following its caret keeps the view following it, and a scroll the user
+    /// asked for — the rail, the wheel's glide — stops it, which is the only
+    /// thing that may leave a caret off screen.
+    ScrollTo { tab: TabId, y: f32, x: f32, follow: bool },
+    /// The caret is on screen again in a view that had been scrolled away from
+    /// it, so that view follows it from here on. Only the frame that lays the
+    /// text out knows this, which is why it is an action and not a rule in
+    /// `apply`. `y`/`x` are the scroll it was worked out from: a scroll that
+    /// has moved since means the answer is about a screen that no longer
+    /// exists, and it is dropped rather than fighting whatever moved it.
+    FollowCaret { tab: TabId, y: f32, x: f32 },
     GotoLine { tab: TabId, line: usize },
     /// Go to a symbol picked out of the list of what a file declares, and mark
     /// the name it lands on so the answer is visible once the list has gone.

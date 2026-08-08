@@ -1665,16 +1665,36 @@ fn draw(
     actions.extend(clicked_mark);
 
     // Follow the caret. The editor cannot mutate scroll, so it asks.
-    if view.scroll_to_cursor {
-        let rows = (rect.height() / row_h).floor().max(1.0) as usize;
-        // How much of the file is kept beyond the caret. Zero by default, so a
-        // click near an edge leaves the text exactly where the user aimed at
-        // it; bounded by half the view, because a margin that reaches both
-        // edges at once would have the two branches below pulling against each
-        // other every frame.
-        let margin = state.settings().scroll_off.min(rows.saturating_sub(1) / 2);
+    //
+    // Where the caret is comes out of the layout that was just painted, not out
+    // of its line number: under wrapping a document line says nothing about how
+    // many rows stand above it, which is exactly how toggling word wrap used to
+    // leave the caret off the bottom of a view that thought it was showing it.
+    //
+    // And it is asked on every frame the view is following, not only on the
+    // frame a caret moved — the text moves under the caret too. Word wrap, the
+    // zoom, the font, a window resized, a sidebar dragged wider: each of them
+    // relays the rows without touching a caret, and the frame that lays them
+    // out again is the one that can see the caret has gone off screen. While it
+    // is on screen this costs one walk of the rows already laid out and asks
+    // for nothing.
+    let rows = rows_fit;
+    // How much of the file is kept beyond the caret. Zero by default, so a
+    // click near an edge leaves the text exactly where the user aimed at it;
+    // bounded by half the view, because a margin that reaches both edges at
+    // once would have no scroll that satisfies it.
+    let margin = state.settings().scroll_off.min(rows.saturating_sub(1) / 2);
+    // The caret's visual row, counted from the top edge of the text. `None` is
+    // a caret that was not laid out at all — above the first row or past the
+    // last — and `frac` is what the top row is scrolled up by, so a row half
+    // off the top does not count as on screen.
+    let here = layout.caret(&m, cursor);
+    let row = here.map(|(index, _)| index as f32 - frac);
+    let on_screen =
+        |row: f32| row >= margin as f32 && row + 1.0 + margin as f32 <= rows as f32;
+    if view.follow_cursor {
         let mut y = view.scroll_y;
-        let top = view.scroll_y as usize;
+        let mut x = view.scroll_x;
         if view.center_cursor {
             // Somebody arrived here — a line number, a symbol out of a list —
             // so the line goes in the middle with its neighbours around it,
@@ -1682,30 +1702,67 @@ fn draw(
             // `ScrollTo` clamps, so the top and the bottom of a file simply do
             // not centre, which is the only sensible thing they can do.
             y = cursor_line.saturating_sub(rows / 2) as f32;
-        } else if cursor_line < top + margin {
-            y = cursor_line.saturating_sub(margin) as f32;
-        } else if cursor_line + margin >= top + rows {
-            y = (cursor_line + margin + 1).saturating_sub(rows) as f32;
+        } else if !row.is_some_and(on_screen) {
+            // The window of scrolls this view may sit in: `low` holds the
+            // caret's own row off the bottom edge, `high` holds its line's top
+            // off the top one, both keeping the margin clear. The scroll is
+            // clamped into that window rather than aimed at one of its edges —
+            // so it moves as little as it can, and, because neither end is
+            // worked out from where the view happens to be, the answer cannot
+            // disagree with itself two frames running.
+            let low = first_line_showing(
+                doc,
+                state.settings().tab_width,
+                wrap,
+                rows.saturating_sub(margin),
+                cursor_line,
+                cursor,
+            ) as f32;
+            let high = cursor_line.saturating_sub(margin) as f32;
+            // A line that is taller than the window has no scroll that answers
+            // both — scrolling is in whole lines — so the bottom edge wins and
+            // the caret stays on screen.
+            y = if low > high { low } else { y.clamp(low, high) };
         }
+        // Never past the end: the same clamp `ScrollTo` applies, so a view
+        // already as far as it goes asks for nothing rather than asking for the
+        // same impossible line on every frame.
+        y = y.clamp(0.0, max_scroll);
 
-        // Wrapped text never scrolls sideways, so following the caret across
-        // is only a question when it does not.
-        let mut x = 0.0;
-        if !view.word_wrap {
-            let (line_start, line_end) = doc.line_range(cursor_line);
-            let raw: String = doc.text.slice(line_start..line_end).to_string();
-            let (_, cols, _) = expand(&raw, state.settings().tab_width, false);
-            let col = cols[(cursor.clamp(line_start, line_end) - line_start).min(cols.len() - 1)]
-                as f32;
-            x = view.scroll_x;
-            if col < x + 2.0 {
+        // Wrapped text never scrolls sideways, so following the caret across is
+        // only a question when it does not — and the answer is already drawn:
+        // the caret's x is where the paint pass put it, which is its column
+        // less the columns scrolled off. No line is expanded to work it out. A
+        // caret with no row yet leaves it alone; the scroll above brings the
+        // row back, and the frame that lays it out is the one that can say
+        // where across it sits.
+        if view.word_wrap {
+            x = 0.0;
+        } else if let Some((_, caret_x)) = here {
+            let col = (caret_x - rect.left() - gutter_w) / char_w + view.scroll_x;
+            if col < view.scroll_x + 2.0 {
                 x = (col - 2.0).max(0.0);
-            } else if col > x + view_cols - 3.0 {
+            } else if col > view.scroll_x + view_cols - 3.0 {
                 x = col - view_cols + 3.0;
             }
         }
 
-        actions.push(Action::ScrollTo { tab, y, x });
+        // Arriving is answered once, so a centre asks even when it changes
+        // nothing; a follow that has nothing to move keeps quiet.
+        if view.center_cursor || y != view.scroll_y || x != view.scroll_x {
+            actions.push(Action::ScrollTo { tab, y, x, follow: true });
+        }
+    } else if row.is_some_and(on_screen) {
+        // Not following, and the caret is back on screen with its margin clear:
+        // this view follows it again. The margin is part of the test on
+        // purpose — armed the moment the caret merely appeared, the follow
+        // would immediately scroll to clear the margin and drag the view out of
+        // the user's hands while they were still scrolling.
+        actions.push(Action::FollowCaret {
+            tab,
+            y: view.scroll_y,
+            x: view.scroll_x,
+        });
     }
 
     actions
@@ -2644,24 +2701,74 @@ fn wrap_rows(raw: &str, cols: &[u32], n: usize, width: usize) -> Vec<(usize, usi
 /// moment the window is full, so it costs the height of the window and never
 /// the length of the file.
 fn tail_line(doc: &Document, tab_width: usize, wrap: Option<usize>, rows: usize) -> usize {
-    let line_count = doc.len_lines();
+    // The end of the file is the last character of the last line: the whole of
+    // that line has to fit, however many rows it wraps to.
+    let last = doc.len_lines().saturating_sub(1);
+    first_line_showing(doc, tab_width, wrap, rows, last, doc.line_range(last).1)
+}
+
+/// The first line to scroll to for `cursor` to be on the bottom row of a window
+/// `rows` tall — the least this view can scroll and still show it.
+///
+/// Counted in the rows the text *occupies*: with wrap on, one line is many
+/// rows, and the line above the caret may be worth a screenful on its own.
+/// Walked backwards from the caret and stopped the moment the window is full,
+/// so it costs the height of the window and never the length of the file.
+///
+/// A line taller than the window answers with itself — its top at the top edge
+/// — because a scroll measured in whole lines cannot go further, and answering
+/// with the line above would put the caret further down still.
+fn first_line_showing(
+    doc: &Document,
+    tab_width: usize,
+    wrap: Option<usize>,
+    rows: usize,
+    cursor_line: usize,
+    cursor: usize,
+) -> usize {
     let Some(width) = wrap else {
-        return line_count.saturating_sub(rows);
+        return (cursor_line + 1).saturating_sub(rows);
     };
-    let mut used = 0usize;
-    let mut line = line_count;
+    let width = width.max(1);
+    // The caret's own line counts only as far as the caret: the rows of it that
+    // hang below are not what has to be on screen.
+    let offset = cursor.saturating_sub(doc.line_range(cursor_line).0);
+    let mut used = line_rows(doc, tab_width, width, cursor_line, Some(offset));
+    let mut line = cursor_line;
     while line > 0 {
-        let (start, end) = doc.line_range(line - 1);
-        let raw: String = doc.text.slice(start..end).to_string();
-        let (_, cols, _) = expand(&raw, tab_width, false);
-        used += wrap_rows(&raw, &cols, end - start, width.max(1)).len();
+        used += line_rows(doc, tab_width, width, line - 1, None);
         if used > rows {
             break;
         }
         line -= 1;
     }
-    // A last line taller than the window still has to be reachable.
-    line.min(line_count.saturating_sub(1))
+    line
+}
+
+/// How many rows a line takes when wrapped at `width`, or — given a character
+/// offset into it — how many of them reach that character. One line's worth of
+/// work, asked only about the lines a scroll is being measured against.
+fn line_rows(
+    doc: &Document,
+    tab_width: usize,
+    width: usize,
+    line: usize,
+    upto: Option<usize>,
+) -> usize {
+    let (start, end) = doc.line_range(line);
+    let raw: String = doc.text.slice(start..end).to_string();
+    let (_, cols, _) = expand(&raw, tab_width, false);
+    let rows = wrap_rows(&raw, &cols, end - start, width);
+    match upto {
+        None => rows.len(),
+        // The same tie as `Layout::caret`: a caret at a wrap point belongs to
+        // the row that *starts* there, which is where typing would continue.
+        Some(offset) => rows
+            .iter()
+            .position(|(start, end)| offset >= *start && offset < *end)
+            .map(|index| index + 1)
+            .unwrap_or(rows.len()),
+    }
 }
 
 /// The strip on the right that shows where the viewport is and can be dragged
@@ -2978,7 +3085,7 @@ fn glide(
     ui.data_mut(|d| d.insert_temp(id, Glide { to: glide.to, at: next }));
     // The text is still on its way, so there is another frame to draw.
     ui.ctx().request_repaint();
-    Some(Action::ScrollTo { tab, y: next.y, x: next.x })
+    Some(Action::ScrollTo { tab, y: next.y, x: next.x, follow: false })
 }
 
 /// Dragging the rail. The grab offset — where inside the thumb the pointer
@@ -3027,6 +3134,7 @@ fn rail_input(
         tab,
         y: rail.scroll_at(pos.y - grab),
         x: view.scroll_x,
+        follow: false,
     })
 }
 
@@ -3138,6 +3246,7 @@ fn hrail_input(
         tab,
         y: view.scroll_y,
         x: rail.scroll_at(pos.x - grab),
+        follow: false,
     })
 }
 

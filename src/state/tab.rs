@@ -110,8 +110,18 @@ pub struct EditorView {
     /// been drawn once, which means "nobody has measured this yet" and leaves
     /// the clamp to the line count alone.
     pub tail: f32,
-    /// Set when a caret moved; the next frame scrolls it into view.
-    pub scroll_to_cursor: bool,
+    /// Whether this view is following its caret: every frame it draws, a caret
+    /// that is not on screen is scrolled back onto it.
+    ///
+    /// A mode, not a one-shot request. It is armed whenever a caret moves and
+    /// whenever the editor lays the caret out in a view that had lost it, and
+    /// it is disarmed by a scroll the *user* asked for — a wheel notch, a drag
+    /// of the rail. So "the caret is on screen" survives things that move the
+    /// text without moving the caret: word wrap toggled, the zoom changed, the
+    /// window or the sidebar resized. A view scrolled away from its caret on
+    /// purpose stays where it was put, and starts following again when the
+    /// caret comes back into view.
+    pub follow_cursor: bool,
     /// And whether that scroll should put the caret in the *middle* of the
     /// view rather than merely inside it.
     ///
@@ -121,7 +131,8 @@ pub struct EditorView {
     /// somewhere is the other case — Go To Line, a symbol picked out of a list,
     /// a definition jumped to — and there the line asked for should be where
     /// the eye already is, with its neighbours above and below it for context.
-    /// Cleared with `scroll_to_cursor` by the scroll that answers it.
+    /// Unlike `follow_cursor` this *is* a one-shot request — arriving happens
+    /// once — and the scroll that answers it clears it.
     pub center_cursor: bool,
     /// How *this* view draws, not how the editor draws.
     ///
@@ -153,7 +164,7 @@ impl EditorView {
             scroll_x: 0.0,
             rows: 0,
             tail: -1.0,
-            scroll_to_cursor: false,
+            follow_cursor: false,
             center_cursor: false,
             word_wrap: false,
             minimap: true,
@@ -215,7 +226,7 @@ impl EditorView {
         }
         // The scroll is what was written, not wherever the caret would put it:
         // a view is restored to what it was showing.
-        self.scroll_to_cursor = false;
+        self.follow_cursor = false;
         self.center_cursor = false;
     }
 
@@ -263,7 +274,7 @@ impl EditorView {
             merged[last].primary = true;
         }
         self.carets = merged;
-        self.scroll_to_cursor = true;
+        self.follow_cursor = true;
     }
 
     /// Collapse to a single caret, the way a plain click or a jump does.
@@ -275,7 +286,7 @@ impl EditorView {
             goal_col: None,
             primary: true,
         }];
-        self.scroll_to_cursor = true;
+        self.follow_cursor = true;
     }
 
     /// Add a caret, or take away the one that is already there: a modified
@@ -293,7 +304,7 @@ impl EditorView {
                     let last = self.carets.len() - 1;
                     self.carets[last].primary = true;
                 }
-                self.scroll_to_cursor = true;
+                self.follow_cursor = true;
                 return;
             }
         }
@@ -312,7 +323,7 @@ impl EditorView {
             return false;
         }
         self.carets = vec![self.primary()];
-        self.scroll_to_cursor = true;
+        self.follow_cursor = true;
         true
     }
 
@@ -320,7 +331,7 @@ impl EditorView {
     pub fn clamp(&mut self, len: usize) {
         let carets = self.carets.iter().map(|c| c.clamped(len)).collect();
         self.set_carets(carets);
-        self.scroll_to_cursor = false;
+        self.follow_cursor = false;
         self.center_cursor = false;
     }
 }

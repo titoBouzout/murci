@@ -2241,12 +2241,12 @@ impl AppState {
                     moved = y != view.scroll_y || x != view.scroll_x;
                     view.scroll_y = y;
                     view.scroll_x = x;
-                    view.scroll_to_cursor = false;
+                    view.follow_cursor = false;
                     view.center_cursor = false;
                 }
                 self.scrolled(tab, moved);
             }
-            Action::ScrollTo { tab, y, x } => {
+            Action::ScrollTo { tab, y, x, follow } => {
                 let max = self.max_scroll_line(tab);
                 let whole = self.whole_rows();
                 let mut moved = false;
@@ -2256,10 +2256,26 @@ impl AppState {
                     moved = y != view.scroll_y || x != view.scroll_x;
                     view.scroll_y = y;
                     view.scroll_x = x;
-                    view.scroll_to_cursor = false;
+                    // A scroll the user asked for is the one thing allowed to
+                    // leave the caret behind; the editor's own follow keeps
+                    // following. Arriving is answered either way — it happens
+                    // once, and this is the scroll that did it.
+                    view.follow_cursor = follow;
                     view.center_cursor = false;
                 }
                 self.scrolled(tab, moved);
+            }
+            // The caret came back into view by itself — the text moved under
+            // it, or the user scrolled back to where they were typing — so
+            // this view follows it again. Dropped when the view has scrolled
+            // since the frame that said so, because then it is an answer about
+            // a screen that is already gone.
+            Action::FollowCaret { tab, y, x } => {
+                if let Some(view) = self.views.get_mut(&tab) {
+                    if view.scroll_y == y && view.scroll_x == x {
+                        view.follow_cursor = true;
+                    }
+                }
             }
             // The window changed shape: the end of the file may now be closer
             // than the view is scrolled, so the clamp runs again.
@@ -7368,7 +7384,7 @@ impl AppState {
         // A line or two of context above the target, and no follow-the-caret
         // scroll on the first frame — the popup is already looking at it.
         view.scroll_y = loc.line.saturating_sub(2) as f32;
-        view.scroll_to_cursor = false;
+        view.follow_cursor = false;
         view.center_cursor = false;
         let title = format!("{name}:{}", loc.line + 1);
         self.open_popup(origin, anchor, title, PopupKind::Peek(path), view, false, w);
@@ -8143,7 +8159,7 @@ impl AppState {
             view.set_carets(carets);
             // Following an edit is not a reason to scroll a tab the user is
             // not looking at.
-            view.scroll_to_cursor = false;
+            view.follow_cursor = false;
             view.center_cursor = false;
         }
     }
@@ -11833,11 +11849,11 @@ mod tests {
         ));
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
-        state.apply(Action::ScrollTo { tab, y: 3.4, x: 0.0 }, &w);
+        state.apply(Action::ScrollTo { tab, y: 3.4, x: 0.0, follow: false }, &w);
         assert_eq!(state.views[&tab].scroll_y, 3.0, "a scroll lands on a row");
 
         state.apply(Action::ToggleSmoothScrolling, &w);
-        state.apply(Action::ScrollTo { tab, y: 3.4, x: 0.0 }, &w);
+        state.apply(Action::ScrollTo { tab, y: 3.4, x: 0.0, follow: false }, &w);
         assert_eq!(
             state.views[&tab].scroll_y, 3.4,
             "a glide is the walk to a row, and every frame of it is between two"
@@ -11890,7 +11906,7 @@ mod tests {
         // What "follow the caret" comes to when the caret is already on
         // screen: the offsets the view is at.
         let (y, x) = (state.views[&tab].scroll_y, state.views[&tab].scroll_x);
-        state.apply(Action::ScrollTo { tab, y, x }, &w);
+        state.apply(Action::ScrollTo { tab, y, x, follow: false }, &w);
         assert!(state.win().report.is_some(), "a scroll to where it already is");
         state.apply(Action::Scroll { tab, dx: 0.0, dy: 0.0 }, &w);
         assert!(state.win().report.is_some(), "a wheel that moved nothing");
@@ -12339,12 +12355,15 @@ mod tests {
         // on screen: the editor laid it out where the text it points at is.
         let (actions, ctx) = render_with(&state, Vec::new());
         // A view that has never been drawn does not know how many rows it
-        // fits, and text that has never been coloured has to ask for colours.
+        // fits, text that has never been coloured has to ask for colours, and
+        // a view seeing its caret for the first time starts following it.
         // Nothing else happens.
         assert!(
             actions.iter().all(|a| matches!(
                 a,
-                Action::ViewportRows { .. } | Action::HighlightWindow { .. }
+                Action::ViewportRows { .. }
+                    | Action::HighlightWindow { .. }
+                    | Action::FollowCaret { .. }
             )),
             "an idle frame did something"
         );
@@ -12373,6 +12392,85 @@ mod tests {
             state.apply(action, &w);
         }
         assert!(state.win().popups.is_empty());
+    }
+
+    /// Wrapping the text moves the rows out from under the caret without
+    /// touching the caret, and the frame that lays them out again is the only
+    /// thing that can see it has gone off screen. This is the bug word wrap
+    /// had: the follow counted *document* lines, so a view whose caret was
+    /// twenty lines down thought it was showing it while wrapping had pushed
+    /// it a hundred rows below the bottom edge.
+    #[test]
+    fn wrapping_the_text_brings_the_caret_back_onto_the_screen() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        // Lines far wider than the window, so each is many rows once wrapped.
+        let text: String = (0..80)
+            .map(|n| format!("{n} {}\n", "word ".repeat(60)))
+            .collect();
+        state.docs[doc].text = Rope::from_str(&text);
+        let at = state.docs[doc].line_range(20).0;
+        state.apply(Action::PlaceCursor { tab, pos: at, extend: false }, &w);
+
+        // Drawn once unwrapped, with the caret comfortably on screen: the view
+        // learns its height, and asks for no scroll.
+        let settle = |state: &mut AppState| {
+            let (actions, _) = render_with(state, Vec::new());
+            let scrolled = actions
+                .iter()
+                .any(|a| matches!(a, Action::ScrollTo { .. }));
+            for action in actions {
+                state.apply(action, &w);
+            }
+            scrolled
+        };
+        settle(&mut state);
+        assert!(!settle(&mut state), "an unwrapped view followed a caret it was already showing");
+        assert!(state.views[&tab].follow_cursor, "a view showing its caret follows it");
+        let before = state.views[&tab].scroll_y;
+
+        // Wrap it. The caret's line is still twenty lines down and now a
+        // hundred-odd rows down, so the view has to come with it.
+        state.apply(Action::ToggleWordWrap, &w);
+        assert!(settle(&mut state), "wrapping left the caret off screen");
+        assert!(state.views[&tab].scroll_y > before);
+        // And it settles: the caret is on screen, so the next frame asks for
+        // nothing rather than the two ends of the window pulling at each other.
+        assert!(!settle(&mut state), "the follow disagreed with itself");
+    }
+
+    /// Scrolling away from the caret is the one thing allowed to leave it off
+    /// screen — a wheel notch means "show me somewhere else", and a view that
+    /// snapped back would be a view that cannot be read. Scrolling back to it
+    /// starts the following again.
+    #[test]
+    fn a_view_scrolled_off_its_caret_stays_where_it_was_put() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str(&"line\n".repeat(400));
+        let settle = |state: &mut AppState| {
+            let (actions, _) = render_with(state, Vec::new());
+            let scrolled = actions
+                .iter()
+                .any(|a| matches!(a, Action::ScrollTo { .. }));
+            for action in actions {
+                state.apply(action, &w);
+            }
+            scrolled
+        };
+        settle(&mut state);
+        assert!(state.views[&tab].follow_cursor);
+
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 300.0 }, &w);
+        assert!(!state.views[&tab].follow_cursor, "a wheel notch keeps following");
+        assert!(!settle(&mut state), "the view was dragged back to the caret");
+        assert_eq!(state.views[&tab].scroll_y, 300.0);
+
+        // Back where the caret is: the view follows it again, and still does
+        // not scroll — it is already showing it.
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: -300.0 }, &w);
+        assert!(!settle(&mut state));
+        assert!(state.views[&tab].follow_cursor, "the caret came back and was not picked up");
     }
 
     /// The offer names what was looked for and shows the exact argv, as shell,
