@@ -48,7 +48,7 @@ use filetree::{FileTree, SearchState, SelectMode};
 use jumps::{Jump, JUMP_LINES};
 use popup::{Job, Popup, PopupKind};
 use window::{Pane, Window, WindowId};
-use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId, Transform};
+use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 use filetree::Place;
 
 /// Why a file on disk carries our fingerprints — the two are not the same
