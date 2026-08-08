@@ -225,6 +225,29 @@ of yours is not a reason to take it over.
 - **Running the editor is still fine** when the *user* asks for it — `make run`
   puts it in front of them to look at. What is theirs is the looking.
 
+## The tenth hard rule: Enter never destroys anything
+
+A dialog arrives on top of whatever the user was doing, and Enter is the key
+most likely to be already on its way down when it does. So the answer the
+keyboard starts on is always the one that cannot be taken back — never the
+delete, the overwrite, the discard, the reset.
+
+- **`Dialog::default` is the safe answer.** In a `confirm` it is Cancel, which
+  is what Escape does too; where there is a third way out it is the one that
+  loses nothing (Keep Both, Keep Mine). Losing work takes a click or a Tab
+  first — a decision, not a keystroke aimed at what the dialog covered up.
+- **What Enter does is on the screen.** A button takes the focus on the frame
+  the dialog goes up, and the focused button is the one drawn lit and ringed.
+  A dialog where the user has to guess, or press Tab to find out, is the bug.
+- **The key follows the ring, not the other way round.** Enter is left to the
+  focused button (egui makes it a click); it is not intercepted and mapped to
+  an index, or Tab would move the ring and not the meaning. Escape is the
+  dialog's own and is consumed.
+- **A new question is asked the same way** — `AppState::ask` with the buttons
+  in the order they are drawn, affirmative first, `default` on the safe one.
+  Never a native message box, which answers to the desktop's habits about
+  Enter, not to this rule.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a
