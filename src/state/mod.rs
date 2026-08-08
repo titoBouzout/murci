@@ -50,6 +50,26 @@ use window::{Pane, Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 use filetree::Place;
 
+/// Why a file on disk carries our fingerprints — the two are not the same
+/// question when the watcher reports it back.
+///
+/// A `Buffer` write is a rope going to disk: whatever is showing that file
+/// already holds exactly those bytes, so reading them back would cost the undo
+/// history for nothing. A `Config` write is the editor writing one of its own
+/// files — a scope switched off in a report popup lands in
+/// `language-tool.json` — behind the back of anything showing it. The state
+/// derived from that file is already right and must not be re-read (sixth
+/// rule), but a *tab* open on it is now a frame behind the disk, and a tab
+/// that does not know it has been overwritten will write its stale text back
+/// over the change on the next save.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wrote {
+    /// The buffer at this path, saved.
+    Buffer,
+    /// One of the editor's own files, written by the editor.
+    Config,
+}
+
 /// A query in flight: what it was about, and what to do with the answer.
 struct PendingAsk {
     kind: Ask,
@@ -250,10 +270,10 @@ pub struct AppState {
     next_ask: u64,
     /// A peek requested before its file finished loading.
     pending_peek: Option<PendingPeek>,
-    /// When we last wrote a file ourselves. The watcher reports our own saves
-    /// like anyone else's, and reloading a file we just wrote would throw away
-    /// its undo history for nothing.
-    self_writes: HashMap<PathBuf, std::time::Instant>,
+    /// When we last wrote a file ourselves, and which kind of write it was.
+    /// The watcher reports our own saves like anyone else's, and reloading a
+    /// file we just wrote would throw away its undo history for nothing.
+    self_writes: HashMap<PathBuf, (std::time::Instant, Wrote)>,
     /// What `settings.json` says: read from it, or last written to it.
     ///
     /// Never the live answer to anything — that is `settings()`, which is the
@@ -2779,8 +2799,9 @@ impl AppState {
                     else {
                         continue;
                     };
-                    // Our own save coming back round is not news.
-                    if self.was_written_here(path) || !path.is_file() {
+                    // Our own save coming back round is not news. A file the
+                    // editor wrote for itself is: it changed under this tab.
+                    if self.saved_here(path) || !path.is_file() {
                         continue;
                     }
                     // Whatever this file was when its history was stored, it
@@ -3315,7 +3336,8 @@ impl AppState {
         let settings = self.defaults.clone();
         let tx = w.actions.clone();
         if let Some(path) = crate::user::settings_path() {
-            self.self_writes.insert(path, std::time::Instant::now());
+            self.self_writes
+                .insert(path, (std::time::Instant::now(), Wrote::Config));
         }
         std::thread::spawn(move || {
             if let Err(err) = settings.save() {
@@ -3331,7 +3353,8 @@ impl AppState {
         let metrics = self.theme_defaults.clone();
         let tx = w.actions.clone();
         if let Some(path) = crate::user::theme_path() {
-            self.self_writes.insert(path, std::time::Instant::now());
+            self.self_writes
+                .insert(path, (std::time::Instant::now(), Wrote::Config));
         }
         std::thread::spawn(move || {
             if let Err(err) = metrics.save() {
@@ -3406,21 +3429,38 @@ impl AppState {
         }
     }
 
-    /// True when a change notification for this path is the echo of our own
-    /// save. Self-healing: the mark expires, so a real outside change a moment
-    /// later is still seen.
-    fn was_written_here(&mut self, path: &Path) -> bool {
-        let written = self.written_here(path);
-        self.self_writes.remove(path);
-        written
+    /// True when a change notification for this path is the echo of a *buffer*
+    /// of ours going to disk — the one case where what is on screen is already
+    /// what the file holds, so there is nothing to read back. Spends the mark.
+    /// Self-healing: it expires anyway, so a real outside change a moment later
+    /// is still seen.
+    ///
+    /// A `Wrote::Config` mark deliberately does not count here. The editor
+    /// writing `language-tool.json` or `settings.json` for itself changes the
+    /// file *under* any tab showing it, and that tab has to follow the disk
+    /// like it would for any other program — otherwise it sits on text that is
+    /// a version behind and puts it back on the next save.
+    fn saved_here(&mut self, path: &Path) -> bool {
+        let ours = matches!(self.wrote(path), Some(Wrote::Buffer));
+        if ours {
+            self.self_writes.remove(path);
+        }
+        ours
     }
 
-    /// The same question asked without spending the mark: for the places that
-    /// only want to know whether a notification is the echo of our own write.
+    /// Whether this notification is the echo of any write of ours, without
+    /// spending the mark: for the places that only want to know whether the
+    /// state derived from a file is already what the file says.
     fn written_here(&self, path: &Path) -> bool {
+        self.wrote(path).is_some()
+    }
+
+    /// What our last write of this path was, while the mark is still fresh.
+    fn wrote(&self, path: &Path) -> Option<Wrote> {
         self.self_writes
             .get(path)
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))
+            .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(2))
+            .map(|(_, kind)| *kind)
     }
 
     /// Re-read one tab's file from disk. What both `revert` and `reload` do:
@@ -5712,7 +5752,7 @@ impl AppState {
         let Some(doc) = self.docs.get(doc_id) else { return };
         self.saving.insert(path.clone(), doc.version);
         self.self_writes
-            .insert(path.clone(), std::time::Instant::now());
+            .insert(path.clone(), (std::time::Instant::now(), Wrote::Buffer));
         w.fs.write_file(path, doc.text.clone());
     }
 
@@ -5984,7 +6024,8 @@ impl AppState {
         // Ours, so the watcher's report of it is the echo of this write and
         // not a reason to read the file back.
         if let Some(path) = crate::user::language_tool_path() {
-            self.self_writes.insert(path, std::time::Instant::now());
+            self.self_writes
+                .insert(path, (std::time::Instant::now(), Wrote::Config));
         }
         std::thread::spawn(move || {
             if let Err(err) = config.save() {
@@ -6855,7 +6896,7 @@ impl AppState {
         // The write was ours, so the watcher reporting it is not news, and the
         // folder it landed in is one to watch now.
         self.self_writes
-            .insert(path.clone(), std::time::Instant::now());
+            .insert(path.clone(), (std::time::Instant::now(), Wrote::Buffer));
         self.conflicts.remove(&path);
         self.sync_doc_watches(w);
         self.set_status(format!("saved {}", path.display()));
@@ -10638,6 +10679,49 @@ mod tests {
 
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
         assert!(state.win().dialog.is_some(), "a new change is a new question");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The editor writing one of its own files is a change to any tab open on
+    /// it. Only a *buffer* of ours going to disk is the echo that can be
+    /// ignored: that text is already what the tab holds.
+    #[test]
+    fn our_own_config_write_still_reaches_the_tab_showing_it() {
+        let dir = std::env::temp_dir().join(format!("te-selfwrite-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("language-tool.json");
+        std::fs::write(&path, "{}\n").unwrap();
+        let path = path.canonicalize().unwrap();
+
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state
+            .docs
+            .insert(Document::new(Some(path.clone()), Rope::from_str("{}\n")));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("mine".into()) }, &w);
+
+        // A save of this buffer: the file holds what the tab holds, so the
+        // watcher's report is nothing, and the mark is spent.
+        state
+            .self_writes
+            .insert(path.clone(), (std::time::Instant::now(), Wrote::Buffer));
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        assert!(state.win().dialog.is_none(), "our own save is not news");
+        assert!(!state.self_writes.contains_key(&path), "the mark is spent");
+
+        // The editor writing the file for itself — a scope switched off from a
+        // report popup. The tab is now behind the disk and has to be told.
+        state
+            .self_writes
+            .insert(path.clone(), (std::time::Instant::now(), Wrote::Config));
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        assert!(
+            state.win().dialog.is_some(),
+            "the file changed under the tab, unsaved work is at stake"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
