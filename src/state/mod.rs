@@ -1624,7 +1624,10 @@ impl AppState {
             Action::ReloadPath(path) => {
                 self.conflicts.remove(&path);
                 if self.doc_by_path(&path).is_some() {
-                    w.fs.reload_file(path, self.reads_binaries());
+                    // The buffer differs from the disk on purpose here — that
+                    // is what was asked about — so the answer is wanted
+                    // whatever the file holds.
+                    w.fs.reload_file(path, self.reads_binaries(), None);
                 }
             }
             Action::MoveTab { from, to } => {
@@ -2617,7 +2620,13 @@ impl AppState {
                     // the disk is not read at all, and it opens unsaved.
                     match self.restoring.remove(&path) {
                         Some(text) => {
-                            self.apply(Action::FileLoaded { path: path.clone(), text }, w);
+                            // Not from the disk: this is what the session was
+                            // holding unsaved, so there is nothing the buffer
+                            // and the file agree on to remember.
+                            self.apply(
+                                Action::FileLoaded { path: path.clone(), text, disk: None },
+                                w,
+                            );
                             if let Some(doc) = self
                                 .doc_by_path(&path)
                                 .and_then(|id| self.docs.get_mut(id))
@@ -2662,7 +2671,7 @@ impl AppState {
                 }
             }
             Action::RaiseWindow => self.should_raise = Some(self.window),
-            Action::FileLoaded { path, text } => {
+            Action::FileLoaded { path, text, disk } => {
                 // Every window that asked for it while it was being read, in
                 // the order they asked. One read, one rope, and a view in each
                 // of them: two windows wanting the same file at once is two
@@ -2689,6 +2698,13 @@ impl AppState {
                         .docs
                         .insert(Document::new(Some(path.clone()), Rope::from_str(&text))),
                 };
+                // What this buffer and the file now agree on, worked out by
+                // whoever had the bytes. A re-read carries it back out, and one
+                // that answers with the same mark is a notification about
+                // nothing.
+                if let Some(doc) = self.docs.get_mut(doc) {
+                    doc.disk = disk;
+                }
                 // A file read to be peeked at gets a popup and no tab: peeking
                 // is exactly "show me this without taking over my screen".
                 let peeking = self
@@ -2752,7 +2768,7 @@ impl AppState {
                     }
                 }
             }
-            Action::FileReloaded { path, text } => {
+            Action::FileReloaded { path, text, disk } => {
                 let Some(id) = self.doc_by_path(&path) else { return };
                 let Some(doc) = self.docs.get(id) else { return };
                 // Where everything in this buffer moved to. Worked out before
@@ -2775,6 +2791,9 @@ impl AppState {
                     if let Some(doc) = self.docs.get_mut(id) {
                         doc.saved_version = version;
                         doc.touched.saved();
+                        // Now known, so the next notification about this path
+                        // is answered by the worker and never reaches here.
+                        doc.disk = disk;
                     }
                     self.conflicts.remove(&path);
                     return;
@@ -2792,11 +2811,21 @@ impl AppState {
                         Some((*tab, doc.line_range(line).0))
                     })
                     .collect();
+                // Whatever this file was when its history was stored, it is not
+                // that now. A history is a list of splices at absolute offsets,
+                // so one that has outlived the text it describes is the single
+                // thing here that could corrupt a buffer — and this is the
+                // moment the file is *known* to have moved on, rather than the
+                // moment something said it might have.
+                if let Some(store) = self.undo_store.as_mut() {
+                    store.take(&path);
+                }
                 let Some(doc) = self.docs.get_mut(id) else { return };
                 // A reload is not an edit: the undo history described a file
                 // that no longer exists, and keeping it would let one Ctrl+Z
                 // reinstate text that was never on disk.
                 doc.text = new;
+                doc.disk = disk;
                 // The file on disk may have been rewritten with different
                 // terminators; the status line has to say what is there now.
                 doc.line_ending = document::LineEnding::detect(&doc.text);
@@ -2873,11 +2902,63 @@ impl AppState {
                 self.notify_lsp_change(id, w);
                 self.set_status(format!("reloaded {}", path.display()));
             }
-            Action::FileSaved { path } => {
+            // The worker read the file and it is not what this buffer had —
+            // the only shape of watcher event that is worth a modal question,
+            // and the only one that gets here.
+            Action::FileDiffers { path } => {
+                let Some(id) = self.doc_by_path(&path) else { return };
+                // Whatever this file was when its history was stored, it is not
+                // that now. A history is a list of splices at absolute offsets,
+                // so one that has outlived the text it describes is the single
+                // thing here that could corrupt a buffer: it goes the moment the
+                // file is *known* to have moved on, which is now and not on a
+                // notification that turned out to be about nothing.
+                if let Some(store) = self.undo_store.as_mut() {
+                    store.take(&path);
+                }
+                // Saved while the read was in flight: there is nothing to lose
+                // any more, so it follows the disk like any untouched buffer.
+                if !self.docs.get(id).is_some_and(|d| d.is_dirty()) {
+                    let known = self.docs.get(id).and_then(|d| d.disk);
+                    w.fs.reload_file(path, self.reads_binaries(), known);
+                    return;
+                }
+                // Asked once. A save by another program arrives as a burst of
+                // watcher events, and one question per event is a stack of
+                // modal dialogs about the same fact.
+                if !self.conflicts.insert(path.clone()) {
+                    return;
+                }
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                self.ask(dialog::Dialog {
+                    title: "Changed on disk".into(),
+                    message: format!(
+                        "{name} was changed by something else, and this buffer \
+                         has unsaved changes.\n\nReload it, and lose what is \
+                         not saved?"
+                    ),
+                    buttons: vec![
+                        dialog::Button::new("Reload", Action::ReloadPath(path.clone())),
+                        dialog::Button::new("Keep Mine", Action::KeepBuffer(path.clone())),
+                    ],
+                    // Keeping the unsaved work is the answer that cannot lose
+                    // anything, so it is what Enter and Escape both do.
+                    default: 1,
+                    cancel: 1,
+                });
+            }
+            Action::FileSaved { path, disk } => {
                 if let Some(version) = self.saving.remove(&path) {
                     if let Some(id) = self.doc_by_path(&path) {
                         if let Some(doc) = self.docs.get_mut(id) {
                             doc.saved_version = version;
+                            // Written by us, so this is what the file holds:
+                            // the notification it is about to cause names a
+                            // text this buffer already has.
+                            doc.disk = disk;
                             // The buffer matches the disk again, so the lines
                             // worth trimming on the next save are the lines
                             // typed in from here.
@@ -2981,58 +3062,26 @@ impl AppState {
                     if self.saved_here(path) || !path.is_file() {
                         continue;
                     }
-                    // Whatever this file was when its history was stored, it
-                    // is not that now. The worker checked the file when it
-                    // read the store, but that may have been hours ago, and a
-                    // history is a list of splices at absolute offsets: an
-                    // entry that has outlived the text it describes is the one
-                    // thing here that could corrupt a buffer, so it goes the
-                    // moment the file is known to have moved on.
-                    if let Some(store) = self.undo_store.as_mut() {
-                        store.take(path);
-                    }
-                    if !dirty {
+                    // What this buffer and the file last agreed on. Everything
+                    // below hangs off it: a read that comes back with the same
+                    // text is not a change, and the worker says so by saying
+                    // nothing — no text across the channel, no rope built from
+                    // a copy of what is already here, and no question about a
+                    // file nobody changed.
+                    let known = self
+                        .doc_by_path(path)
+                        .and_then(|id| self.docs.get(id))
+                        .and_then(|d| d.disk);
+                    match dirty {
                         // Open, untouched: it follows what is on disk. Lazy,
                         // but never stale.
-                        w.fs.reload_file(path.clone(), self.reads_binaries());
-                        continue;
+                        false => w.fs.reload_file(path.clone(), self.reads_binaries(), known),
+                        // Open *and* edited here. Two versions of one file may
+                        // now exist and the editor cannot know which is wanted,
+                        // so it is the one thing it has to ask about rather
+                        // than decide — but only once it knows there are two.
+                        true => w.fs.check_file(path.clone(), self.reads_binaries(), known),
                     }
-                    // Open *and* edited here. Two versions of one file now
-                    // exist and the editor cannot know which is wanted, so it
-                    // is the one thing it has to ask about rather than decide:
-                    // reloading silently would throw away work that was never
-                    // written down, and staying silent would let a save later
-                    // overwrite whatever the other program wrote.
-                    //
-                    // Asked once. A save by another program arrives as a burst
-                    // of watcher events, and one question per event is a stack
-                    // of modal dialogs about the same fact.
-                    if !self.conflicts.insert(path.clone()) {
-                        continue;
-                    }
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string());
-                    self.ask(dialog::Dialog {
-                        title: "Changed on disk".into(),
-                        message: format!(
-                            "{name} was changed by something else, and this \
-                             buffer has unsaved changes.\n\nReload it, and \
-                             lose what is not saved?"
-                        ),
-                        buttons: vec![
-                            dialog::Button::new("Reload", Action::ReloadPath(path.clone())),
-                            dialog::Button::new(
-                                "Keep Mine",
-                                Action::KeepBuffer(path.clone()),
-                            ),
-                        ],
-                        // Keeping the unsaved work is the answer that cannot
-                        // lose anything, so it is what Enter and Escape both do.
-                        default: 1,
-                        cancel: 1,
-                    });
                 }
                 // Relist only what is actually on screen. A change in a folder
                 // watched for an open file's sake, or remembered as expanded
@@ -3697,7 +3746,9 @@ impl AppState {
         }
         let path = doc.and_then(|id| self.docs.get(id)).and_then(|d| d.path.clone());
         match path {
-            Some(path) => w.fs.reload_file(path, self.reads_binaries()),
+            // Reverting: the disk is wanted whatever it holds, because what
+            // is being thrown away is the buffer.
+            Some(path) => w.fs.reload_file(path, self.reads_binaries(), None),
             None => self.set_status("nothing to reload: this buffer has no file"),
         }
     }
@@ -10384,6 +10435,7 @@ mod tests {
             Action::FileLoaded {
                 path: std::env::temp_dir().canonicalize().unwrap().join("split-lines.rs"),
                 text: "one\ntwo\nthree\nfour\n".into(),
+                disk: None,
             },
             &w,
         );
@@ -10421,6 +10473,7 @@ mod tests {
             Action::FileLoaded {
                 path,
                 text: "a\nx\nx\nx\nb\n".into(),
+                disk: None,
             },
             &w,
         );
@@ -10470,6 +10523,7 @@ mod tests {
         let loaded = |text: &str| Action::FileLoaded {
             path: path.clone(),
             text: text.to_string(),
+            disk: None,
         };
         state.apply(loaded("fn main() {}\n"), &w);
         assert_eq!(state.docs.len(), 1);
@@ -10697,6 +10751,7 @@ mod tests {
                 Action::FileLoaded {
                     path: PathBuf::from(format!("/p/src/{name}")),
                     text: "x\n".into(),
+                    disk: None,
                 },
                 &w,
             );
@@ -10823,9 +10878,25 @@ mod tests {
         }
     }
 
+    /// What the workers answered, applied. A change on disk is a question the
+    /// worker asks now — it is the one that has the bytes, and therefore the
+    /// only one that can say whether anything changed at all.
+    fn answer(state: &mut AppState, w: &Workers, rx: &crossbeam_channel::Receiver<Action>) {
+        let first = rx.recv_timeout(std::time::Duration::from_secs(5));
+        for action in first.into_iter().chain(rx.try_iter()) {
+            state.apply(action, w);
+        }
+    }
+
+    /// And that it answered nothing at all, which is what a notification about
+    /// a file nobody changed is worth.
+    fn quiet(rx: &crossbeam_channel::Receiver<Action>) -> bool {
+        rx.recv_timeout(std::time::Duration::from_millis(250)).is_err()
+    }
+
     /// A file changed by something else follows the disk when nothing here
-    /// would be lost, and asks when something would — once per change, not once
-    /// per watcher event.
+    /// would be lost, and asks when something would — once per change, and only
+    /// when the file really did change.
     #[test]
     fn a_file_changed_underneath_asks_only_when_there_is_work_to_lose() {
         let dir = std::env::temp_dir().join(format!("te-conflict-{}", std::process::id()));
@@ -10834,7 +10905,7 @@ mod tests {
         std::fs::write(&path, "on disk\n").unwrap();
         let path = path.canonicalize().unwrap();
 
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         let doc = state
             .docs
@@ -10842,29 +10913,46 @@ mod tests {
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
 
-        // Clean: no question, and the reload is simply asked for.
+        // Clean: it follows the disk, and asks nothing.
+        std::fs::write(&path, "theirs\n").unwrap();
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        answer(&mut state, &w, &rx);
         assert!(state.win().dialog.is_none(), "nothing to lose, nothing to ask");
         assert!(state.conflicts.is_empty());
+        assert_eq!(state.docs[doc].text.to_string(), "theirs\n");
 
-        // Dirty: it asks, and the answer that loses nothing is the default.
+        // A notification about a file nobody changed is not a change. This is
+        // the whole of it: the buffer is edited, so there would be something to
+        // lose — and there is still nothing to ask, because the file is what
+        // this buffer last read.
         state.apply(Action::Edit { tab, op: EditOp::Paste("mine".into()) }, &w);
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        assert!(quiet(&rx), "a file that did not change asked the user a question");
+        assert!(state.win().dialog.is_none());
+
+        // Dirty and really changed: it asks, and the answer that loses nothing
+        // is the default.
+        std::fs::write(&path, "theirs again\n").unwrap();
+        state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        answer(&mut state, &w, &rx);
         let dialog = state.win().dialog.as_ref().expect("it asks");
         assert_eq!(dialog.buttons.len(), 2);
         assert_eq!(dialog.default, dialog.cancel, "Enter and Escape both keep the work");
 
         // A second event about the same change does not ask again.
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        answer(&mut state, &w, &rx);
         assert!(state.win().dialog.is_some());
 
         // "Keep Mine" leaves the buffer alone and lets the *next* change ask.
         state.apply(Action::AnswerDialog(1), &w);
         assert!(state.win().dialog.is_none());
         assert!(state.conflicts.is_empty());
-        assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "mineon disk\n");
+        assert_eq!(state.docs[doc].text.to_string(), "minetheirs\n");
 
+        std::fs::write(&path, "theirs once more\n").unwrap();
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        answer(&mut state, &w, &rx);
         assert!(state.win().dialog.is_some(), "a new change is a new question");
 
         let _ = crate::workers::delete::dir_all(&dir);
@@ -10881,7 +10969,7 @@ mod tests {
         std::fs::write(&path, "{}\n").unwrap();
         let path = path.canonicalize().unwrap();
 
-        let (w, _rx) = Workers::new();
+        let (w, rx) = Workers::new();
         let mut state = AppState::default();
         let doc = state
             .docs
@@ -10891,20 +10979,24 @@ mod tests {
         state.apply(Action::Edit { tab, op: EditOp::Paste("mine".into()) }, &w);
 
         // A save of this buffer: the file holds what the tab holds, so the
-        // watcher's report is nothing, and the mark is spent.
+        // watcher's report is nothing, and the mark is spent without the file
+        // being read at all.
         state
             .self_writes
             .insert(path.clone(), (std::time::Instant::now(), Wrote::Buffer));
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        assert!(quiet(&rx), "our own save was read back");
         assert!(state.win().dialog.is_none(), "our own save is not news");
         assert!(!state.self_writes.contains_key(&path), "the mark is spent");
 
         // The editor writing the file for itself — a scope switched off from a
         // report popup. The tab is now behind the disk and has to be told.
+        std::fs::write(&path, "{\"ours\": true}\n").unwrap();
         state
             .self_writes
             .insert(path.clone(), (std::time::Instant::now(), Wrote::Config));
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
+        answer(&mut state, &w, &rx);
         assert!(
             state.win().dialog.is_some(),
             "the file changed under the tab, unsaved work is at stake"
@@ -10966,7 +11058,10 @@ mod tests {
         std::fs::write(&path, "hello\n").unwrap();
 
         let mut state = AppState::default();
-        state.apply(Action::FileLoaded { path: path.clone(), text: "hello\n".into() }, &w);
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: None },
+            &w,
+        );
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::Edit { tab, op: EditOp::Paste(" world".into()) }, &w);
         let doc = state.view(tab).unwrap().doc;
@@ -10984,7 +11079,10 @@ mod tests {
         // which is unsaved from the first frame, the way `RestoreBuffer`
         // leaves it.
         let mut back = AppState::default();
-        back.apply(Action::FileLoaded { path: path.clone(), text: " worldhello\n".into() }, &w);
+        back.apply(
+            Action::FileLoaded { path: path.clone(), text: " worldhello\n".into(), disk: None },
+            &w,
+        );
         let tab = back.active_tab_id().unwrap();
         let doc = back.view(tab).unwrap().doc;
         back.docs[doc].saved_version = 0;
@@ -11017,7 +11115,10 @@ mod tests {
         let path = std::env::temp_dir().join("text-editor-undo-mismatch.rs");
 
         let mut state = AppState::default();
-        state.apply(Action::FileLoaded { path: path.clone(), text: "hello\n".into() }, &w);
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: None },
+            &w,
+        );
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::Edit { tab, op: EditOp::Paste(" world".into()) }, &w);
         let store = state.undo_histories().unwrap();
@@ -11026,7 +11127,11 @@ mod tests {
         // enough to know this is not the buffer those offsets describe.
         let mut back = AppState::default();
         back.apply(
-            Action::FileLoaded { path: path.clone(), text: "something else entirely\n".into() },
+            Action::FileLoaded {
+                path: path.clone(),
+                text: "something else entirely\n".into(),
+                disk: None,
+            },
             &w,
         );
         let tab = back.active_tab_id().unwrap();
@@ -11052,7 +11157,10 @@ mod tests {
         std::fs::write(&path, "hello\n").unwrap();
 
         let mut state = AppState::default();
-        state.apply(Action::FileLoaded { path: path.clone(), text: "hello\n".into() }, &w);
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: None },
+            &w,
+        );
         let tab = state.active_tab_id().unwrap();
         let doc = state.view(tab).unwrap().doc;
         // Last time's history is in hand, and it is this file's.
@@ -11078,7 +11186,7 @@ mod tests {
         // Something outside rewrote it, and the tab followed.
         std::fs::write(&path, "formatted\n").unwrap();
         state.apply(
-            Action::FileReloaded { path: path.clone(), text: "formatted\n".into() },
+            Action::FileReloaded { path: path.clone(), text: "formatted\n".into(), disk: None },
             &w,
         );
         assert!(state.docs[doc].replaced);
@@ -11114,7 +11222,7 @@ mod tests {
         let version = state.docs[doc].version;
         assert!(!state.docs[doc].undo.is_empty());
 
-        state.apply(Action::FileReloaded { path, text }, &w);
+        state.apply(Action::FileReloaded { path, text, disk: None }, &w);
 
         let doc = &state.docs[state.views[&tab].doc];
         assert_eq!(doc.version, version, "the buffer was rewritten with itself");
@@ -11144,7 +11252,7 @@ mod tests {
         state.apply(Action::ScrollTo { tab, y: 1.0, x: 0.0, follow: false }, &w);
 
         state.apply(
-            Action::FileReloaded { path, text: before.replace("false", "true") },
+            Action::FileReloaded { path, text: before.replace("false", "true"), disk: None },
             &w,
         );
 
@@ -11170,6 +11278,7 @@ mod tests {
             Action::FileLoaded {
                 path: std::env::temp_dir().join("text-editor-undo-quiet.rs"),
                 text: "hello\n".into(),
+                disk: None,
             },
             &w,
         );
@@ -11814,6 +11923,7 @@ mod tests {
             Action::FileLoaded {
                 path: path.clone(),
                 text: "fn main() {}\n".into(),
+                disk: None,
             },
             &w,
         );
@@ -11859,6 +11969,7 @@ mod tests {
             Action::FileLoaded {
                 path: waiting.clone(),
                 text: "shared\n".into(),
+                disk: None,
             },
             &w,
         );
@@ -14243,7 +14354,7 @@ mod tests {
             .unwrap()
             .join("pending-active-test.rs");
         back.apply(Action::OpenPath(path.clone()), &w);
-        back.apply(Action::FileLoaded { path, text: "hello\n".into() }, &w);
+        back.apply(Action::FileLoaded { path, text: "hello\n".into(), disk: None }, &w);
         assert_eq!(back.win().tabs.len(), 2);
         assert_eq!(
             back.win().active_tab,
@@ -14267,6 +14378,7 @@ mod tests {
             Action::FileLoaded {
                 path: path.clone(),
                 text: "on disk\n".into(),
+                disk: None,
             },
             &w,
         );
@@ -14315,6 +14427,7 @@ mod tests {
             Action::FileLoaded {
                 path: path.clone(),
                 text: "on disk\n".into(),
+                disk: None,
             },
             &w,
         );

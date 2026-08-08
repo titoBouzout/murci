@@ -515,7 +515,7 @@ pub enum Action {
 
     // ---- worker replies --------------------------------------------------
     DirListed { path: PathBuf, listing: DirListing },
-    FileLoaded { path: PathBuf, text: String },
+    FileLoaded { path: PathBuf, text: String, disk: Option<u64> },
     /// A read that never produced a document. It carries the path because the
     /// claim taken on that path has to be given back — a file nobody managed
     /// to open must not stay held by the window that failed to.
@@ -526,13 +526,18 @@ pub enum Action {
     /// failed: this editor never held it.
     FileIsBinary { path: PathBuf },
     /// A file re-read from disk for a document that is already open.
-    FileReloaded { path: PathBuf, text: String },
+    FileReloaded { path: PathBuf, text: String, disk: Option<u64> },
+    /// The file at this path is no longer what the buffer holding it last
+    /// agreed with it on, and that buffer has been edited here — so this is a
+    /// question, not a reload. Carries no text: what to do about it is the
+    /// user's answer, and the file is read again when they give it.
+    FileDiffers { path: PathBuf },
     /// What branch the repository holding `dir` is on — `None` when there is
     /// no repository above it. Answered by folder rather than by document,
     /// because the question is about where the file *is*: every open document
     /// in that folder gets the same answer, and one folder is one read.
     GitBranch { dir: PathBuf, branch: Option<String> },
-    FileSaved { path: PathBuf },
+    FileSaved { path: PathBuf, disk: Option<u64> },
     /// A write that did not land. Named, like a failed read, because things
     /// wait on a save by path — a tab closing after it, in particular, which
     /// must not close later on the back of some other successful write.

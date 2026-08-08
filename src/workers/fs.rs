@@ -48,7 +48,22 @@ pub enum FsRequest {
     /// to see is never turned into a `String` at all.
     ReadFile { path: PathBuf, binary: bool },
     /// Re-read a file that is already open, for a revert or an outside change.
-    ReloadFile { path: PathBuf, binary: bool },
+    ///
+    /// `known` is what the buffer last agreed with the disk on — the mark of
+    /// the text this editor read from or wrote to that path. A read that comes
+    /// back with the same mark is answered with silence: the notification was
+    /// a write of the same bytes, or a second event about the one write, and
+    /// there is nothing for the UI thread to be told. `None` forces the answer,
+    /// which is what a revert asks for — there the buffer differs from the disk
+    /// on purpose, and the disk is what is wanted.
+    ReloadFile { path: PathBuf, binary: bool, known: Option<u64> },
+    /// The same read, for a buffer that has been edited here: the file is not
+    /// followed, it is *asked about*, and only when it really differs from what
+    /// the buffer and it last agreed on. The text is not sent — the question is
+    /// "was there a change", and the answer that loses nothing is the default,
+    /// so the reload it might lead to is a second read of a file the user has
+    /// by then had time to change again.
+    CheckFile { path: PathBuf, binary: bool, known: Option<u64> },
     WriteFile(PathBuf, Rope),
     /// The whole set of directories a scope wants watched, replacing whatever
     /// it asked for last. Declarative rather than incremental: the worker
@@ -137,8 +152,15 @@ impl FsHandle {
     pub fn read_file(&self, path: PathBuf, binary: bool) {
         let _ = self.io.send(FsRequest::ReadFile { path, binary });
     }
-    pub fn reload_file(&self, path: PathBuf, binary: bool) {
-        let _ = self.io.send(FsRequest::ReloadFile { path, binary });
+    /// `known` is the mark of the text the buffer and the disk last agreed on;
+    /// `None` says answer whatever the file holds. See `FsRequest::ReloadFile`.
+    pub fn reload_file(&self, path: PathBuf, binary: bool, known: Option<u64>) {
+        let _ = self.io.send(FsRequest::ReloadFile { path, binary, known });
+    }
+    /// Is this file still what the buffer and it last agreed on? Answered only
+    /// when it is not, with `FileDiffers` and no text. See `FsRequest::CheckFile`.
+    pub fn check_file(&self, path: PathBuf, binary: bool, known: Option<u64>) {
+        let _ = self.io.send(FsRequest::CheckFile { path, binary, known });
     }
     pub fn write_file(&self, path: PathBuf, text: Rope) {
         let _ = self.io.send(FsRequest::WriteFile(path, text));
@@ -462,7 +484,8 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
         match req {
             FsRequest::ReadFile { path, binary } => match read_file(&path, binary) {
                 Ok(Some(text)) => {
-                    let _ = actions.send(Action::FileLoaded { path, text });
+                    let disk = mark(&text);
+                    let _ = actions.send(Action::FileLoaded { path, text, disk: Some(disk) });
                 }
                 // Not ours to show. The desktop knows what opens it, so it
                 // goes there rather than into a tab full of replacement
@@ -475,9 +498,21 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     let _ = actions.send(Action::FileFailed { path, error });
                 }
             },
-            FsRequest::ReloadFile { path, binary } => match read_file(&path, binary) {
+            FsRequest::ReloadFile { path, binary, known } => match read_file(&path, binary) {
                 Ok(Some(text)) => {
-                    let _ = actions.send(Action::FileReloaded { path, text });
+                    // The whole point of reading it: what came back, compared
+                    // with what we already have, here on the thread that has
+                    // the bytes. A file written with the same contents — a
+                    // formatter with nothing to do, a program that saves twice,
+                    // one process of this editor writing what another already
+                    // holds — stops at this line, and the UI thread pays
+                    // nothing: no string across the channel, no rope built from
+                    // it, no buffer emptied of its history to arrive back where
+                    // it was.
+                    let disk = mark(&text);
+                    if known != Some(disk) {
+                        let _ = actions.send(Action::FileReloaded { path, text, disk: Some(disk) });
+                    }
                 }
                 // A file that has become binary under an open tab: the tab
                 // keeps what it had rather than being handed nonsense, and
@@ -492,15 +527,29 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
                 }
             },
+            // Read, marked, and thrown away: what is wanted is the one bit of
+            // information the bytes carry, and a modal question is not asked
+            // about a file that came back exactly as the buffer has it.
+            FsRequest::CheckFile { path, binary, known } => {
+                if let Ok(Some(text)) = read_file(&path, binary) {
+                    if known != Some(mark(&text)) {
+                        let _ = actions.send(Action::FileDiffers { path });
+                    }
+                }
+            }
             FsRequest::WriteFile(path, text) => {
                 if let Some(parent) = path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 // Stringifying the rope is O(n) — deliberately here, not on the
                 // UI thread, which only paid for an O(1) clone.
-                match std::fs::write(&path, text.to_string()) {
+                let text = text.to_string();
+                let disk = mark(&text);
+                match std::fs::write(&path, text) {
                     Ok(()) => {
-                        let _ = actions.send(Action::FileSaved { path });
+                        // What is on disk now, so the notification this write is
+                        // about to cause is recognised as this write.
+                        let _ = actions.send(Action::FileSaved { path, disk: Some(disk) });
                     }
                     Err(e) => {
                         let error = format!("save {}: {e}", path.display());
@@ -840,6 +889,24 @@ fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<String>> {
     Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
+/// The mark of a text: one number that says "this is what was on disk".
+///
+/// Taken where the bytes already are — the worker that read or wrote them —
+/// so nothing is measured twice and the UI thread never scans a file to find
+/// out whether it changed. A hash and not a timestamp, because a timestamp
+/// says when something was written and this has to answer *what* was written:
+/// two processes, a rewrite of identical contents, and a clock with a second's
+/// resolution all get the same, correct answer from the text itself.
+///
+/// It never leaves the process and is never stored, so which hash it is is of
+/// no consequence beyond being fast and not colliding by accident.
+fn mark(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// How much of a file is looked at to decide whether it is text. A header is
 /// all any format needs to give itself away, and reading the whole of a 4GB
 /// disk image to find that out would be the cost this editor exists to avoid.
@@ -1126,6 +1193,65 @@ fn replace_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A re-read that finds the same text says nothing at all.
+    ///
+    /// This is where a notification stops being a change. The watcher can
+    /// collapse a burst but not two writes a second apart, and it cannot know
+    /// whether a write changed anything — only the bytes say that, and they
+    /// are here. Answering silence keeps the UI thread from building a rope
+    /// out of a copy of what it already has, and keeps a buffer's history from
+    /// being thrown away by a program saving in the background.
+    #[test]
+    fn a_re_read_that_finds_the_same_text_answers_with_silence() {
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!("te-mark-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("notes.txt");
+        std::fs::write(&path, "hello\n").unwrap();
+
+        let (workers, rx) = crate::workers::Workers::new();
+        let next = |rx: &crossbeam_channel::Receiver<Action>| -> Option<Action> {
+            rx.recv_timeout(Duration::from_secs(5)).ok()
+        };
+
+        // Nothing known about it yet: whatever it holds is news.
+        workers.fs.reload_file(path.clone(), false, None);
+        let Some(Action::FileReloaded { text, disk, .. }) = next(&rx) else {
+            panic!("the first read was not answered");
+        };
+        assert_eq!(text, "hello\n");
+        let known = disk.expect("the worker marks what it read");
+
+        // Written again with the same contents — a formatter with nothing to
+        // do, a program that saves twice, another process holding what we
+        // hold. The file is read, and that is where it stops.
+        std::fs::write(&path, "hello\n").unwrap();
+        workers.fs.reload_file(path.clone(), false, Some(known));
+        assert!(
+            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "a file that did not change woke the editor up"
+        );
+
+        // A real change still arrives, and brings the new mark with it.
+        std::fs::write(&path, "goodbye\n").unwrap();
+        workers.fs.reload_file(path.clone(), false, Some(known));
+        let Some(Action::FileReloaded { text, disk, .. }) = next(&rx) else {
+            panic!("a changed file was not delivered");
+        };
+        assert_eq!(text, "goodbye\n");
+        assert_ne!(disk, Some(known));
+
+        // And a revert asks without knowing anything, so it is always answered.
+        workers.fs.reload_file(path, false, None);
+        assert!(
+            matches!(next(&rx), Some(Action::FileReloaded { .. })),
+            "a revert has to be answered whatever the file holds"
+        );
+
+        let _ = delete::dir_all(&root);
+    }
 
     /// A binary has no text in it, and saying so is what sends it to the
     /// desktop instead of into a tab of replacement characters. Text that is

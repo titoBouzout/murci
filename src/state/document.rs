@@ -452,6 +452,18 @@ pub struct Document {
     /// Bumped on every edit. Worker replies carrying a different version are stale.
     pub version: u64,
     pub saved_version: u64,
+    /// The mark of the text this buffer and its file last agreed on: what was
+    /// read from that path, or written to it. `None` for a buffer that has
+    /// never met a file — a scratch buffer, git output, a session's unsaved
+    /// text put back without reading the disk at all.
+    ///
+    /// It goes out with a re-read so the worker can answer "nothing changed"
+    /// without waking this thread: a notification is not a change, and finding
+    /// that out must not cost a rope built from a copy of what is already here.
+    /// A mark of the *text*, not a timestamp — that is what makes it right
+    /// across two processes and across a clock too coarse to tell two writes
+    /// apart. See `workers::fs::mark`.
+    pub disk: Option<u64>,
     pub language: Language,
 
     pub highlights: Derived<HighlightMap>,
@@ -615,6 +627,9 @@ impl Document {
             text,
             version: 1,
             saved_version: 1,
+            // Whoever built this rope says what it and the file agree on: a
+            // read knows, and a buffer made out of thin air has nothing to say.
+            disk: None,
             language,
             highlights: Derived::default(),
             diagnostics: Derived::default(),
