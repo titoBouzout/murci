@@ -28,24 +28,33 @@ pub struct Syntaxes {
 }
 
 impl Syntaxes {
-    /// Built once, on the worker. Loading is parsing a compressed dump, plus a
-    /// YAML parse per user syntax — tens of milliseconds, and never on the UI
-    /// thread.
+    /// Built once, on the worker. The dump the built-in set is read from
+    /// costs a couple of milliseconds — but *merging* the user's folder into
+    /// it costs around four hundred, whether that folder holds a definition or
+    /// a hundred: `into_builder` unlinks every context in the built-in set and
+    /// `build` links all two hundred syntaxes again. That is paid before the
+    /// first line of the first file can be coloured, which is the file the
+    /// user is looking at while the editor starts.
+    ///
+    /// So the folder is looked at before it is merged, and the usual folder —
+    /// the README the install writes into it, and nothing else — keeps the set
+    /// that was read in two milliseconds. Somebody who has dropped a
+    /// definition in still pays the rebuild: their definition is the one that
+    /// must win, and colouring the file with the built-in one first would be
+    /// showing them a colour we already know is not theirs.
     pub fn load() -> Syntaxes {
         let set = two_face::syntax::extra_newlines();
-        let set = match user_syntaxes_dir() {
-            Some(dir) if dir.is_dir() => {
-                let mut builder = set.into_builder();
-                match builder.add_from_folder(&dir, true) {
-                    Ok(()) => builder.build(),
-                    Err(e) => {
-                        eprintln!("syntaxes in {}: {e}", dir.display());
-                        // A broken user file must not cost the built-in set.
-                        two_face::syntax::extra_newlines()
-                    }
-                }
+        let Some(dir) = user_syntaxes_dir().filter(|dir| has_definitions(dir)) else {
+            return Syntaxes { set };
+        };
+        let mut builder = set.into_builder();
+        let set = match builder.add_from_folder(&dir, true) {
+            Ok(()) => builder.build(),
+            Err(e) => {
+                eprintln!("syntaxes in {}: {e}", dir.display());
+                // A broken user file must not cost the built-in set.
+                two_face::syntax::extra_newlines()
             }
-            _ => set,
         };
         Syntaxes { set }
     }
@@ -144,6 +153,27 @@ impl Syntaxes {
 /// editor has never heard of is a file copied into a folder, not a rebuild.
 pub fn user_syntaxes_dir() -> Option<std::path::PathBuf> {
     crate::user::dir().map(|d| d.join("syntaxes"))
+}
+
+/// Is there anything in there to merge?
+///
+/// Recursive because `add_from_folder` is — a definition lives at
+/// `Packages/<Package>/<Name>.sublime-syntax` — but it stops at the first one
+/// it finds, so the answer is one `read_dir` in the ordinary case and never a
+/// walk of the folder. A symlinked directory is not followed: `file_type` on a
+/// directory entry describes the link itself, so a folder pointed at its own
+/// parent cannot make this loop.
+fn has_definitions(dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "sublime-syntax") {
+            return true;
+        }
+        entry.file_type().is_ok_and(|t| t.is_dir()) && has_definitions(&path)
+    })
 }
 
 /// A scope selector and the style slot it claims.
