@@ -10777,7 +10777,7 @@ mod tests {
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
         assert!(state.win().dialog.is_some(), "a new change is a new question");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// The editor writing one of its own files is a change to any tab open on
@@ -10820,7 +10820,7 @@ mod tests {
             "the file changed under the tab, unsaved work is at stake"
         );
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// A word typed is one undo, not one undo per letter. Moving the caret in
@@ -10915,7 +10915,7 @@ mod tests {
         back.apply(Action::Redo { tab }, &w);
         assert_eq!(back.docs[doc].text.to_string(), " worldhello\n");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// The history is only ever replayed into the text it was recorded
@@ -11004,7 +11004,7 @@ mod tests {
         let out = state.undo_histories().expect("the store was read");
         assert!(out.get(&path).is_none());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// A session that edited nothing and asked for nothing does not rewrite
@@ -14116,7 +14116,7 @@ mod tests {
     /// this machine to build one with.
     fn a_repository(name: &str) -> Option<PathBuf> {
         let root = std::env::temp_dir().join(format!("te-git-state-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
         std::fs::create_dir_all(&root).ok()?;
         std::fs::write(root.join("a.txt"), "one\n").ok()?;
         let git = |args: &[&str]| -> bool {
@@ -14133,7 +14133,7 @@ mod tests {
                 .unwrap_or(false)
         };
         if !git(&["init", "-q"]) {
-            let _ = std::fs::remove_dir_all(&root);
+            let _ = crate::workers::delete::dir_all(&root);
             return None;
         }
         git(&["add", "a.txt"]);
@@ -14224,7 +14224,7 @@ mod tests {
         assert_eq!(state.win().tabs.len(), 1);
         assert_eq!(state.views[&state.win().tabs[0].id].doc, doc);
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// A diff is coloured as a patch, which it can only be told by name:
@@ -14255,7 +14255,7 @@ mod tests {
         assert_eq!(state.docs[doc].syntax_choice.as_deref(), Some("Diff"));
         assert!(state.docs[doc].text.to_string().contains("+changed"));
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// What throws work away asks first, and asks once — the answer carries
@@ -14281,7 +14281,7 @@ mod tests {
         assert!(state.git_jobs.is_empty(), "nothing was run");
 
         let Some(root) = a_repository("revert") else {
-            let _ = std::fs::remove_file(&outside);
+            let _ = crate::workers::delete::file(&outside);
             return;
         };
         state.apply(
@@ -14296,8 +14296,8 @@ mod tests {
         assert!(dialog.message.contains("a.txt"), "{}", dialog.message);
         assert!(state.git_jobs.is_empty(), "it ran before the answer");
 
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::remove_file(&outside);
+        let _ = crate::workers::delete::dir_all(&root);
+        let _ = crate::workers::delete::file(&outside);
     }
 
     /// A commit is written in a buffer, and saving it is the commit: the
@@ -14376,7 +14376,7 @@ mod tests {
             "Fix the thing\n\nIt was broken."
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// A name in git output is a file you can open: the repository it ran in
@@ -14433,7 +14433,7 @@ mod tests {
         // to the ordinary business of finding a name in the text.
         assert!(state.git_place_at(tab, 0).is_none());
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// The branch on the status line is the way off it: clicking it asks the
@@ -14467,7 +14467,7 @@ mod tests {
             "{captions:?}"
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// A git tab comes back after a restart as the *command* it was, run
@@ -14532,7 +14532,7 @@ mod tests {
         assert!(pump(&mut back, &w, &rx, |back| back.git_jobs.is_empty()));
         assert!(back.docs[doc].text.to_string().contains("a.txt"));
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// "Reopen closed tab" brings a git tab back, as the command it was — the
@@ -14600,7 +14600,7 @@ mod tests {
         state.apply(Action::CloseTab(last), &w);
         assert!(state.win().closed.is_empty(), "a write's output was remembered");
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// A branch switched from a terminal reaches the status line: the
@@ -14649,7 +14649,7 @@ mod tests {
         state.sync_doc_watches(&w);
         assert!(state.watching[&WatchScope::Repos].is_empty());
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// The chrome's text size is the editor's, one remove back: turning the
@@ -14737,7 +14737,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "Fix the thing");
         assert!(state.git_running().is_none());
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// The tab is there while the command is still running, filling as the
@@ -14793,7 +14793,7 @@ mod tests {
         // Stopped or finished, what arrived is still there to read.
         assert!(state.docs[doc].text.to_string().starts_with("git log"));
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// What went wrong is output, and output goes where output goes: a tab
@@ -14847,7 +14847,7 @@ mod tests {
         assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
         assert_eq!(state.win().tabs.len(), 1);
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// What only means something in one repository refuses a selection
@@ -14889,8 +14889,8 @@ mod tests {
         );
         assert_eq!(state.git_jobs.len(), 2);
 
-        let _ = std::fs::remove_dir_all(&alpha);
-        let _ = std::fs::remove_dir_all(&beta);
+        let _ = crate::workers::delete::dir_all(&alpha);
+        let _ = crate::workers::delete::dir_all(&beta);
     }
 
     /// A switch with no branch asks the repository what it has and offers the
@@ -14931,6 +14931,6 @@ mod tests {
             _ => panic!("not a git run"),
         }
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 }

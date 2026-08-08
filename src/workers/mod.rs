@@ -1,3 +1,4 @@
+pub mod delete;
 pub mod format;
 pub mod fs;
 pub mod git;

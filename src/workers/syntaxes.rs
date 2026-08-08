@@ -72,7 +72,7 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str) -> Result<usize, S
     // so a half-finished update is visible, is on the same filesystem as what
     // it will become, and is cleaned up by the same line that makes it.
     let staging = dir.join(".download");
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = crate::workers::delete::dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
 
     let archive = staging.join("Packages.tar.gz");
@@ -103,16 +103,16 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str) -> Result<usize, S
     let destination = dir.join("Packages");
     // Replaced wholesale rather than merged: a definition deleted upstream
     // that lingers here would go on shadowing the built-in one forever.
-    let _ = std::fs::remove_dir_all(&destination);
+    let _ = crate::workers::delete::dir_all(&destination);
     let Report {
         copied,
         taken,
         skipped,
     } = copy_syntaxes(&root, &destination)?;
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = crate::workers::delete::dir_all(&staging);
 
     if copied == 0 {
-        let _ = std::fs::remove_dir_all(&destination);
+        let _ = crate::workers::delete::dir_all(&destination);
         return Err(format!(
             "none of these {} packages can be read by this editor",
             skipped.len()
@@ -310,7 +310,7 @@ mod tests {
     #[ignore = "downloads from the network"]
     fn a_real_update_lands_a_set_that_links() {
         let dir = std::env::temp_dir().join("text-editor-syntaxes-test");
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -354,7 +354,7 @@ mod tests {
             }
         }
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// A package with one file this parser cannot read is left alone
@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn a_package_is_taken_whole_or_not_at_all() {
         let root = std::env::temp_dir().join("text-editor-syntaxes-atomic");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
         let good = "%YAML 1.2\n---\nname: Good\nscope: source.good\nfile_extensions: [good]\ncontexts:\n  main:\n    - match: x\n      scope: keyword.good\n";
 
         std::fs::create_dir_all(root.join("archive/Whole")).unwrap();
@@ -385,7 +385,7 @@ mod tests {
         assert!(root.join("out/Whole/A.sublime-syntax").exists());
         assert!(!root.join("out/Half").exists(), "half a package was taken");
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     fn walk(dir: &Path) -> Box<dyn Iterator<Item = PathBuf>> {

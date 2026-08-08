@@ -149,7 +149,7 @@ pub fn spawn(actions: Sender<Action>) -> IpcHandle {
                         for path in &published {
                             retract(&dir, me, path);
                         }
-                        let _ = std::fs::remove_file(me);
+                        let _ = crate::workers::delete::file(me);
                     }
                     let _ = done.send(());
                     return;
@@ -233,7 +233,7 @@ fn live_peer(dir: &Path) -> Option<PathBuf> {
         if say(&socket, "ping\n") {
             return Some(socket);
         }
-        let _ = std::fs::remove_file(&socket);
+        let _ = crate::workers::delete::file(&socket);
     }
     None
 }
@@ -306,7 +306,7 @@ fn claim(dir: &Path, me: &Path, path: &Path) -> Claim {
                 let record = format!("{}\n{}\n", me.display(), path.display());
                 let published = file.write_all(record.as_bytes()).is_ok();
                 if !published {
-                    let _ = std::fs::remove_file(&entry);
+                    let _ = crate::workers::delete::file(&entry);
                 }
                 return Claim::Ours { published };
             }
@@ -331,7 +331,7 @@ fn claim(dir: &Path, me: &Path, path: &Path) -> Claim {
                     return Claim::Elsewhere;
                 }
                 // Nobody home: the window that claimed this is gone.
-                if std::fs::remove_file(&entry).is_err() {
+                if crate::workers::delete::file(&entry).is_err() {
                     return Claim::Ours { published: false };
                 }
             }
@@ -347,7 +347,7 @@ fn retract(dir: &Path, me: &Path, path: &Path) {
     // window's now.
     if let Some((owner, claimed)) = read_entry(&entry) {
         if owner == me && claimed == path {
-            let _ = std::fs::remove_file(&entry);
+            let _ = crate::workers::delete::file(&entry);
         }
     }
 }
@@ -381,7 +381,7 @@ fn sweep(dir: &Path, me: &Path) {
             continue;
         }
         if !say(&socket, "ping\n") {
-            let _ = std::fs::remove_file(&socket);
+            let _ = crate::workers::delete::file(&socket);
         }
     }
 }
@@ -417,7 +417,7 @@ fn listen(socket: &Path, actions: Sender<Action>) -> bool {
     use std::os::unix::net::UnixListener;
     // Our own name, from our own pid: anything already there belonged to a
     // process that is not us.
-    let _ = std::fs::remove_file(socket);
+    let _ = crate::workers::delete::file(socket);
     let Ok(listener) = UnixListener::bind(socket) else {
         return false;
     };
@@ -463,7 +463,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("text-editor-ipc-test-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(dir.join("open")).unwrap();
         dir
     }

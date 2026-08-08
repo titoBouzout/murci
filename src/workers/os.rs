@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn the_system_alternative_is_asked_as_what_it_points_at() {
         let dir = std::env::temp_dir().join(format!("te-term-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("konsole"), "").unwrap();
         #[cfg(unix)]
@@ -790,7 +790,7 @@ mod tests {
             where_it_starts(&dir.join("x-terminal-emulator").to_string_lossy(), Path::new("/tmp")),
             ["--workdir", "/tmp"]
         );
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     #[test]

@@ -1,0 +1,212 @@
+//! Every deletion in the program, and the one filter they all pass.
+//!
+//! Nothing else calls `std::fs::remove_file`, `std::fs::remove_dir_all` or
+//! `trash::delete` — not the file tree, not the syntax installer, not the ipc
+//! socket cleanup, not a test tidying up after itself. A test at the bottom
+//! reads the source and fails if one of them appears anywhere but here, which
+//! is what makes this a filter rather than a convention: a new deletion cannot
+//! be written that does not go through it, including one written years from
+//! now by somebody who never read this file.
+//!
+//! That is deliberately stricter than "the paths the user can reach". The
+//! deletions worth fearing are not the ones the user asked for — those were
+//! confirmed twice — but the ones some *code* built out of a join onto an
+//! empty string, a root that lost its prefix, a directory name that came back
+//! blank. Those live in exactly the internal call sites it would be tempting
+//! to leave unguarded.
+//!
+//! Cost: `canonicalize` and at most two `stat`s per deletion, on a worker,
+//! against an operation that is already touching the disk.
+
+use std::path::{Component, Path};
+
+/// The paths this editor refuses to delete, however it was asked — no
+/// preference, no dialog, no second confirmation that could talk it round.
+///
+/// These are not files somebody deletes and regrets. A delete that arrives
+/// naming `/`, `/usr`, `$HOME` or the root of a mounted disk is a *path that
+/// was built wrong*, and the file it was meant to name is not in danger from
+/// refusing. So the message says that: the path looks wrong, rather than the
+/// deletion being disallowed.
+///
+/// What it refuses, all of it decided from the path itself:
+///
+/// * the filesystem root, `/` or `C:\`;
+/// * a directory directly under it — `/etc`, `/home`, `/mnt`, `C:\Windows`.
+///   Nothing a person edits lives at that depth, and everything the system
+///   needs does;
+/// * the home directory itself. Everything *in* it is deletable, as it must
+///   be; the folder is the account;
+/// * the root of a mounted filesystem, which is a top-level directory wearing
+///   a longer name: `/run/media/you/BACKUP`, `/mnt/Data`. Deleting one empties
+///   a disk while looking like deleting a folder — the case with the least
+///   warning and the most in it.
+///
+/// Symlinks are resolved first, so none of this is dodged by pointing at it
+/// from somewhere harmless.
+pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
+    let real = path.canonicalize().ok();
+    let real = real.as_deref().unwrap_or(path);
+    let looks_wrong = |what: &str| {
+        Some(format!(
+            "refusing to delete {}: {what}. That is a path built wrong, not a \
+             file to delete",
+            real.display()
+        ))
+    };
+    if real.has_root() {
+        match real
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .count()
+        {
+            0 => return looks_wrong("that is the filesystem root"),
+            1 => return looks_wrong("that is a top-level system directory"),
+            _ => {}
+        }
+    }
+    if std::env::home_dir().is_some_and(|home| home.canonicalize().is_ok_and(|h| h == real)) {
+        return looks_wrong("that is your home directory");
+    }
+    if is_mount_point(real) {
+        return looks_wrong("that is where a disk is mounted");
+    }
+    None
+}
+
+/// Whether a path is the root of a mounted filesystem: it and its parent are
+/// on different devices. Two `stat`s, no `/proc/mounts` to parse and no table
+/// to keep in step with what is mounted now.
+///
+/// Unix only. On Windows the roots that matter — `C:\`, `D:\` — are already
+/// the filesystem-root case above, and a volume mounted into a folder is a
+/// reparse point that `std` gives no way to ask about.
+#[cfg(unix)]
+pub fn is_mount_point(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let (Ok(here), Ok(above)) = (std::fs::metadata(path), std::fs::metadata(parent)) else {
+        return false;
+    };
+    here.dev() != above.dev()
+}
+
+#[cfg(not(unix))]
+pub fn is_mount_point(_path: &Path) -> bool {
+    false
+}
+
+/// Delete one file. The refusal comes back as an `io::Error` so that it lands
+/// wherever the call site already reports why a deletion failed.
+pub fn file(path: &Path) -> std::io::Result<()> {
+    guard(path)?;
+    std::fs::remove_file(path)
+}
+
+/// Delete a directory and everything under it.
+pub fn dir_all(path: &Path) -> std::io::Result<()> {
+    guard(path)?;
+    std::fs::remove_dir_all(path)
+}
+
+/// To the desktop's trash — the freedesktop.org spec on Linux and the BSDs,
+/// `NSFileManager` on macOS, `IFileOperation` on Windows — so the file manager
+/// can put it back. The error is a sentence, because the caller's next move is
+/// to show it to the user and ask whether to delete for good instead.
+pub fn to_trash(path: &Path) -> Result<(), String> {
+    guard(path).map_err(|e| e.to_string())?;
+    trash::delete(path).map_err(|e| e.to_string())
+}
+
+fn guard(path: &Path) -> std::io::Result<()> {
+    match too_dangerous_to_delete(path) {
+        Some(why) => Err(std::io::Error::other(why)),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The filter is about the shape of the path, so it can be asked about
+    /// paths that do not exist — which is the point: the paths it exists to
+    /// catch are the ones a bug built, and a bug can build `/` as easily as
+    /// `/etc`. Nothing here deletes anything.
+    #[test]
+    fn a_path_too_dangerous_to_delete_is_refused_before_anything_happens() {
+        for path in ["/", "/etc", "/usr", "/home", "/nonexistent-top-level"] {
+            assert!(
+                too_dangerous_to_delete(Path::new(path)).is_some(),
+                "{path} should be refused"
+            );
+        }
+        // Anything below that depth is an ordinary file operation.
+        for path in ["/home/somebody/notes.txt", "/usr/share/doc", "notes.txt"] {
+            assert!(
+                too_dangerous_to_delete(Path::new(path)).is_none(),
+                "{path} should be allowed"
+            );
+        }
+        // The home directory is the account; everything in it is deletable.
+        if let Some(home) = std::env::home_dir()
+            && home.exists()
+        {
+            assert!(too_dangerous_to_delete(&home).is_some());
+            assert!(too_dangerous_to_delete(&home.join("some-file-of-theirs")).is_none());
+        }
+        // A mount point is a top-level directory wearing a longer name, and
+        // `/proc` is one on every Linux there is.
+        #[cfg(target_os = "linux")]
+        if Path::new("/proc/self").exists() {
+            assert!(is_mount_point(Path::new("/proc")));
+            assert!(!is_mount_point(Path::new("/proc/self")));
+        }
+        // And the refusal reaches the operations themselves, not just the
+        // question — `/` is a directory that exists, so nothing but the filter
+        // is stopping this.
+        assert!(dir_all(Path::new("/")).is_err());
+        assert!(file(Path::new("/")).is_err());
+        assert!(to_trash(Path::new("/")).is_err());
+    }
+
+    /// What makes the filter a filter: there is no way round it in the source.
+    /// A deletion written anywhere else — in a worker, in a test tidying up
+    /// after itself — fails here by name, with the line to fix.
+    #[test]
+    fn nothing_outside_this_file_deletes_anything() {
+        let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut strays = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read src").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs")
+                    || path.file_name().is_some_and(|n| n == "delete.rs")
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("read source");
+                for (number, line) in text.lines().enumerate() {
+                    if line.contains("fs::remove_file")
+                        || line.contains("fs::remove_dir")
+                        || line.contains("trash::delete")
+                    {
+                        strays.push(format!("{}:{}", path.display(), number + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            strays.is_empty(),
+            "these delete without the filter — call `workers::delete::{{file, dir_all, \
+             to_trash}}` instead:\n{}",
+            strays.join("\n")
+        );
+    }
+}

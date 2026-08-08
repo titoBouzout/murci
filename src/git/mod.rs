@@ -1128,7 +1128,7 @@ mod tests {
     /// A repository built in the temp directory, with the paths inside it.
     fn repo_at(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("te-git-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
         std::fs::create_dir_all(root.join("src/deep")).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join("src/a.rs"), "").unwrap();
@@ -1159,7 +1159,7 @@ mod tests {
         // A path in no repository has no git answer to give.
         assert!(repos(&[std::env::temp_dir()]).is_empty() || repos(&[]).is_empty());
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 
     /// What an operation becomes: the pathspec goes after `--`, and vanishes

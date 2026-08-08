@@ -222,7 +222,7 @@ pub fn portable_root() -> Option<&'static Path> {
         let probe = dir.join(format!(".text-editor-write-test-{}", std::process::id()));
         match std::fs::write(&probe, b"") {
             Ok(()) => {
-                let _ = std::fs::remove_file(&probe);
+                let _ = crate::workers::delete::file(&probe);
                 Some(dir)
             }
             Err(_) => None,
@@ -554,7 +554,7 @@ mod tests {
     #[test]
     fn templates_are_written_once() {
         let dir = std::env::temp_dir().join(format!("text-editor-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
 
         ensure_in(&dir).unwrap();
         assert_eq!(
@@ -570,7 +570,7 @@ mod tests {
         ensure_in(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join(KEYMAP)).unwrap(), "[]");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// A restore puts our files back however they had been edited, and leaves
@@ -579,7 +579,7 @@ mod tests {
     #[test]
     fn a_restore_rewrites_ours_and_only_ours() {
         let dir = std::env::temp_dir().join(format!("text-editor-restore-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
         ensure_in(&dir).unwrap();
 
         // Ours, edited into a corner — the reason a restore exists.
@@ -621,7 +621,7 @@ mod tests {
             );
         }
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
 }

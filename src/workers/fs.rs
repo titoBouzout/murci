@@ -16,6 +16,7 @@ use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, Recom
 
 use crate::state::action::Action;
 use crate::state::filetree::{DirListing, FsEntry, SearchHit};
+use crate::workers::delete;
 
 /// Who wants a directory watched. There is one watcher for the whole
 /// application, and every module that cares about the filesystem declares a
@@ -596,14 +597,17 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 let mut refused: Vec<PathBuf> = Vec::new();
                 let mut reason = String::new();
                 for path in paths {
-                    // Before either of them, and before the trash is even
-                    // asked: a path this big is never what the user meant.
-                    if let Some(why) = too_big_to_delete(&path) {
+                    // Asked here as well as inside the three operations, which
+                    // all refuse it too: without this a path the filter stops
+                    // would look to the loop below like a path the *trash*
+                    // stopped, and the user would be offered the permanent
+                    // deletion of something nothing here will ever delete.
+                    if let Some(why) = delete::too_dangerous_to_delete(&path) {
                         let _ = actions.send(Action::Error(why));
                         continue;
                     }
                     if !permanent {
-                        match trash::delete(&path) {
+                        match delete::to_trash(&path) {
                             Ok(()) => {
                                 notify_parent(&actions, &path);
                                 removed.push(path);
@@ -618,9 +622,9 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         continue;
                     }
                     let result = if path.is_dir() {
-                        std::fs::remove_dir_all(&path)
+                        delete::dir_all(&path)
                     } else {
-                        std::fs::remove_file(&path)
+                        delete::file(&path)
                     };
                     match result {
                         Ok(()) => {
@@ -846,85 +850,6 @@ fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<String>> {
 /// disk image to find that out would be the cost this editor exists to avoid.
 const BINARY_SNIFF: usize = 8192;
 
-/// The paths this editor refuses to delete, however it was asked — no
-/// preference, no dialog, no "are you sure" that could talk it round.
-///
-/// These are not files somebody deletes and regrets. A delete that arrives
-/// naming `/`, `/usr`, `$HOME` or the root of a mounted disk is a *path that
-/// was built wrong* — a join onto an empty string, a root that lost its
-/// prefix, a selection that resolved to nothing — and the file it was supposed
-/// to name is not in danger from refusing. So the answer says that: the path
-/// looks wrong, rather than the deletion being disallowed.
-///
-/// Four questions, all of them about the path itself:
-///
-/// * the filesystem root, `/` or `C:\`;
-/// * a directory directly under it — `/etc`, `/home`, `/mnt`, `C:\Windows`.
-///   Nothing a person edits lives at that depth, and everything the system
-///   needs does;
-/// * the home directory itself. Everything *in* it is deletable, as it must
-///   be; the folder is the account;
-/// * the root of a mounted filesystem, which is a top-level directory that
-///   happens to be spelled `/run/media/you/BACKUP` or `/mnt/Data`. Deleting
-///   one empties a disk while looking like deleting a folder — the case with
-///   the least warning and the most in it.
-///
-/// Symlinks are resolved first, so none of this is dodged by pointing at it
-/// from somewhere harmless.
-fn too_big_to_delete(path: &Path) -> Option<String> {
-    let real = path.canonicalize().ok();
-    let real = real.as_deref().unwrap_or(path);
-    let looks_wrong = |what: &str| {
-        Some(format!(
-            "refusing to delete {}: {what}. That is a path built wrong, not a \
-             file to delete",
-            real.display()
-        ))
-    };
-    if real.has_root() {
-        match real
-            .components()
-            .filter(|c| matches!(c, std::path::Component::Normal(_)))
-            .count()
-        {
-            0 => return looks_wrong("that is the filesystem root"),
-            1 => return looks_wrong("that is a top-level system directory"),
-            _ => {}
-        }
-    }
-    if std::env::home_dir().is_some_and(|home| home.canonicalize().is_ok_and(|h| h == real)) {
-        return looks_wrong("that is your home directory");
-    }
-    if is_mount_point(real) {
-        return looks_wrong("that is where a disk is mounted");
-    }
-    None
-}
-
-/// Whether a path is the root of a mounted filesystem: it and its parent are
-/// on different devices. Two `stat`s, no `/proc/mounts` to parse and no table
-/// to keep in step with what is mounted now.
-///
-/// Unix only. On Windows the roots that matter — `C:\`, `D:\` — are already
-/// the filesystem-root case above, and a volume mounted into a folder is a
-/// reparse point that `std` gives no way to ask about.
-#[cfg(unix)]
-fn is_mount_point(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    let (Ok(here), Ok(above)) = (std::fs::metadata(path), std::fs::metadata(parent)) else {
-        return false;
-    };
-    here.dev() != above.dev()
-}
-
-#[cfg(not(unix))]
-fn is_mount_point(_path: &Path) -> bool {
-    false
-}
-
 /// Copy a file, or a directory and everything under it. A recursive walk, but
 /// on a worker and only because the user asked for exactly this.
 /// Move a path, including the two cases a plain rename refuses: another
@@ -940,17 +865,14 @@ fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
                 return Err(rename_failed);
             }
             copy_path(from, to)?;
-            // This arm deletes the source, so it is a deletion and answers to
-            // the same filter. Checked after the copy rather than before it:
-            // the copy is what makes the move safe to refuse — nothing is
-            // lost, the move simply stops as a copy and says why.
-            if let Some(why) = too_big_to_delete(from) {
-                return Err(std::io::Error::other(why));
-            }
+            // This arm deletes the source, so it answers to the filter like
+            // every other deletion — and it is reached after the copy, which
+            // is what makes refusing safe here: nothing is lost, the move
+            // simply stops as a copy and reports why.
             if from.is_dir() {
-                std::fs::remove_dir_all(from)
+                delete::dir_all(from)
             } else {
-                std::fs::remove_file(from)
+                delete::file(from)
             }
         }
     }
@@ -1214,48 +1136,13 @@ fn replace_in(
 mod tests {
     use super::*;
 
-    /// The filter is about the shape of the path, so it can be asked about
-    /// paths that do not exist — which is the point: the paths it exists to
-    /// catch are the ones a bug built, and a bug can build `/` as easily as
-    /// `/etc`. Nothing here deletes anything.
-    #[test]
-    fn a_path_that_is_too_big_to_delete_is_refused_before_anything_happens() {
-        for path in ["/", "/etc", "/usr", "/home", "/nonexistent-top-level"] {
-            assert!(
-                too_big_to_delete(Path::new(path)).is_some(),
-                "{path} should be refused"
-            );
-        }
-        // Anything below that depth is an ordinary file operation.
-        for path in ["/home/somebody/notes.txt", "/usr/share/doc", "notes.txt"] {
-            assert!(
-                too_big_to_delete(Path::new(path)).is_none(),
-                "{path} should be allowed"
-            );
-        }
-        // The home directory is the account; everything in it is deletable.
-        if let Some(home) = std::env::home_dir()
-            && home.exists()
-        {
-            assert!(too_big_to_delete(&home).is_some());
-            assert!(too_big_to_delete(&home.join("some-file-of-theirs")).is_none());
-        }
-        // A mount point is a top-level directory wearing a longer name, and
-        // `/proc` is one on every Linux there is.
-        #[cfg(target_os = "linux")]
-        if Path::new("/proc/self").exists() {
-            assert!(is_mount_point(Path::new("/proc")));
-            assert!(!is_mount_point(Path::new("/proc/self")));
-        }
-    }
-
     /// A binary has no text in it, and saying so is what sends it to the
     /// desktop instead of into a tab of replacement characters. Text that is
     /// merely not UTF-8 is still text and still opens.
     #[test]
     fn a_binary_comes_back_as_no_text_at_all() {
         let root = std::env::temp_dir().join(format!("te-bin-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("image.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
         std::fs::write(root.join("notes.txt"), "hello\n").unwrap();
@@ -1274,7 +1161,7 @@ mod tests {
         assert!(read_file(&root.join("image.png"), true)
             .unwrap()
             .is_some_and(|t| t.contains("PNG")));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = delete::dir_all(&root);
     }
 
     /// The branch is read out of the repository, from wherever in it the file
@@ -1283,7 +1170,7 @@ mod tests {
     #[test]
     fn the_branch_is_read_from_whatever_repository_is_above_the_file() {
         let root = std::env::temp_dir().join(format!("te-git-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = delete::dir_all(&root);
         let deep = root.join("repo/src/ui");
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::create_dir_all(root.join("repo/.git")).unwrap();
@@ -1316,7 +1203,7 @@ mod tests {
 
         // Most of the filesystem is not a repository, and that is not news.
         assert_eq!(git_branch(&root.join("nowhere")), None);
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = delete::dir_all(&root);
     }
 
     /// The sidebar shows the filesystem, not a filtered view of it: a folder
@@ -1325,7 +1212,7 @@ mod tests {
     #[test]
     fn a_listing_hides_nothing() {
         let root = std::env::temp_dir().join(format!("te-list-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = delete::dir_all(&root);
         std::fs::create_dir_all(root.join("projects/bichos")).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "projects/**\n").unwrap();
@@ -1345,7 +1232,7 @@ mod tests {
         names.sort();
         assert_eq!(names, [".hidden", "bichos"]);
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = delete::dir_all(&root);
     }
 
     /// A link to a folder opens like a folder, and says it is a link.
@@ -1353,7 +1240,7 @@ mod tests {
     #[test]
     fn a_symlinked_folder_is_a_folder_and_is_marked() {
         let root = std::env::temp_dir().join(format!("te-link-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = delete::dir_all(&root);
         std::fs::create_dir_all(root.join("real")).unwrap();
         std::fs::write(root.join("real.rs"), "").unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
@@ -1375,7 +1262,7 @@ mod tests {
             ]
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = delete::dir_all(&root);
     }
 
     /// One watcher, many scopes: a folder the sidebar and an open file both
@@ -1511,7 +1398,7 @@ mod resolve_tests {
     #[test]
     fn a_name_in_the_text_finds_the_file_it_means() {
         let root = std::env::temp_dir().join(format!("te-resolve-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = delete::dir_all(&root);
         std::fs::create_dir_all(root.join("src/ui")).unwrap();
         std::fs::create_dir_all(root.join("src/lib/deep")).unwrap();
         std::fs::write(root.join("src/ui/view.js"), "").unwrap();
@@ -1542,6 +1429,6 @@ mod resolve_tests {
         // A name that already has a suffix is not hunted for with another one.
         assert_eq!(at("util.md"), None);
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = delete::dir_all(&root);
     }
 }

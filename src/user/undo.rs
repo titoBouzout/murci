@@ -751,6 +751,6 @@ mod tests {
         assert!(store.get(&path).is_none(), "the file is not the file it was");
         assert!(store.get(&dir.join("unsaved.rs")).is_some());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 }

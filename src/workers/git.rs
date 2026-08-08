@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn ignoring_appends_once() {
         let root = std::env::temp_dir().join(format!("te-gitignore-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join(".gitignore"), "# mine\ntarget\n").unwrap();
 
@@ -361,6 +361,6 @@ mod tests {
             "target\nbuild\n"
         );
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = crate::workers::delete::dir_all(&root);
     }
 }
