@@ -118,10 +118,16 @@ impl Reload {
     }
 
     /// A position above the change stays where it is, one below it moves with
-    /// the text, and one *inside* what was replaced lands at the end of what
-    /// replaced it — the same answer `map_position` gives for text an edit took
-    /// away, for the same reason: it is the only one that cannot point into the
-    /// middle of something that is no longer there.
+    /// the text, and one *inside* what was replaced keeps its offset within
+    /// what replaced it, clamped to the ends of it.
+    ///
+    /// The last of those is the case nothing can be known about: the old text
+    /// that position pointed at is gone, and where it went is exactly what the
+    /// two ends could not say. Keeping the offset is the answer that degrades
+    /// well — for a file rewritten from top to bottom, where the ends agree
+    /// about nothing and the whole file is "the change", it is "stay at the
+    /// number you were at", which is what a reload has always done and is a
+    /// great deal better than sending every caret to the end of the file.
     pub fn map(&self, pos: usize) -> usize {
         if pos <= self.head {
             return pos.min(self.new_len);
@@ -129,7 +135,7 @@ impl Reload {
         if pos >= self.old_len - self.tail {
             return self.new_len - (self.old_len - pos);
         }
-        self.new_len - self.tail
+        pos.clamp(self.head, self.new_len - self.tail)
     }
 }
 
@@ -1241,5 +1247,33 @@ mod tests {
     fn the_hunt_for_a_link_is_bounded() {
         let d = doc(&"x".repeat(200_000));
         assert!(d.link_at(100_000).is_none());
+    }
+
+    /// Where a caret lands when the file is rewritten under it. The ends of
+    /// the two texts say everything: what is above the change does not move,
+    /// what is below it moves by the difference, and what is inside it keeps
+    /// its offset rather than being sent somewhere it was never pointing.
+    #[test]
+    fn a_reload_maps_a_position_by_what_the_two_texts_agree_on() {
+        let map = |old: &str, new: &str, pos: usize| {
+            Reload::new(&Rope::from_str(old), &Rope::from_str(new)).map(pos)
+        };
+        // The rewrite the editor does to its own settings, one character
+        // shorter above the caret.
+        let old = "a: false\nb: 20000,\n";
+        let new = "a: true\nb: 20000,\n";
+        assert_eq!(map(old, new, 0), 0);
+        assert_eq!(map(old, new, 3), 3, "above the change");
+        assert_eq!(map(old, new, 18), 17, "below it, moved with the text");
+        assert_eq!(map(old, new, old.chars().count()), new.chars().count());
+
+        // Nothing changed: nothing moves.
+        assert_eq!(map(old, old, 12), 12);
+
+        // A whole file replaced by a different one: the ends agree about
+        // nothing, so a caret keeps the number it was at, clamped.
+        let long = "x".repeat(50);
+        assert_eq!(map(&long, "yyyy", 30), 4);
+        assert_eq!(map(&long, &"y".repeat(50), 30), 30);
     }
 }
