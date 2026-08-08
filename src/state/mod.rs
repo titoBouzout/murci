@@ -11767,6 +11767,105 @@ mod tests {
     /// A state with one tab holding one file, and the workers a reply needs to
     /// be applied. Nothing here talks to a server: replies are fed in directly,
     /// which is exactly what the supervisor thread would have sent.
+    /// The editor rendered for real, and the two rects this asks about: the
+    /// caret (a thin bar one row tall) and the horizontal scrollbar's thumb.
+    /// Read off the shapes the frame produced, because "can the user see the
+    /// caret" is a question about what was painted, not about what the state
+    /// believes.
+    fn painted(state: &AppState, height: f32) -> (Vec<egui::Rect>, Vec<egui::Rect>, Vec<Action>) {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, height),
+            )),
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let out = ctx.run_ui(raw, |ui| {
+            actions = crate::ui::render(state, ui);
+        });
+        let (mut carets, mut bars) = (Vec::new(), Vec::new());
+        for clipped in &out.shapes {
+            let egui::epaint::Shape::Rect(r) = &clipped.shape else {
+                continue;
+            };
+            if (r.rect.width() - 2.0).abs() < 0.01 && r.rect.height() > 6.0 {
+                carets.push(r.rect);
+            }
+            // `draw_hscrollbar` draws one 5pt-tall bar and nothing else does.
+            if (r.rect.height() - 5.0).abs() < 0.01 && r.rect.width() > 20.0 {
+                bars.push(r.rect);
+            }
+        }
+        (carets, bars, actions)
+    }
+
+    /// The caret is drawn where it can be seen, whatever the window's height
+    /// and whichever way word wrap was last toggled.
+    ///
+    /// The horizontal scrollbar is overlaid on the bottom of the text rather
+    /// than taking height from it, so the last row that *fits* is a row with a
+    /// bar across it: a follow that counted that row parked the caret
+    /// underneath it, which is the caret one row off screen as far as the eye
+    /// is concerned. The heights are swept because whether the bar reaches
+    /// into the last row at all depends on what the division left over.
+    #[test]
+    fn the_caret_is_never_parked_under_the_horizontal_scrollbar() {
+        let (workers, _rx) = Workers::new();
+        // The shipped settings: long documented comments above short entries,
+        // which is what makes wrapping move the text so far.
+        let text = std::fs::read_to_string("assets/settings/settings.json").unwrap();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/settings.json")),
+            Rope::from_str(&text),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let line = text
+            .lines()
+            .position(|l| l.contains("bracket_scan"))
+            .expect("the setting this is about");
+        // The end of that line, which is where the caret is hardest to keep.
+        let at = state.docs[doc].line_range(line).1 - 1;
+        state.apply(Action::PlaceCursor { tab, pos: at, extend: false }, &workers);
+
+        let settle = |state: &mut AppState, height: f32| {
+            let mut drawn = (Vec::new(), Vec::new());
+            // A view that has never been drawn learns its height, follows its
+            // caret, and then holds still; four frames is well past that.
+            for _ in 0..4 {
+                let (carets, bars, actions) = painted(state, height);
+                drawn = (carets, bars);
+                for action in actions {
+                    state.apply(action, &workers);
+                }
+            }
+            drawn
+        };
+
+        for height in [560.0f32, 580.0, 600.0, 617.0, 640.0, 800.0] {
+            for _ in 0..2 {
+                // Back to the top, so the follow has to bring the caret in.
+                state.views.get_mut(&tab).unwrap().scroll_y = 0.0;
+                state.views.get_mut(&tab).unwrap().follow_cursor = true;
+                let (carets, bars) = settle(&mut state, height);
+                let wrap = state.views[&tab].word_wrap;
+                let caret = *carets
+                    .first()
+                    .unwrap_or_else(|| panic!("no caret drawn at {height} (wrap {wrap})"));
+                for bar in &bars {
+                    assert!(
+                        caret.bottom() <= bar.top(),
+                        "the caret {caret:?} is under the scrollbar {bar:?} at {height} (wrap {wrap})"
+                    );
+                }
+                state.apply(Action::ToggleWordWrap, &workers);
+            }
+        }
+    }
+
     fn with_a_file() -> (AppState, Workers, TabId) {
         let (workers, _rx) = Workers::new();
         let mut state = AppState::default();

@@ -1678,7 +1678,14 @@ fn draw(
     // out again is the one that can see the caret has gone off screen. While it
     // is on screen this costs one walk of the rows already laid out and asks
     // for nothing.
-    let rows = rows_fit;
+    // Rows the caret can be *seen* on, which is not `rows_fit`: the horizontal
+    // scrollbar is overlaid on the bottom of the text rather than taking height
+    // from it, so the last row that fits is a row with a bar across it. The
+    // follow counts the rows that are clear — one fewer whenever the bar
+    // reaches into the last one — or it parks the caret underneath it, which is
+    // the caret being one row off screen as far as the eye is concerned.
+    let clear = rect.bottom() - top - hrail.as_ref().map_or(0.0, |_| HBAR_H);
+    let rows = (clear / row_h).floor().max(1.0) as usize;
     // How much of the file is kept beyond the caret. Zero by default, so a
     // click near an edge leaves the text exactly where the user aimed at it;
     // bounded by half the view, because a margin that reaches both edges at
