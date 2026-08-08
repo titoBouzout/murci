@@ -5,10 +5,6 @@ use crate::state::action::Action;
 use crate::state::AppState;
 use crate::user::menus::MenuId;
 
-/// The narrowest a tab may be squeezed: the close affordance and nothing else.
-/// Past this the name is gone anyway, so shrinking further would only be
-/// throwing away the target you click to close it.
-const SQUEEZED: f32 = 26.0;
 /// Below this a tab has no room for a name, so it does not try to draw one.
 const NAMED: f32 = 44.0;
 /// The square you click to close a tab, and the air between it and the name.
@@ -36,9 +32,10 @@ const SLIDE: f32 = 0.12;
 ///
 /// The shape is the one every browser settled on: the active tab is a panel
 /// with two rounded top corners in the document's own colour, continuous with
-/// the text under it; the inactive ones are names on the chrome with a hairline
-/// between neighbours, and they light up under the pointer. There is no box
-/// drawn around a tab that is not the one you are in.
+/// the text under it; the inactive ones are the same panel a shade above the
+/// bar, and they light up under the pointer. Every tab is a box, because a tab
+/// squeezed too narrow for its name is otherwise a piece of bar you are
+/// expected to know is clickable.
 ///
 /// Everything here is proportional to the tabs in this window — what is on
 /// screen — and never to the documents behind them.
@@ -121,11 +118,21 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         ),
     );
 
+    // The narrowest a tab may be squeezed: the width at which the close
+    // affordance is exactly centred in it. The cross is drawn against the
+    // right-hand padding, so its middle is the tab's middle when the tab is
+    // twice the distance from that middle to its right edge — padding, then
+    // half the box. Shrink past that and the last thing left on the tab is a
+    // cross sitting off to one side of it, which reads as a tab that has been
+    // cut in half rather than as a button. So this is the floor, and past it
+    // the strip scrolls.
+    let squeezed = CLOSE_BOX + metrics.tab_padding.right * 2.0;
+
     // What each tab would like to be, then what it gets. Shrinking is
     // proportional, so a bar of long names and short ones keeps looking like
-    // one — and it stops at `SQUEEZED`, where the name is gone and only the
+    // one — and it stops at `squeezed`, where the name is gone and only the
     // close target is left to preserve.
-    let font = FontId::proportional(12.0);
+    let font = FontId::proportional(11.0);
     let reserved = metrics.tab_padding.horizontal() + CLOSE_BOX + CLOSE_GAP;
     let natural: Vec<f32> = state
         .win()
@@ -144,16 +151,53 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             (text_w + reserved).clamp(natural_min, natural_max)
         })
         .collect();
-    let wanted: f32 = natural.iter().sum::<f32>() + count.saturating_sub(1) as f32 * gap;
     let room = strip.width();
-    let squeeze = if wanted > room && wanted > 0.0 {
-        room / wanted
-    } else {
-        1.0
-    };
+    let gaps = count.saturating_sub(1) as f32 * gap;
+    // The room the tabs themselves have, once the air between them is paid for.
+    let avail = (room - gaps).max(0.0);
+    let total_natural: f32 = natural.iter().sum();
+    // One scale for all of them — except the ones that have already reached the
+    // floor, which stop paying and leave the rest to make up the difference.
+    // Scaling everything by one factor and then clamping the short ones up, the
+    // way this used to, quietly *adds* width back: the bar overflows and starts
+    // scrolling while there is still slack in the long tabs to give. So the
+    // floored ones are taken out of the sum and the factor is worked out again,
+    // until no more of them hit the floor. That is at most one pass per tab in
+    // this window, and it lands on a row that fills the strip exactly — the
+    // scroll begins at the frame the last tab reaches the floor, and not one
+    // pixel of resizing before it.
+    let mut floored = vec![false; count];
+    let mut scale = 1.0f32;
+    if total_natural > avail && total_natural > 0.0 {
+        scale = avail / total_natural;
+        loop {
+            let (mut fixed, mut free, mut caught) = (0.0, 0.0, false);
+            for index in 0..count {
+                if !floored[index] && natural[index] * scale < squeezed {
+                    floored[index] = true;
+                    caught = true;
+                }
+                match floored[index] {
+                    true => fixed += squeezed,
+                    false => free += natural[index],
+                }
+            }
+            if !caught {
+                break;
+            }
+            scale = match free > 0.0 {
+                true => ((avail - fixed) / free).max(0.0),
+                false => 0.0,
+            };
+        }
+    }
     let widths: Vec<f32> = natural
         .iter()
-        .map(|w| (w * squeeze).max(SQUEEZED))
+        .zip(&floored)
+        .map(|(w, &floor)| match floor {
+            true => squeezed,
+            false => w * scale,
+        })
         .collect();
 
     // Past the squeeze the bar slides. `max` is what the wheel is allowed to
@@ -305,25 +349,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 &response,
             ));
 
-            // The hairline browsers draw between two tabs neither of which is
-            // the one you are in: it is what makes a row of names read as a
-            // row of tabs without a box around every one of them.
-            let quiet = |i: usize| {
-                active != Some(i)
-                    && !ui
-                        .ctx()
-                        .is_being_dragged(ui.id().with(("tab", state.win().tabs[i].id)))
-            };
-            if index + 1 < count && quiet(index) && quiet(index + 1) && !response.hovered() {
-                let at = rect.right() + gap * 0.5;
-                painter.line_segment(
-                    [
-                        Pos2::new(at, rect.top() + h * 0.28),
-                        Pos2::new(at, rect.bottom() - h * 0.28),
-                    ],
-                    Stroke::new(1.0, theme.border),
-                );
-            }
         }
 
         super::context_menu::attach(
@@ -557,9 +582,14 @@ fn paint_tab(
     let dirty = tab.content.is_dirty(&cx);
     let rounding = crate::user::theme::top_rounding(metrics.tab_rounding);
 
-    // The panel shape, and only for the tab that has one. An inactive tab is a
-    // name on the bar until the pointer arrives, which is what stops a row of
-    // eight tabs from being a row of eight boxes.
+    // The panel shape. Every tab has one: an inactive tab used to be a bare
+    // name on the bar, separated from its neighbours by a hairline — and a tab
+    // with no name yet, or one squeezed past the width that fits a name, was
+    // then nothing at all until the pointer found it. So an inactive tab is the
+    // bar lifted a little, far enough that the box reads as a box and near
+    // enough that the tab in force is still plainly the brighter one. Towards
+    // white rather than towards the text, for the same reason the active tab
+    // is: "brighter" has to mean brighter in a light scheme too.
     if active || carried {
         if carried {
             // Lifted: a shadow under it, so it reads as being above the row it
@@ -589,8 +619,15 @@ fn paint_tab(
             crate::user::theme::top_rounding(metrics.tab_rounding),
             theme.bg.lerp_to_gamma(theme.text, 0.28),
         );
-    } else if response.hovered() {
-        painter.rect_filled(rect, rounding, theme.chrome_active);
+    } else {
+        painter.rect_filled(
+            rect,
+            rounding,
+            match response.hovered() {
+                true => theme.chrome_active,
+                false => theme.tabbar.lerp_to_gamma(Color32::WHITE, 0.07),
+            },
+        );
     }
 
     // The close affordance sits against the tab's right padding, and the name
