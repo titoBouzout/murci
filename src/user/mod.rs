@@ -516,14 +516,6 @@ fn templates_at() -> Option<Vec<(PathBuf, &'static str)>> {
         .collect()
 }
 
-/// The same paths, alone: handed to the caller so it can mark them as its own
-/// writes before asking for the restore. Every one of them is watched, and
-/// without the mark the editor would read back a dozen files it has just
-/// written itself.
-pub fn template_paths() -> Vec<PathBuf> {
-    templates_at().unwrap_or_default().into_iter().map(|(path, _)| path).collect()
-}
-
 /// Same, but hand back one file inside it — what a menu entry that opens the
 /// keymap needs. Honours the per-file overrides, so `$TEXTEDITOR_KEYMAP` opens
 /// the file the editor actually reads.

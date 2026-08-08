@@ -352,12 +352,15 @@ impl Metrics {
     /// Three of these are dragged rather than typed (the sidebar's width, the
     /// minimap's, the ceiling on a popup), which is the only reason the editor
     /// ever writes this file at all.
-    pub fn save(&self) -> Result<(), String> {
+    /// Hands back what it wrote, for the same reason `Settings::save` does.
+    pub fn save(&self) -> Result<String, String> {
         let path = super::theme_path().ok_or("no config directory")?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::write(&path, self.to_jsonc()?).map_err(|e| format!("{}: {e}", path.display()))
+        let text = self.to_jsonc()?;
+        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(text)
     }
 
     pub fn to_jsonc(&self) -> Result<String, String> {

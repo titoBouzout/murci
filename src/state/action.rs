@@ -252,7 +252,7 @@ pub enum Action {
     PathMoved { from: PathBuf, to: PathBuf },
     /// A Save As landed. The buffer is now the file at that path — a retarget,
     /// not a second open — and it is saved as of this moment.
-    SavedAs { doc: DocId, path: PathBuf },
+    SavedAs { doc: DocId, path: PathBuf, disk: Option<u64> },
     MoveTab { from: usize, to: usize },
     /// Slide the tab strip. Only reachable once the tabs have shrunk as far as
     /// they may and still overflow; `max` is how far the bar can go, which only
@@ -527,6 +527,11 @@ pub enum Action {
     FileIsBinary { path: PathBuf },
     /// A file re-read from disk for a document that is already open.
     FileReloaded { path: PathBuf, text: String, disk: Option<u64> },
+    /// One of the editor's own files has been written, and this is the mark of
+    /// what was written. What the watcher is about to report is *this*, and
+    /// recognising it by its contents is what keeps a preference the user just
+    /// changed from being read straight back off disk over the top of itself.
+    UserFileWritten { path: PathBuf, mark: u64 },
     /// The watcher missed something: the kernel's event queue overflowed, or a
     /// watch failed. What was missed is unknowable, so what is *on screen* is
     /// asked again — the folders the tree shows and the files that are open,
@@ -538,7 +543,7 @@ pub enum Action {
     /// agreed with it on, and that buffer has been edited here — so this is a
     /// question, not a reload. Carries no text: what to do about it is the
     /// user's answer, and the file is read again when they give it.
-    FileDiffers { path: PathBuf },
+    FileDiffers { path: PathBuf, disk: Option<u64> },
     /// What branch the repository holding `dir` is on — `None` when there is
     /// no repository above it. Answered by folder rather than by document,
     /// because the question is about where the file *is*: every open document

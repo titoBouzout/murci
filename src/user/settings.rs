@@ -333,12 +333,17 @@ impl Settings {
         settings.clamped()
     }
 
-    pub fn save(&self) -> Result<(), String> {
+    /// Hands back what it wrote, so the caller can record what the file now
+    /// holds: the watcher is about to report this write, and recognising it by
+    /// its contents is what keeps the editor from reading its own answer back.
+    pub fn save(&self) -> Result<String, String> {
         let path = super::settings_path().ok_or("no config directory")?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::write(&path, self.to_jsonc()?).map_err(|e| format!("{}: {e}", path.display()))
+        let text = self.to_jsonc()?;
+        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(text)
     }
 
     /// The file as the user reads it: every setting under the line that says

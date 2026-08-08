@@ -148,12 +148,14 @@ fn list_json(doc: &str, list: &[String]) -> Result<String, String> {
     Ok(out)
 }
 
-fn save_list(name: &str, doc: &str, list: &[String]) -> Result<(), String> {
+fn save_list(name: &str, doc: &str, list: &[String]) -> Result<String, String> {
     let path = super::dir().map(|d| d.join(name)).ok_or("no config directory")?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    std::fs::write(&path, list_json(doc, list)?).map_err(|e| format!("{}: {e}", path.display()))
+    let text = list_json(doc, list)?;
+    std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(text)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -310,19 +312,22 @@ impl LanguageTool {
     /// here — [`save_ignored_words`] and [`save_skipped_files`] are their own
     /// writes, so ignoring a word does not rewrite the settings and changing a
     /// setting does not rewrite the words.
-    pub fn save(&self) -> Result<(), String> {
+    /// Hands back what it wrote, for the same reason `Settings::save` does.
+    pub fn save(&self) -> Result<String, String> {
         let path = super::dir().map(|d| d.join(LANGUAGE_TOOL)).ok_or("no config directory")?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::write(&path, self.to_jsonc()?).map_err(|e| format!("{}: {e}", path.display()))
+        let text = self.to_jsonc()?;
+        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(text)
     }
 
-    pub fn save_ignored_words(&self) -> Result<(), String> {
+    pub fn save_ignored_words(&self) -> Result<String, String> {
         save_list(IGNORED_WORDS, IGNORED_WORDS_DOC, &self.ignored_words)
     }
 
-    pub fn save_skipped_files(&self) -> Result<(), String> {
+    pub fn save_skipped_files(&self) -> Result<String, String> {
         save_list(SKIPPED_FILES, SKIPPED_FILES_DOC, &self.skipped_files)
     }
 

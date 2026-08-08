@@ -698,8 +698,14 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         continue;
                     }
                     if let Ok(Some(text)) = read {
-                        if known != Some(mark(&text)) {
-                            let _ = actions.send(Action::FileDiffers { path });
+                        let disk = mark(&text);
+                        if known != Some(disk) {
+                            // The mark travels with the answer even though the
+                            // text does not: what asked may be a file of the
+                            // editor's own, and it has to know what the file
+                            // holds now or it would ask again about the same
+                            // change forever.
+                            let _ = actions.send(Action::FileDiffers { path, disk: Some(disk) });
                         }
                     }
                 }
@@ -1067,7 +1073,7 @@ fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<String>> {
 ///
 /// It never leaves the process and is never stored, so which hash it is is of
 /// no consequence beyond being fast and not colliding by accident.
-fn mark(text: &str) -> u64 {
+pub(crate) fn mark(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
