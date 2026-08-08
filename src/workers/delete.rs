@@ -35,18 +35,25 @@ use std::path::{Component, Path};
 /// * a directory directly under it — `/etc`, `/home`, `/mnt`, `C:\Windows`.
 ///   Nothing a person edits lives at that depth, and everything the system
 ///   needs does;
-/// * the home directory itself. Everything *in* it is deletable, as it must
-///   be; the folder is the account;
+/// * *any* home directory, not only this account's — a directory sitting
+///   directly in `/home`, `/Users` or `/var/home`. Everything *in* one is
+///   deletable, as it must be; the folder is the account, and the account
+///   next to ours is no more ours to delete than the system's;
+/// * likewise a directory directly in `/mnt`, `/media` or `/run/media`: that
+///   is where a whole disk is attached, and it is one whether or not it
+///   happens to be mounted at this second;
 /// * the root of a mounted filesystem, which is a top-level directory wearing
-///   a longer name: `/run/media/you/BACKUP`, `/mnt/Data`. Deleting one empties
-///   a disk while looking like deleting a folder — the case with the least
-///   warning and the most in it.
+///   a longer name. Deleting one empties a disk while looking like deleting a
+///   folder — the case with the least warning and the most in it.
 ///
-/// Symlinks are resolved first, so none of this is dodged by pointing at it
-/// from somewhere harmless.
+/// The path is resolved before any of this, so it cannot be dodged by
+/// reaching it through a symlinked directory — but the *last* component is
+/// resolved only when it is not itself a symlink, because deleting a symlink
+/// deletes the link and never what it points at (`remove_file` unlinks it,
+/// `remove_dir_all` refuses it, and the trash moves it). A link is judged
+/// where it lies, not by where it aims.
 pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
-    let real = path.canonicalize().ok();
-    let real = real.as_deref().unwrap_or(path);
+    let real = &resolve(path);
     let looks_wrong = |what: &str| {
         Some(format!(
             "refusing to delete {}: {what}. That is a path built wrong, not a \
@@ -65,13 +72,49 @@ pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
             _ => {}
         }
     }
-    if std::env::home_dir().is_some_and(|home| home.canonicalize().is_ok_and(|h| h == real)) {
+    if std::env::home_dir().is_some_and(|home| home.canonicalize().is_ok_and(|h| h == *real)) {
         return looks_wrong("that is your home directory");
+    }
+    if let Some(parent) = real.parent() {
+        if HOLDS_AN_ACCOUNT.iter().any(|d| parent == Path::new(d)) {
+            return looks_wrong("that is somebody's home directory");
+        }
+        if HOLDS_A_DISK.iter().any(|d| parent == Path::new(d)) {
+            return looks_wrong("that is where a disk is attached");
+        }
     }
     if is_mount_point(real) {
         return looks_wrong("that is where a disk is mounted");
     }
     None
+}
+
+/// The directories one level under which a folder is a whole account.
+const HOLDS_AN_ACCOUNT: [&str; 3] = ["/home", "/Users", "/var/home"];
+
+/// And the ones under which a folder is a whole disk — refused whether or not
+/// anything is mounted there right now, because an unmounted mount point is
+/// the same folder with the disk about to come back to it.
+const HOLDS_A_DISK: [&str; 3] = ["/mnt", "/media", "/run/media"];
+
+/// What deleting `path` would actually remove, as a path.
+///
+/// The directories above it are resolved, so a link pointing at somewhere
+/// dangerous is judged by where it lands. The last component is not, when it
+/// is a symlink: deleting a symlink removes the link, and refusing that
+/// because of what it points at would make a stray link in the user's own
+/// folder undeletable while protecting nothing.
+fn resolve(path: &Path) -> std::path::PathBuf {
+    let is_link = path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink());
+    if is_link && let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        return parent
+            .canonicalize()
+            .unwrap_or_else(|_| parent.to_path_buf())
+            .join(name);
+    }
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Whether a path is the root of a mounted filesystem: it and its parent are
@@ -81,13 +124,19 @@ pub fn too_dangerous_to_delete(path: &Path) -> Option<String> {
 /// Unix only. On Windows the roots that matter — `C:\`, `D:\` — are already
 /// the filesystem-root case above, and a volume mounted into a folder is a
 /// reparse point that `std` gives no way to ask about.
+/// Asked with `symlink_metadata`, so a symlink is answered for as the link it
+/// is — it lives on the filesystem its parent does, and deleting it is
+/// deleting the link, whatever disk it points into.
 #[cfg(unix)]
 pub fn is_mount_point(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Some(parent) = path.parent() else {
         return false;
     };
-    let (Ok(here), Ok(above)) = (std::fs::metadata(path), std::fs::metadata(parent)) else {
+    let (Ok(here), Ok(above)) = (
+        std::fs::symlink_metadata(path),
+        std::fs::symlink_metadata(parent),
+    ) else {
         return false;
     };
     here.dev() != above.dev()
@@ -137,14 +186,34 @@ mod tests {
     /// `/etc`. Nothing here deletes anything.
     #[test]
     fn a_path_too_dangerous_to_delete_is_refused_before_anything_happens() {
-        for path in ["/", "/etc", "/usr", "/home", "/nonexistent-top-level"] {
+        for path in [
+            "/",
+            "/etc",
+            "/usr",
+            "/home",
+            "/nonexistent-top-level",
+            // Somebody's whole account, ours or not.
+            "/home/tito",
+            "/home/somebody-else",
+            "/Users/somebody",
+            "/var/home/somebody",
+            // And somebody's whole disk, mounted right now or not.
+            "/mnt/Data",
+            "/media/backup",
+            "/run/media/somebody",
+        ] {
             assert!(
                 too_dangerous_to_delete(Path::new(path)).is_some(),
                 "{path} should be refused"
             );
         }
         // Anything below that depth is an ordinary file operation.
-        for path in ["/home/somebody/notes.txt", "/usr/share/doc", "notes.txt"] {
+        for path in [
+            "/home/somebody/notes.txt",
+            "/mnt/Data/www/project",
+            "/usr/share/doc",
+            "notes.txt",
+        ] {
             assert!(
                 too_dangerous_to_delete(Path::new(path)).is_none(),
                 "{path} should be allowed"
@@ -170,6 +239,37 @@ mod tests {
         assert!(dir_all(Path::new("/")).is_err());
         assert!(file(Path::new("/")).is_err());
         assert!(to_trash(Path::new("/")).is_err());
+    }
+
+    /// Deleting a symlink deletes the link. So a link is judged where it lies
+    /// — a link to `/` in a folder of the user's is theirs to delete, and the
+    /// root is not touched by it going — while a *directory* symlinked on the
+    /// way to the path is resolved, or the filter could be walked round by
+    /// pointing at it from somewhere harmless.
+    #[test]
+    #[cfg(unix)]
+    fn a_symlink_is_judged_where_it_lies_and_never_by_what_it_points_at() {
+        let root = std::env::temp_dir().join(format!("te-link-{}", std::process::id()));
+        let _ = dir_all(&root);
+        std::fs::create_dir_all(root.join("real")).unwrap();
+
+        // A link to the root, sitting somewhere ordinary: deleting it unlinks
+        // it and `/` is none the wiser, so it is allowed — and it really does
+        // go, leaving what it pointed at where it was.
+        let to_root = root.join("points-at-root");
+        std::os::unix::fs::symlink("/", &to_root).unwrap();
+        assert!(too_dangerous_to_delete(&to_root).is_none());
+        file(&to_root).unwrap();
+        assert!(!to_root.exists());
+        assert!(Path::new("/etc").exists());
+
+        // The other direction: the last component is an ordinary directory,
+        // reached through a link. Resolving the parents is what catches it.
+        let sideways = root.join("sideways");
+        std::os::unix::fs::symlink("/", &sideways).unwrap();
+        assert!(too_dangerous_to_delete(&sideways.join("etc")).is_some());
+
+        let _ = dir_all(&root);
     }
 
     /// What makes the filter a filter: there is no way round it in the source.
