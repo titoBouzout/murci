@@ -1,0 +1,2 @@
+// Files the prose checker never looks at, by absolute path. "Disable File" in a report adds one and the same entry takes it away again. Paths on this machine, which is why they are here and not in settings/; to switch off a whole kind of file wherever it is, "skipped_extensions" in settings/language-tool.json is the one to reach for.
+[]

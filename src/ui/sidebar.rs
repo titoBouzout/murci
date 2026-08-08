@@ -7,6 +7,18 @@ use super::Ctx;
 /// width is clamped to, so a fit and a drag cannot disagree about the limits.
 const WIDTH_RANGE: egui::Rangef = egui::Rangef { min: 140.0, max: 800.0 };
 
+/// Whether the editor draws the window's buttons at all.
+///
+/// It draws them because there is no title bar to carry them: `window_decorations`
+/// off means the tab strip *is* the title bar, and a title bar has a close
+/// cross. Turn the decorations on and the desktop draws its own set, in its own
+/// corner, in the shape the rest of the desktop uses — and ours would be a
+/// second minimize, maximize and close a few points below the real ones, doing
+/// the same three things.
+pub fn window_buttons_shown(state: &AppState) -> bool {
+    !state.settings().window_decorations
+}
+
 /// Whether the sidebar is the one that draws the window's buttons — minimize,
 /// maximize, and the close cross.
 ///
@@ -18,7 +30,9 @@ const WIDTH_RANGE: egui::Rangef = egui::Rangef { min: 140.0, max: 800.0 };
 /// corner is the corner either way, and the three travel together because they
 /// are one group, not three buttons that happen to be next to each other.
 pub fn owns_window_buttons(state: &AppState) -> bool {
-    state.settings().sidebar_visible && state.settings().sidebar_side == Side::Right
+    window_buttons_shown(state)
+        && state.settings().sidebar_visible
+        && state.settings().sidebar_side == Side::Right
 }
 
 /// The three window buttons, drawn right to left into whichever strip is

@@ -88,7 +88,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     //
     // In the order a title bar has them, counted back from the corner: close in
     // it, then maximize, then minimize.
-    let corner = (!super::sidebar::owns_window_buttons(state)).then(|| {
+    // And none of them at all when the desktop is drawing the title bar: its
+    // buttons are the window's, and a second set of ours under them would be
+    // three icons that do what the three above them already do.
+    let corner = (super::sidebar::window_buttons_shown(state)
+        && !super::sidebar::owns_window_buttons(state))
+    .then(|| {
         let at = |back: f32| {
             Rect::from_center_size(
                 Pos2::new(full.right() - BUTTON_W * (back + 0.5), buttons_y),

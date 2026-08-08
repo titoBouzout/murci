@@ -16,6 +16,21 @@ use crate::user::session::Session;
 use crate::state::window::WindowId;
 use crate::workers::Workers;
 
+/// Whether the process, once the event loop is over, is to start again.
+///
+/// A flag read by `main` rather than an exec done here: `on_exit` runs with the
+/// window still up, the ipc socket still listening and the session half
+/// written, and a replacement started at that moment would hand its files
+/// straight back to the process that is dying and then find the socket gone.
+/// After `run_native` returns there is nothing left of this process but the
+/// files it wrote, which is exactly what a new one wants to read.
+static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Is the editor quitting in order to come straight back?
+pub fn wants_restart() -> bool {
+    RESTART.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct App {
     state: AppState,
     workers: Workers,
@@ -589,6 +604,13 @@ impl eframe::App for App {
         // window's are its own and went into the session with it.
         if let Err(err) = self.state.file_settings().save() {
             eprintln!("settings: {err}");
+        }
+        // Everything above is what makes a restart cost the user nothing: the
+        // session, the unsaved buffers in it, the places, the undo stacks and
+        // the preferences are all on disk before this is read. `main` starts
+        // the editor again once the event loop has let go of the window.
+        if self.state.should_restart {
+            RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.workers.lsp.shutdown();
         // Same reason: the files this window held are nobody's now, and a

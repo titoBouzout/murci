@@ -196,6 +196,25 @@ pub struct AppState {
     /// anything else.
     pub syntax_names: Vec<std::sync::Arc<str>>,
     pub should_quit: bool,
+    /// Quitting in order to come straight back: a preference changed that can
+    /// only be answered when a window is made.
+    ///
+    /// The editor exits the ordinary way — the session, the places, the undo
+    /// histories and the settings are all written by `on_exit`, so an unsaved
+    /// buffer comes back unsaved and the carets come back where they were —
+    /// and the last thing the process does is start itself again. Which is why
+    /// this is a flag rather than a re-exec at the point the setting changed:
+    /// leaving without saving would be losing the user's work to change the
+    /// title bar.
+    pub should_restart: bool,
+    /// Whether `settings.json` has been read yet.
+    ///
+    /// The first read is the window agreeing with the file it was *built* from
+    /// — `main` reads the same file before there is a window — so it is never a
+    /// reason to restart. Without this, an editor whose file says
+    /// `"window_decorations": true` would restart itself at every start,
+    /// forever.
+    settings_read: bool,
     /// A window to bring to the front: another process handed us a file one of
     /// our windows already holds, and showing it is no good if the user is
     /// looking at a different window.
@@ -456,6 +475,8 @@ impl Default for AppState {
             clipboard: Vec::new(),
             syntax_names: Vec::new(),
             should_quit: false,
+            should_restart: false,
+            settings_read: false,
             should_raise: None,
             should_drag: None,
             should_resize: None,
@@ -3002,7 +3023,7 @@ impl AppState {
                         config.ignored_words.push(word.clone());
                     }
                     self.set_language_tool(config, w);
-                    self.save_language_tool(w);
+                    self.save_ignored_words(w);
                     self.set_status(format!("ignoring {word:?}"));
                 }
             }
@@ -3023,7 +3044,7 @@ impl AppState {
                 config.toggle_file(&path);
                 let skipped = config.skips_file(&path);
                 self.set_language_tool(config, w);
-                self.save_language_tool(w);
+                self.save_skipped_files(w);
                 self.set_status(match skipped {
                     true => format!("not checking {}", path.display()),
                     false => format!("checking {}", path.display()),
@@ -3234,6 +3255,19 @@ impl AppState {
         // What the file said before this read: which of a window's answers
         // were its own, and which were only the file's.
         let was = std::mem::replace(&mut self.defaults, settings.clone());
+        // Two of these are decided when a window is made, so the running
+        // process has nowhere to put a new answer: what it can do is be a new
+        // process. Nothing is lost by it — the exit path writes the session,
+        // the unsaved buffers, the undo stacks and the preferences, and the
+        // start path reads them back — so the user sees the window they asked
+        // for instead of a file saying one thing and a window doing another
+        // until they next start the editor themselves.
+        if self.settings_read && crate::user::settings::needs_restart(&was, &settings) {
+            self.should_restart = true;
+            self.should_quit = true;
+            self.set_status("restarting: that setting is decided when a window is made");
+        }
+        self.settings_read = true;
         for i in 0..self.windows.len() {
             self.windows[i].settings = match self.windows[i].id {
                 FIRST_WINDOW => settings.clone(),
@@ -6034,6 +6068,40 @@ impl AppState {
         });
     }
 
+    /// The words the checker accepts, in the file that holds only them.
+    ///
+    /// Its own write, so ignoring a word rewrites a list of words and nothing
+    /// else: the settings beside it are untouched, and the file that grows all
+    /// session is the only one paying for the growing.
+    fn save_ignored_words(&mut self, w: &Workers) {
+        let config = (*self.language_tool).clone();
+        let tx = w.actions.clone();
+        if let Some(path) = crate::user::ignored_words_path() {
+            self.self_writes
+                .insert(path, (std::time::Instant::now(), Wrote::Config));
+        }
+        std::thread::spawn(move || {
+            if let Err(err) = config.save_ignored_words() {
+                let _ = tx.send(Action::Error(format!("language-tool-ignore.json: {err}")));
+            }
+        });
+    }
+
+    /// And the files it leaves alone, in `session/`: paths on this machine.
+    fn save_skipped_files(&mut self, w: &Workers) {
+        let config = (*self.language_tool).clone();
+        let tx = w.actions.clone();
+        if let Some(path) = crate::user::skipped_files_path() {
+            self.self_writes
+                .insert(path, (std::time::Instant::now(), Wrote::Config));
+        }
+        std::thread::spawn(move || {
+            if let Err(err) = config.save_skipped_files() {
+                let _ = tx.send(Action::Error(format!("session/language-tool.json: {err}")));
+            }
+        });
+    }
+
     /// Ask the prose checker about the window the colourer just coloured.
     ///
     /// The prose runs come with the highlight map, so this costs one pass over
@@ -6568,7 +6636,7 @@ impl AppState {
     /// no `AppState` to read, which is what keeps it a worker.
     fn set_lsp_settings(&mut self, config: crate::user::lsp::Lsp, w: &Workers) {
         w.lsp
-            .settings(config.answer_timeout_ms, config.typescript_memory_mb);
+            .settings(config.answer_timeout_ms, config.memory_mb);
         self.lsp_settings = std::sync::Arc::new(config);
     }
 
@@ -10448,6 +10516,7 @@ mod tests {
         // Off is off.
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
+        state.settings_mut().auto_close_tags = false;
         state.apply(Action::NewFile, &w);
         let tab = state.active_tab_id().unwrap();
         let doc = state.view(tab).unwrap().doc;
@@ -11954,6 +12023,9 @@ mod tests {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         state.docs[doc].text = Rope::from_str(&"x\n".repeat(100));
+        // The stop at the end is what this is about, so it is asked for here
+        // rather than taken from whichever way the preference ships.
+        state.settings_mut().scroll_past_end = false;
 
         state.apply(Action::ViewportRows { tab, rows: 30, tail: -1.0 }, &w);
         state.apply(Action::Scroll { tab, dx: 0.0, dy: 9_999.0 }, &w);
@@ -11964,7 +12036,8 @@ mod tests {
         state.apply(Action::ViewportRows { tab, rows: 90, tail: -1.0 }, &w);
         assert_eq!(state.views[&tab].scroll_y, 11.0);
 
-        // Off, the last line may sit at the top like any other.
+        // And with scrolling past the end allowed, the last line may sit at
+        // the top like any other.
         state.settings_mut().scroll_past_end = true;
         state.apply(Action::Scroll { tab, dx: 0.0, dy: 9_999.0 }, &w);
         assert_eq!(state.views[&tab].scroll_y, 100.0);

@@ -67,13 +67,23 @@ pub struct Lsp {
     /// Generous by default: a cold rust-analyzer indexing a large project
     /// really does take that long to say anything.
     pub answer_timeout_ms: u64,
-    /// Megabytes tsserver may use, told to it at startup. `0` leaves it to
-    /// decide for itself.
+    /// Megabytes a server that takes an opinion about its own memory may use,
+    /// told to it at startup. `0` leaves every one of them to decide for
+    /// itself.
     ///
-    /// Left to itself on a big enough project it decides to use everything and
-    /// node aborts — a crash this editor has actually seen, and the reason the
-    /// files are now put back on the replacement.
-    pub typescript_memory_mb: usize,
+    /// One number for all of them rather than one per language: it is the
+    /// answer to "how much of this machine may a language server have", which
+    /// is a fact about the machine and not about TypeScript. Only tsserver
+    /// asks so far — left to itself on a big enough project it decides to use
+    /// everything and node aborts, a crash this editor has actually seen, and
+    /// the reason the files are now put back on the replacement — but a server
+    /// added later that has the same knob is told the same number, with no new
+    /// setting for the user to find.
+    ///
+    /// Read under its old name too, so a folder that says
+    /// `typescript_memory_mb` still means it.
+    #[serde(alias = "typescript_memory_mb")]
+    pub memory_mb: usize,
 }
 
 impl Default for Lsp {
@@ -84,7 +94,7 @@ impl Default for Lsp {
             format_code: true,
             popup_code_width: 60,
             answer_timeout_ms: 30_000,
-            typescript_memory_mb: 3072,
+            memory_mb: 8192,
         }
     }
 }
@@ -136,8 +146,8 @@ impl Lsp {
         }
         // Below half a gigabyte tsserver cannot hold a project of any size; a
         // ceiling nobody's machine has is not a limit. `0` is "say nothing".
-        if self.typescript_memory_mb > 0 {
-            self.typescript_memory_mb = self.typescript_memory_mb.clamp(512, 32_768);
+        if self.memory_mb > 0 {
+            self.memory_mb = self.memory_mb.clamp(512, 32_768);
         }
         self
     }
@@ -154,7 +164,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("format_code", "Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped."),
     ("popup_code_width", "How many columns that formatter is told to fit into."),
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
-    ("typescript_memory_mb", "Megabytes tsserver is allowed, told to it at startup. Left to itself it runs out of node's heap on a big project and aborts. 0 says nothing and lets it decide."),
+    ("memory_mb", "Megabytes a language server that takes an opinion about its own memory is allowed, told to it at startup. Only tsserver asks so far — left to itself it runs out of node's heap on a big project and aborts — and any other server with the same knob is told the same number. 0 says nothing and lets each decide."),
 ];
 
 #[cfg(test)]

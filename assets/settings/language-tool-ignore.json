@@ -1,0 +1,2 @@
+// Words the spelling checker accepts, one per line. "Ignore Word" in the editor's report adds to it, and it is matched without regard to case — a word ignored mid-sentence is ignored at the start of one. Delete a line to hear about that word again.
+[]

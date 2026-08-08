@@ -48,7 +48,7 @@
   "tree_animation": false,
 
   // Let a view scroll past the last line, leaving the end of the file above the bottom.
-  "scroll_past_end": false,
+  "scroll_past_end": true,
 
   // How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is.
   "scroll_off": 0,
@@ -72,10 +72,13 @@
   "binary_files": "desktop",
 
   // Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag.
-  "auto_close_tags": false,
+  "auto_close_tags": true,
 
   // Characters that end a word. Everything else that is not whitespace is inside one.
   "word_separators": "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?",
+
+  // Whether touching a bracket marks it and its partner. The switch, where bracket_pairs is the vocabulary: turning it off here leaves the pairs written down for when it goes back on.
+  "bracket_match": true,
 
   // Which characters are brackets, read two at a time: "()[]{}" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off.
   "bracket_pairs": "()[]{}",
@@ -95,9 +98,9 @@
   // Where "Update Sublime Syntaxes" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax.
   "syntax_source": "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master",
 
-  // Whether the window wears the desktop's title bar. Off means the tab strip is the title bar; takes effect on the next start.
+  // Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made.
   "window_decorations": false,
 
-  // Linux only: "wayland", "x11", or null for whatever the session runs. Say "x11" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Takes effect on the next start.
+  // Linux only: "wayland", "x11", or null for whatever the session runs. Say "x11" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Changing it restarts the editor.
   "display_server": null
 }

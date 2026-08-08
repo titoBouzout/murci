@@ -506,7 +506,13 @@ fn draw(
     // is tiny by construction, which is why the row loop below can scan it
     // rather than index it.
     let mut brackets: Vec<usize> = Vec::new();
-    if !state.settings().bracket_pairs.is_empty() && cx.is_active_tab {
+    // `bracket_match` is the switch and `bracket_pairs` the vocabulary: either
+    // one answers "no" and nothing is hunted for, so an editor with the marking
+    // off never pays the scan.
+    if state.settings().bracket_match
+        && !state.settings().bracket_pairs.is_empty()
+        && cx.is_active_tab
+    {
         let span = layout.span();
         for caret in carets_touching(carets, span.0, span.1) {
             // Only a caret that is *placed*, not one dragging a selection: a

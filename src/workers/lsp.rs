@@ -568,7 +568,7 @@ pub enum LspMessage {
     /// that takes an opinion about it may have.
     Settings {
         answer_timeout_ms: u64,
-        typescript_memory_mb: usize,
+        memory_mb: usize,
     },
     DidSave {
         path: PathBuf,
@@ -649,10 +649,10 @@ impl LspHandle {
     pub fn cancel(&self, request: u64) {
         let _ = self.tx.send(LspMessage::Cancel(request));
     }
-    pub fn settings(&self, answer_timeout_ms: u64, typescript_memory_mb: usize) {
+    pub fn settings(&self, answer_timeout_ms: u64, memory_mb: usize) {
         let _ = self.tx.send(LspMessage::Settings {
             answer_timeout_ms,
-            typescript_memory_mb,
+            memory_mb,
         });
     }
     pub fn did_save(&self, path: PathBuf, language: Language, root: Root) {
@@ -780,14 +780,14 @@ struct Tuning {
     /// waiting off, and then nothing is ever given up on.
     timeout: Option<Duration>,
     /// Megabytes tsserver is allowed. `None` leaves it to decide.
-    typescript_memory_mb: Option<usize>,
+    memory_mb: Option<usize>,
 }
 
 impl Default for Tuning {
     fn default() -> Tuning {
         Tuning {
             timeout: Some(Duration::from_secs(30)),
-            typescript_memory_mb: Some(3072),
+            memory_mb: Some(8192),
         }
     }
 }
@@ -934,12 +934,12 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         }
                     }
 
-                    LspMessage::Settings { answer_timeout_ms, typescript_memory_mb } => {
+                    LspMessage::Settings { answer_timeout_ms, memory_mb } => {
                         tuning = Tuning {
                             timeout: (answer_timeout_ms > 0)
                                 .then(|| Duration::from_millis(answer_timeout_ms)),
-                            typescript_memory_mb: (typescript_memory_mb > 0)
-                                .then_some(typescript_memory_mb),
+                            memory_mb: (memory_mb > 0)
+                                .then_some(memory_mb),
                         };
                     }
 
@@ -1477,7 +1477,7 @@ fn ensure<'a>(
     // what it is told here, and left to itself on a big enough project it
     // decides to use all of it and node aborts — which is the crash this
     // editor has actually seen.
-    let options = match (spec_command.contains("typescript-language-server"), tuning.typescript_memory_mb) {
+    let options = match (spec_command.contains("typescript-language-server"), tuning.memory_mb) {
         (true, Some(mb)) => json!({ "maxTsServerMemory": mb }),
         _ => Value::Null,
     };

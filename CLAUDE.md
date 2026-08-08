@@ -320,11 +320,13 @@ src/
   syntax/         language registry, .sublime-syntax set, scope -> color
 assets/           laid out as the user folder is, so a template and the file it
                   becomes are at the same path under a different root
-  settings/       settings.json, language-tool.json, lsp.json: how it behaves
+  settings/       settings.json, language-tool.json (+ -ignore.json), lsp.json:
+                  how it behaves
   theme/          theme.json, and color-schemes/ with the built-in schemes
   shortcuts/      keymap.json + mousemap.json: the default bindings
   menus/          tab.json, editor.json, tree.json: the context menus
-  session/        folders.json, the empty list a fresh folder starts with
+  session/        folders.json and language-tool.json, the empty lists a fresh
+                  folder starts with
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
   desktop/        text-editor.{desktop,svg}: Linux desktop integration
@@ -341,10 +343,13 @@ The editor is **portable**: everything it keeps lives beside the binary, in
 `<install>/user/` (`$TEXTEDITOR_USER_DIR` overrides; the platform's config
 directory only when the install folder cannot be written to). Nothing sits at
 its top level: it is one folder per question, `settings/` (`settings.json`,
-`language-tool.json`, `lsp.json`) for how the editor behaves, `theme/` (`theme.json` and
+`language-tool.json` and the words it accepts in
+`language-tool-ignore.json`, `lsp.json`) for how the editor behaves, `theme/` (`theme.json` and
 `color-schemes/`) for how it looks, `shortcuts/` (`keymap.json`,
 `mousemap.json`) and `menus/` (`tab.json`, `editor.json`, `tree.json`) for what
-an input means, `session/` (`session.json`, `folders.json`, and the two files
+an input means, `session/` (`session.json`, `folders.json`,
+`language-tool.json` — the files on this machine the prose checker is to leave
+alone — and the two files
 here the editor writes for itself: `places.bin`, a bounded binary cache of
 where it was in each file it has been in lately, and `undo.bin`, the undo and
 redo stacks of the files that were open, read only when somebody presses

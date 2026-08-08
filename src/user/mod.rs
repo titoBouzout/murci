@@ -144,10 +144,24 @@ const MOVED_DIRS: &[(&str, &str)] = &[("color-schemes", SCHEMES_DIR)];
 /// back: they hold what the user has accumulated, not what the editor does.
 /// `restore_default_config` leaves these alone — an empty `folders.json` is a
 /// correct default and a terrible thing to restore over a list of projects.
-const DATA_FILES: &[(&str, &str)] = &[(
-    folders::FOLDERS,
-    include_str!("../../assets/session/folders.json"),
-)];
+const DATA_FILES: &[(&str, &str)] = &[
+    (
+        folders::FOLDERS,
+        include_str!("../../assets/session/folders.json"),
+    ),
+    // The prose checker's two lists, for the same reason: they are what the
+    // user accepted and what they switched off, one click at a time. Created
+    // empty so the folder says they exist and can be hand-edited, never put
+    // back over what has accumulated in them.
+    (
+        language_tool::IGNORED_WORDS,
+        language_tool::DEFAULT_IGNORED_WORDS,
+    ),
+    (
+        language_tool::SKIPPED_FILES,
+        language_tool::DEFAULT_SKIPPED_FILES,
+    ),
+];
 
 /// Write a settings-shaped struct as the user reads it: every entry under the
 /// one line that says what it does.
@@ -334,6 +348,18 @@ pub fn language_tool_path() -> Option<PathBuf> {
     dir().map(|d| d.join(language_tool::LANGUAGE_TOOL))
 }
 
+/// The words it accepts and the files it leaves alone: two lists the editor
+/// appends to, each in a file of its own so that adding one word does not
+/// rewrite the settings beside it. Watched like the rest — a word deleted by
+/// hand has to take the squiggle back.
+pub fn ignored_words_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(language_tool::IGNORED_WORDS))
+}
+
+pub fn skipped_files_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(language_tool::SKIPPED_FILES))
+}
+
 /// What the language server is asked and how its answers are shown. Watched
 /// like the rest; the editor never writes it.
 pub fn lsp_path() -> Option<PathBuf> {
@@ -416,7 +442,12 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     if is(keymap_path()) || is(mousemap_path()) {
         return Some(UserFile::Keymap);
     }
-    if is(language_tool_path()) {
+    // The checker's three files answer to one reload: the two lists are held
+    // in the same struct as the settings, so re-reading is `LanguageTool::load`
+    // whichever of them moved. That is still "exactly the file that changed" —
+    // the state and all three files agree at every moment, because every one of
+    // them is written back the instant the editor changes it.
+    if is(language_tool_path()) || is(ignored_words_path()) || is(skipped_files_path()) {
         return Some(UserFile::LanguageTool);
     }
     if is(lsp_path()) {

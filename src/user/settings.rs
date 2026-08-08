@@ -158,6 +158,14 @@ pub struct Settings {
     /// `>` inside a quoted attribute value.
     pub auto_close_tags: bool,
     pub word_separators: String,
+    /// Whether touching a bracket marks it and its partner at all.
+    ///
+    /// The switch, where `bracket_pairs` is the vocabulary: emptying that list
+    /// turns the marking off too, but it does it by forgetting what a bracket
+    /// is, and somebody who wants the marking back then has to remember what
+    /// was in it. One `false` here is the answer for "I know where my braces
+    /// are", and the pairs are still there when it goes back to `true`.
+    pub bracket_match: bool,
     /// Which characters are brackets, and which closes which: read two at a
     /// time, so `"()[]{}"` is three pairs. Touch one with a caret and both it
     /// and its partner are marked. Empty turns the whole thing off, and a
@@ -242,7 +250,7 @@ impl Default for Settings {
             sidebar_visible: true,
             panel: PanelId::Files,
             tree_animation: false,
-            scroll_past_end: false,
+            scroll_past_end: true,
             scroll_off: 0,
             smooth_scrolling: false,
             caret_blink_ms: 1600,
@@ -250,8 +258,9 @@ impl Default for Settings {
             caret_style: CaretStyle::Line,
             popup_current_line: false,
             binary_files: BinaryFiles::Desktop,
-            auto_close_tags: false,
+            auto_close_tags: true,
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
+            bracket_match: true,
             bracket_pairs: "()[]{}".to_string(),
             bracket_scan: 20_000,
             trim_trailing_whitespace_on_save: false,
@@ -457,15 +466,28 @@ pub const DOCS: &[(&str, &str)] = &[
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
     ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
+    ("bracket_match", "Whether touching a bracket marks it and its partner. The switch, where bracket_pairs is the vocabulary: turning it off here leaves the pairs written down for when it goes back on."),
     ("bracket_pairs", "Which characters are brackets, read two at a time: \"()[]{}\" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off."),
     ("bracket_scan", "How many characters either side of the caret the hunt for the matching bracket may read. A partner further away than this is left unmarked rather than paid for."),
     ("trim_trailing_whitespace_on_save", "Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of."),
     ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),
-    ("window_decorations", "Whether the window wears the desktop's title bar. Off means the tab strip is the title bar; takes effect on the next start."),
-    ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Say \"x11\" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Takes effect on the next start."),
+    ("window_decorations", "Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made."),
+    ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Say \"x11\" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Changing it restarts the editor."),
 ];
+
+/// The preferences that are answered before there is a window to ask them
+/// about, so changing one is not something the running process can do.
+///
+/// Both are arguments to the thing being *made*: the decorations are a property
+/// of the window at creation, and the display server is chosen before the event
+/// loop exists. There is nowhere to apply either one afterwards, which is why
+/// the editor restarts itself instead of leaving the file saying one thing and
+/// the window doing another until somebody notices.
+pub fn needs_restart(was: &Settings, now: &Settings) -> bool {
+    was.window_decorations != now.window_decorations || was.display_server != now.display_server
+}
 
 #[cfg(test)]
 mod doc_tests {

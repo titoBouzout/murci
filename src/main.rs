@@ -13,8 +13,8 @@ fn main() -> eframe::Result<()> {
     // Two of the preferences have to be answered before there is a window to
     // ask them about: what a window is made *of* is decided when it is made.
     // Everything else in `settings.json` is read again by `App::new` and
-    // reloaded whenever the file changes; these two take a restart, and say so
-    // in the file.
+    // reloaded whenever the file changes; these two cannot be, so changing one
+    // of them restarts the editor — see `restart` at the bottom of this file.
     // Before anything is read: an install that predates the editor being
     // portable still keeps its files in the home directory, and this is the
     // one moment where moving them into the install cannot race a reader.
@@ -60,11 +60,46 @@ fn main() -> eframe::Result<()> {
         event_loop_builder: display_server(settings.display_server.as_deref()),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "text-editor",
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
-    )
+    );
+
+    // A preference changed that is answered when a window is *made* — the
+    // decorations, the display server — so the editor is starting again to
+    // wear it. Here, after the event loop has ended: the window is gone, the
+    // ipc socket has been taken down, and everything the next process reads
+    // (the session, the unsaved buffers, the settings) has been written.
+    if result.is_ok() && app::wants_restart() {
+        restart();
+    }
+    result
+}
+
+/// Become the editor again, with the arguments this one was given.
+///
+/// On unix that is `exec`: the same process id, the same place in the desktop's
+/// idea of what is running, and no window of ours alive at any moment to fight
+/// with the new one over the ipc socket. It returns only on failure, and then
+/// the failure is the ordinary one — the editor has exited, having saved
+/// everything, and the user starts it again themselves.
+fn restart() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut command = std::process::Command::new(exe);
+    command.args(std::env::args_os().skip(1));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = command.exec();
+        eprintln!("restart: {err}");
+    }
+    #[cfg(not(unix))]
+    if let Err(err) = command.spawn() {
+        eprintln!("restart: {err}");
+    }
 }
 
 /// Force one of the two Linux backends, when `settings.json` names one.
