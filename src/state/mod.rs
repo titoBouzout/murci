@@ -187,6 +187,11 @@ pub struct AppState {
     /// working. `lsp_settings` rather than `lsp`, which is already the map of
     /// which server is running for which language.
     pub lsp_settings: std::sync::Arc<crate::user::lsp::Lsp>,
+    /// The argv the Git menu runs: `settings/git.json`. Program-wide for the
+    /// same reason as the two above — it is about the tool being run, not
+    /// about the window it was run from — and read by `Op::plan`, which is the
+    /// one place a run is turned into a command line.
+    pub git_settings: std::sync::Arc<crate::user::git::Git>,
     /// Clipboard work for the frame loop: egui owns the clipboard, not us.
     pub clipboard: Vec<ClipboardJob>,
     /// Every syntax the colourer can use, by name, alphabetically. Told to us
@@ -472,6 +477,7 @@ impl Default for AppState {
             menus: Menus::default(),
             language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
+            git_settings: std::sync::Arc::new(crate::user::git::Git::default()),
             clipboard: Vec::new(),
             syntax_names: Vec::new(),
             should_quit: false,
@@ -3138,6 +3144,7 @@ impl AppState {
         self.menus = Menus::load();
         self.set_language_tool(crate::user::language_tool::LanguageTool::load(), w);
         self.set_lsp_settings(crate::user::lsp::Lsp::load(), w);
+        self.git_settings = std::sync::Arc::new(crate::user::git::Git::load());
         self.folders = crate::user::folders::load();
         self.apply_settings(Settings::load());
         let message = match self.first_settings_error() {
@@ -3166,6 +3173,12 @@ impl AppState {
                 self.set_language_tool(crate::user::language_tool::LanguageTool::load(), w)
             }
             UserFile::Lsp => self.set_lsp_settings(crate::user::lsp::Lsp::load(), w),
+            // Nothing is derived from it and nothing is in flight because of
+            // it: the next run reads it, and a run already going was the
+            // command line the user meant when they started it.
+            UserFile::Git => {
+                self.git_settings = std::sync::Arc::new(crate::user::git::Git::load())
+            }
             UserFile::Folders => self.folders = crate::user::folders::load(),
         }
         // Only a complaint is worth the status line here: this runs on a file
@@ -4091,7 +4104,8 @@ impl AppState {
             root: git.root,
             rel: git.rel,
         };
-        self.git_dispatch(op.plan(&repo), None, None, w);
+        let run = op.plan(&repo, &self.git_settings.clone());
+        self.git_dispatch(run, None, None, w);
         let Some(id) = self.win().active_tab_id() else {
             return;
         };
@@ -4278,8 +4292,11 @@ impl AppState {
             return;
         }
 
+        // One clone of the handle for the whole run: `git_dispatch` takes
+        // `&mut self`, and the argv it is being handed came out of state.
+        let cfg = self.git_settings.clone();
         for repo in &repos {
-            let run = op.plan(repo);
+            let run = op.plan(repo, &cfg);
             self.git_dispatch(run, None, from, w);
         }
     }

@@ -681,7 +681,15 @@ impl Op {
 
     /// This operation in this repository: the steps to run, in order, stopping
     /// at the first one that fails.
-    pub fn plan(&self, repo: &Repo) -> Run {
+    ///
+    /// The argv of anything a person could reasonably want said differently
+    /// comes from `settings/git.json` rather than from here — how many lines
+    /// of context a diff carries, how many commits a log shows, whether a
+    /// delete is `-d` or `-D`. What stays here is the argv with nothing to
+    /// tune in it (`git switch <branch>`) and the *shape* of every command:
+    /// the pathspec goes after `--`, and the one value the user was asked for
+    /// goes at the end, wherever the words in front of it came from.
+    pub fn plan(&self, repo: &Repo, cfg: &crate::user::git::Git) -> Run {
         let rel = &repo.rel;
         // `--` first, so a branch called like a file cannot be mistaken for
         // one. Nothing after it when the whole repository was picked.
@@ -699,60 +707,65 @@ impl Op {
             paths(&mut argv);
             Step::Git(argv)
         };
+        // The same two, over an argv the user configured.
+        let set = |args: &[String]| -> Step { Step::Git(args.to_vec()) };
+        let set_paths = |args: &[String]| -> Step {
+            let mut argv = args.to_vec();
+            paths(&mut argv);
+            Step::Git(argv)
+        };
+        // A configured argv with the one thing that was asked for after it:
+        // the URL to clone, the branch to delete. Last, always — it is the
+        // object of the command, and the flags in the file go in front of it.
+        let set_arg = |args: &[String], value: &str| -> Step {
+            let mut argv = args.to_vec();
+            argv.push(value.to_string());
+            Step::Git(argv)
+        };
 
         let steps = match self {
-            Op::Status => vec![with_paths(&["status"])],
-            Op::Diff { whitespace } => {
-                let mut args = vec!["diff", "HEAD", "--no-color", "-U15"];
-                if !whitespace {
-                    args.push("-w");
-                }
-                vec![with_paths(&args)]
-            }
+            Op::Status => vec![set_paths(&cfg.status)],
+            // Which of the two lists it is *is* the question the entry asks:
+            // the ordinary diff ignores re-indentation, the second one does
+            // not, and both of them are the user's to spell.
+            Op::Diff { whitespace } => match whitespace {
+                true => vec![set_paths(&cfg.diff_whitespace)],
+                false => vec![set_paths(&cfg.diff)],
+            },
             // No `-w`: this is one file against another, and whitespace is one
             // of the ways two files differ. `--no-index` is what makes it work
             // outside a repository — and inside one, on files git has never
             // been told about.
-            Op::Compare => vec![with_paths(&["diff", "--no-index", "--no-color", "-U15"])],
-            Op::LogPatch => vec![with_paths(&[
-                "log", "-n", "10", "-p", "--decorate", "--no-color", "-w",
-            ])],
-            Op::Log { long: false } => vec![with_paths(&[
-                "log",
-                "-n",
-                "1000",
-                "--pretty=format:%h %<(12,trunc)%an %ad %s",
-                "--date=short",
-                "--graph",
-                "--no-color",
-            ])],
-            Op::Log { long: true } => vec![with_paths(&[
-                "log", "-n", "1000", "--stat", "--graph", "--no-color",
-            ])],
+            Op::Compare => vec![set_paths(&cfg.compare)],
+            Op::LogPatch => vec![set_paths(&cfg.log_patch)],
+            Op::Log { long: false } => vec![set_paths(&cfg.log)],
+            Op::Log { long: true } => vec![set_paths(&cfg.log_long)],
             // Nothing picked means the repository: `add` with no pathspec adds
             // nothing at all, so the whole tree is spelled out.
             Op::Add => match rel.is_empty() {
-                true => vec![Step::Git(git(&["add", "--all"]))],
-                false => vec![with_paths(&["add"])],
+                true => vec![set(&cfg.add_all)],
+                false => vec![set_paths(&cfg.add)],
             },
             Op::Commit { message, add } => {
                 let mut steps = Vec::new();
                 if *add {
-                    steps.extend(Op::Add.plan(repo).steps);
+                    steps.extend(Op::Add.plan(repo, cfg).steps);
                 }
-                let mut argv = git(&["commit", "-m", message]);
+                // The message after whatever the file put in front of it, and
+                // the pathspec after that: `-m` belongs to the editor because
+                // the editor is what has the message.
+                let mut argv = cfg.commit.clone();
+                argv.push("-m".into());
+                argv.push(message.clone());
                 paths(&mut argv);
                 steps.push(Step::Git(argv));
                 steps
             }
-            Op::CommitAmend => vec![with_paths(&["commit", "--amend", "-C", "HEAD"])],
-            Op::CommitUndo => vec![Step::Git(git(&["reset", "--soft", "HEAD^"]))],
+            Op::CommitAmend => vec![set_paths(&cfg.commit_amend)],
+            Op::CommitUndo => vec![set(&cfg.commit_undo)],
             // Two halves of one idea: put back what is tracked, delete what is
             // not. Together they are "make this look like HEAD".
-            Op::Revert => vec![
-                with_paths(&["checkout", "HEAD"]),
-                with_paths(&["clean", "-f", "-d"]),
-            ],
+            Op::Revert => vec![set_paths(&cfg.revert), set_paths(&cfg.revert_clean)],
             Op::Checkout { to, repo: false } => vec![with_paths(&["checkout", to])],
             Op::Checkout { to, repo: true } => {
                 vec![Step::Git(git(&["checkout", to]))]
@@ -768,15 +781,15 @@ impl Op {
                 Some(remote) => vec![Step::Git(git(&["checkout", "--track", remote]))],
                 None => vec![Step::Git(git(&["switch", branch]))],
             },
-            Op::BranchDelete(branch) => vec![Step::Git(git(&["branch", "-D", branch]))],
-            Op::Init => vec![Step::Git(git(&["init"]))],
-            Op::Clone(url) => vec![Step::Git(git(&["clone", "--recursive", url]))],
+            Op::BranchDelete(branch) => vec![set_arg(&cfg.branch_delete, branch)],
+            Op::Init => vec![set(&cfg.init)],
+            Op::Clone(url) => vec![set_arg(&cfg.clone, url)],
             Op::RemoteAdd(url) => {
                 vec![Step::Git(git(&["remote", "add", "origin", url]))]
             }
-            Op::Push => vec![Step::Git(git(&["push", "--all"]))],
-            Op::Pull => vec![Step::Git(git(&["pull"]))],
-            Op::Remove => vec![with_paths(&["rm", "-r", "--cached"])],
+            Op::Push => vec![set(&cfg.push)],
+            Op::Pull => vec![set(&cfg.pull)],
+            Op::Remove => vec![set_paths(&cfg.remove)],
             Op::Move(to) => match rel.first() {
                 Some(from) => vec![Step::Git(git(&["mv", from, to]))],
                 None => Vec::new(),
@@ -1104,6 +1117,12 @@ pub fn parse_branches(out: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    /// The argv the tests plan with: the shipped defaults, which is what a
+    /// user who has not touched `settings/git.json` runs.
+    fn cfg() -> crate::user::git::Git {
+        crate::user::git::Git::default()
+    }
+
     use super::*;
 
     /// A repository built in the temp directory, with the paths inside it.
@@ -1156,7 +1175,7 @@ mod tests {
             rel: Vec::new(),
         };
         assert_eq!(
-            Op::Status.plan(&repo).steps,
+            Op::Status.plan(&repo, &cfg()).steps,
             vec![Step::Git(vec![
                 "status".into(),
                 "--".into(),
@@ -1164,13 +1183,13 @@ mod tests {
             ])]
         );
         assert_eq!(
-            Op::Status.plan(&whole).steps,
+            Op::Status.plan(&whole, &cfg()).steps,
             vec![Step::Git(vec!["status".into()])]
         );
         // Nothing picked is the whole tree for `add`, which with no pathspec
         // would otherwise add nothing at all.
         assert_eq!(
-            Op::Add.plan(&whole).steps,
+            Op::Add.plan(&whole, &cfg()).steps,
             vec![Step::Git(vec!["add".into(), "--all".into()])]
         );
         // Add & Commit is Add with a step in front, not a second idea of what
@@ -1179,8 +1198,8 @@ mod tests {
             message: "Fix it".into(),
             add: true,
         };
-        assert_eq!(commit.plan(&repo).steps.len(), 2);
-        assert_eq!(commit.plan(&repo).steps[0], Op::Add.plan(&repo).steps[0]);
+        assert_eq!(commit.plan(&repo, &cfg()).steps.len(), 2);
+        assert_eq!(commit.plan(&repo, &cfg()).steps[0], Op::Add.plan(&repo, &cfg()).steps[0]);
     }
 
     /// Only what reads gets a tab — which is what makes re-running the tab
@@ -1192,7 +1211,7 @@ mod tests {
             rel: Vec::new(),
         };
         for (_, op) in Op::catalogue() {
-            let run = op.plan(&repo);
+            let run = op.plan(&repo, &cfg());
             assert_eq!(run.tab, op.reads(), "{}", op.name());
             if run.tab {
                 assert!(
@@ -1254,7 +1273,7 @@ mod tests {
             rel: Vec::new(),
         };
         assert_eq!(
-            switch.with_text("remotes/origin/fix").plan(&repo).steps,
+            switch.with_text("remotes/origin/fix").plan(&repo, &cfg()).steps,
             vec![Step::Git(vec![
                 "checkout".into(),
                 "--track".into(),
@@ -1262,7 +1281,7 @@ mod tests {
             ])]
         );
         assert_eq!(
-            switch.with_text("fix").plan(&repo).steps,
+            switch.with_text("fix").plan(&repo, &cfg()).steps,
             vec![Step::Git(vec!["switch".into(), "fix".into()])]
         );
     }
@@ -1363,7 +1382,7 @@ mod tests {
         assert_eq!(repo.root, PathBuf::from("/p/alpha"));
         assert_eq!(repo.rel, ["src/a.rs", "tests/b.rs"]);
 
-        let run = Op::Compare.plan(&repo);
+        let run = Op::Compare.plan(&repo, &cfg());
         assert_eq!(
             run.steps,
             vec![Step::Git(vec![

@@ -20,6 +20,7 @@
 //! from the UI thread — dispatch through the fs worker or a one-shot thread.
 
 pub mod folders;
+pub mod git;
 pub mod jsonc;
 pub mod language_tool;
 pub mod lsp;
@@ -82,6 +83,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     (THEME, theme::DEFAULT_THEME),
     (language_tool::LANGUAGE_TOOL, language_tool::DEFAULT_LANGUAGE_TOOL),
     (lsp::LSP, lsp::DEFAULT_LSP),
+    (git::GIT, git::DEFAULT_GIT),
     (KEYMAP, DEFAULT_KEYMAP),
     (MOUSEMAP, DEFAULT_MOUSEMAP),
     (
@@ -369,6 +371,11 @@ pub fn lsp_path() -> Option<PathBuf> {
     dir().map(|d| d.join(lsp::LSP))
 }
 
+/// The argv the Git menu runs. Watched and never written, like `lsp.json`.
+pub fn git_settings_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(git::GIT))
+}
+
 /// The folder of colour schemes. One `.json` per scheme, listed when the
 /// switcher is opened and read when one is picked — never both at once, and
 /// never at start-up.
@@ -422,6 +429,8 @@ pub enum UserFile {
     LanguageTool,
     /// `lsp.json`: what the language server is asked.
     Lsp,
+    /// `git.json`: the argv the Git menu runs.
+    Git,
     /// `folders.json`: the workspaces on offer.
     Folders,
 }
@@ -455,6 +464,9 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     }
     if is(lsp_path()) {
         return Some(UserFile::Lsp);
+    }
+    if is(git_settings_path()) {
+        return Some(UserFile::Git);
     }
     if folders::is_folders_file(path) {
         return Some(UserFile::Folders);

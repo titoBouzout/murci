@@ -1,0 +1,61 @@
+{
+  // Status. The paths that were picked are appended to every list here, as `-- <paths>`; nothing is appended when the whole repository was picked.
+  "status": ["status"],
+
+  // Diff: the working tree against HEAD. `-w` ignores re-indentation, and `-U15` is how many lines of context each hunk carries.
+  "diff": ["diff","HEAD","--no-color","-U15","-w"],
+
+  // Diff (whitespace): the same diff with whitespace changes shown, for when whitespace is what you are looking at.
+  "diff_whitespace": ["diff","HEAD","--no-color","-U15"],
+
+  // Compare Two Files, the one that needs no repository: `--no-index` diffs any two paths on disk.
+  "compare": ["diff","--no-index","--no-color","-U15"],
+
+  // Diff (previous): the last few commits as patches. `-n` is how many.
+  "log_patch": ["log","-n","10","-p","--decorate","--no-color","-w"],
+
+  // Log: the graph, one line a commit. The `--pretty` format is the line.
+  "log": ["log","-n","1000","--pretty=format:%h %<(12,trunc)%an %ad %s","--date=short","--graph","--no-color"],
+
+  // Log (long): the same, with the files each commit touched.
+  "log_long": ["log","-n","1000","--stat","--graph","--no-color"],
+
+  // Add, with the picked paths after it.
+  "add": ["add"],
+
+  // Add when the whole repository was picked — a bare `git add` adds nothing, so the tree is spelled out.
+  "add_all": ["add","--all"],
+
+  // Commit. `-m <your message>` and then the picked paths are appended, so this is what goes in front of them: --signoff, --no-verify, an author.
+  "commit": ["commit"],
+
+  // Commit Amend: the last commit again, keeping its message.
+  "commit_amend": ["commit","--amend","-C","HEAD"],
+
+  // Commit Undo: the commit goes, the changes stay staged.
+  "commit_undo": ["reset","--soft","HEAD^"],
+
+  // Revert, first half: put back what is tracked.
+  "revert": ["checkout","HEAD"],
+
+  // Revert, second half: delete what is not tracked. This is the half that deletes files.
+  "revert_clean": ["clean","-f","-d"],
+
+  // Branch: Delete…, with the branch appended. `-D` deletes a branch that was never merged; `-d` refuses to.
+  "branch_delete": ["branch","-D"],
+
+  // Init, in the folder that was picked.
+  "init": ["init"],
+
+  // Clone…, with the URL appended.
+  "clone": ["clone","--recursive"],
+
+  // Push.
+  "push": ["push","--all"],
+
+  // Pull.
+  "pull": ["pull"],
+
+  // Remove: out of the repository, still on disk — which is what --cached means.
+  "remove": ["rm","-r","--cached"]
+}
