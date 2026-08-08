@@ -3607,21 +3607,18 @@ impl AppState {
             // The first window's, in the field a build that knew of one window
             // wrote. Every window's is in its own entry.
             workspace: first.workspace.clone(),
-            files: first.files,
             active: first.active,
             tabs: first.tabs,
             // Every other window, so a two-screen arrangement comes back the
             // way it was left rather than collapsing into one.
             windows: windows.take(session::MAX_WINDOWS - 1).collect(),
-            // The first window's sidebar stays in the top-level fields, where
-            // a build that never knew about a second window still finds it.
+            // The first window's sidebar is the top-level fields; every other
+            // window's is in its own entry.
             tree_roots: first.tree_roots,
-            expanded: first.expanded,
             open: first.open,
             closed: first.closed,
             last_command: first.last_command,
             last_dir: first.last_dir,
-            selected: first.selected,
             picked: first.picked,
             tab_scroll: first.tab_scroll,
         }
@@ -3722,9 +3719,6 @@ impl AppState {
             .active_tab
             .and_then(|at| written.iter().position(|(index, _)| *index == at));
         let tabs: Vec<session::TabSession> = written.into_iter().map(|(_, tab)| tab).collect();
-        // What is left for a build that does not know about `tabs`: the files,
-        // exactly as it always wrote them.
-        let files = tabs.iter().filter_map(|t| t.path.clone()).collect();
 
         // This window's sidebar: which folders it shows and which are open.
         //
@@ -3736,9 +3730,9 @@ impl AppState {
         //
         // As rows — a root and a folder under it — because one folder can be
         // open under one root and shut under another, and a list of paths
-        // cannot say which. `expanded` goes on being written beside it, as
-        // the paths alone, so a session written here still opens in a build
-        // that never knew a folder can be on screen twice.
+        // cannot say which. A root open under itself is the row `(root,
+        // root)`, which is how the read tells a root that was open from one
+        // that was shut.
         let mut open: Vec<(PathBuf, PathBuf)> = win
             .tree
             .open_folders()
@@ -3750,17 +3744,12 @@ impl AppState {
             .collect();
         open.sort_by_key(|(root, path)| (path != root, root.clone(), path.clone()));
         open.truncate(session::MAX_EXPANDED);
-        let mut expanded: Vec<PathBuf> = open.iter().map(|(_, path)| path.clone()).collect();
-        expanded.sort();
-        expanded.dedup();
 
         session::WindowSession {
             workspace: win.workspace.clone(),
-            files,
             active,
             tabs,
             tree_roots: win.tree.roots.clone(),
-            expanded,
             open,
             // What this window shut lately, so "reopen closed tab" is still
             // there in the morning. Already bounded where it is kept.
@@ -3779,20 +3768,9 @@ impl AppState {
             // offered the folder you were working in rather than wherever the
             // process happened to start.
             last_dir: win.last_dir.clone(),
-            // And what its sidebar had picked. Already sorted and unique
-            // where it is kept, and capped here because a rubber band can
-            // select a folder's worth of rows in one drag.
-            selected: {
-                let mut paths: Vec<PathBuf> = win
-                    .tree
-                    .selection()
-                    .into_iter()
-                    .map(|place| place.path)
-                    .collect();
-                paths.dedup();
-                paths.truncate(session::MAX_SELECTED);
-                paths
-            },
+            // And what its sidebar had picked, as rows. Already sorted and
+            // unique where it is kept, and capped here because a rubber band
+            // can select a folder's worth of rows in one drag.
             picked: win
                 .tree
                 .selection()
@@ -3862,8 +3840,14 @@ impl AppState {
         // Which folders were open is answered for the roots here rather than in
         // the loop below it, because a root arrives *expanded* unless it is
         // told otherwise — and a root that was shut when the editor closed must
-        // come back shut.
-        let open: HashSet<&Path> = window.expanded.iter().map(|p| p.as_path()).collect();
+        // come back shut. A root open under itself is the row `(root, root)`,
+        // which is why the write puts those rows first: past the cap is shut.
+        let open: HashSet<&Path> = window
+            .open
+            .iter()
+            .filter(|(root, path)| root == path)
+            .map(|(root, _)| root.as_path())
+            .collect();
         for root in roots.iter().filter(|root| root.is_dir()) {
             let expand = open.contains(root.as_path());
             self.add_tree_root(root.clone(), expand, false, w);
@@ -3876,22 +3860,14 @@ impl AppState {
                 self.apply(Action::RemoveTreeRoot(workspace), w);
             }
         }
-        // The rows that were open, as rows. A file written before the sidebar
-        // knew a folder can be on screen twice has only the paths, and each of
-        // those is put back at the row nearest to it — which is where it was,
-        // since there was only ever one.
-        let open: Vec<Place> = match window.open.is_empty() {
-            false => window
-                .open
-                .iter()
-                .map(|(root, path)| Place::new(root.clone(), path))
-                .collect(),
-            true => window
-                .expanded
-                .iter()
-                .filter_map(|dir| self.tree().place(dir))
-                .collect(),
-        };
+        // The rows that were open, as rows: the root a folder was open under
+        // is part of which row it was, so it is what was written and what is
+        // read back.
+        let open: Vec<Place> = window
+            .open
+            .iter()
+            .map(|(root, path)| Place::new(root.clone(), path))
+            .collect();
         for place in open.into_iter().take(session::MAX_EXPANDED) {
             let dir = place.path.clone();
             // Only the ones a root still shows. A session names its roots and
@@ -3931,19 +3907,15 @@ impl AppState {
         let mut restoring = vec![(
             first,
             session::WindowSession {
-                // The top-level field is the first window's, and a file
-                // written by a build that knew of one window has only that.
+                // The top-level fields are the first window's.
                 workspace: session.workspace,
-                files: session.files,
                 active: session.active,
                 tabs: session.tabs,
                 tree_roots: session.tree_roots,
-                expanded: session.expanded,
                 open: session.open,
                 closed: session.closed,
                 last_command: session.last_command,
                 last_dir: session.last_dir,
-                selected: session.selected,
                 picked: session.picked,
                 tab_scroll: session.tab_scroll,
                 // The first window is `settings.json` and `theme.json`, which
@@ -4019,27 +3991,15 @@ impl AppState {
             // row can reach is a selection the user can neither see nor clear.
             // Not checked against the disk: a path that has gone is dropped by
             // `prune` when its folder is listed, like any other stale row.
-            //
-            // As rows, and from the paths alone when the file was written
-            // before rows were a thing this could say: each of those goes to
-            // the row nearest to it, which is where it was.
-            let picked: Vec<Place> = match window.picked.is_empty() {
-                false => window
-                    .picked
-                    .iter()
-                    .map(|(root, path)| Place::new(root.clone(), path))
-                    .filter(|place| {
-                        self.tree().is_root(&place.root) && place.path.starts_with(&place.root)
-                    })
-                    .collect(),
-                true => window
-                    .selected
-                    .iter()
-                    .filter_map(|path| self.tree().place(path))
-                    .collect(),
-            };
-            let picked: Vec<Place> =
-                picked.into_iter().take(session::MAX_SELECTED).collect();
+            let picked: Vec<Place> = window
+                .picked
+                .iter()
+                .map(|(root, path)| Place::new(root.clone(), path))
+                .filter(|place| {
+                    self.tree().is_root(&place.root) && place.path.starts_with(&place.root)
+                })
+                .take(session::MAX_SELECTED)
+                .collect();
             if !picked.is_empty() {
                 // Where a shift-click would measure from: the last row picked
                 // is the closest thing left to the one that was clicked last.
@@ -4049,22 +4009,7 @@ impl AppState {
             // Only meaningful once the strip has overflowed, which it cannot
             // do before the tabs are back — so it waits with `pending_active`.
             self.win_mut().pending_tab_scroll = (window.tab_scroll > 0.0).then_some(window.tab_scroll);
-            // `tabs` is the whole list and `files` is what is left of it for
-            // an older build; a file written by one of those has only `files`,
-            // so it stands in when there are no tabs to read.
-            let tabs: Vec<session::TabSession> = if window.tabs.is_empty() {
-                window
-                    .files
-                    .into_iter()
-                    .map(|path| session::TabSession {
-                        path: Some(path),
-                        ..session::TabSession::default()
-                    })
-                    .collect()
-            } else {
-                window.tabs
-            };
-            for tab in tabs.into_iter().take(session::MAX_FILES) {
+            for tab in window.tabs.into_iter().take(session::MAX_FILES) {
                 // Git output: the command is what was kept, so it is asked
                 // again. The tab appears at once holding the command line and
                 // fills as the answer arrives — the same path a re-run takes,
@@ -11744,9 +11689,9 @@ mod tests {
         // The session remembers both, so the arrangement comes back.
         state.apply(Action::FocusWindow(other), &w);
         let session = state.session();
-        assert_eq!(session.files, vec![path.clone()]);
+        assert_eq!(session.tabs[0].path.as_deref(), Some(path.as_path()));
         assert_eq!(session.windows.len(), 1);
-        assert_eq!(session.windows[0].files, vec![path.clone()]);
+        assert_eq!(session.windows[0].tabs[0].path.as_deref(), Some(path.as_path()));
 
         // Closing the second window closes its view, not the file.
         let second = state.windows()[1].id;
@@ -13432,7 +13377,7 @@ mod tests {
 
         let session = state.session();
         assert_eq!(session.tree_roots, vec![here.clone()]);
-        assert!(!session.expanded.contains(&here));
+        assert!(!session.open.iter().any(|(root, path)| *root == here && *path == here));
 
         let mut back = AppState::default();
         back.apply(Action::RestoreSession(Box::new(session)), &w);
@@ -13445,7 +13390,7 @@ mod tests {
         // And the other way round: one left open comes back open.
         back.apply(Action::ToggleDir { root: None, path: here.clone() }, &w);
         let session = back.session();
-        assert!(session.expanded.contains(&here));
+        assert!(session.open.iter().any(|(root, path)| *root == here && *path == here));
         let mut again = AppState::default();
         again.apply(Action::RestoreSession(Box::new(session)), &w);
         assert!(again.win().tree.is_expanded(&here, &here));
@@ -13472,7 +13417,7 @@ mod tests {
         // Through the file, comments and all, rather than the struct alone.
         let text = serde_json::to_string(&state.session()).unwrap();
         let session: Session = crate::user::jsonc::from_str(&text).unwrap();
-        assert_eq!(session.selected, vec![inside.clone()]);
+        assert_eq!(session.picked, vec![(here.clone(), inside.clone())]);
 
         let mut back = AppState::default();
         back.apply(Action::RestoreSession(Box::new(session)), &w);
@@ -13841,9 +13786,8 @@ mod tests {
         assert!(session.tabs[0].path.is_none());
         assert_eq!(session.tabs[0].text.as_deref(), Some("asd"));
         assert_eq!(session.active, Some(0));
-        // Nothing for a build that only knows about files to open, which is
-        // exactly what an untitled buffer is.
-        assert!(session.files.is_empty());
+        // And nothing else: an untitled buffer is its text and nowhere else.
+        assert!(session.tabs[0].git.is_none());
 
         let mut back = AppState::default();
         back.apply(Action::RestoreSession(Box::new(session)), &w);
@@ -13971,8 +13915,7 @@ mod tests {
         let session = state.session();
         assert_eq!(session.tabs[0].path.as_deref(), Some(path.as_path()));
         assert_eq!(session.tabs[0].text.as_deref(), Some("asdon disk\n"));
-        // An older build still finds a file it knows how to open.
-        assert_eq!(session.files, vec![path.clone()]);
+
 
         let mut back = AppState::default();
         back.apply(Action::RestoreSession(Box::new(session)), &w);

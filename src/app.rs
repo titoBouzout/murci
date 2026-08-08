@@ -117,7 +117,7 @@ impl App {
         if let Some(session) = session {
             // Nothing was open at all — not even an unsaved buffer, which is
             // something that was open and has no file to be listed under.
-            let empty = session.files.is_empty() && session.tabs.is_empty();
+            let empty = session.tabs.is_empty();
             app.state
                 .apply(Action::RestoreSession(Box::new(session)), &app.workers);
             if empty {

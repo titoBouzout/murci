@@ -15,9 +15,17 @@
 //! window is what the file says, so only the others carry any.
 //!
 //! It lives in the user folder next to the maps, is plain JSON, and every field
-//! is optional-by-default — an older or hand-edited file loses at most the
-//! fields it does not mention. A session that fails to parse is ignored rather
-//! than fatal: the worst outcome of a bad session file is an empty editor.
+//! is optional-by-default — a hand-edited file loses at most the fields it does
+//! not mention. A session that fails to parse is ignored rather than fatal: the
+//! worst outcome of a bad session file is an empty editor.
+//!
+//! Nothing here is kept for the sake of an older build. There was a `files`
+//! beside `tabs` and a path-only `expanded`/`selected` beside `open`/`picked`,
+//! written so a build that predated tabs and rows could still read the file;
+//! they were three ways of saying something the newer field said better, and a
+//! reader had to know which of the pair won. What is written is what is read,
+//! once, and a session from a build that wrote the others simply comes back
+//! without its sidebar — which the next exit puts right.
 
 use std::path::PathBuf;
 
@@ -27,36 +35,21 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct Session {
     pub workspace: Option<PathBuf>,
-    /// Open files of the first window, in tab order. Unsaved buffers have no
-    /// path and are skipped — `tabs` is the whole truth, and this is what is
-    /// left of it that an older build knows how to open.
-    pub files: Vec<PathBuf>,
     pub active: Option<usize>,
     /// Every tab of the first window, in order, whether it has a file or not.
     pub tabs: Vec<TabSession>,
     /// The windows opened on top of the first one, in the order they were
-    /// opened. Empty in the ordinary one-window case, and absent from a file
-    /// written by a build that had no second window — which is why the first
-    /// window keeps the plain `files`/`active` fields rather than becoming
-    /// element zero of this list.
+    /// opened. Empty in the ordinary one-window case — which is why the first
+    /// window is these plain fields rather than element zero of this list.
     pub windows: Vec<WindowSession>,
     /// The first window's sidebar: every folder it showed at the top level, in
     /// order. The workspace is normally the first of them — but it is a root
     /// the user can close like any other, so it is listed rather than assumed.
-    ///
-    /// Here rather than inside `windows[0]` for the same reason `files` is: a
-    /// build that knew nothing about a second window wrote these two fields,
-    /// and can still read them.
     pub tree_roots: Vec<PathBuf>,
-    /// Expanded directories, so the tree comes back the shape you left it.
-    /// Paths, which is what a build before the sidebar knew a folder can be on
-    /// screen twice wrote and can still read; `open` says the same thing more
-    /// exactly and is what this build reads when it is there.
-    pub expanded: Vec<PathBuf>,
     /// The open folders as *rows*: the root each one was open under, and the
     /// folder. Two roots showing one folder are two rows, and which of them
-    /// you had open is not a thing a list of paths can say.
-    #[serde(default)]
+    /// you had open is not a thing a list of paths could say — which is why a
+    /// row is what is written, and the only thing written.
     pub open: Vec<(PathBuf, PathBuf)>,
     /// The first window's recently closed tabs, oldest first — what
     /// `undo_close_tab` walks back through. Here for the same reason as the
@@ -70,9 +63,7 @@ pub struct Session {
     /// the rest of the first window's shape, which is what this level of the
     /// file is; every other window's are in its own entry.
     pub last_dir: Option<PathBuf>,
-    pub selected: Vec<PathBuf>,
     /// And the selection as rows, for the reason `open` gives.
-    #[serde(default)]
     pub picked: Vec<(PathBuf, PathBuf)>,
     pub tab_scroll: f32,
 }
@@ -98,16 +89,12 @@ pub struct WindowSession {
     /// The project this window was working in. Per window like the tabs and
     /// the tree: two windows are two places you are working, and coming back
     /// to find both rooted at the first one's project is one of them lost.
-    /// The first window's is written to the top-level `workspace` as well, so
-    /// a build that only knew about one window still finds it.
+    /// The first window's is the top-level `workspace`.
     pub workspace: Option<PathBuf>,
-    pub files: Vec<PathBuf>,
     pub active: Option<usize>,
     pub tabs: Vec<TabSession>,
     pub tree_roots: Vec<PathBuf>,
-    pub expanded: Vec<PathBuf>,
     /// The open folders as rows — see the same field at the top level.
-    #[serde(default)]
     pub open: Vec<(PathBuf, PathBuf)>,
     /// What this window closed lately, oldest first.
     pub closed: Vec<ClosedSession>,
@@ -125,20 +112,16 @@ pub struct WindowSession {
     /// as `settings`, for the file next door; see `theme::overrides`. Almost
     /// always empty, since the rest of `theme.json` is typed rather than
     /// dragged and is therefore everybody's.
-    #[serde(default)]
     pub metrics: Overrides,
     /// The folder of the last file on disk this window showed — where its file
     /// dialogs open. Without it the first Save As after a restart drops you
     /// somewhere unrelated, usually the process's working directory, rather
     /// than where you had been working all along.
     pub last_dir: Option<PathBuf>,
-    /// What was picked in this window's sidebar. The roots and the open
-    /// folders come back already; without this the tree comes back with
+    /// What was picked in this window's sidebar, as rows. The roots and the
+    /// open folders come back already; without this the tree comes back with
     /// nothing selected, so the keyboard has no row to move from and every
     /// command that acts on the selection has nothing to act on.
-    pub selected: Vec<PathBuf>,
-    /// And the selection as rows.
-    #[serde(default)]
     pub picked: Vec<(PathBuf, PathBuf)>,
     /// How far this window's tab strip was scrolled, in points. Only ever
     /// non-zero once the tabs no longer fit, and clamped to what fits on the
@@ -281,27 +264,34 @@ mod tests {
     use super::*;
 
     /// A hand-edited file that mentions one field must not blank the rest, and
-    /// a file written by an older build — which kept the preferences here — is
-    /// still readable: the moved fields are simply ignored.
+    /// a field this build does not have — one a file written by another one
+    /// carries — is ignored rather than fatal.
     #[test]
     fn missing_and_unknown_fields_are_survivable() {
         let session: Session =
-            serde_json::from_str(r#"{ "zoom": 1.5, "active": 2 }"#).unwrap();
+            serde_json::from_str(r#"{ "zoom": 1.5, "active": 2, "files": ["/tmp/a.rs"] }"#)
+                .unwrap();
         assert_eq!(session.active, Some(2));
-        assert!(session.files.is_empty());
+        assert!(session.tabs.is_empty());
         assert!(session.workspace.is_none());
     }
 
     #[test]
     fn round_trips() {
         let mut session = Session::default();
-        session.files = vec![PathBuf::from("/tmp/a.rs")];
+        session.tabs = vec![TabSession {
+            path: Some(PathBuf::from("/tmp/a.rs")),
+            ..TabSession::default()
+        }];
         session.active = Some(0);
-        session.expanded = vec![PathBuf::from("/tmp")];
+        session.open = vec![(PathBuf::from("/tmp"), PathBuf::from("/tmp"))];
+        session.picked = vec![(PathBuf::from("/tmp"), PathBuf::from("/tmp/a.rs"))];
         let text = serde_json::to_string(&session).unwrap();
         let back: Session = serde_json::from_str(&text).unwrap();
-        assert_eq!(back.files, session.files);
+        assert_eq!(back.tabs.len(), 1);
+        assert_eq!(back.tabs[0].path, session.tabs[0].path);
         assert_eq!(back.active, Some(0));
-        assert_eq!(back.expanded, session.expanded);
+        assert_eq!(back.open, session.open);
+        assert_eq!(back.picked, session.picked);
     }
 }

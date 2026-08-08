@@ -259,6 +259,29 @@ user keeps that folder and resets it themselves.
 - **Reading it is fine** — to see what they have. Writing, creating and
   deleting are not, whatever the file is.
 
+## The twelfth hard rule: there is one version, and it is this one
+
+Nothing here is kept so that an older build can still read it. There are no
+released versions to be compatible with, no users on last month's binary, and
+no file the editor writes that another program reads. A field written only for
+a build that no longer exists is a field a reader has to know the precedence of,
+and two ways of saying the same thing are one more thing that can disagree.
+
+- **What is written is what is read.** One field per fact. Never a newer field
+  beside the older one it replaces, never a fallback arm for "the file was
+  written before this existed", never a `version` to branch on.
+- **Change the format in place.** A rename, a reshape, a field deleted: change
+  the struct and the code that fills it, and let a file already on disk lose
+  that part. `session.json` is rewritten on exit, and the rest of the folder is
+  the user's to edit or restore.
+- **Say what a change costs**, in one line — "sessions written before this come
+  back without their sidebar" — so the user knows what to expect on the next
+  start.
+- **Serde stays forgiving all the same**: every one of our files is
+  `#[serde(default)]`, so an unknown field is ignored and a missing one is the
+  default. That is for a *hand-edited* file, which is the only file with a right
+  to be out of step, and it is not a licence to keep a field for an old build.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a
