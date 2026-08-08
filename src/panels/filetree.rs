@@ -265,25 +265,41 @@ impl Panel for FileTreePanel {
             drag = Some(begun);
         }
 
-        // The folders the top row is inside, pinned above it: scrolled deep
-        // into a project, the sidebar still says where what you are looking at
-        // lives. Painted after the list and in the same layer, so the pinned
-        // rows are over the ones sliding under them, and interacted with after
-        // them too, so a click on one is a click on the folder and not on
-        // whatever it is covering.
+        // The folders the row at the top is inside, pinned where they
+        // belong: scrolled deep into a project, the sidebar still says where
+        // what you are looking at lives. Painted after the list and in the
+        // same layer, so the pinned rows are over the ones sliding under them,
+        // and interacted with after them too, so a click on one is a click on
+        // the folder and not on whatever it is covering.
         //
-        // Costs one row per level of depth. The chain is found by walking *up*
-        // from the first row on screen for a shallower depth — the rows above
-        // it are its ancestors and its ancestors' children, and nothing is
-        // scanned that is not between the two.
+        // A folder's pinned place is its *depth*: the root sits at the top of
+        // the list, its open child a row below it, and so on down to the row
+        // the top edge is cutting through. So a folder is pinned from the
+        // moment its own place in the list reaches that spot — not once it has
+        // scrolled away and come back — and an unscrolled tree is pinned
+        // exactly where it already is, pixel for pixel. Scrolling from there
+        // moves nothing at the top: the list slides underneath and the folders
+        // stay.
+        //
+        // Costs one row per level of depth. The chain above the top row is
+        // found by walking up from it for a shallower depth, and the rest by
+        // walking down from it for as long as each row keeps pace with its own
+        // depth — which it does for at most as many rows as the chain is deep.
+        // Neither walk is bounded by the size of the tree.
         if state.settings().tree_sticky_parents && !rows.is_empty() {
             let visible = out.inner_rect;
-            let top_of = |index: f32| visible.top() - out.state.offset.y + index * pitch;
-            // The row the top edge cuts through: the one whose ancestors are
-            // the ones that have gone. Everything above it is off screen, so
-            // every ancestor of it is off screen too.
+            // Where a row sits in the list, and where a folder of that depth
+            // is pinned. A folder is at home when the first has reached the
+            // second.
+            let top_of = |index: usize| visible.top() - out.state.offset.y + index as f32 * pitch;
+            let slot = |depth: usize| visible.top() + depth as f32 * pitch;
+
+            // The row the top edge cuts through. Everything above it is off
+            // screen, so its ancestors are the folders that have gone.
             let first = ((out.state.offset.y / pitch).floor().max(0.0) as usize)
                 .min(rows.len().saturating_sub(1));
+            // Which folder holds each place, one per level: `chain[d]` is the
+            // row pinned at depth `d`.
             let mut chain: Vec<usize> = Vec::new();
             let mut want = rows[first].depth;
             let mut index = first;
@@ -296,52 +312,131 @@ impl Panel for FileTreePanel {
             }
             chain.reverse();
 
-            if !chain.is_empty() {
-                let stack = chain.len() as f32 * pitch;
-                // The deepest pinned folder gives its place up when its own
-                // list ends: the row that follows it pushes the whole stack off
-                // the top rather than appearing underneath a heading it is not
-                // inside. That row is only ever within a stack's height of the
-                // top — further down and there is nothing to push — so this
-                // looks at that many rows and no more.
-                let deepest = rows[*chain.last().unwrap()].depth;
-                let end = (first + chain.len() + 2).min(rows.len());
-                let leaves = rows[first..end].iter().position(|row| row.depth <= deepest);
-                let push = leaves
-                    .map(|at| (top_of((first + at) as f32) - (visible.top() + stack)).min(0.0))
-                    .unwrap_or(0.0);
+            // Then down from there, taking in the folders whose own place has
+            // reached the one they are pinned at. A row shallower than the
+            // chain is the end of a list, and turns everything from its level
+            // down out of the stack — pushed up by exactly where that row is,
+            // so the folder leaves at the speed the list is moving and the one
+            // arriving takes its place at the moment it gets there.
+            let mut leaving: Vec<(usize, f32)> = Vec::new();
+            // The row that has *not* got there yet, which is what pushes the
+            // stack the rest of the way out.
+            let mut coming = None;
+            let mut index = first;
+            while index < rows.len() {
+                let row = &rows[index];
+                if top_of(index) > slot(row.depth) {
+                    coming = Some(index);
+                    break;
+                }
+                if row.depth < chain.len() {
+                    let deepest = chain.len() - 1;
+                    let base = top_of(index);
+                    for (step, member) in chain.drain(row.depth..).enumerate() {
+                        let depth = row.depth + step;
+                        let out = base - (deepest - depth + 1) as f32 * pitch;
+                        leaving.push((member, out.min(slot(depth))));
+                    }
+                }
+                // Only a folder with a list under it: a shut one, or one whose
+                // listing has not arrived, says nothing about where the rows
+                // below it are, because none of them are inside it.
+                if row.depth == chain.len()
+                    && row.expanded
+                    && rows.get(index + 1).is_some_and(|next| next.depth > row.depth)
+                {
+                    chain.push(index);
+                }
+                index += 1;
+            }
 
+            // Where each folder still in the stack is drawn: its own place,
+            // unless the row on its way in has begun to push it out. Only the
+            // levels that row is taking over move — a folder's ancestors are
+            // not displaced by something arriving inside them.
+            let deepest = chain.len().saturating_sub(1);
+            let coming = coming
+                .filter(|&index| rows[index].depth <= deepest)
+                .map(|index| (rows[index].depth, top_of(index)));
+            let stack: Vec<(usize, f32)> = chain
+                .iter()
+                .enumerate()
+                .map(|(depth, &member)| {
+                    let mut y = slot(depth);
+                    if let Some((from, base)) = coming
+                        && depth >= from
+                    {
+                        y = y.min(base - (deepest - depth + 1) as f32 * pitch);
+                    }
+                    (member, y)
+                })
+                .collect();
+
+            if !stack.is_empty() {
                 let painter = ui.painter().with_clip_rect(visible);
-                // Opaque, or the rows going by underneath would read through
-                // the pinned ones.
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        visible.left_top(),
-                        egui::pos2(visible.right(), visible.top() + stack + push),
-                    ),
-                    0.0,
-                    theme.sidebar,
-                );
-                for (place, &index) in chain.iter().enumerate() {
+                // Deepest first, so a folder on its way out slides up *behind*
+                // the one that holds it rather than across it. Each row brings
+                // its own background for the same reason, and because the rows
+                // going by underneath would otherwise read through it.
+                let draw = |index: usize, y: f32| {
                     let row = &rows[index];
                     let rect = egui::Rect::from_min_size(
-                        egui::pos2(visible.left(), visible.top() + place as f32 * pitch + push),
+                        egui::pos2(visible.left(), y),
                         Vec2::new(visible.width(), row_h),
                     );
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(
+                            rect.left_top(),
+                            Vec2::new(visible.width(), pitch),
+                        ),
+                        0.0,
+                        theme.sidebar,
+                    );
+                    (row, rect)
+                };
+                for &(index, y) in leaving.iter().rev() {
+                    let (row, rect) = draw(index, y);
                     let root = state.tree().roots.get(row.root).cloned();
                     let selected = root
                         .as_deref()
                         .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
-                    // Pinned rows take clicks — collapsing the folder you are
-                    // inside from the top of the list is the whole point of
-                    // being able to see it — but never drags: a root being
-                    // carried is drawn by the gesture below, and a second copy
-                    // of it up here would be one to grab by mistake.
+                    // No interaction: it is a row in the act of going, and half
+                    // of it is behind the folder above it.
+                    paint_row(&painter, rect, row, selected, false, metrics, theme);
+                }
+                for &(index, y) in stack.iter().rev() {
+                    let (row, rect) = draw(index, y);
+                    let root = state.tree().roots.get(row.root).cloned();
+                    let selected = root
+                        .as_deref()
+                        .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
+                    // A pinned row answers the pointer the way it did in the
+                    // list, drags included: it is over the row it came from,
+                    // so anything it does not take is a gesture the tree has
+                    // lost. Collapsing the folder you are inside from the top
+                    // of the list is half of what being able to see it is for,
+                    // and at rest a root is pinned exactly where its own row
+                    // is — sensing clicks only there would be a root that
+                    // cannot be dragged until it has been scrolled.
+                    let sense = if row.depth == 0 {
+                        Sense::click_and_drag()
+                    } else {
+                        Sense::click()
+                    };
                     let response = ui.interact(
                         rect,
-                        ui.id().with(("tree-sticky", place)),
-                        Sense::click(),
+                        ui.id().with(("tree-sticky", row.root, &row.entry.path)),
+                        sense,
                     );
+                    if row.depth == 0
+                        && response.drag_started()
+                        && let Some(at) = response.interact_pointer_pos()
+                    {
+                        drag = Some(RootDrag {
+                            path: row.entry.path.clone(),
+                            grab: at.y - rect.top(),
+                        });
+                    }
                     paint_row(
                         &painter,
                         rect,
@@ -364,12 +459,20 @@ impl Panel for FileTreePanel {
                     );
                 }
                 // The line under the stack, saying the rows above it are not
-                // where they belong in the list.
-                painter.hline(
-                    visible.x_range(),
-                    visible.top() + stack + push,
-                    egui::Stroke::new(metrics.border, theme.border),
-                );
+                // where they belong in the list. Only once the stack is holding
+                // a folder somewhere other than where the list would have put
+                // it — at rest it is the list, and a rule across it would be a
+                // rule across nothing.
+                let (_, last) = stack[stack.len() - 1];
+                let resting = leaving.is_empty()
+                    && (last + pitch - top_of(chain[deepest] + 1)).abs() < 0.5;
+                if !resting {
+                    painter.hline(
+                        visible.x_range(),
+                        last + pitch,
+                        egui::Stroke::new(metrics.border, theme.border),
+                    );
+                }
             }
         }
 
