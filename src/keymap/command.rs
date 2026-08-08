@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::panels::PanelId;
 use crate::state::action::{Action, ClipOp, Side};
 use crate::state::filetree::SelectMode;
-use crate::state::tab::{Case, EditOp, Occurrence, TabId};
+use crate::state::tab::{Case, EditOp, Occurrence, TabId, Transform};
 use crate::state::AppState;
 use crate::syntax::Language;
 use crate::user::menus::MenuId;
@@ -220,6 +220,11 @@ pub enum Command {
     Paste,
     /// Recase the selection, or the word under the caret.
     Recase(Case),
+    /// Encode, decode or digest the selection — the word under the caret when
+    /// there is none. Palette-only on purpose: a developer reaches for these
+    /// by name, a few times a week, and a menu with sixteen of them in it is a
+    /// menu nobody can find anything else in.
+    Transform(Transform),
     /// Sort the selected lines and drop the repeats; the whole file when
     /// nothing is selected.
     SortLines,
@@ -465,6 +470,53 @@ impl Command {
             ("camelCase".into(), Command::Recase(Case::Camel)),
             ("snake_case".into(), Command::Recase(Case::Snake)),
             ("kebab-case".into(), Command::Recase(Case::Kebab)),
+            // The developer's conversions. Each caption leads with the word
+            // somebody would type looking for it — "URL", "Base64", "MD5" —
+            // and the JavaScript names are there because that is what the
+            // encoding is called in the file being edited.
+            (
+                "URL Encode (encodeURIComponent)".into(),
+                Command::Transform(Transform::UrlEncode),
+            ),
+            (
+                "URL Decode (decodeURIComponent)".into(),
+                Command::Transform(Transform::UrlDecode),
+            ),
+            (
+                "Base64 Encode".into(),
+                Command::Transform(Transform::Base64Encode),
+            ),
+            (
+                "Base64 Decode".into(),
+                Command::Transform(Transform::Base64Decode),
+            ),
+            (
+                "Base64 Encode (URL-safe)".into(),
+                Command::Transform(Transform::Base64UrlEncode),
+            ),
+            ("Hex Encode".into(), Command::Transform(Transform::HexEncode)),
+            ("Hex Decode".into(), Command::Transform(Transform::HexDecode)),
+            (
+                "HTML Encode (escape entities)".into(),
+                Command::Transform(Transform::HtmlEncode),
+            ),
+            (
+                "HTML Decode (unescape entities)".into(),
+                Command::Transform(Transform::HtmlDecode),
+            ),
+            (
+                "JSON Escape String".into(),
+                Command::Transform(Transform::JsonEscape),
+            ),
+            (
+                "JSON Unescape String".into(),
+                Command::Transform(Transform::JsonUnescape),
+            ),
+            ("MD5 Hash".into(), Command::Transform(Transform::Md5)),
+            ("SHA-1 Hash".into(), Command::Transform(Transform::Sha1)),
+            ("SHA-256 Hash".into(), Command::Transform(Transform::Sha256)),
+            ("SHA-512 Hash".into(), Command::Transform(Transform::Sha512)),
+            ("CRC32 Checksum".into(), Command::Transform(Transform::Crc32)),
             (
                 "Add Caret Above".into(),
                 Command::AddCaretVertical { down: false },
@@ -977,6 +1029,25 @@ impl Command {
             "snake_case" | "snakecase" => Command::Recase(Case::Snake),
             "kebab_case" | "kebabcase" => Command::Recase(Case::Kebab),
 
+            "url_encode" | "encode_uri_component" => Command::Transform(Transform::UrlEncode),
+            "url_decode" | "decode_uri_component" => Command::Transform(Transform::UrlDecode),
+            "base64_encode" => Command::Transform(Transform::Base64Encode),
+            "base64_decode" => Command::Transform(Transform::Base64Decode),
+            "base64url_encode" | "base64_url_encode" => {
+                Command::Transform(Transform::Base64UrlEncode)
+            }
+            "hex_encode" => Command::Transform(Transform::HexEncode),
+            "hex_decode" => Command::Transform(Transform::HexDecode),
+            "html_encode" | "html_escape" => Command::Transform(Transform::HtmlEncode),
+            "html_decode" | "html_unescape" => Command::Transform(Transform::HtmlDecode),
+            "json_escape" => Command::Transform(Transform::JsonEscape),
+            "json_unescape" => Command::Transform(Transform::JsonUnescape),
+            "md5" | "md5_hash" => Command::Transform(Transform::Md5),
+            "sha1" | "sha1_hash" => Command::Transform(Transform::Sha1),
+            "sha256" | "sha256_hash" => Command::Transform(Transform::Sha256),
+            "sha512" | "sha512_hash" => Command::Transform(Transform::Sha512),
+            "crc32" | "crc32_checksum" => Command::Transform(Transform::Crc32),
+
             "command_palette" | "show_command_palette" | "commands" => Command::CommandPalette,
             "close_palette" | "close_command_palette" => Command::ClosePalette,
 
@@ -1322,6 +1393,7 @@ impl Command {
             Command::Copy => Action::Clipboard(ClipOp::Copy),
             Command::Paste => Action::Clipboard(ClipOp::Paste),
             Command::Recase(case) => edit(EditOp::Case(*case))?,
+            Command::Transform(what) => edit(EditOp::Transform(*what))?,
             Command::DuplicateLine => edit(EditOp::DuplicateLines)?,
             Command::DeleteLine => edit(EditOp::DeleteLines)?,
             Command::SortLines => edit(EditOp::SortLines)?,

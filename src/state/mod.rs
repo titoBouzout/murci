@@ -1,4 +1,5 @@
 pub mod action;
+pub mod codec;
 pub mod derived;
 pub mod dialog;
 pub mod document;
@@ -47,7 +48,7 @@ use filetree::{FileTree, SearchState, SelectMode};
 use jumps::{Jump, JUMP_LINES};
 use popup::{Job, Popup, PopupKind};
 use window::{Pane, Window, WindowId};
-use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
+use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId, Transform};
 use filetree::Place;
 
 /// Why a file on disk carries our fingerprints — the two are not the same
@@ -9803,9 +9804,11 @@ fn apply_at_carets(
         }
         // Recasing does not move text around, so the selection survives it —
         // otherwise a Title Case over six carets would leave six bare carets
-        // and nothing to press lowercase on next.
+        // and nothing to press lowercase on next. A transform is the same
+        // gesture: what it wrote stays selected, so the decode that undoes an
+        // encode has something to act on.
         let next = match (op, built.first()) {
-            (EditOp::Case(_), Some(edit)) if caret.has_selection() => Caret {
+            (EditOp::Case(_) | EditOp::Transform(_), Some(edit)) if caret.has_selection() => Caret {
                 anchor: edit.start,
                 cursor: edit.start + edit.inserted.chars().count(),
                 goal_col: None,
@@ -10231,6 +10234,38 @@ fn build_edits(
                 return None;
             }
             // The caret ends where it was: recasing does not move text around.
+            let after = cursor_before.min(start + inserted.chars().count());
+            (
+                vec![Edit {
+                    start,
+                    removed,
+                    inserted,
+                }],
+                after,
+            )
+        }
+
+        EditOp::Transform(what) => {
+            // Same reach as recasing: the selection, or the word under the
+            // caret. Encoding an empty range would be a no-op, and a digest of
+            // one would quietly write the hash of "" over nothing.
+            let (start, end) = if has_sel {
+                (sel_start, sel_end)
+            } else {
+                word_at(text, cursor_before, separators)
+            };
+            if end <= start {
+                return None;
+            }
+            let removed = slice(start, end);
+            // `None` is "this text is not that encoding" — a base64 decode of
+            // prose. Nothing is written, and the other carets still act.
+            let inserted = codec::transform(&removed, *what)?;
+            if inserted == removed {
+                return None;
+            }
+            // The text is replaced in place, so the caret stays where it was —
+            // clamped, because a decode is usually shorter than what it read.
             let after = cursor_before.min(start + inserted.chars().count());
             (
                 vec![Edit {
@@ -10886,6 +10921,36 @@ mod tests {
         let (text, carets) = at_carets("aa bb cc", &[(0, 2), (3, 5)], EditOp::Case(Case::Upper));
         assert_eq!(text, "AA BB cc");
         assert_eq!(carets, [(0, 2), (3, 5)]);
+    }
+
+    /// Every caret encodes its own selection, and what each one wrote stays
+    /// selected — so the decode that takes it back has something to act on.
+    #[test]
+    fn transforming_acts_at_every_caret() {
+        let (text, carets) =
+            at_carets("foo bar", &[(0, 3), (4, 7)], EditOp::Transform(Transform::Base64Encode));
+        assert_eq!(text, "Zm9v YmFy");
+        assert_eq!(carets, [(0, 4), (5, 9)]);
+        // With no selection it is the word under the caret, as recasing is.
+        let (text, _) = at_carets("a b", &[(0, 0)], EditOp::Transform(Transform::HexEncode));
+        assert_eq!(text, "61 b");
+        // Text that is not that encoding is left alone rather than mangled:
+        // nothing at all to apply is `None`, which is no edit and no undo step.
+        let mut doc = Document::new(None, Rope::from_str("not base64!"));
+        let carets = [Caret { anchor: 0, cursor: 11, goal_col: None, primary: true }];
+        let op = EditOp::Transform(Transform::Base64Decode);
+        assert!(
+            apply_at_carets(
+                &mut doc,
+                &carets,
+                &op,
+                4,
+                crate::user::settings::DEFAULT_WORD_SEPARATORS,
+                NO_TAGS
+            )
+            .is_none()
+        );
+        assert_eq!(doc.text.to_string(), "not base64!");
     }
 
     /// A position inside text an edit removed has nowhere of its own to be, so

@@ -382,6 +382,37 @@ pub enum Case {
     Kebab,
 }
 
+/// What `EditOp::Transform` turns the text it is given into: the encodings and
+/// digests a developer needs on a string they are looking at, rather than in a
+/// terminal beside the editor. Each is `text -> text`, so the result lands
+/// where the text was and Ctrl+Z takes it back; the arithmetic is in
+/// `state::codec`, which is where the test vectors are too.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Transform {
+    /// `encodeURIComponent` and its inverse: a component is data going *into*
+    /// a URL, so `/`, `?` and `&` are escaped.
+    UrlEncode,
+    UrlDecode,
+    Base64Encode,
+    /// Takes either alphabet, padded or not — so it is the answer for a
+    /// url-safe string as well.
+    Base64Decode,
+    /// The url-safe alphabet, unpadded: what a JWT or a query parameter wants.
+    Base64UrlEncode,
+    HexEncode,
+    HexDecode,
+    HtmlEncode,
+    HtmlDecode,
+    /// The body of a JSON string without its quotes, and back.
+    JsonEscape,
+    JsonUnescape,
+    Md5,
+    Sha1,
+    Sha256,
+    Sha512,
+    Crc32,
+}
+
 #[derive(Clone, Debug)]
 pub enum EditOp {
     Insert(String),
@@ -399,6 +430,10 @@ pub enum EditOp {
     DeleteSelection,
     /// Recase the selection, or the word under the caret when there is none.
     Case(Case),
+    /// Encode, decode or digest the selection — the word under the caret when
+    /// there is none, the same reach `Case` has. A decode of text that is not
+    /// that encoding is no edit at all, never a mangled buffer.
+    Transform(Transform),
     /// Whole-line operations on the lines the selection touches — the caret's
     /// line when there is no selection.
     DuplicateLines,
