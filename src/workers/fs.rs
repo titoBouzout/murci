@@ -596,6 +596,12 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 let mut refused: Vec<PathBuf> = Vec::new();
                 let mut reason = String::new();
                 for path in paths {
+                    // Before either of them, and before the trash is even
+                    // asked: a path this big is never what the user meant.
+                    if let Some(why) = too_big_to_delete(&path) {
+                        let _ = actions.send(Action::Error(why));
+                        continue;
+                    }
                     if !permanent {
                         match trash::delete(&path) {
                             Ok(()) => {
@@ -840,6 +846,85 @@ fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<String>> {
 /// disk image to find that out would be the cost this editor exists to avoid.
 const BINARY_SNIFF: usize = 8192;
 
+/// The paths this editor refuses to delete, however it was asked — no
+/// preference, no dialog, no "are you sure" that could talk it round.
+///
+/// These are not files somebody deletes and regrets. A delete that arrives
+/// naming `/`, `/usr`, `$HOME` or the root of a mounted disk is a *path that
+/// was built wrong* — a join onto an empty string, a root that lost its
+/// prefix, a selection that resolved to nothing — and the file it was supposed
+/// to name is not in danger from refusing. So the answer says that: the path
+/// looks wrong, rather than the deletion being disallowed.
+///
+/// Four questions, all of them about the path itself:
+///
+/// * the filesystem root, `/` or `C:\`;
+/// * a directory directly under it — `/etc`, `/home`, `/mnt`, `C:\Windows`.
+///   Nothing a person edits lives at that depth, and everything the system
+///   needs does;
+/// * the home directory itself. Everything *in* it is deletable, as it must
+///   be; the folder is the account;
+/// * the root of a mounted filesystem, which is a top-level directory that
+///   happens to be spelled `/run/media/you/BACKUP` or `/mnt/Data`. Deleting
+///   one empties a disk while looking like deleting a folder — the case with
+///   the least warning and the most in it.
+///
+/// Symlinks are resolved first, so none of this is dodged by pointing at it
+/// from somewhere harmless.
+fn too_big_to_delete(path: &Path) -> Option<String> {
+    let real = path.canonicalize().ok();
+    let real = real.as_deref().unwrap_or(path);
+    let looks_wrong = |what: &str| {
+        Some(format!(
+            "refusing to delete {}: {what}. That is a path built wrong, not a \
+             file to delete",
+            real.display()
+        ))
+    };
+    if real.has_root() {
+        match real
+            .components()
+            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+            .count()
+        {
+            0 => return looks_wrong("that is the filesystem root"),
+            1 => return looks_wrong("that is a top-level system directory"),
+            _ => {}
+        }
+    }
+    if std::env::home_dir().is_some_and(|home| home.canonicalize().is_ok_and(|h| h == real)) {
+        return looks_wrong("that is your home directory");
+    }
+    if is_mount_point(real) {
+        return looks_wrong("that is where a disk is mounted");
+    }
+    None
+}
+
+/// Whether a path is the root of a mounted filesystem: it and its parent are
+/// on different devices. Two `stat`s, no `/proc/mounts` to parse and no table
+/// to keep in step with what is mounted now.
+///
+/// Unix only. On Windows the roots that matter — `C:\`, `D:\` — are already
+/// the filesystem-root case above, and a volume mounted into a folder is a
+/// reparse point that `std` gives no way to ask about.
+#[cfg(unix)]
+fn is_mount_point(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let (Ok(here), Ok(above)) = (std::fs::metadata(path), std::fs::metadata(parent)) else {
+        return false;
+    };
+    here.dev() != above.dev()
+}
+
+#[cfg(not(unix))]
+fn is_mount_point(_path: &Path) -> bool {
+    false
+}
+
 /// Copy a file, or a directory and everything under it. A recursive walk, but
 /// on a worker and only because the user asked for exactly this.
 /// Move a path, including the two cases a plain rename refuses: another
@@ -855,6 +940,13 @@ fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
                 return Err(rename_failed);
             }
             copy_path(from, to)?;
+            // This arm deletes the source, so it is a deletion and answers to
+            // the same filter. Checked after the copy rather than before it:
+            // the copy is what makes the move safe to refuse — nothing is
+            // lost, the move simply stops as a copy and says why.
+            if let Some(why) = too_big_to_delete(from) {
+                return Err(std::io::Error::other(why));
+            }
             if from.is_dir() {
                 std::fs::remove_dir_all(from)
             } else {
@@ -1121,6 +1213,41 @@ fn replace_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The filter is about the shape of the path, so it can be asked about
+    /// paths that do not exist — which is the point: the paths it exists to
+    /// catch are the ones a bug built, and a bug can build `/` as easily as
+    /// `/etc`. Nothing here deletes anything.
+    #[test]
+    fn a_path_that_is_too_big_to_delete_is_refused_before_anything_happens() {
+        for path in ["/", "/etc", "/usr", "/home", "/nonexistent-top-level"] {
+            assert!(
+                too_big_to_delete(Path::new(path)).is_some(),
+                "{path} should be refused"
+            );
+        }
+        // Anything below that depth is an ordinary file operation.
+        for path in ["/home/somebody/notes.txt", "/usr/share/doc", "notes.txt"] {
+            assert!(
+                too_big_to_delete(Path::new(path)).is_none(),
+                "{path} should be allowed"
+            );
+        }
+        // The home directory is the account; everything in it is deletable.
+        if let Some(home) = std::env::home_dir()
+            && home.exists()
+        {
+            assert!(too_big_to_delete(&home).is_some());
+            assert!(too_big_to_delete(&home.join("some-file-of-theirs")).is_none());
+        }
+        // A mount point is a top-level directory wearing a longer name, and
+        // `/proc` is one on every Linux there is.
+        #[cfg(target_os = "linux")]
+        if Path::new("/proc/self").exists() {
+            assert!(is_mount_point(Path::new("/proc")));
+            assert!(!is_mount_point(Path::new("/proc/self")));
+        }
+    }
 
     /// A binary has no text in it, and saying so is what sends it to the
     /// desktop instead of into a tab of replacement characters. Text that is
