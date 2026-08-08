@@ -30,9 +30,6 @@ impl<'de> serde::Deserialize<'de> for PanelId {
 /// line in `default_panels`.
 pub trait Panel {
     fn id(&self) -> PanelId;
-    /// What the sidebar's strip calls this panel, and the glyph it wears there.
-    fn title(&self) -> &'static str;
-    fn icon(&self) -> &'static str;
     fn ui(&self, cx: &Ctx<'_>, ui: &mut egui::Ui) -> Vec<Action>;
 
     /// The narrowest the sidebar can be without cropping this panel's content,

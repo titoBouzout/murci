@@ -134,9 +134,6 @@ pub const FOLDERS: &str = "\u{ebbd}"; // folder_copy
 /// One file in the tree, and one that is a symlink.
 pub const FILE: &str = "\u{e873}"; // description
 pub const LINK: &str = "\u{e250}"; // link
-/// The handle you drag something by — the tab bar's grip.
-pub const DRAG: &str = "\u{e945}"; // drag_indicator
-pub const SEARCH: &str = "\u{ef7a}"; // search
 /// An arrow into a tray: the status line's offer to fetch a language server
 /// this machine does not have.
 pub const DOWNLOAD: &str = "\u{f090}"; // download
@@ -409,8 +406,6 @@ mod tests {
             (super::FOLDERS, "FOLDERS"),
             (super::FILE, "FILE"),
             (super::LINK, "LINK"),
-            (super::DRAG, "DRAG"),
-            (super::SEARCH, "SEARCH"),
             (super::DOWNLOAD, "DOWNLOAD"),
             (super::WARNING, "WARNING"),
             (super::ERROR, "ERROR"),

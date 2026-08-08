@@ -92,82 +92,70 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 .inner_margin(state.theme().metrics.sidebar_padding),
         )
         .show(ui, |ui| {
-            // The strip across the top: which panel is showing, the folders
-            // this editor knows, and which edge it sits on. Every one of them
-            // is a command underneath — the buttons *resolve* commands, they
-            // do not carry behaviour of their own — but the sidebar is a place
-            // you point at, and the three things you do to the sidebar itself
-            // belong where your hand already is rather than only behind a name
-            // in the palette.
-            // Every one of them is the same button — `ui::button::icon` — so
-            // the row reads as a row. It used to be a `selectable_label`, a
-            // `menu_button` and a `small_button` side by side, which is three
-            // widgets' idea of how big an icon is in a strip eight points long.
-            // The blank of this strip drags the window, exactly as the blank
-            // of the tab bar does: with no title bar, every band of chrome
-            // that is not a control is one, and the row of icons is the only
-            // other one there is.
+            // The strip across the top, and *only* when this sidebar is the
+            // thing standing in the window's corner: it holds the corner group
+            // — the folder list and the window's three buttons — and nothing
+            // else. With the sidebar on the left that corner is the tab bar's,
+            // the group is drawn there, and there is nothing left for a strip
+            // to hold: a band of blank chrome above the tree, spending a row of
+            // every window on saying nothing, is exactly what this leaves out.
             //
-            // Claimed *before* the buttons are drawn, over the band they are
-            // about to fill: a later widget wins the pointer, so every icon in
-            // the row still gets its own clicks and only the gaps between them
-            // are left for the drag.
-            let band = ui.available_rect_before_wrap();
-            let grip = ui.interact(
-                egui::Rect::from_min_size(
-                    band.min,
-                    egui::vec2(band.width(), state.theme().metrics.icon_button),
-                ),
-                ui.id().with("sidebar_grip"),
-                egui::Sense::click_and_drag(),
-            );
-            if grip.drag_started() {
-                actions.push(Action::DragWindow(state.win().id));
-                crate::ui::handed_over_drag(ui.ctx());
-            }
-            // The strip is exactly one button tall, and said so rather than
-            // left to `ui.horizontal`, which sizes a row to egui's
-            // `interact_size` — 18 points, where an icon button is 24. The
-            // icons allocated left to right grew the row past it and the group
-            // allocated right to left centred itself in what was left, so the
-            // two ends of one strip sat on two different middles. One band, one
-            // middle, and both ends land on it.
-            let row = egui::vec2(ui.available_width(), state.theme().metrics.icon_button);
-            ui.allocate_ui_with_layout(
-                row,
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for panel in &state.panels {
-                    let selected = state.settings().panel == panel.id();
-                    if super::button::icon(state, ui, panel.icon(), panel.title(), selected)
-                        .clicked()
-                    {
-                        actions.push(Action::ActivatePanel(panel.id()));
-                    }
+            // No panel switcher here either. Which panel is showing is a
+            // question asked rarely and answered by name — "Files", "Search" in
+            // the palette, or the chord — not something worth a permanent pair
+            // of icons in every window.
+            //
+            // The blank of the strip drags the window, exactly as the blank of
+            // the tab bar does: with no title bar, every band of chrome that is
+            // not a control is one. Claimed *before* the buttons are drawn,
+            // over the band they are about to fill: a later widget wins the
+            // pointer, so every icon in the row still gets its own clicks and
+            // only the gaps between them are left for the drag.
+            if owns_window_buttons(state) {
+                let band = ui.available_rect_before_wrap();
+                let grip = ui.interact(
+                    egui::Rect::from_min_size(
+                        band.min,
+                        egui::vec2(band.width(), state.theme().metrics.icon_button),
+                    ),
+                    ui.id().with("sidebar_grip"),
+                    egui::Sense::click_and_drag(),
+                );
+                if grip.drag_started() {
+                    actions.push(Action::DragWindow(state.win().id));
+                    crate::ui::handed_over_drag(ui.ctx());
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // First in a right-to-left row is the rightmost: the
-                    // window's corner, which is where the cross and the two
-                    // beside it live whenever this sidebar is the thing
-                    // standing in it.
-                    if owns_window_buttons(state) {
+                // The strip is exactly one button tall, and said so rather than
+                // left to `ui.horizontal`, which sizes a row to egui's
+                // `interact_size` — 18 points, where an icon button is 24.
+                let row = egui::vec2(ui.available_width(), state.theme().metrics.icon_button);
+                ui.allocate_ui_with_layout(
+                    row,
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        // First in a right-to-left row is the rightmost: the
+                        // window's corner, which is where the cross and the two
+                        // beside it live, with the folders button ahead of them
+                        // — the same order the tab bar's end has.
                         actions.extend(window_buttons(state, ui));
-                    }
-                    super::button::icon_menu(state, ui, super::icon::FOLDERS, "Folders", |ui| {
-                        actions.extend(folders_menu(state, ui));
-                    });
-                    // No button for which edge the sidebar sits on. It is
-                    // decided once and then not thought about again, so a
-                    // button for it spends a corner of every window on a
-                    // question nobody is asking — `sidebar_side` in the
-                    // settings answers it, and "Sidebar Left"/"Sidebar Right"
-                    // are in the palette for the once it changes.
-                });
-            },
-            );
-            ui.separator();
+                        super::button::icon_menu(
+                            state,
+                            ui,
+                            super::icon::FOLDERS,
+                            "Folders",
+                            |ui| actions.extend(folders_menu(state, ui)),
+                        );
+                        // No button for which edge the sidebar sits on. It is
+                        // decided once and then not thought about again, so a
+                        // button for it spends a corner of every window on a
+                        // question nobody is asking — `sidebar_side` in the
+                        // settings answers it, and "Sidebar Left"/"Sidebar
+                        // Right" are in the palette for the once it changes.
+                    },
+                );
+                ui.separator();
+            }
 
             // Claiming the width, still: a panel reports the width of what is
             // *in* it, and a sidebar showing a short file name would otherwise
@@ -239,7 +227,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 ///
 /// Bounded by the list, and drawn only while the menu is open — nothing here
 /// runs on a frame where it is not.
-fn folders_menu(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+pub fn folders_menu(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     use crate::keymap::command::{Command, Target};
 
     let mut actions = Vec::new();

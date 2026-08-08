@@ -58,14 +58,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let (natural_min, natural_max) = (metrics.tab_min_width, metrics.tab_max_width);
     let gap = metrics.tab_spacing;
 
-    // The bar reads left to right: the tabs, the `+` that follows them, blank
-    // bar, then the grip in the far corner beside the window's close cross. The
-    // `+` travels with the last tab rather than sitting at the end of the bar —
-    // it is the end of the row of tabs, not a corner control — while the grip
-    // is a corner control and stays in the corner, where the title bar of a
-    // window with a title bar would put it. So the gap between them is the part
-    // that grows: what separates the row of tabs from the window's own buttons
-    // is blank bar, and it is blank bar you can drag the window by as well.
+    // The bar reads left to right: the tabs, the `+` that follows them, then
+    // blank bar out to the corner controls. The `+` travels with the last tab
+    // rather than sitting at the end of the bar — it is the end of the row of
+    // tabs, not a corner control. So the gap between them is the part that
+    // grows: what separates the row of tabs from the window's own buttons is
+    // blank bar, and it is blank bar you drag the window by. `tabbar_grip` is
+    // how much of it is kept blank however many tabs are open, because a window
+    // with nowhere left to grab is a window that cannot be moved.
     //
     // The buttons are centred on the *bar*, not on the padded rect the tabs
     // are laid out in. A tab is grown from the top down — its bottom edge has
@@ -80,31 +80,35 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             Vec2::new(BUTTON_W, h),
         )
     };
-    // The window's buttons, so they belong in the window's top-right corner —
-    // and that corner is only this bar's when the sidebar is not standing in
-    // it. With the sidebar on the right it draws them, in the same place on
-    // screen, and this bar draws none: one window, one set of buttons, and they
-    // do not move about as the sidebar is flipped.
+    // The corner controls: the folder list, then the window's own buttons. They
+    // belong in the window's top-right corner — and that corner is only this
+    // bar's when the sidebar is not standing in it. With the sidebar on the
+    // right the sidebar draws the whole group, in the same place on screen, and
+    // this bar draws none of it: one window, one set of them, and they do not
+    // move about as the sidebar is flipped.
     //
     // In the order a title bar has them, counted back from the corner: close in
-    // it, then maximize, then minimize.
-    // And none of them at all when the desktop is drawing the title bar: its
-    // buttons are the window's, and a second set of ours under them would be
-    // three icons that do what the three above them already do.
-    let corner = (super::sidebar::window_buttons_shown(state)
-        && !super::sidebar::owns_window_buttons(state))
-    .then(|| {
-        let at = |back: f32| {
-            Rect::from_center_size(
-                Pos2::new(full.right() - BUTTON_W * (back + 0.5), buttons_y),
-                Vec2::new(BUTTON_W, h),
-            )
-        };
-        [at(2.0), at(1.0), at(0.0)]
-    });
+    // it, then maximize, then minimize, and the folders button ahead of the
+    // three. The window buttons drop out when the desktop is drawing the title
+    // bar — its buttons are the window's, and a second set of ours under them
+    // would be three icons that do what the three above them already do — but
+    // the folders button stays, because nothing else on the desktop draws that
+    // one.
+    let sidebar_owns = super::sidebar::owns_window_buttons(state);
+    let window_buttons = super::sidebar::window_buttons_shown(state) && !sidebar_owns;
+    let at = |back: f32| {
+        Rect::from_center_size(
+            Pos2::new(full.right() - BUTTON_W * (back + 0.5), buttons_y),
+            Vec2::new(BUTTON_W, h),
+        )
+    };
+    let folders = (!sidebar_owns).then(|| at(if window_buttons { 3.0 } else { 0.0 }));
+    let corner = window_buttons.then(|| [at(2.0), at(1.0), at(0.0)]);
     // Where the bar's own controls have to stop. The tabs never claim the room
-    // the `+` and the grip need, so a bar full of tabs still has both of them.
-    let tail = corner.map_or(full.right(), |buttons| buttons[0].left());
+    // the `+` and the blank need, so a bar full of tabs still has both of them.
+    let tail = folders
+        .or(corner.map(|buttons| buttons[0]))
+        .map_or(full.right(), |first| first.left());
     let strip = Rect::from_min_max(
         full.left_top(),
         Pos2::new(
@@ -162,15 +166,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     }
     // Now that the tabs have a width and a scroll, the `+` has a place: hard
     // against the last tab while there is room, and against the end of the
-    // strip once the tabs have filled it. The grip does not move with it — it
-    // is measured back from the corner, so it is where it was last frame
-    // however many tabs opened or closed.
+    // strip once the tabs have filled it.
     let after_tabs = (strip.left() + total - scroll).clamp(strip.left(), strip.right());
     let new_rect = button(after_tabs);
-    let grip_rect = Rect::from_min_max(
-        Pos2::new((tail - metrics.tabbar_grip).max(new_rect.right()), full.top()),
-        Pos2::new(tail, full.top() + h),
-    );
 
     if max_scroll > 0.0 {
         let over = ui
@@ -396,40 +394,26 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
     }
 
-    // Whatever is left of the strip between the `+` and the grip, and the grip
-    // itself, are this window's title bar: there is no other one, so dragging
-    // blank tab bar drags the window, the way dragging blank title bar does in
-    // every program that has a title bar. This is the separator that grows —
-    // the room the tabs did not take — and the grip past it is *always* there,
-    // however many tabs are open, because a window with nowhere left to grab is
-    // a window that cannot be moved.
+    // Whatever is left of the strip between the `+` and the corner controls is
+    // this window's title bar: there is no other one, so dragging blank tab bar
+    // drags the window, the way dragging blank title bar does in every program
+    // that has a title bar. This is the part that grows — the room the tabs did
+    // not take — and `tabbar_grip` of it is *always* there, however many tabs
+    // are open, because a window with nowhere left to grab is a window that
+    // cannot be moved. There is no handle drawn in it: blank bar is what you
+    // drag a window by, and a glyph saying so was one more mark in the chrome.
     let blank = Rect::from_min_max(
         Pos2::new(new_rect.right(), full.top()),
-        Pos2::new(grip_rect.left(), full.top() + h),
+        Pos2::new(tail, full.top() + h),
     );
-    let mut grip_hovered = false;
-    for (rect, id) in [(blank, "tabbar_blank"), (grip_rect, "tabbar_grip")] {
-        if rect.width() <= 0.0 {
-            continue;
-        }
-        let response = ui.interact(rect, ui.id().with(id), Sense::click_and_drag());
+    if blank.width() > 0.0 {
+        let response = ui.interact(blank, ui.id().with("tabbar_blank"), Sense::click_and_drag());
         // The left button only: the right one opens the menu below, and a
         // right-press that wandered a pixel would otherwise hand the window to
         // the compositor to drag while the menu was coming up.
         if response.drag_started_by(egui::PointerButton::Primary) {
             actions.push(Action::DragWindow(state.win().id));
             crate::ui::handed_over_drag(ui.ctx());
-        }
-        // The grip is a control, not a gap, so it answers the pointer the way
-        // the icons beside it do: a wash behind it, and the hand that says this
-        // is the thing you take hold of to move the window.
-        if id == "tabbar_grip" && (response.hovered() || response.dragged()) {
-            grip_hovered = true;
-            ui.ctx().set_cursor_icon(if response.dragged() {
-                egui::CursorIcon::Grabbing
-            } else {
-                egui::CursorIcon::Grab
-            });
         }
         // Double-clicking the empty end of the strip is how every tabbed
         // program asks for one more tab, so it resolves `new_file` rather than
@@ -443,34 +427,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // there is none take themselves out.
         super::context_menu::attach(state, &response, MenuId::Tab, Target::None, &mut actions);
     }
-    // What makes the grip read as a grip rather than as a gap: the drag handle
-    // every toolkit draws, from the same icon font as the buttons beside it —
-    // it used to be two hairlines this file painted itself, which is the one
-    // mark in the chrome that was nobody's glyph.
-    if grip_rect.width() >= 12.0 {
-        let square = Rect::from_center_size(
-            Pos2::new(grip_rect.center().x, buttons_y),
-            Vec2::splat(metrics.icon_button.min(grip_rect.width())),
-        );
-        if grip_hovered {
-            ui.painter().rect_filled(
-                square,
-                crate::user::theme::rounding(metrics.row_rounding),
-                theme.chrome_active.gamma_multiply(0.7),
-            );
-        }
-        ui.painter().text(
-            square.center(),
-            Align2::CENTER_CENTER,
-            super::icon::DRAG,
-            FontId::proportional(metrics.icon_size),
-            if grip_hovered {
-                theme.text
-            } else {
-                theme.text_dim.gamma_multiply(0.7)
-            },
-        );
-    }
 
     if super::button::icon_at(
         state,
@@ -483,6 +439,21 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     .clicked()
     {
         actions.push(Action::NewFile);
+    }
+    // The folder list, at the head of the corner group: it is the one control
+    // here that is about the *program* rather than about this document, so it
+    // travels with the window's buttons — to the sidebar's strip when the
+    // sidebar is holding the corner, and to this bar's end when it is not.
+    if let Some(rect) = folders {
+        super::button::icon_menu_at(
+            state,
+            ui,
+            rect,
+            ui.id().with("tabbar_folders"),
+            super::icon::FOLDERS,
+            "Folders",
+            |ui| actions.extend(super::sidebar::folders_menu(state, ui)),
+        );
     }
     // The window's own buttons, when this bar is the one holding the corner. A
     // window with no title bar of its own has to put them somewhere, and it is

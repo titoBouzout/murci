@@ -44,15 +44,6 @@ impl Panel for FileTreePanel {
     fn id(&self) -> PanelId {
         PanelId::Files
     }
-    fn title(&self) -> &'static str {
-        "Files"
-    }
-    /// The folder standing *open*, not the closed one: this button is the panel
-    /// that shows what is inside the folders, and Material's open form says
-    /// that where the shut one only says "a folder".
-    fn icon(&self) -> &'static str {
-        crate::ui::icon::FOLDER_OPEN
-    }
 
     /// The narrowest the sidebar can be with every open row's name whole.
     /// Proportional to what the user has expanded — which is what it has to

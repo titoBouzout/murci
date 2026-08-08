@@ -96,3 +96,23 @@ pub fn icon_menu<R>(
     super::tooltip::on(state, &response, hint);
     egui::Popup::menu(&response).show(add);
 }
+
+/// The menu button in a rect the caller measured — `icon_at` is to `icon` what
+/// this is to `icon_menu`, for the tab bar, which lays its own corner out.
+pub fn icon_menu_at<R>(
+    state: &AppState,
+    ui: &egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    glyph: &str,
+    hint: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) {
+    let side = state.theme().metrics.icon_button;
+    let square = Rect::from_center_size(rect.center(), Vec2::splat(side.min(rect.height())));
+    let response = ui.interact(rect, id, Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    paint(state, ui, square, glyph, open, response.hovered());
+    super::tooltip::on(state, &response, hint);
+    egui::Popup::menu(&response).show(add);
+}

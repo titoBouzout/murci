@@ -148,10 +148,10 @@ pub struct Metrics {
     pub tab_min_width: f32,
     pub tab_max_width: f32,
     pub tab_rounding: f32,
-    /// The grip in the far corner of the tab bar, past the blank that separates
-    /// it from the tabs. With no title bar it is the piece of the window you
-    /// can always take hold of to move it, so it is reserved even when the tabs
-    /// would otherwise fill the bar.
+    /// The blank kept at the end of the tab bar, before the corner controls.
+    /// With no title bar it is the piece of the window you can always take hold
+    /// of to move it, so it is reserved even when the tabs would otherwise fill
+    /// the bar.
     pub tabbar_grip: f32,
 
     // ---- the icons in the chrome ----------------------------------------
@@ -520,7 +520,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("tab_min_width", "How narrow a tab may be squeezed before the strip starts to scroll."),
     ("tab_max_width", "How wide a tab may grow when there is room."),
     ("tab_rounding", "Corner radius of a tab's two top corners."),
-    ("tabbar_grip", "Width of the grip in the tab bar's far corner, kept there to drag the window by."),
+    ("tabbar_grip", "Blank kept at the end of the tab bar, before the corner buttons, to drag the window by."),
     ("icon_button", "The square one icon button occupies, wherever one is drawn in the chrome."),
     ("icon_size", "The glyph inside an icon button."),
     ("sidebar_width", "How wide the sidebar opens, in points. Dragged by its inner edge."),
