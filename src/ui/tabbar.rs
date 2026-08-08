@@ -695,7 +695,15 @@ fn paint_tab(
         cross(painter, close_center, theme.text);
     } else if dirty {
         painter.circle_filled(close_center, 3.5, theme.accent);
-    } else if response.hovered() {
+    } else if response.hovered() && rect.width() >= NAMED {
+        // The dim cross the rest of the tab's hover brings up, but only while
+        // the tab is wide enough to have a name beside it. Squeezed past that
+        // the tab *is* the close box: a cross appearing the moment the pointer
+        // crosses any part of it is a tab that turns into a delete button under
+        // the pointer, and the click that was meant to select it lands a pixel
+        // from the one that closes it. So a squeezed tab shows the cross only
+        // when the pointer is actually on the cross, where the plate behind it
+        // says what a click will do.
         cross(painter, close_center, theme.text_dim);
     }
 
