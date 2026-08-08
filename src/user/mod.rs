@@ -631,16 +631,46 @@ fn migrate_in(dir: &Path) {
 pub fn restore_defaults() -> Result<PathBuf, String> {
     let dir = dir().ok_or("no config directory")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for (name, template) in TEMPLATES {
-        // Through `path_for`, so an overridden `$TEXTEDITOR_KEYMAP` is the file
-        // that gets restored — the one the editor actually reads.
-        let path = path_for(name).ok_or("no config directory")?;
+    let files = templates_at().ok_or("no config directory")?;
+    restore_files(&files)?;
+    Ok(dir)
+}
+
+/// Write each of them, overwriting. Split out so the test can hand it a folder
+/// of its own: what a restore *does* is this, and what it must not do — touch
+/// anything not in the list — is a property of the list, which is
+/// [`TEMPLATES`].
+fn restore_files(files: &[(PathBuf, &'static str)]) -> Result<(), String> {
+    for (path, template) in files {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        std::fs::write(&path, template).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(path, template).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    Ok(dir)
+    Ok(())
+}
+
+/// The files [`restore_defaults`] will write, at the paths it will write them
+/// to — through `path_for`, so an overridden `$TEXTEDITOR_KEYMAP` is the file
+/// that gets restored, the one the editor actually reads.
+///
+/// Exactly that list and nothing else: what the folder holds besides them — the
+/// schemes and syntaxes dropped in, the session, the folders and the words the
+/// checker was told to accept ([`DATA_FILES`]) — is the user's, and a restore
+/// leaves it exactly as it found it.
+fn templates_at() -> Option<Vec<(PathBuf, &'static str)>> {
+    TEMPLATES
+        .iter()
+        .map(|(name, template)| path_for(name).map(|path| (path, *template)))
+        .collect()
+}
+
+/// The same paths, alone: handed to the caller so it can mark them as its own
+/// writes before asking for the restore. Every one of them is watched, and
+/// without the mark the editor would read back a dozen files it has just
+/// written itself.
+pub fn template_paths() -> Vec<PathBuf> {
+    templates_at().unwrap_or_default().into_iter().map(|(path, _)| path).collect()
 }
 
 /// Same, but hand back one file inside it — what a menu entry that opens the
@@ -736,6 +766,57 @@ mod tests {
         // And nothing is left at the top level pretending to still be read.
         for stale in ["settings.json", "theme.json", "session.json", "color-schemes"] {
             assert!(!dir.join(stale).exists(), "{stale} is still there");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A restore puts our files back however they had been edited, and leaves
+    /// everything else in the folder exactly where it was: the schemes and
+    /// syntaxes dropped in, the session, and the lists that grew.
+    #[test]
+    fn a_restore_rewrites_ours_and_only_ours() {
+        let dir = std::env::temp_dir().join(format!("text-editor-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ensure_in(&dir).unwrap();
+
+        // Ours, edited into a corner — the reason a restore exists.
+        std::fs::write(dir.join(KEYMAP), "not json at all").unwrap();
+        std::fs::write(dir.join(SETTINGS), "{ \"font_size\": 30 }").unwrap();
+        // Theirs: a scheme, a syntax, the session, and two lists that grew.
+        for (name, text) in [
+            (SESSION, "{ \"tabs\": [] }"),
+            (folders::FOLDERS, "[\"/tmp\"]"),
+            (language_tool::IGNORED_WORDS, "[\"rustacean\"]"),
+            ("theme/color-schemes/mine.json", "{}"),
+            ("syntaxes/mine.sublime-syntax", "name: mine"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+
+        let files: Vec<(PathBuf, &'static str)> = TEMPLATES
+            .iter()
+            .map(|(name, template)| (dir.join(name), *template))
+            .collect();
+        restore_files(&files).unwrap();
+
+        assert_eq!(std::fs::read_to_string(dir.join(KEYMAP)).unwrap(), DEFAULT_KEYMAP);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(SETTINGS)).unwrap(),
+            settings::DEFAULT_SETTINGS
+        );
+        for (name, text) in [
+            (SESSION, "{ \"tabs\": [] }"),
+            (folders::FOLDERS, "[\"/tmp\"]"),
+            (language_tool::IGNORED_WORDS, "[\"rustacean\"]"),
+            ("theme/color-schemes/mine.json", "{}"),
+            ("syntaxes/mine.sublime-syntax", "name: mine"),
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(name)).unwrap(),
+                text,
+                "{name} is the user's and was rewritten"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&dir);

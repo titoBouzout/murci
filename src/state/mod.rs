@@ -298,6 +298,14 @@ pub struct AppState {
     /// The watcher reports our own saves like anyone else's, and reloading a
     /// file we just wrote would throw away its undo history for nothing.
     self_writes: HashMap<PathBuf, (std::time::Instant, Wrote)>,
+    /// Set for the length of the read that follows a restore of the defaults.
+    ///
+    /// Ordinarily a window keeps the preferences it disagreed with the file
+    /// about, which is the eighth rule and why `rebase` exists. A restore is
+    /// the one read that is not the file changing its mind but the user
+    /// discarding it, so there is nothing left for a window to be disagreeing
+    /// *with*: every window becomes the templates, as if it had just started.
+    restoring_defaults: bool,
     /// What `settings.json` says: read from it, or last written to it.
     ///
     /// Never the live answer to anything — that is `settings()`, which is the
@@ -502,6 +510,7 @@ impl Default for AppState {
             next_ask: 1,
             pending_peek: None,
             self_writes: HashMap::new(),
+            restoring_defaults: false,
             defaults: Settings::default(),
             settings_touched: None,
             theme_defaults: crate::user::theme::Metrics::default(),
@@ -1313,7 +1322,9 @@ impl AppState {
                 let what = match crate::user::dir() {
                     Some(dir) => format!(
                         "Overwrite the settings, the shortcuts and the menus in {} \
-                         with the built-in defaults?\n\nYour edits to them are lost.",
+                         with the built-in defaults?\n\nYour edits to them are lost. \
+                         Everything else there — your schemes, your syntaxes, your \
+                         session — is left alone.",
                         dir.display()
                     ),
                     None => "Restore the built-in defaults?".to_string(),
@@ -1325,26 +1336,42 @@ impl AppState {
                 ));
             }
             Action::RestoreDefaultConfigNow => {
+                // Every file about to be written is one the editor watches.
+                // Marked as ours first, so the dozen notifications this is
+                // about to cause are the echo of this and not a dozen reasons
+                // to read the folder back — the sixth rule. `Wrote::Config`,
+                // not `Wrote::Buffer`: a tab showing `keymap.json` still
+                // follows the disk, because the disk is what it now holds.
+                let now = std::time::Instant::now();
+                for path in crate::user::template_paths() {
+                    self.self_writes.insert(path, (now, Wrote::Config));
+                }
                 // The writes touch disk, so they happen off this thread.
                 let tx = w.actions.clone();
                 std::thread::spawn(move || {
                     match crate::user::restore_defaults() {
                         // Reloading is what makes it visible without a restart:
                         // the maps in memory came from the files just replaced.
-                        // The status goes after it, or the reload's own message
-                        // would be the last word about something else.
                         Ok(dir) => {
-                            let _ = tx.send(Action::ReloadSettings);
-                            let _ = tx.send(Action::Status(format!(
-                                "restored defaults in {}",
-                                dir.display()
-                            )));
+                            let _ = tx.send(Action::DefaultsRestored(dir));
                         }
                         Err(err) => {
                             let _ = tx.send(Action::Error(err));
                         }
                     }
                 });
+            }
+            Action::DefaultsRestored(dir) => {
+                // The one read that is allowed to overrule a window's own
+                // answers, and it says so for the length of the read: what a
+                // window disagreed with the file about, it disagreed with the
+                // file the user has just thrown away.
+                self.restoring_defaults = true;
+                self.apply(Action::ReloadSettings, w);
+                self.restoring_defaults = false;
+                // The status goes after the reload, or the reload's own
+                // message would be the last word about something else.
+                self.set_status(format!("restored defaults in {}", dir.display()));
             }
             Action::AddTreeRoot(path) => self.add_tree_root(path, true, true, w),
             Action::RemoveTreeRoot(path) => {
@@ -3224,6 +3251,9 @@ impl AppState {
                 }
             };
             theme.metrics = match self.windows[i].id {
+                // Same for the geometry: a restore puts `theme.json` back, so
+                // a sidebar dragged wider in another window goes back too.
+                _ if self.restoring_defaults => metrics.clone(),
                 FIRST_WINDOW => metrics.clone(),
                 _ => crate::user::theme::rebase(&self.windows[i].theme.metrics, &was, &metrics),
             };
@@ -3283,6 +3313,9 @@ impl AppState {
         self.settings_read = true;
         for i in 0..self.windows.len() {
             self.windows[i].settings = match self.windows[i].id {
+                // A restore leaves nothing to rebase onto: the file every
+                // other window's answers were an argument with is gone.
+                _ if self.restoring_defaults => settings.clone(),
                 FIRST_WINDOW => settings.clone(),
                 _ => crate::user::settings::rebase(&self.windows[i].settings, &was, &settings),
             };

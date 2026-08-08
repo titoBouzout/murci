@@ -129,6 +129,10 @@ pub enum Action {
     RestoreDefaultConfig,
     /// The answer to that question: do it, without asking again.
     RestoreDefaultConfigNow,
+    /// The templates are back on disk. Read them, into *every* window: a
+    /// restore is the user saying the editor should be as it ships, which a
+    /// window that had disagreed with the file would otherwise sit out.
+    DefaultsRestored(PathBuf),
     /// Show a folder as a root of the tree, beside the ones already there.
     AddTreeRoot(PathBuf),
     /// Take a folder back out of the tree's roots.
