@@ -467,15 +467,21 @@ pub enum Action {
     RenamePath(PathBuf),
     /// Ask for a name, then copy the path beside itself.
     DuplicatePath(PathBuf),
-    /// Ask for confirmation once, then delete every one of them.
+    /// Ask for confirmation once, then move every one of them to the trash.
     DeletePaths(Vec<PathBuf>),
-    /// The answer to that question: delete them, without asking again.
-    DeletePathsNow(Vec<PathBuf>),
-    /// The answers to the four above, once the user has replied.
+    /// The answer to that question: to the trash with them, without asking
+    /// again.
+    TrashPaths(Vec<PathBuf>),
+    /// The worker's answer about the ones the trash would not take, with the
+    /// first refusal's reason. They are still on disk: this asks the second
+    /// question, the only one whose answer cannot be taken back.
+    TrashUnavailable { paths: Vec<PathBuf>, reason: String },
+    /// The answer to *that* question: off the disk, for good.
+    DeletePathsPermanently(Vec<PathBuf>),
+    /// The answers to the naming questions above, once the user has replied.
     CreatePath { path: PathBuf, dir: bool },
     MovePath { from: PathBuf, to: PathBuf },
     CopyPathTo { from: PathBuf, to: PathBuf },
-    RemovePath(PathBuf),
     /// A paste that has nothing to ask about: every landing is free, so move or
     /// copy the lot. Resolved by the desktop worker, which is where the
     /// filesystem may be looked at.

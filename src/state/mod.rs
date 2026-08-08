@@ -2391,13 +2391,16 @@ impl AppState {
                 if paths.is_empty() {
                     return;
                 }
-                // Deleting is the one irreversible thing a menu can do, so it
-                // always asks first — once for the whole selection, and naming
-                // what is in it rather than just counting.
+                // Deleting always asks — there is no preference that turns this
+                // off, because the trash is the desktop's undo and not every
+                // desktop has one. Once for the whole selection, naming what is
+                // in it rather than just counting, and the answer is what
+                // happens to the files: the trash, which the file manager can
+                // undo.
                 let what = match paths.as_slice() {
-                    [one] => format!("Delete {}?", one.display()),
+                    [one] => format!("Move {} to the trash?", one.display()),
                     many => format!(
-                        "Delete these {} items?\n\n{}",
+                        "Move these {} items to the trash?\n\n{}",
                         many.len(),
                         many.iter()
                             .map(|p| p.display().to_string())
@@ -2408,18 +2411,48 @@ impl AppState {
                 self.ask(dialog::Dialog::confirm(
                     "Delete",
                     what,
-                    dialog::Button::new("Delete", Action::DeletePathsNow(paths)),
+                    dialog::Button::new("Move to Trash", Action::TrashPaths(paths)),
                 ));
             }
-            Action::DeletePathsNow(paths) => {
-                for path in paths {
-                    self.apply(Action::RemovePath(path), w);
+            Action::TrashPaths(paths) => w.fs.remove(paths, false),
+            Action::TrashUnavailable { paths, reason } => {
+                if paths.is_empty() {
+                    return;
                 }
+                // The second question, and the only one in the editor whose
+                // answer nothing can take back: the trash would not have these,
+                // so agreeing here is the file gone. It says so, it says why
+                // the trash refused, and — `Dialog::confirm`, tenth rule —
+                // Enter and Escape both still mean Cancel.
+                let what = match paths.as_slice() {
+                    [one] => format!(
+                        "{} cannot be moved to the trash:\n\n{reason}\n\nDelete it \
+                         permanently? This cannot be undone.",
+                        one.display()
+                    ),
+                    many => format!(
+                        "{} items cannot be moved to the trash:\n\n{}\n\n{reason}\n\nDelete \
+                         them permanently? This cannot be undone.",
+                        many.len(),
+                        many.iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                };
+                self.ask(dialog::Dialog::confirm(
+                    "Delete Permanently",
+                    what,
+                    dialog::Button::new(
+                        "Delete Permanently",
+                        Action::DeletePathsPermanently(paths),
+                    ),
+                ));
             }
+            Action::DeletePathsPermanently(paths) => w.fs.remove(paths, true),
             Action::CreatePath { path, dir } => w.fs.create(path, dir),
             Action::MovePath { from, to } => w.fs.rename(from, to),
             Action::CopyPathTo { from, to } => w.fs.copy(from, to),
-            Action::RemovePath(path) => w.fs.remove(path),
             Action::PastePaths { cut, items } => {
                 for (from, to) in items {
                     if cut {

@@ -24,6 +24,13 @@ ropey = "1.6.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 slotmap = "1.1.1"
+# The desktop's own trash, so a file deleted here is a file the file manager
+# can put back: the freedesktop.org spec on Linux and the BSDs, `NSFileManager`
+# on macOS, `IFileOperation` on Windows. `default-features = false` drops
+# `chrono`, which is only there to date the entries when listing what is in the
+# trash — we never list it. `coinit_apartmentthreaded` is the COM apartment the
+# Windows side needs and a no-op everywhere else.
+trash = { version = "5.2.6", default-features = false, features = ["coinit_apartmentthreaded"] }
 syntect = { version = "5.3.0", default-features = false, features = [
     "parsing",
     "default-syntaxes",

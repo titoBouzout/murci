@@ -64,7 +64,14 @@ pub enum FsRequest {
     Create { path: PathBuf, dir: bool },
     Rename { from: PathBuf, to: PathBuf },
     Copy { from: PathBuf, to: PathBuf },
-    Remove(PathBuf),
+    /// Delete the lot: to the desktop's trash, or — once the user has been
+    /// asked a second time — off the disk. The whole selection in one request
+    /// so that the ones the trash refuses come back as one question rather
+    /// than one per file.
+    Remove {
+        paths: Vec<PathBuf>,
+        permanent: bool,
+    },
     Search {
         root: PathBuf,
         query: String,
@@ -155,8 +162,8 @@ impl FsHandle {
     pub fn copy(&self, from: PathBuf, to: PathBuf) {
         let _ = self.io.send(FsRequest::Copy { from, to });
     }
-    pub fn remove(&self, path: PathBuf) {
-        let _ = self.io.send(FsRequest::Remove(path));
+    pub fn remove(&self, paths: Vec<PathBuf>, permanent: bool) {
+        let _ = self.io.send(FsRequest::Remove { paths, permanent });
     }
     pub fn search(
         &self,
@@ -574,22 +581,78 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     let _ = actions.send(Action::Error(format!("copy {}: {e}", from.display())));
                 }
             },
-            FsRequest::Remove(path) => {
-                let is_dir = path.is_dir();
-                let result = if is_dir {
-                    std::fs::remove_dir_all(&path)
-                } else {
-                    std::fs::remove_file(&path)
-                };
-                match result {
-                    Ok(()) => {
-                        notify_parent(&actions, &path);
-                        let _ = actions.send(Action::Status(format!("deleted {}", path.display())));
+            FsRequest::Remove { paths, permanent } => {
+                // Deleting is the one thing the editor does that its own undo
+                // cannot take back, so it goes to the desktop's trash, where
+                // the file manager can put it back. Whether there *is* a trash
+                // is not asked in advance and not remembered: it is per path
+                // and it changes under us — a file on a stick with no writable
+                // `.Trash-$uid`, a container with no data directory — so the
+                // filesystem is asked by trying, and the ones it refuses come
+                // back as a second question. That is also why nothing here
+                // falls through to `remove_file` on its own: permanent means
+                // the user answered that question.
+                let mut removed: Vec<PathBuf> = Vec::new();
+                let mut refused: Vec<PathBuf> = Vec::new();
+                let mut reason = String::new();
+                for path in paths {
+                    if !permanent {
+                        match trash::delete(&path) {
+                            Ok(()) => {
+                                notify_parent(&actions, &path);
+                                removed.push(path);
+                            }
+                            Err(e) => {
+                                if reason.is_empty() {
+                                    reason = e.to_string();
+                                }
+                                refused.push(path);
+                            }
+                        }
+                        continue;
                     }
-                    Err(e) => {
+                    let result = if path.is_dir() {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                    match result {
+                        Ok(()) => {
+                            notify_parent(&actions, &path);
+                            removed.push(path);
+                        }
+                        Err(e) => {
+                            let _ = actions
+                                .send(Action::Error(format!("delete {}: {e}", path.display())));
+                        }
+                    }
+                }
+                match (removed.as_slice(), permanent) {
+                    ([], _) => {}
+                    ([one], false) => {
+                        let _ = actions
+                            .send(Action::Status(format!("moved {} to the trash", one.display())));
+                    }
+                    (many, false) => {
+                        let _ = actions.send(Action::Status(format!(
+                            "moved {} items to the trash",
+                            many.len()
+                        )));
+                    }
+                    ([one], true) => {
                         let _ =
-                            actions.send(Action::Error(format!("delete {}: {e}", path.display())));
+                            actions.send(Action::Status(format!("deleted {}", one.display())));
                     }
+                    (many, true) => {
+                        let _ =
+                            actions.send(Action::Status(format!("deleted {} items", many.len())));
+                    }
+                }
+                if !refused.is_empty() {
+                    let _ = actions.send(Action::TrashUnavailable {
+                        paths: refused,
+                        reason,
+                    });
                 }
             }
             FsRequest::Search {
