@@ -68,6 +68,9 @@
   // What shape the caret is: "thin" — a hairline between two characters — "line", the same thing at the width most editors draw it, "block" over the character it is on, or "underline" under it.
   "caret_style": "thin",
 
+  // How long the mouse pointer is hidden after a keystroke, in milliseconds. It goes as you start typing and comes back the moment the pointer is moved; this is only how long it stays away when nobody touches it. 0 leaves it visible always.
+  "pointer_hide_ms": 1500,
+
   // Whether a popup bands the line its caret is on, the way the editor does.
   "popup_current_line": false,
 

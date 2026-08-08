@@ -145,6 +145,17 @@ pub struct Settings {
     /// by a cursor; the character under it is redrawn in the background colour
     /// so it can still be read.
     pub caret_style: CaretStyle,
+    /// How long the mouse pointer stays out of the way after a keystroke, in
+    /// milliseconds. `0` leaves it visible always.
+    ///
+    /// The pointer is parked wherever it was last used, which while you are
+    /// typing is usually somewhere over the words being written — an arrow
+    /// sitting on the line you are reading, in the one place the eye is already
+    /// looking. It goes as the first key lands and comes back the moment the
+    /// pointer is *moved*, which is the only moment anyone wants it: this delay
+    /// is only for the pointer nobody touches, so a pause for thought does not
+    /// have to end with the arrow reappearing over the text.
+    pub pointer_hide_ms: u64,
     /// Whether a popup bands the line its caret is on, the way `current_line`
     /// does for a tab. Off by default: a popup is read rather than edited.
     pub popup_current_line: bool,
@@ -271,6 +282,7 @@ impl Default for Settings {
             caret_blink_ms: 1600,
             caret_blink_smooth: true,
             caret_style: CaretStyle::Thin,
+            pointer_hide_ms: 1500,
             popup_current_line: false,
             binary_files: BinaryFiles::Desktop,
             auto_close_tags: true,
@@ -388,6 +400,12 @@ impl Settings {
         if self.caret_blink_ms > 0 {
             self.caret_blink_ms = self.caret_blink_ms.clamp(200, 10_000);
         }
+        // Below a fifth of a second the pointer flickers back between two
+        // words; an hour of it hidden is the same as forever, and the pointer
+        // comes back on the first movement either way.
+        if self.pointer_hide_ms > 0 {
+            self.pointer_hide_ms = self.pointer_hide_ms.clamp(200, 3_600_000);
+        }
         // A pair is two characters, so an odd tail is half a pair and means
         // nothing; and a scan of nothing finds nothing, while one of the whole
         // rope is what this number exists to prevent.
@@ -488,6 +506,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),
     ("caret_blink_smooth", "Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does."),
     ("caret_style", "What shape the caret is: \"thin\" — a hairline between two characters — \"line\", the same thing at the width most editors draw it, \"block\" over the character it is on, or \"underline\" under it."),
+    ("pointer_hide_ms", "How long the mouse pointer is hidden after a keystroke, in milliseconds. It goes as you start typing and comes back the moment the pointer is moved; this is only how long it stays away when nobody touches it. 0 leaves it visible always."),
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
     ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),

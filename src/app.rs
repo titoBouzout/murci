@@ -346,6 +346,65 @@ fn scrolling(ctx: &egui::Context, state: &AppState) {
     });
 }
 
+/// Take the pointer off the screen while the user is typing, and put it back
+/// the moment they move it.
+///
+/// The pointer is left wherever it was last used, which while typing is
+/// generally over the words being written; an arrow parked on the line being
+/// read is in the one place the eye already is. `pointer_hide_ms` is how long
+/// it stays away once the keys stop — the pointer *moving* brings it back at
+/// once, whatever that number says, because a pointer being moved is somebody
+/// looking for it.
+///
+/// Called after the window is drawn, on purpose: the cursor a widget asks for
+/// is the last one asked for in the frame, and the editor asks for a text
+/// cursor while the pointer is over it. Nothing is kept per window in
+/// `AppState` for this — the one timestamp lives in egui's own memory, keyed by
+/// the viewport, so a keystroke in one window does not blank the pointer in
+/// another. It reads the events of this frame, which is a handful.
+fn pointer(ctx: &egui::Context, state: &AppState) {
+    let hold = state.settings().pointer_hide_ms;
+    let key = egui::Id::new(("pointer-hidden-since", ctx.viewport_id()));
+    if hold == 0 {
+        ctx.data_mut(|d| d.remove::<f64>(key));
+        return;
+    }
+    let (typed, moved) = ctx.input(|i| {
+        let mut typed = false;
+        let mut moved = false;
+        for event in &i.events {
+            match event {
+                egui::Event::Text(_) => typed = true,
+                // A key going down, not coming up: a chord released after the
+                // pointer was moved back would otherwise hide it again.
+                egui::Event::Key { pressed: true, .. } => typed = true,
+                egui::Event::PointerMoved(_)
+                | egui::Event::PointerButton { .. }
+                | egui::Event::MouseWheel { .. } => moved = true,
+                _ => {}
+            }
+        }
+        (typed, moved)
+    });
+    let now = ctx.input(|i| i.time);
+    let since: Option<f64> = match (moved, typed) {
+        (true, _) => None,
+        (false, true) => Some(now),
+        (false, false) => ctx.data(|d| d.get_temp(key)),
+    };
+    let hold = hold as f64 / 1000.0;
+    match since.filter(|at| now - at < hold) {
+        Some(at) => {
+            ctx.data_mut(|d| d.insert_temp(key, at));
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+            // Nothing else is due to happen when the delay runs out, so ask
+            // for the frame that puts the pointer back.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(hold - (now - at)));
+        }
+        None => ctx.data_mut(|d| d.remove::<f64>(key)),
+    }
+}
+
 fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: WindowId) {
     let title = window_title(state, id);
     let key = egui::Id::new(("window-title", id.0));
@@ -405,6 +464,7 @@ impl eframe::App for App {
             focused = Some(windows[0]);
         }
         claim_dropped_tab(&ctx, state, workers, windows[0]);
+        pointer(&ctx, state);
         title(&ctx, egui::ViewportId::ROOT, state, windows[0]);
 
         // The rest are viewports of this one — real OS windows that share every
@@ -446,6 +506,7 @@ impl eframe::App for App {
                     state.apply(action, workers);
                 }
                 claim_dropped_tab(ctx, state, workers, id);
+                pointer(ctx, state);
                 title(ctx, viewport, state, id);
             });
         }
