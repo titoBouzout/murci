@@ -302,6 +302,124 @@ mod tests {
         let _ = dir_all(&root);
     }
 
+    /// A real tree in the temp directory, deep enough that nothing in it is
+    /// near the depths the filter refuses: `<tmp>/te-<tag>-<pid>/one/two/
+    /// three/four/kept.txt`. The tests below build links into it and check
+    /// what is still on disk afterwards, rather than what the filter says.
+    #[cfg(unix)]
+    fn a_deep_tree(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("te-{tag}-{}", std::process::id()));
+        let _ = dir_all(&root);
+        std::fs::create_dir_all(root.join("one/two/three/four")).unwrap();
+        std::fs::write(root.join("one/two/three/four/kept.txt"), "kept\n").unwrap();
+        root
+    }
+
+    /// Deleting a link deletes the link. Not the folder it points at, not the
+    /// file it points at, and not one that points nowhere at all.
+    #[test]
+    #[cfg(unix)]
+    fn a_link_deep_in_a_tree_goes_and_what_it_points_at_stays() {
+        let root = a_deep_tree("link-lives");
+        let four = root.join("one/two/three/four");
+        let kept = four.join("kept.txt");
+
+        let to_folder = root.join("one/two/door-to-four");
+        std::os::unix::fs::symlink(&four, &to_folder).unwrap();
+        any(&to_folder).unwrap();
+        assert!(!to_folder.is_symlink(), "the link is gone");
+        assert!(four.is_dir(), "the folder it pointed at is not");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "kept\n");
+
+        let to_file = root.join("one/two/door-to-kept");
+        std::os::unix::fs::symlink(&kept, &to_file).unwrap();
+        any(&to_file).unwrap();
+        assert!(!to_file.is_symlink());
+        assert!(kept.is_file(), "the file it pointed at is not");
+
+        // A link to nothing is still a link, and deleting it must work — it is
+        // the one thing in a tree that `metadata` cannot answer about at all.
+        let broken = root.join("one/two/door-to-nowhere");
+        std::os::unix::fs::symlink(root.join("one/two/never-existed"), &broken).unwrap();
+        any(&broken).unwrap();
+        assert!(!broken.is_symlink());
+
+        let _ = dir_all(&root);
+    }
+
+    /// The other half: resolving the parents must not turn an ordinary
+    /// deletion into a refusal or into deleting the wrong thing. A file
+    /// reached through a link is deleted where it really lives, and the link
+    /// it was reached through is left alone.
+    #[test]
+    #[cfg(unix)]
+    fn deleting_through_a_link_deletes_what_is_really_there() {
+        let root = a_deep_tree("link-through");
+        let door = root.join("door");
+        std::os::unix::fs::symlink(root.join("one/two/three"), &door).unwrap();
+
+        any(&door.join("four/kept.txt")).unwrap();
+        assert!(!root.join("one/two/three/four/kept.txt").exists());
+        assert!(door.is_symlink(), "the way in is not the thing deleted");
+
+        any(&door.join("four")).unwrap();
+        assert!(!root.join("one/two/three/four").exists());
+        assert!(root.join("one/two/three").is_dir());
+
+        let _ = dir_all(&root);
+    }
+
+    /// A folder deleted wholesale takes the links inside it and nothing they
+    /// point at — `remove_dir_all` does not follow them, and a filter that
+    /// resolved its way into another disk would be the worst bug in this file.
+    #[test]
+    #[cfg(unix)]
+    fn a_tree_deleted_wholesale_does_not_follow_the_links_inside_it() {
+        let root = a_deep_tree("link-inside");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("safe.txt"), "safe\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("one/two/three/way-out")).unwrap();
+        std::os::unix::fs::symlink(outside.join("safe.txt"), root.join("one/two/file-out"))
+            .unwrap();
+
+        dir_all(&root.join("one")).unwrap();
+        assert!(!root.join("one").exists());
+        assert!(outside.is_dir(), "what the links pointed at is untouched");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("safe.txt")).unwrap(),
+            "safe\n"
+        );
+
+        let _ = dir_all(&root);
+    }
+
+    /// And with a link that aims somewhere the filter would never delete: the
+    /// link is the user's, deleting it is allowed and it really goes, while a
+    /// path *through* it is judged where it lands and refused.
+    #[test]
+    #[cfg(unix)]
+    fn a_link_to_the_root_is_deletable_but_nothing_reached_through_it_is() {
+        let root = a_deep_tree("link-danger");
+        let gate = root.join("one/two/gate");
+        std::os::unix::fs::symlink("/", &gate).unwrap();
+
+        // Through it: `<gate>/etc` resolves to `/etc`, and that is refused —
+        // by the question and by the operation.
+        assert!(too_dangerous_to_delete(&gate.join("etc")).is_some());
+        assert!(any(&gate.join("etc")).is_err());
+        assert!(Path::new("/etc").is_dir());
+
+        // The link itself: allowed, gone, and `/` none the wiser.
+        assert!(too_dangerous_to_delete(&gate).is_none());
+        any(&gate).unwrap();
+        assert!(!gate.is_symlink());
+        assert!(Path::new("/etc").is_dir());
+        assert!(root.join("one/two").is_dir());
+
+        let _ = dir_all(&root);
+    }
+
     /// What makes the filter a filter: there is no way round it in the source.
     /// A deletion written anywhere else — in a worker, in a test tidying up
     /// after itself — fails here by name, with the line to fix.
