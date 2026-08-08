@@ -80,6 +80,9 @@
   // The line under the other places the name the caret is in is used.
   "occurrence": "#a6e22e",
 
+  // The line under the tag name the caret is in and under the name of the tag that answers it.
+  "tag_match": "#6fc3df",
+
   // A syntax colour.
   "syntax.default": "#c8ccd4",
 

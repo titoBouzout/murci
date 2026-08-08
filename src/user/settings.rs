@@ -205,6 +205,15 @@ pub struct Settings {
     /// what is on it, and an unclosed brace at the top of a large file would
     /// otherwise be a search of the whole rope, sixty times a second.
     pub bracket_scan: usize,
+    /// Whether a caret standing in a tag name underlines that name and the
+    /// name of the tag that answers it — `bracket_match` for `<div>`…`</div>`.
+    ///
+    /// Textual, like `auto_close_tags`: it reads `<` and `>` rather than the
+    /// syntax, so it works in JSX, in a template, in a docstring and in a file
+    /// nobody has a grammar for — and in a string, where a pair of tags is
+    /// still a pair of tags. The hunt is bounded by `bracket_scan`, the same
+    /// budget the bracket search spends.
+    pub match_tags: bool,
     /// Whether saving first takes the spaces and tabs off the ends of lines.
     /// The line terminator is not whitespace for this purpose — trimming it
     /// would join two lines — and neither is a line that is nothing but
@@ -290,6 +299,7 @@ impl Default for Settings {
             bracket_match: true,
             bracket_pairs: "()[]{}".to_string(),
             bracket_scan: 20_000,
+            match_tags: true,
             trim_trailing_whitespace_on_save: false,
             copy_path_absolute: false,
             syntax_by_extension: std::collections::BTreeMap::new(),
@@ -514,7 +524,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("bracket_match", "Whether touching a bracket marks it and its partner. The switch, where bracket_pairs is the vocabulary: turning it off here leaves the pairs written down for when it goes back on."),
     ("bracket_pairs", "Which characters are brackets, read two at a time: \"()[]{}\" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off."),
     ("bracket_scan", "How many characters either side of the caret the hunt for the matching bracket may read. A partner further away than this is left unmarked rather than paid for."),
-    ("trim_trailing_whitespace_on_save", "Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of."),
+    ("match_tags", "Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by bracket_scan."),
+    ("trim_trailing_whitespace_on_save","Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of."),
     ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),

@@ -412,6 +412,14 @@ pub enum EditOp {
     /// is the whole document, which is the only whole-document edit there is:
     /// "sort this file" is a sentence about a file, not about a caret.
     SortLines,
+    /// Swap the quotes of every quoted run on the lines the carets touch:
+    /// `"a"` becomes `'a'`, and pressing it again brings it back. Line-scoped,
+    /// like commenting — the gesture is about the line you are looking at.
+    SwapQuotes,
+    /// Write the closing tag of the innermost tag still open at each caret.
+    /// The `>` writes one as a tag is finished; this is the same answer asked
+    /// for later, from wherever the caret has got to.
+    CloseTag,
 }
 
 /// Which way to ask for another place the selection appears.

@@ -563,6 +563,28 @@ fn draw(
         }
     }
 
+    // The tag names to underline: the one each caret is standing in, and the
+    // one that answers it. The same shape as the brackets above — per caret,
+    // only the carets on screen, each answer bounded by `bracket_scan` — and
+    // the same reason: a pair is a thing to see, not a thing to go looking
+    // for. Ranges rather than single characters, because what answers a name
+    // is a name.
+    let mut tag_names: Vec<(usize, usize)> = Vec::new();
+    if state.settings().match_tags && cx.is_active_tab {
+        let span = layout.span();
+        for caret in carets_touching(carets, span.0, span.1) {
+            if caret.anchor != caret.cursor {
+                continue;
+            }
+            if let Some((here, there)) =
+                crate::state::tag_pair(&doc.text, caret.cursor, state.settings().bracket_scan)
+            {
+                tag_names.push(here);
+                tag_names.push(there);
+            }
+        }
+    }
+
     // How far each laid-out line's indentation reaches, in display columns —
     // where its hairlines stop. Empty when the guides are off, which is also
     // the whole of the cost of having them off.
@@ -964,6 +986,16 @@ fn draw(
     // wraps is still one underline.
     for range in occurrences {
         underline(&painter, &m, &layout, *range, theme.occurrence);
+    }
+
+    // The tag the caret is standing in and the one that answers it, in
+    // `tag_match`. Underlined for the same reason the occurrences are: a name
+    // is several characters wide, and a block behind it would read as a second
+    // selection in the middle of the text where a hairline under it says
+    // "these two are a pair" and leaves the colouring alone. Two ranges at
+    // most, each drawn per visual row it covers.
+    for range in tag_names.iter().copied() {
+        underline(&painter, &m, &layout, range, theme.tag_match);
     }
 
     // Gutter, painted last so text scrolled horizontally slides under it.

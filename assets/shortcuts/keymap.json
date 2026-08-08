@@ -39,6 +39,8 @@
   { "keys": "ctrl+shift+d", "command": "duplicate_line" },
   { "keys": "ctrl+shift+k", "command": "delete_line" },
   { "keys": "f9", "command": "sort_lines" },
+  { "keys": "ctrl+'", "command": "swap_quotes" },
+  { "keys": "alt+.", "command": "close_tag" },
   { "keys": "alt+up", "command": "move_line_up" },
   { "keys": "alt+down", "command": "move_line_down" },
   { "keys": "ctrl+shift+up", "command": "move_line_up" },

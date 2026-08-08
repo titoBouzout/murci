@@ -92,6 +92,9 @@
   // How many characters either side of the caret the hunt for the matching bracket may read. A partner further away than this is left unmarked rather than paid for.
   "bracket_scan": 20000,
 
+  // Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by bracket_scan.
+  "match_tags": true,
+
   // Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of.
   "trim_trailing_whitespace_on_save": false,
 

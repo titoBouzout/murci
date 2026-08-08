@@ -8343,7 +8343,10 @@ impl AppState {
         let doc_id = view.doc;
         let before: Vec<Caret> = view.carets().to_vec();
         let tab_width = self.settings().tab_width;
-        let close_tags = self.settings().auto_close_tags;
+        let tags = TagEdits {
+            close: self.settings().auto_close_tags,
+            scan: self.settings().bracket_scan,
+        };
         let separators = self.settings().word_separators.clone();
         let separators = separators.as_str();
         let Some(doc) = self.docs.get_mut(doc_id) else {
@@ -8356,7 +8359,7 @@ impl AppState {
             return;
         }
         let Some((edits, after)) =
-            apply_at_carets(doc, &before, &op, tab_width, separators, close_tags)
+            apply_at_carets(doc, &before, &op, tab_width, separators, tags)
         else {
             return;
         };
@@ -8961,6 +8964,337 @@ const VOID_TAGS: &[&str] = &[
     "track", "wbr",
 ];
 
+/// What the `<…>` starting at a known `<` says.
+///
+/// Everything tag-shaped here reads the text rather than the syntax — the same
+/// bargain `auto_close_tags` makes, and what lets a tag in JSX, in a template,
+/// in a docstring or in a string be a tag.
+struct Tag {
+    name: String,
+    /// Where the name is, which is the only part of a tag ever marked: the
+    /// name is what answers the other name.
+    name_start: usize,
+    name_end: usize,
+    /// `</div`, as opposed to `<div`.
+    closing: bool,
+    /// `<br/>`: a tag that answers itself and has no partner to find.
+    selfish: bool,
+    /// One past the `>`.
+    end: usize,
+}
+
+/// Whether this tag is the whole of itself — self-closed, or an element that
+/// never had a closing tag to begin with.
+fn self_answering(tag: &Tag) -> bool {
+    tag.selfish || VOID_TAGS.contains(&tag.name.to_ascii_lowercase().as_str())
+}
+
+/// Read the tag at `open`, which must be a `<`.
+///
+/// Bounded by `MAX_TAG`, and stopped by a second `<` before the `>`: a tag
+/// still being typed is exactly that, and reading past it would answer with
+/// the tag after the one the caret is in.
+fn tag_at(text: &Rope, open: usize) -> Option<Tag> {
+    let len = text.len_chars();
+    if open >= len || text.char(open) != '<' {
+        return None;
+    }
+    let mut chars = text.chars_at(open + 1);
+    let mut index = open + 1;
+    let mut c = chars.next()?;
+    let closing = c == '/';
+    if closing {
+        index += 1;
+        c = chars.next()?;
+    }
+    // `<!--`, `<?php`, `a < b`: a name is what a tag starts with.
+    if !(c.is_alphabetic() || c == '_') {
+        return None;
+    }
+    let name_start = index;
+    let mut name = String::new();
+    while c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.') {
+        name.push(c);
+        index += 1;
+        if index - open > MAX_TAG {
+            return None;
+        }
+        c = chars.next()?;
+    }
+    let name_end = index;
+
+    // The rest of it, to the `>`. A quoted attribute may hold a `>` and a `<`,
+    // so what is inside quotes is skipped rather than read.
+    let mut quote: Option<char> = None;
+    // The last character that was not a space, which is what says `/>`.
+    let mut last = ' ';
+    loop {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '<' => return None,
+                '>' => {
+                    return Some(Tag {
+                        name,
+                        name_start,
+                        name_end,
+                        closing,
+                        selfish: last == '/',
+                        end: index + 1,
+                    })
+                }
+                _ => {}
+            },
+        }
+        if !c.is_whitespace() {
+            last = c;
+        }
+        index += 1;
+        if index - open > MAX_TAG {
+            return None;
+        }
+        c = chars.next()?;
+    }
+}
+
+/// Where the name of the tag that closes `name` is, searching forward from
+/// `from` — the first `</name>` not spent by a `<name>` in between.
+///
+/// Bounded by `budget` characters, and by nothing else: an unclosed `<div>` at
+/// the top of a large file is a search that finds nothing however far it runs,
+/// and this is a frame's work.
+fn closing_tag_after(text: &Rope, from: usize, name: &str, budget: usize) -> Option<(usize, usize)> {
+    let len = text.len_chars();
+    let stop = (from + budget).min(len);
+    let mut index = from;
+    let mut chars = text.chars_at(from);
+    let mut depth = 1i32;
+    while index < stop {
+        let Some(c) = chars.next() else { break };
+        if c != '<' {
+            index += 1;
+            continue;
+        }
+        match tag_at(text, index) {
+            Some(tag) if tag.name.eq_ignore_ascii_case(name) => {
+                if tag.closing {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((tag.name_start, tag.name_end));
+                    }
+                } else if !self_answering(&tag) {
+                    depth += 1;
+                }
+                // Past the whole tag: what is inside it is attributes, not
+                // tags, and reading it again would count a quoted `<` twice.
+                index = tag.end;
+                chars = text.chars_at(index);
+            }
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+/// The same question backwards: where the `<name>` that `</name>` at `from`
+/// closes is. `from` is the `<` of the closing tag, so the search starts
+/// before it.
+fn opening_tag_before(text: &Rope, from: usize, name: &str, budget: usize) -> Option<(usize, usize)> {
+    let stop = from.saturating_sub(budget);
+    let mut index = from;
+    let mut chars = text.chars_at(from);
+    let mut depth = 1i32;
+    while index > stop {
+        let Some(c) = chars.prev() else { break };
+        index -= 1;
+        if c != '<' {
+            continue;
+        }
+        let Some(tag) = tag_at(text, index) else {
+            continue;
+        };
+        if !tag.name.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        if tag.closing {
+            depth += 1;
+        } else if !self_answering(&tag) {
+            depth -= 1;
+            if depth == 0 {
+                return Some((tag.name_start, tag.name_end));
+            }
+        }
+    }
+    None
+}
+
+/// The two names to mark for a caret at `at`: the tag name it is standing in,
+/// and the name of the tag that answers it.
+///
+/// Nothing is marked for a caret out among the attributes — the marking says
+/// "this name answers that one", which is a sentence about names — and nothing
+/// for a tag that answers itself, which has no partner to point at.
+pub fn tag_pair(text: &Rope, at: usize, budget: usize) -> Option<((usize, usize), (usize, usize))> {
+    let at = at.min(text.len_chars());
+    // Back to the `<` this tag starts with. A `>` on the way is the end of the
+    // tag before it: the caret is in text, not in a tag.
+    let floor = at.saturating_sub(MAX_TAG);
+    let mut open = None;
+    let mut chars = text.chars_at(at);
+    for index in (floor..at).rev() {
+        match chars.prev()? {
+            '<' => {
+                open = Some(index);
+                break;
+            }
+            '>' => return None,
+            _ => {}
+        }
+    }
+    let open = open?;
+    let tag = tag_at(text, open)?;
+    if at < tag.name_start || at > tag.name_end || self_answering(&tag) {
+        return None;
+    }
+    let here = (tag.name_start, tag.name_end);
+    let there = if tag.closing {
+        opening_tag_before(text, open, &tag.name, budget)?
+    } else {
+        closing_tag_after(text, tag.end, &tag.name, budget)?
+    };
+    Some((here, there))
+}
+
+/// The name of the innermost tag still open at `at`: what a `</` is asking
+/// for, and what Close Tag writes.
+///
+/// Bounded by `budget` characters back, so an unclosed tag far above costs a
+/// keystroke rather than the file.
+fn unclosed_tag_before(text: &Rope, at: usize, budget: usize) -> Option<String> {
+    let at = at.min(text.len_chars());
+    let stop = at.saturating_sub(budget);
+    let mut index = at;
+    let mut chars = text.chars_at(index);
+    // The closing tags passed on the way back, innermost last: each one spends
+    // the opening tag it belongs to, so what is left is what is still open.
+    let mut pending: Vec<String> = Vec::new();
+    while index > stop {
+        let Some(c) = chars.prev() else { break };
+        index -= 1;
+        if c != '<' {
+            continue;
+        }
+        let Some(tag) = tag_at(text, index) else {
+            continue;
+        };
+        // A tag the caret is *inside* is not a tag that has been passed.
+        if tag.end > at || self_answering(&tag) {
+            continue;
+        }
+        if tag.closing {
+            pending.push(tag.name);
+            continue;
+        }
+        match pending.iter().rposition(|n| n.eq_ignore_ascii_case(&tag.name)) {
+            Some(spent) => {
+                pending.remove(spent);
+            }
+            None => return Some(tag.name),
+        }
+    }
+    None
+}
+
+/// One line with its quoted runs swapped over: `"a"` becomes `'a'`, and the
+/// same keystroke again brings it back.
+///
+/// A run is a quote, the text to the next unescaped quote of the same kind,
+/// and that quote — on one line, because a quote that does not close on its
+/// line is an apostrophe in prose about as often as it is a string. What is
+/// inside comes out saying the same thing: an escape of the old quote loses
+/// the backslash it no longer needs, and a bare new quote gains one.
+///
+/// `None` when the line has no run to swap, which is what leaves it out of the
+/// edit entirely rather than replacing it with itself.
+fn swapped_quotes(line: &str) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        // Outside a run a backslash still hides what follows it, so `\"` is not
+        // the start of anything.
+        if c == '\\' {
+            out.push(c);
+            if let Some(&next) = chars.get(i + 1) {
+                out.push(next);
+            }
+            i += 2;
+            continue;
+        }
+        let (old, new) = match c {
+            '"' => ('"', '\''),
+            '\'' => ('\'', '"'),
+            _ => {
+                out.push(c);
+                i += 1;
+                continue;
+            }
+        };
+        let mut j = i + 1;
+        let mut end = None;
+        while j < chars.len() {
+            match chars[j] {
+                '\\' => j += 2,
+                q if q == old => {
+                    end = Some(j);
+                    break;
+                }
+                _ => j += 1,
+            }
+        }
+        // A quote with no partner on this line is left exactly as it is.
+        let Some(end) = end else {
+            out.push(c);
+            i += 1;
+            continue;
+        };
+        out.push(new);
+        let mut k = i + 1;
+        while k < end {
+            match chars[k] {
+                '\\' => {
+                    match chars.get(k + 1).copied() {
+                        Some(q) if q == old => out.push(old),
+                        Some(q) => {
+                            out.push('\\');
+                            out.push(q);
+                        }
+                        None => out.push('\\'),
+                    }
+                    k += 2;
+                }
+                q if q == new => {
+                    out.push('\\');
+                    out.push(new);
+                    k += 1;
+                }
+                other => {
+                    out.push(other);
+                    k += 1;
+                }
+            }
+        }
+        out.push(new);
+        changed = true;
+        i = end + 1;
+    }
+    changed.then_some(out)
+}
+
 fn word_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize) {
     let len = text.len_chars();
     let pos = pos.min(len);
@@ -9396,13 +9730,22 @@ fn bands_for(text: &str, rules: &[usize], severities: &[Severity]) -> Vec<Band> 
     bands
 }
 
+/// What the tag-aware parts of an edit may do: whether finishing a tag writes
+/// the one that answers it, and how far the search for the answer may read —
+/// `bracket_scan`, because it is the same question about the same budget.
+#[derive(Copy, Clone)]
+struct TagEdits {
+    close: bool,
+    scan: usize,
+}
+
 fn apply_at_carets(
     doc: &mut Document,
     carets: &[Caret],
     op: &EditOp,
     tab_width: usize,
     separators: &str,
-    close_tags: bool,
+    tags: TagEdits,
 ) -> Option<(Vec<Edit>, Vec<Caret>)> {
     // A whole-line operation acts on the block of lines a caret touches, so two
     // carets in one block would run it twice — comment a line out and comment
@@ -9445,7 +9788,7 @@ fn apply_at_carets(
             && matches!(op, EditOp::Indent | EditOp::Outdent)
             && line_scoped(op, doc, &caret);
         let Some((built, cursor)) =
-            build_edits(doc, &caret, op, tab_width, separators, close_tags)
+            build_edits(doc, &caret, op, tab_width, separators, tags)
         else {
             // Nothing to do at this caret — the others still act.
             after.push(caret);
@@ -9529,7 +9872,8 @@ fn line_scoped(op: &EditOp, doc: &Document, caret: &Caret) -> bool {
         | EditOp::DuplicateLines
         | EditOp::DeleteLines
         | EditOp::MoveLines { .. }
-        | EditOp::SortLines => true,
+        | EditOp::SortLines
+        | EditOp::SwapQuotes => true,
         EditOp::Indent => {
             let len = doc.len_chars();
             let (start, end) = caret.range();
@@ -9586,7 +9930,7 @@ fn build_edits(
     op: &EditOp,
     tab_width: usize,
     separators: &str,
-    close_tags: bool,
+    tags: TagEdits,
 ) -> Option<(Vec<Edit>, usize)> {
     let text = &doc.text;
     let len = text.len_chars();
@@ -9607,12 +9951,32 @@ fn build_edits(
             // Typed, not pasted — a paste already carries whatever it carries —
             // and only when the caret is a caret rather than a selection being
             // replaced.
-            let closing = (close_tags && matches!(op, EditOp::Insert(_)) && s == ">" && !has_sel)
+            let typed = tags.close && matches!(op, EditOp::Insert(_)) && !has_sel;
+            let closing = (typed && s == ">")
                 .then(|| open_tag_before(text, sel_start))
                 .flatten();
             if let Some(name) = closing {
                 let inserted = format!(">{}{}{}", "</", name, ">");
                 let after = sel_start + 1;
+                return Some((
+                    vec![Edit {
+                        start: sel_start,
+                        removed: String::new(),
+                        inserted,
+                    }],
+                    after,
+                ));
+            }
+            // The other half of the same bargain: `</` is a question — which
+            // tag is still open here — and the answer is written in full
+            // rather than typed out again. Asked from the `<`, so the two
+            // characters being finished are not themselves read as a tag.
+            let finishing = (typed && s == "/" && sel_start > 0 && text.char(sel_start - 1) == '<')
+                .then(|| unclosed_tag_before(text, sel_start - 1, tags.scan))
+                .flatten();
+            if let Some(name) = finishing {
+                let inserted = format!("/{name}>");
+                let after = sel_start + inserted.chars().count();
                 return Some((
                     vec![Edit {
                         start: sel_start,
@@ -10152,6 +10516,49 @@ fn build_edits(
             let after = (cursor_before as isize + delta).max(0) as usize;
             (edits, after)
         }
+
+        EditOp::SwapQuotes => {
+            // The lines this caret touches, bottom-up so the offsets above
+            // stay valid as they are applied. Bounded by the selection, and a
+            // line with nothing to swap is not an edit.
+            let first = text.char_to_line(sel_start);
+            let last = text.char_to_line(sel_end);
+            let mut edits = Vec::new();
+            for line in (first..=last).rev() {
+                let (start, end) = doc.line_range(line);
+                let body = slice(start, end);
+                let Some(swapped) = swapped_quotes(&body) else {
+                    continue;
+                };
+                edits.push(Edit {
+                    start,
+                    removed: body,
+                    inserted: swapped,
+                });
+            }
+            if edits.is_empty() {
+                return None;
+            }
+            // Where the caret ends up is where the text under it went: escapes
+            // gained and lost move it, and it is not this command's business
+            // to move it anywhere else.
+            let after = document::map_position(cursor_before, &edits);
+            (edits, after)
+        }
+
+        EditOp::CloseTag => {
+            let name = unclosed_tag_before(text, sel_start, tags.scan)?;
+            let inserted = format!("</{name}>");
+            let after = sel_start + inserted.chars().count();
+            (
+                vec![Edit {
+                    start: sel_start,
+                    removed: slice(sel_start, sel_end),
+                    inserted,
+                }],
+                after,
+            )
+        }
     };
 
     Some((edits, cursor_after))
@@ -10312,6 +10719,14 @@ mod tests {
     }
     use ropey::Rope;
 
+    /// Typing that writes no tag of its own — what these tests are about is
+    /// the operation, not what a `>` does on the way. Close Tag is a command
+    /// rather than a keystroke, so it answers whatever `scan` allows.
+    const NO_TAGS: TagEdits = TagEdits {
+        close: false,
+        scan: 20_000,
+    };
+
     /// Run one whole-line operation over `text` with the caret (or selection)
     /// at the given character range, and return the resulting text.
     fn apply(text: &str, sel: std::ops::Range<usize>, op: EditOp) -> Option<String> {
@@ -10328,7 +10743,7 @@ mod tests {
             &op,
             4,
             crate::user::settings::DEFAULT_WORD_SEPARATORS,
-            false,
+            NO_TAGS,
         )?;
         for edit in &edits {
             doc.apply_edit(edit);
@@ -10351,7 +10766,7 @@ mod tests {
                 primary: false,
             })
             .collect();
-        let (edits, after) = apply_at_carets(&mut doc, &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS, false).unwrap();
+        let (edits, after) = apply_at_carets(&mut doc, &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS, NO_TAGS).unwrap();
         let out = doc.text.to_string();
         // And it undoes as the one action it was.
         doc.record(Transaction { edits, before: carets, after: after.clone() });
@@ -10888,6 +11303,156 @@ mod tests {
             );
         }
         assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "<div>");
+    }
+
+    /// Typing the `/` of a `</` asks which tag is still open and writes the
+    /// rest of the answer, leaving the caret past it.
+    #[test]
+    fn typing_a_closing_tag_finishes_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.settings_mut().auto_close_tags = true;
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        let text = |state: &AppState| state.docs.get(doc).unwrap().text.to_string();
+        let set = |state: &mut AppState, at: usize| {
+            state.views.get_mut(&tab).unwrap().set_carets(vec![Caret {
+                anchor: at,
+                cursor: at,
+                goal_col: None,
+                primary: true,
+            }]);
+        };
+
+        state.apply(Action::Edit { tab, op: EditOp::Paste("<ul><li>one".into()) }, &w);
+        set(&mut state, 11);
+        for c in "</".chars() {
+            state.apply(Action::Edit { tab, op: EditOp::Insert(c.to_string()) }, &w);
+        }
+        assert_eq!(text(&state), "<ul><li>one</li>");
+        assert_eq!(state.view(tab).unwrap().cursor(), 16);
+
+        // And again: the `<li>` is spent, so the next one asks about the list.
+        for c in "</".chars() {
+            state.apply(Action::Edit { tab, op: EditOp::Insert(c.to_string()) }, &w);
+        }
+        assert_eq!(text(&state), "<ul><li>one</li></ul>");
+
+        // Nothing open, nothing written — the `/` is just a `/`.
+        state.apply(Action::Edit { tab, op: EditOp::Insert("</".into()) }, &w);
+        assert_eq!(text(&state), "<ul><li>one</li></ul></");
+    }
+
+    /// Close Tag writes the same answer from wherever the caret has got to,
+    /// at every caret, and says nothing where nothing is open.
+    #[test]
+    fn close_tag_closes_what_is_still_open() {
+        let at_end = |text: &str| {
+            let rope = Rope::from_str(text);
+            unclosed_tag_before(&rope, rope.len_chars(), 20_000)
+        };
+
+        assert_eq!(at_end("<div>"), Some("div".into()));
+        assert_eq!(at_end("<ul><li>one"), Some("li".into()));
+        assert_eq!(at_end("<ul><li>one</li>"), Some("ul".into()));
+        assert_eq!(at_end("<ul><li>one</li></ul>"), None, "all of it closed");
+        assert_eq!(at_end("<br><div>x"), Some("div".into()), "a void element");
+        assert_eq!(at_end("<div><img/>x"), Some("div".into()), "self-closing");
+        assert_eq!(at_end("plain text"), None);
+        // The tag being typed is not a tag that has been passed.
+        assert_eq!(at_end("<div><span"), Some("div".into()));
+        // And a search that would have to read further than it may finds
+        // nothing rather than paying for it.
+        assert_eq!(unclosed_tag_before(&Rope::from_str("<div>xxxxxxxxxx"), 15, 4), None);
+
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.apply(Action::Edit { tab, op: EditOp::Paste("<a>x\n<b>y\nplain".into()) }, &w);
+        // One caret at the end of each line: two answers and one silence.
+        state.views.get_mut(&tab).unwrap().set_carets(vec![
+            Caret { anchor: 4, cursor: 4, goal_col: None, primary: true },
+            Caret { anchor: 9, cursor: 9, goal_col: None, primary: false },
+            Caret { anchor: 15, cursor: 15, goal_col: None, primary: false },
+        ]);
+        state.apply(Action::Edit { tab, op: EditOp::CloseTag }, &w);
+        assert_eq!(
+            state.docs.get(doc).unwrap().text.to_string(),
+            "<a>x</a>\n<b>y</b>\nplain"
+        );
+    }
+
+    /// A caret in a tag name finds the name that answers it — forwards from an
+    /// opening tag, backwards from a closing one, through the nesting, and
+    /// nowhere else.
+    #[test]
+    fn a_caret_in_a_tag_name_finds_its_partner() {
+        let text = Rope::from_str("<ul>\n  <li>a</li>\n</ul>\n");
+        let pair = |at: usize| tag_pair(&text, at, 20_000);
+
+        // In `ul`, either end of the name.
+        assert_eq!(pair(2), Some(((1, 3), (20, 22))));
+        assert_eq!(pair(3), Some(((1, 3), (20, 22))));
+        // And from the closing one, the same pair the other way round.
+        assert_eq!(pair(21), Some(((20, 22), (1, 3))));
+        // The inner one is its own pair, not the outer one's.
+        assert_eq!(pair(9), Some(((8, 10), (14, 16))));
+
+        // Not in a name: in the text, on the `<`, out among the attributes.
+        assert_eq!(pair(11), None, "in the text");
+        assert_eq!(pair(0), None, "before the `<`");
+        assert_eq!(
+            tag_pair(&Rope::from_str("<div class=\"a\">x</div>"), 8, 20_000),
+            None,
+            "in an attribute"
+        );
+        // A tag that answers itself has no partner to point at.
+        assert_eq!(tag_pair(&Rope::from_str("<br/>"), 2, 20_000), None);
+        assert_eq!(tag_pair(&Rope::from_str("<img src=\"x\">"), 2, 20_000), None);
+        // Unclosed is unmarked, and so is a partner further away than the
+        // search may read.
+        assert_eq!(tag_pair(&Rope::from_str("<div>x"), 2, 20_000), None);
+        assert_eq!(tag_pair(&text, 2, 4), None);
+
+        // A pair inside a string is still a pair: this reads text, not syntax.
+        let jsx = Rope::from_str("const s = \"<b>hi</b>\";");
+        assert_eq!(tag_pair(&jsx, 12, 20_000), Some(((12, 13), (18, 19))));
+    }
+
+    /// Swap Quotes turns every quoted run on the lines the carets touch the
+    /// other way round, and pressing it again brings the line back.
+    #[test]
+    fn swapping_quotes_swaps_the_runs_and_comes_back() {
+        assert_eq!(swapped_quotes("let a = \"x\";").unwrap(), "let a = 'x';");
+        assert_eq!(swapped_quotes("let a = 'x';").unwrap(), "let a = \"x\";");
+        // Two runs on a line are two runs.
+        assert_eq!(swapped_quotes("f(\"a\", \"b\")").unwrap(), "f('a', 'b')");
+        // What is inside says the same thing afterwards: an escape that is no
+        // longer needed goes, and a quote that now needs one gets it.
+        assert_eq!(swapped_quotes("\"say \\\"hi\\\"\"").unwrap(), "'say \"hi\"'");
+        assert_eq!(swapped_quotes("\"it's\"").unwrap(), "'it\\'s'");
+        assert_eq!(swapped_quotes("'it\\'s'").unwrap(), "\"it's\"");
+        // A quote with no partner on its line is left where it is, and a line
+        // with nothing to swap is not an edit at all.
+        assert_eq!(swapped_quotes("don't"), None);
+        assert_eq!(swapped_quotes("plain text"), None);
+        assert_eq!(swapped_quotes("\\\"escaped"), None);
+
+        // Line-scoped and multi-caret: one caret per line, both lines swapped,
+        // and the third line untouched because nothing is on it to swap.
+        let (text, _) = at_carets(
+            "a = \"one\"\nb = 'two'\nplain\n",
+            &[(2, 2), (12, 12), (22, 22)],
+            EditOp::SwapQuotes,
+        );
+        assert_eq!(text, "a = 'one'\nb = \"two\"\nplain\n");
+
+        // A selection spanning lines does all of them, once each.
+        let (text, _) = at_carets("a = \"1\"\nb = \"2\"\n", &[(0, 12)], EditOp::SwapQuotes);
+        assert_eq!(text, "a = '1'\nb = '2'\n");
     }
 
     /// A moved file is the same buffer somewhere else: the rope, the undo
