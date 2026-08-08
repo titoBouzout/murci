@@ -226,6 +226,10 @@ pub struct Metrics {
     pub dialog_gap: f32,
     pub dialog_button_width: f32,
     pub dialog_rounding: f32,
+    /// How thick the ring around the dialog button that has the keyboard is.
+    /// Thicker than a border on purpose: it is the answer Enter will give, and
+    /// a hairline is not something anybody notices before pressing the key.
+    pub dialog_focus_ring: f32,
     /// How wide the prose checker's report may grow before the sentence in it
     /// wraps. Not the width it opens at — the box is as wide as what is in it,
     /// and a short complaint gets a short box — but the ceiling on it: a
@@ -300,6 +304,7 @@ impl Default for Metrics {
             dialog_gap: 6.0,
             dialog_button_width: 88.0,
             dialog_rounding: 6.0,
+            dialog_focus_ring: 2.0,
             report_width: 320.0,
             report_padding: Edges::all(8.0),
             report_gap: 5.0,
@@ -438,6 +443,7 @@ impl Metrics {
         self.dialog_gap = self.dialog_gap.clamp(0.0, 40.0);
         self.dialog_button_width = self.dialog_button_width.clamp(0.0, 400.0);
         self.dialog_rounding = self.dialog_rounding.clamp(0.0, 20.0);
+        self.dialog_focus_ring = self.dialog_focus_ring.clamp(0.0, 6.0);
         self.report_width = self.report_width.clamp(160.0, 900.0);
         self.report_padding = edges(self.report_padding);
         self.report_gap = self.report_gap.clamp(0.0, 40.0);
@@ -546,6 +552,10 @@ pub const DOCS: &[(&str, &str)] = &[
     ("dialog_gap", "Gap between a dialog's title, message and buttons."),
     ("dialog_button_width", "How wide each of a dialog's buttons is, at least."),
     ("dialog_rounding", "Corner radius of a dialog's frame."),
+    (
+        "dialog_focus_ring",
+        "How thick the ring around the dialog button Enter would press is.",
+    ),
     ("report_width", "How wide the spelling and grammar report may grow before the sentence in it wraps, in points. The box is otherwise as wide as what is in it."),
     ("report_padding", "Air inside the report's frame."),
     ("report_gap", "Gap between the report's rows: what it is, what it says, what you can do about it."),

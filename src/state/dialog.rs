@@ -21,7 +21,10 @@ pub struct Dialog {
     /// comes first, so reading the row is reading the question's answers in
     /// the order they were asked about.
     pub buttons: Vec<Button>,
-    /// Which one Enter presses, and which one is drawn as the default.
+    /// Which one starts with the keyboard, and so which one Enter presses
+    /// while nobody has moved the focus. It is never the answer that loses
+    /// something: a dialog arrives under whatever the user was typing, and
+    /// Enter is the key most likely to be already on its way down.
     pub default: usize,
     /// Which one Escape presses — always present, because a modal you cannot
     /// dismiss is a modal that has taken the editor away from you.
@@ -53,6 +56,12 @@ impl Button {
 
 impl Dialog {
     /// The common shape: an affirmative answer and a Cancel beside it.
+    ///
+    /// The affirmative is asked about because it is the one that cannot be
+    /// taken back — deleting, overwriting, resetting the config — so it is
+    /// Cancel that starts with the keyboard. Enter and Escape agree here, and
+    /// destroying something takes a click or a Tab: a decision, rather than a
+    /// keystroke aimed at what the dialog covered up.
     pub fn confirm(
         title: impl Into<String>,
         message: impl Into<String>,
@@ -62,7 +71,7 @@ impl Dialog {
             title: title.into(),
             message: message.into(),
             buttons: vec![yes, Button::cancel("Cancel")],
-            default: 0,
+            default: 1,
             cancel: 1,
         }
     }
