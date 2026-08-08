@@ -1082,6 +1082,12 @@ impl AppState {
                     view.minimap = on;
                 }
             }
+            // Not per view: the minimap is a view's, but whether a bar is drawn
+            // beside it is what the right-hand strip is made of wherever there
+            // is one, and a view with no minimap has the bar regardless.
+            Action::ToggleMinimapScrollbar => {
+                self.settings_mut().minimap_scrollbar = !self.settings().minimap_scrollbar;
+            }
             Action::ToggleCurrentLine => {
                 self.settings_mut().current_line = !self.settings().current_line;
                 let on = self.settings().current_line;
@@ -12552,7 +12558,10 @@ mod tests {
             let egui::epaint::Shape::Rect(r) = &clipped.shape else {
                 continue;
             };
-            if (r.rect.width() - 2.0).abs() < 0.01 && r.rect.height() > 6.0 {
+            // A one-point bar a row tall: the default caret. The only other
+            // hairlines the editor draws — the indent guides, the rule beside
+            // the gutter — are line segments rather than rects.
+            if (r.rect.width() - 1.0).abs() < 0.01 && r.rect.height() > 6.0 {
                 carets.push(r.rect);
             }
             // `draw_hscrollbar` draws one 5pt-tall bar and nothing else does.

@@ -175,6 +175,10 @@ pub enum Command {
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
     ToggleMinimap,
+    /// Draw the plain scrollbar beside the minimap as well, or leave the
+    /// minimap on its own. Says nothing about a view with no minimap, which
+    /// always has the bar.
+    ToggleMinimapScrollbar,
     ToggleCurrentLine,
     /// Draw a dot where a space is and an arrow where a tab is, or stop.
     ToggleWhitespace,
@@ -568,12 +572,17 @@ impl Command {
             ),
             ("Toggle Sidebar".into(), Command::ToggleSidebar),
             ("Toggle Minimap".into(), Command::ToggleMinimap),
+            (
+                "Toggle Scrollbar With Minimap".into(),
+                Command::ToggleMinimapScrollbar,
+            ),
             ("Toggle Current Line".into(), Command::ToggleCurrentLine),
             ("Toggle Whitespace".into(), Command::ToggleWhitespace),
             ("Toggle Indentation Guides".into(), Command::ToggleIndentGuides),
             ("Toggle Gutter".into(), Command::ToggleGutter),
             ("Toggle Line Numbers".into(), Command::ToggleLineNumbers),
             ("Toggle Smooth Scrolling".into(), Command::ToggleSmoothScrolling),
+            ("Caret Thin".into(), Command::CaretStyle(CaretStyle::Thin)),
             ("Caret Line".into(), Command::CaretStyle(CaretStyle::Line)),
             ("Caret Block".into(), Command::CaretStyle(CaretStyle::Block)),
             (
@@ -678,6 +687,7 @@ impl Command {
             }
             Command::ToggleSidebar => state.settings().sidebar_visible,
             Command::ToggleMinimap => view.and_then(|v| state.views.get(&v))?.minimap,
+            Command::ToggleMinimapScrollbar => state.settings().minimap_scrollbar,
             Command::ToggleCurrentLine => view.and_then(|v| state.views.get(&v))?.current_line,
             Command::ToggleWhitespace => state.settings().show_whitespace,
             Command::ToggleIndentGuides => state.settings().indent_guides,
@@ -803,6 +813,7 @@ impl Command {
 
             "toggle_sidebar" => Command::ToggleSidebar,
             "toggle_minimap" => Command::ToggleMinimap,
+            "toggle_minimap_scrollbar" | "minimap_scrollbar" => Command::ToggleMinimapScrollbar,
             "toggle_current_line" | "current_line" => Command::ToggleCurrentLine,
             "toggle_whitespace" | "show_whitespace" => Command::ToggleWhitespace,
             "toggle_indent_guides" | "indent_guides" => Command::ToggleIndentGuides,
@@ -810,6 +821,7 @@ impl Command {
             "toggle_line_numbers" | "line_numbers" => Command::ToggleLineNumbers,
             "toggle_smooth_scrolling" | "smooth_scrolling" => Command::ToggleSmoothScrolling,
             "caret_style" => Command::CaretStyle(match string("style")?.as_str() {
+                "thin" | "hairline" => CaretStyle::Thin,
                 "line" | "bar" | "beam" => CaretStyle::Line,
                 "block" => CaretStyle::Block,
                 "underline" | "underscore" => CaretStyle::Underline,
@@ -1261,6 +1273,7 @@ impl Command {
 
             Command::ToggleSidebar => Action::ToggleSidebar,
             Command::ToggleMinimap => Action::ToggleMinimap,
+            Command::ToggleMinimapScrollbar => Action::ToggleMinimapScrollbar,
             Command::ToggleCurrentLine => Action::ToggleCurrentLine,
             Command::ToggleWhitespace => Action::ToggleWhitespace,
             Command::ToggleIndentGuides => Action::ToggleIndentGuides,

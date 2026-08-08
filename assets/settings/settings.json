@@ -14,6 +14,9 @@
   // Draw the miniature of the document instead of a plain scrollbar.
   "minimap": true,
 
+  // Whether the plain scrollbar is drawn beside the minimap as well, at the window's edge. A view with no minimap always has the scrollbar: there it is the only thing that says the document is longer than the window.
+  "minimap_scrollbar": true,
+
   // Band the line each caret is on, and every line a selection reaches into.
   "current_line": true,
 
@@ -62,8 +65,8 @@
   // Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does.
   "caret_blink_smooth": true,
 
-  // What shape the caret is: "line" between two characters, "block" over the character it is on, or "underline" under it.
-  "caret_style": "line",
+  // What shape the caret is: "thin" — a hairline between two characters — "line", the same thing at the width most editors draw it, "block" over the character it is on, or "underline" under it.
+  "caret_style": "thin",
 
   // Whether a popup bands the line its caret is on, the way the editor does.
   "popup_current_line": false,

@@ -55,6 +55,11 @@ pub enum Action {
     /// Show or hide the minimap strip in the view the keyboard is in, and set
     /// what the next view opens with.
     ToggleMinimap,
+    /// Draw the plain scrollbar beside the minimap as well, or leave the
+    /// minimap alone on the right. Not per view: it is about what the strip on
+    /// the right is made of, and a view without a minimap keeps its scrollbar
+    /// either way.
+    ToggleMinimapScrollbar,
     /// Show or hide the band marking the line the caret is on, in that same
     /// view.
     ToggleCurrentLine,

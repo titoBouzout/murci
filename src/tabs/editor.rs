@@ -380,22 +380,52 @@ fn draw(
     } else {
         (line_count.saturating_sub(rows_fit) as f32).max(0.0)
     };
+    // The minimap and the bar are two strips, not two spellings of one: with
+    // `minimap_scrollbar` on, the bar keeps the edge and the map sits inside it,
+    // so the one mark that says where you are is where every other window on
+    // the desktop puts it, and the diagram is beside it rather than under it.
+    // Without a minimap the bar is all there is, which is the only thing that
+    // can say the document is longer than the window.
+    let with_bar = minimap.is_none() || state.settings().minimap_scrollbar;
+    // Both strips at a given scroll bound. The bar's own existence — is there
+    // anything to scroll — is `Rail::layout`'s answer, and the map is inset by
+    // whatever the bar took.
+    let strips = |max_scroll: f32| {
+        let bar = with_bar
+            .then(|| Rail::layout(&m, view, line_count, max_scroll, None, 0.0))
+            .flatten();
+        let inset = bar.as_ref().map(|b| b.rect.width()).unwrap_or(0.0);
+        let map = minimap
+            .and_then(|w| Rail::layout(&m, view, line_count, max_scroll, Some(w), inset));
+        (map, bar)
+    };
     // How many columns the text area is worth — the wrap width, and the window
-    // the horizontal scrollbar represents.
-    let cols_of = |rail: &Option<Rail>| {
-        let right = rail.as_ref().map(|r| r.rect.left()).unwrap_or(rect.right());
+    // the horizontal scrollbar represents. Bounded by the leftmost strip, which
+    // is the map when there is one.
+    let cols_of = |map: &Option<Rail>, bar: &Option<Rail>| {
+        let right = map
+            .as_ref()
+            .or(bar.as_ref())
+            .map(|r| r.rect.left())
+            .unwrap_or(rect.right());
         ((right - rect.left() - gutter_w) / char_w).floor().max(4.0)
     };
-    let probe = Rail::layout(&m, view, line_count, coarse, minimap);
-    let probe_wrap = view.word_wrap.then(|| cols_of(&probe) as usize);
+    let (probe_map, probe_bar) = strips(coarse);
+    let probe_wrap = view
+        .word_wrap
+        .then(|| cols_of(&probe_map, &probe_bar) as usize);
     let max_scroll = if state.settings().scroll_past_end {
         coarse
     } else {
         tail_line(doc, state.settings().tab_width, probe_wrap, rows_fit) as f32
     };
-    let rail = Rail::layout(&m, view, line_count, max_scroll, minimap);
-    let text_right = rail.as_ref().map(|r| r.rect.left()).unwrap_or(rect.right());
-    let view_cols = cols_of(&rail);
+    let (map, bar) = strips(max_scroll);
+    let text_right = map
+        .as_ref()
+        .or(bar.as_ref())
+        .map(|r| r.rect.left())
+        .unwrap_or(rect.right());
+    let view_cols = cols_of(&map, &bar);
     let wrap = view.word_wrap.then(|| view_cols as usize);
     // The same number `AppState` clamps scrolling with: it is the height and
     // the width of *this* window that say where the end of the file lands, so
@@ -419,7 +449,7 @@ fn draw(
     // and therefore no repaint.
     {
         let (mut first, mut last) = (first_line, first_line + visible_rows + 1);
-        if let Some(rail) = rail.as_ref().filter(|r| r.minimap) {
+        if let Some(rail) = map.as_ref() {
             let map_rows = (rail.rect.height() / MAP_ROW_H).floor().max(1.0) as usize;
             let map_first = rail.map_top.floor() as usize;
             first = first.min(map_first);
@@ -1062,9 +1092,18 @@ fn draw(
             if x >= rect.left() + gutter_w - 1.0 && alpha > 0.0 {
                 let colour = theme.cursor.gamma_multiply(alpha);
                 match state.settings().caret_style {
-                    CaretStyle::Line => {
+                    // Two bars of the same kind, differing only in how much of
+                    // the glyphs either side they cover: a hairline, which is
+                    // the default because a caret is a position rather than a
+                    // mark, and the width most editors draw.
+                    CaretStyle::Thin | CaretStyle::Line => {
+                        let w = if state.settings().caret_style == CaretStyle::Thin {
+                            1.0
+                        } else {
+                            2.0
+                        };
                         painter.rect_filled(
-                            Rect::from_min_size(Pos2::new(x, y), Vec2::new(2.0, row_h)),
+                            Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, row_h)),
                             0.0,
                             colour,
                         );
@@ -1133,21 +1172,20 @@ fn draw(
     // `AppState::complain_at`). One thing said about one word, in one place,
     // that can be scrolled, selected and copied — which a tooltip could not be.
 
-    if let Some(rail) = &rail {
-        if rail.minimap {
-            draw_minimap(
-                &full_painter,
-                theme,
-                rail,
-                doc,
-                state.settings().tab_width,
-                line_count,
-                carets,
-                banding,
-            );
-        } else {
-            draw_scrollbar(&full_painter, theme, rail);
-        }
+    if let Some(rail) = &map {
+        draw_minimap(
+            &full_painter,
+            theme,
+            rail,
+            doc,
+            state.settings().tab_width,
+            line_count,
+            carets,
+            banding,
+        );
+    }
+    if let Some(rail) = &bar {
+        draw_scrollbar(&full_painter, theme, rail);
     }
 
     // The horizontal scrollbar, overlaid on the bottom of the text rather than
@@ -1231,7 +1269,7 @@ fn draw(
     // the rail's own input, and it swallows the press: the edge is a handle
     // first and a piece of the diagram second.
     let mut on_rail = false;
-    if let Some(rail) = rail.as_ref().filter(|r| r.minimap) {
+    if let Some(rail) = map.as_ref() {
         let grip = Rect::from_min_max(
             Pos2::new(rail.rect.left() - MAP_GRIP * 0.5, rail.rect.top()),
             Pos2::new(rail.rect.left() + MAP_GRIP * 0.5, rail.rect.bottom()),
@@ -1253,9 +1291,11 @@ fn draw(
         }
         if handle.dragged() {
             if let Some(pos) = handle.interact_pointer_pos() {
-                // The right edge is fixed, so the width is simply how far the
-                // pointer is from it — no grab offset to remember.
-                actions.push(Action::SetMinimapWidth(rect.right() - pos.x));
+                // The strip's right edge is fixed — the window's, or the bar's
+                // left edge when one is drawn beside it — so the width is
+                // simply how far the pointer is from it, with no grab offset to
+                // remember.
+                actions.push(Action::SetMinimapWidth(rail.rect.right() - pos.x));
             }
         }
         on_rail |= handle.dragged() || handle.clicked();
@@ -1263,16 +1303,14 @@ fn draw(
 
     // The rails get first refusal on a press: a drag that started on one keeps
     // scrolling even when the pointer wanders back over the text.
-    on_rail |= match &rail {
-        Some(rail) => match rail_input(ui, &response, rail, tab, view) {
-            Some(action) => {
-                actions.push(action);
-                true
-            }
-            None => false,
-        },
-        None => false,
-    };
+    // The bar first: it is the one at the edge, and each strip answers only for
+    // its own column, so a press reaches at most one of them anyway.
+    for rail in [bar.as_ref(), map.as_ref()].into_iter().flatten() {
+        if let Some(action) = rail_input(ui, &response, rail, tab, view) {
+            actions.push(action);
+            on_rail = true;
+        }
+    }
     if let Some(hrail) = &hrail {
         if let Some(action) = hrail_input(ui, &response, hrail, tab, view) {
             actions.push(action);
@@ -2800,6 +2838,11 @@ struct Rail {
     /// from `thumb.height()`, which is clipped to the strip.
     view_rows: f32,
     minimap: bool,
+    /// Whether this strip runs to the right edge of the view. A press to the
+    /// right of a strip belongs to it only when there is nothing beyond it: with
+    /// the bar drawn beside the minimap, the two are side by side and each
+    /// answers for its own column.
+    edge: bool,
 }
 
 impl Rail {
@@ -2813,6 +2856,10 @@ impl Rail {
         // `None` is the plain scrollbar. One argument, because the strip is
         // one control and its width is the only thing that differs.
         minimap: Option<f32>,
+        // How much of the right edge is already taken by another strip — the
+        // bar, when it is drawn beside the minimap. Zero for the strip that
+        // owns the edge.
+        right_inset: f32,
     ) -> Option<Rail> {
         let rows = (m.rect.height() / m.row_h).max(1.0);
         if minimap.is_none() && (line_count as f32 <= rows || max_scroll <= 0.0) {
@@ -2820,7 +2867,7 @@ impl Rail {
         }
         let width = minimap.unwrap_or(SCROLLBAR_W);
         let rect = Rect::from_min_size(
-            Pos2::new(m.rect.right() - width, m.rect.top()),
+            Pos2::new(m.rect.right() - right_inset - width, m.rect.top()),
             Vec2::new(width, m.rect.height()),
         );
         let t = if max_scroll > 0.0 {
@@ -2866,6 +2913,7 @@ impl Rail {
             map_top,
             view_rows: rows,
             minimap: minimap.is_some(),
+            edge: right_inset <= 0.0,
         })
     }
 
@@ -3105,11 +3153,17 @@ fn rail_input(
     tab: TabId,
     view: &EditorView,
 ) -> Option<Action> {
-    let id = response.id.with("rail_grab");
+    // One grab per strip: the bar and the minimap can both be on screen, and a
+    // drag on one must not be read as a drag on the other.
+    let id = response.id.with(("rail_grab", rail.minimap));
     let pos = response.interact_pointer_pos()?;
 
     if ui.input(|i| i.pointer.any_pressed()) {
-        let grab = if pos.x >= rail.rect.left() {
+        // Everything from the strip's left edge rightwards is its own, except
+        // where another strip is beyond it — then the press stops at its right
+        // edge and the strip out there answers instead.
+        let mine = pos.x >= rail.rect.left() && (rail.edge || pos.x < rail.rect.right());
+        let grab = if mine {
             // On the thumb: keep the point under the pointer. Off it: jump
             // where the press points, then remember the offset the thumb ends
             // up with, so the drag that follows continues from the new
@@ -3649,7 +3703,7 @@ mod tests {
                     let m = metrics(0, 0.0);
                     let mut view = EditorView::new(DocId::default());
                     view.scroll_y = scroll;
-                    let rail = Rail::layout(&m, &view, line_count, (line_count - 1) as f32, minimap).unwrap();
+                    let rail = Rail::layout(&m, &view, line_count, (line_count - 1) as f32, minimap, 0.0).unwrap();
                     let back = rail.scroll_at(rail.thumb.top());
                     assert!(
                         (back - scroll).abs() <= 1.0,
@@ -3658,6 +3712,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The bar and the minimap are two strips side by side, not two drawn on
+    /// top of each other: the bar keeps the window's edge, the map ends where
+    /// the bar starts, and each answers for its own column — a press on the bar
+    /// is never also a press on the map, which would leave two thumbs following
+    /// one pointer.
+    #[test]
+    fn the_bar_beside_the_minimap_has_a_column_of_its_own() {
+        let m = metrics(0, 0.0);
+        let view = EditorView::new(DocId::default());
+        let lines = 5_000;
+        let bar = Rail::layout(&m, &view, lines, (lines - 1) as f32, None, 0.0).unwrap();
+        let map =
+            Rail::layout(&m, &view, lines, (lines - 1) as f32, Some(120.0), bar.rect.width())
+                .unwrap();
+        assert_eq!(bar.rect.right(), m.rect.right());
+        assert_eq!(map.rect.right(), bar.rect.left());
+        assert!(bar.edge && !map.edge);
+        // A press in the bar's column is beyond the map's right edge, so the
+        // map does not claim it.
+        let x = bar.rect.center().x;
+        assert!(x >= map.rect.left() && !(map.edge || x < map.rect.right()));
     }
 
     /// The bottom of the viewport rectangle reaching the bottom of the strip is
@@ -3675,7 +3752,7 @@ mod tests {
             let tail = (line_count as f32 - rows).max(0.0);
             let mut view = EditorView::new(DocId::default());
             view.scroll_y = tail;
-            let rail = Rail::layout(&m, &view, line_count, tail, Some(120.0)).unwrap();
+            let rail = Rail::layout(&m, &view, line_count, tail, Some(120.0), 0.0).unwrap();
             let map_rows = (rail.rect.height() / MAP_ROW_H).floor();
             // The last row the map draws is the last line of the file.
             let last_drawn = rail.map_top + map_rows;
@@ -3708,7 +3785,7 @@ mod tests {
                 let mut view = EditorView::new(DocId::default());
                 view.scroll_y = scroll;
                 let rail =
-                    Rail::layout(&m, &view, line_count, (line_count - 1) as f32, Some(120.0))
+                    Rail::layout(&m, &view, line_count, (line_count - 1) as f32, Some(120.0), 0.0)
                         .unwrap();
                 for row in [0usize, 5, 40, 100] {
                     let line = rail.map_top + row as f32;

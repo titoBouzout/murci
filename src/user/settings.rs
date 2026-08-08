@@ -28,6 +28,20 @@ pub struct Settings {
     pub zoom: f32,
     pub word_wrap: bool,
     pub minimap: bool,
+    /// Whether the plain scrollbar is drawn beside the minimap when the minimap
+    /// is on.
+    ///
+    /// The minimap says where you are in the file by showing the file, which is
+    /// a lot of colour to read a position out of; the bar says it in one mark
+    /// and is the shape every other window on the desktop uses for the same
+    /// question — so on by default, and the two sit side by side, the bar at
+    /// the edge where a bar belongs. Off, the minimap is the only thing on the
+    /// right, which is what it was before this existed.
+    ///
+    /// It says nothing about a view with no minimap: there the scrollbar is the
+    /// only thing that can say the document is longer than the window, so it is
+    /// always drawn.
+    pub minimap_scrollbar: bool,
     /// Band the line the caret is on, selection or not.
     pub current_line: bool,
     /// Draw a dot where a space is and an arrow where a tab is.
@@ -239,6 +253,7 @@ impl Default for Settings {
             zoom: 1.0,
             word_wrap: false,
             minimap: true,
+            minimap_scrollbar: true,
             current_line: true,
             show_whitespace: false,
             indent_guides: true,
@@ -255,7 +270,7 @@ impl Default for Settings {
             smooth_scrolling: false,
             caret_blink_ms: 1600,
             caret_blink_smooth: true,
-            caret_style: CaretStyle::Line,
+            caret_style: CaretStyle::Thin,
             popup_current_line: false,
             binary_files: BinaryFiles::Desktop,
             auto_close_tags: true,
@@ -277,9 +292,14 @@ impl Default for Settings {
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CaretStyle {
-    /// A thin bar between two characters — where text goes, which is what a
-    /// caret in an editor is for.
+    /// A hairline between two characters: the caret says where text goes, and
+    /// one point of it says that as well as three do while covering less of the
+    /// glyphs either side. The default, because a caret is a position, not a
+    /// mark on the page.
     #[default]
+    Thin,
+    /// The same bar, at the width most editors draw it — easier to find on a
+    /// large screen, and what someone who lost the caret once is looking for.
     Line,
     /// A block over the character the caret is on, with that character redrawn
     /// in the background colour so it stays readable. What a terminal and a
@@ -450,6 +470,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("zoom", "Scale of the whole interface — chrome, spacing and text together."),
     ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways."),
     ("minimap", "Draw the miniature of the document instead of a plain scrollbar."),
+    ("minimap_scrollbar", "Whether the plain scrollbar is drawn beside the minimap as well, at the window's edge. A view with no minimap always has the scrollbar: there it is the only thing that says the document is longer than the window."),
     ("current_line", "Band the line each caret is on, and every line a selection reaches into."),
     ("show_whitespace", "Draw a dot where a space is and an arrow where a tab is. Characters with no glyph at all — a zero-width space, a non-breaking space, a bidi override — are named on screen whatever this says."),
     ("indent_guides", "Rule a hairline down each level of indentation."),
@@ -466,7 +487,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),
     ("caret_blink_smooth", "Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does."),
-    ("caret_style", "What shape the caret is: \"line\" between two characters, \"block\" over the character it is on, or \"underline\" under it."),
+    ("caret_style", "What shape the caret is: \"thin\" — a hairline between two characters — \"line\", the same thing at the width most editors draw it, \"block\" over the character it is on, or \"underline\" under it."),
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
     ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),
