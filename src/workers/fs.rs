@@ -621,12 +621,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         }
                         continue;
                     }
-                    let result = if path.is_dir() {
-                        delete::dir_all(&path)
-                    } else {
-                        delete::file(&path)
-                    };
-                    match result {
+                    match delete::any(&path) {
                         Ok(()) => {
                             notify_parent(&actions, &path);
                             removed.push(path);
@@ -869,11 +864,7 @@ fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
             // every other deletion — and it is reached after the copy, which
             // is what makes refusing safe here: nothing is lost, the move
             // simply stops as a copy and reports why.
-            if from.is_dir() {
-                delete::dir_all(from)
-            } else {
-                delete::file(from)
-            }
+            delete::any(from)
         }
     }
 }

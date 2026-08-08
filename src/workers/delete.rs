@@ -160,10 +160,30 @@ pub fn dir_all(path: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(path)
 }
 
+/// Delete whatever is there, without the caller having to know which it is.
+///
+/// The distinction is not "is it a directory" but "what is at this name":
+/// `is_dir` follows symlinks, so a link to a folder answers yes and
+/// `remove_dir_all` then refuses it — a symlinked folder in the tree could not
+/// be deleted at all. Asked with `symlink_metadata`, a link is a link and is
+/// unlinked, which is what deleting one means.
+pub fn any(path: &Path) -> std::io::Result<()> {
+    let link_or_dir = std::fs::symlink_metadata(path)?.file_type();
+    if link_or_dir.is_dir() {
+        dir_all(path)
+    } else {
+        file(path)
+    }
+}
+
 /// To the desktop's trash — the freedesktop.org spec on Linux and the BSDs,
 /// `NSFileManager` on macOS, `IFileOperation` on Windows — so the file manager
 /// can put it back. The error is a sentence, because the caller's next move is
 /// to show it to the user and ask whether to delete for good instead.
+///
+/// It judges a path the way `resolve` does, which is what makes the filter and
+/// the operation agree: `trash` canonicalises the *parent* and rejoins the file
+/// name, so a symlink is trashed as the link and its target stays where it is.
 pub fn to_trash(path: &Path) -> Result<(), String> {
     guard(path).map_err(|e| e.to_string())?;
     trash::delete(path).map_err(|e| e.to_string())
@@ -263,6 +283,16 @@ mod tests {
         assert!(!to_root.exists());
         assert!(Path::new("/etc").exists());
 
+        // A link to a folder is a link: `any` unlinks it rather than handing
+        // it to `remove_dir_all`, which refuses a symlink and would leave a
+        // folder in the tree that cannot be deleted at all. What it pointed at
+        // stays.
+        let to_folder = root.join("points-at-real");
+        std::os::unix::fs::symlink(root.join("real"), &to_folder).unwrap();
+        any(&to_folder).unwrap();
+        assert!(!to_folder.is_symlink());
+        assert!(root.join("real").is_dir());
+
         // The other direction: the last component is an ordinary directory,
         // reached through a link. Resolving the parents is what catches it.
         let sideways = root.join("sideways");
@@ -293,9 +323,15 @@ mod tests {
                 }
                 let text = std::fs::read_to_string(&path).expect("read source");
                 for (number, line) in text.lines().enumerate() {
-                    if line.contains("fs::remove_file")
-                        || line.contains("fs::remove_dir")
-                        || line.contains("trash::delete")
+                    // The call, `fs::remove_dir_all(x)`, and the import that
+                    // would let it be written without one — including
+                    // `use std::fs::{remove_file, …}` and a rename. `trash::`
+                    // at all, rather than `trash::delete`: the crate also
+                    // offers `delete_all` and an `os_limited` that empties the
+                    // trash, and none of them belong anywhere but here.
+                    let paths_of_shame = ["fs::remove_file", "fs::remove_dir", "fs::{remove"];
+                    if paths_of_shame.iter().any(|bad| line.contains(bad))
+                        || line.contains("trash::")
                     {
                         strays.push(format!("{}:{}", path.display(), number + 1));
                     }
