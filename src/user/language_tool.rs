@@ -19,26 +19,17 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A scope selector, however it was written down.
+/// A scope selector: one string, the way the editor writes it and the way the
+/// template ships it.
 ///
-/// One string is what the editor writes and what the template ships. A list of
-/// strings is the obvious way to hand-write a list of scopes, so it is read as
-/// one: the terms are joined with the comma that divides them and the file
-/// means what it looks like it means. Anything else falls back to nothing
-/// rather than taking the whole file down with it — a mistyped scope costs the
-/// checking, not the settings.
+/// Anything else falls back to nothing rather than taking the whole file down
+/// with it — a mistyped scope costs the checking, not the settings.
 fn selector<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Written {
-        One(String),
-        Many(Vec<String>),
-    }
-    Ok(match Written::deserialize(d) {
-        Ok(Written::One(text)) => text,
-        Ok(Written::Many(list)) => list.join(", "),
-        Err(_) => String::new(),
-    })
+    // Through a `Value` because the entry has to be *consumed* either way: a
+    // failure part-way into it leaves the parser mid-entry and takes the rest
+    // of the file down with it, which is the one thing this is here to stop.
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(value.as_str().unwrap_or_default().to_string())
 }
 
 /// Where prose lives, as one selector. Comments in every language, the string
@@ -548,13 +539,14 @@ mod tests {
         assert_eq!(config.server, LanguageTool::default().server);
     }
 
-    /// A folder written before the scopes were one selector still means what
-    /// it said: the terms are joined by the comma that divides them.
+    /// A scope entry that is not a selector costs the checking of that entry
+    /// and nothing else — the rest of the file is still read.
     #[test]
-    fn a_list_of_scopes_still_reads_as_a_selector() {
+    fn a_scope_that_is_not_a_string_costs_only_itself() {
         let config: LanguageTool =
-            serde_json::from_str(r#"{ "scopes": ["comment", "text.html.markdown"] }"#).unwrap();
-        assert_eq!(config.scopes, "comment, text.html.markdown");
+            serde_json::from_str(r#"{ "scopes": ["comment"], "picky": true }"#).unwrap();
+        assert_eq!(config.scopes, "");
+        assert!(config.picky);
     }
 
     /// "Disable Scope" appends a term rather than pushing to a list, and

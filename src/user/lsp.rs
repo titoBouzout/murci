@@ -79,10 +79,6 @@ pub struct Lsp {
     /// the reason the files are now put back on the replacement — but a server
     /// added later that has the same knob is told the same number, with no new
     /// setting for the user to find.
-    ///
-    /// Read under its old name too, so a folder that says
-    /// `typescript_memory_mb` still means it.
-    #[serde(alias = "typescript_memory_mb")]
     pub memory_mb: usize,
 }
 
