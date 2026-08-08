@@ -282,7 +282,7 @@ impl Default for Metrics {
             editor_padding: Edges::new(3.0, 0.0, 0.0, 5.0),
             gutter_padding: Edges::symmetric(0.0, 8.0),
             line_spacing: 0.0,
-            minimap_width: 120.0,
+            minimap_width: 90.0,
 
             popup_rounding: 4.0,
             popup_padding: Edges::all(6.0),

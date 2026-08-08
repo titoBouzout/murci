@@ -486,11 +486,14 @@ mod tests {
             let at = (y * super::APP_PX + x) * 4;
             &icon.rgba[at..at + 4]
         };
-        // The middle of the plate is the plate's colour, opaque.
-        assert_eq!(at(super::APP_PX / 2, super::APP_PX - 12), [251, 251, 252, 255]);
+        // The plate is behind the card, at the very edge of the square.
+        assert_eq!(at(4, super::APP_PX / 2), [84, 96, 230, 255]);
+        // The card floats on it: its face, below the last line of "code", is
+        // the paper the editor is drawn on, opaque.
+        assert_eq!(at(super::APP_PX / 2, 110), [255, 255, 255, 255]);
         // A corner is rounded away, so nothing was painted there at all.
         assert_eq!(at(0, 0)[3], 0);
         // And the top line of "code" is the colour the file gives it.
-        assert_eq!(at(70, 31)[..3], [166, 38, 164]);
+        assert_eq!(at(60, 51)[..3], [166, 38, 164]);
     }
 }

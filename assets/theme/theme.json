@@ -84,7 +84,7 @@
   "line_spacing": 0.0,
 
   // How wide the miniature of the document is, in points. Dragged by its left edge.
-  "minimap_width": 120.0,
+  "minimap_width": 90.0,
 
   // Corner radius of a popup's frame.
   "popup_rounding": 4.0,
