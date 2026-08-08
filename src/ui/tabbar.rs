@@ -67,13 +67,17 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // how much of it is kept blank however many tabs are open, because a window
     // with nowhere left to grab is a window that cannot be moved.
     //
-    // The buttons are centred on the *bar*, not on the padded rect the tabs
-    // are laid out in. A tab is grown from the top down — its bottom edge has
-    // to meet the document — so `tabbar_padding` is all at the top, and a
-    // button centred inside that rect sits half the padding low. Nothing else
-    // in the bar has a middle to disagree with, so it is the one that shows.
-    let pad = metrics.tabbar_padding;
-    let buttons_y = full.center().y - (pad.top - pad.bottom) * 0.5;
+    // The buttons are centred on the same line the tabs are: `full` is the
+    // padded rect, which is exactly the band a tab occupies, so its middle is
+    // the tab's middle. They used to be centred on the *unpadded* bar instead,
+    // on the argument that it is the one middle nothing disagrees with — but a
+    // tab is a box on the screen, and half of `tabbar_padding` is a real offset
+    // between that box's centre and the line its name and its close cross were
+    // drawn on. The box wins: a mark inside a box is aligned to the box, and
+    // the buttons beside it follow the same line so the whole bar reads as one
+    // row. What is left over is `tabbar_padding` of blank chrome above all of
+    // it, which is what that padding is for.
+    let buttons_y = full.center().y;
     let button = |left: f32| {
         Rect::from_center_size(
             Pos2::new(left + BUTTON_W * 0.5, buttons_y),
@@ -592,15 +596,15 @@ fn paint_tab(
     // The close affordance sits against the tab's right padding, and the name
     // stops one gap short of it — no reserve wider than the thing reserved.
     //
-    // Its middle is the *bar's* middle, the one the `+` and the window's cross
-    // are centred on, and not the middle of the tab: `tabbar_padding` is all at
-    // the top, so a tab is the padded rect and its centre sits half that padding
-    // low. Centring on the tab put every close cross a point and a half below
-    // the row of buttons beside it.
-    let pad = metrics.tabbar_padding;
+    // Its middle is the tab's middle — the box it is drawn inside — which is
+    // also the line the `+` and the window's buttons are on, since those are
+    // centred on the same padded rect. It used to be offset up by half
+    // `tabbar_padding` to sit on the unpadded bar's centre instead, which left
+    // every dirty dot and close cross floating a point and a half above the
+    // middle of its own tab.
     let close_center = Pos2::new(
         rect.right() - metrics.tab_padding.right - CLOSE_BOX * 0.5,
-        rect.center().y - (pad.top - pad.bottom) * 0.5,
+        rect.center().y,
     );
     // Two rects around the same centre: the one the affordance is *drawn* in,
     // which is what the name has to stop short of, and the slightly larger one
