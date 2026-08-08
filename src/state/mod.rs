@@ -2754,11 +2754,29 @@ impl AppState {
             }
             Action::FileReloaded { path, text } => {
                 let Some(id) = self.doc_by_path(&path) else { return };
+                // The character each view is scrolled to, while the old text is
+                // still here to ask: a line number means nothing across a
+                // rewrite that added a line above it.
+                let tops: Vec<(TabId, usize)> = self
+                    .views
+                    .iter()
+                    .filter(|(_, v)| v.doc == id)
+                    .filter_map(|(tab, v)| {
+                        let doc = self.docs.get(id)?;
+                        let line = (v.scroll_y.max(0.0) as usize).min(doc.len_lines().saturating_sub(1));
+                        Some((*tab, doc.line_range(line).0))
+                    })
+                    .collect();
                 let Some(doc) = self.docs.get_mut(id) else { return };
                 // A reload is not an edit: the undo history described a file
                 // that no longer exists, and keeping it would let one Ctrl+Z
                 // reinstate text that was never on disk.
-                doc.text = Rope::from_str(&text);
+                // Where everything in this buffer moved to. Worked out before
+                // the rope is replaced, because it is the two texts that say
+                // it — and once for the buffer, not once per caret.
+                let new = Rope::from_str(&text);
+                let moved = document::Reload::new(&doc.text, &new);
+                doc.text = new;
                 // The file on disk may have been rewritten with different
                 // terminators; the status line has to say what is there now.
                 doc.line_ending = document::LineEnding::detect(&doc.text);
@@ -2791,18 +2809,45 @@ impl AppState {
                 // edit already shows for a frame.
                 doc.highlights.stale();
                 let len = doc.len_chars();
-                // The caret and the scroll stay where they were, clamped to
-                // whatever the file is now.
+                // The caret and the scroll stay where they were *in the text*,
+                // which is not the same as staying at the number they were at:
+                // a rewrite above them moves the text under them, and a caret
+                // that kept its offset would have moved on its own. Every view
+                // of this document, and every caret in each of them.
                 for view in self.views.values_mut().filter(|v| v.doc == id) {
+                    let carets = view
+                        .carets()
+                        .iter()
+                        .map(|c| Caret {
+                            cursor: moved.map(c.cursor).min(len),
+                            anchor: moved.map(c.anchor).min(len),
+                            goal_col: None,
+                            primary: c.primary,
+                        })
+                        .collect();
+                    view.set_carets(carets);
                     view.clamp(len);
                 }
-                let max = self
+                // And the line at the top of each view moves the same way, or a
+                // rewrite that added a line above it would push what the user
+                // is reading down the screen.
+                let tops: Vec<(TabId, f32)> = self
                     .docs
                     .get(id)
-                    .map(|d| d.len_lines().saturating_sub(1) as f32)
-                    .unwrap_or(0.0);
-                for view in self.views.values_mut().filter(|v| v.doc == id) {
-                    view.scroll_y = view.scroll_y.min(max);
+                    .map(|doc| {
+                        let max = doc.len_lines().saturating_sub(1);
+                        tops.into_iter()
+                            .map(|(tab, at)| {
+                                let line = doc.text.char_to_line(moved.map(at).min(len));
+                                (tab, line.min(max) as f32)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (tab, top) in tops {
+                    if let Some(view) = self.views.get_mut(&tab) {
+                        view.scroll_y = top;
+                    }
                 }
                 self.request_highlight(id, w);
                 self.notify_lsp_change(id, w);
@@ -11030,6 +11075,43 @@ mod tests {
         assert!(out.get(&path).is_none());
 
         let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// A file rewritten under the tab it is open in must not move the user's
+    /// caret. The editor writes its own `settings.json` while it is being read
+    /// — Alt+W turns `"word_wrap": false` into `"word_wrap": true`, one
+    /// character shorter — and the tab follows the disk, as the sixth rule
+    /// says it must. A caret kept at its character *offset* slides along with
+    /// that one character, which is the caret moving on its own.
+    #[test]
+    fn a_rewrite_above_the_caret_leaves_the_caret_in_the_same_place() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        let before = "{\n  \"word_wrap\": false,\n  \"bracket_scan\": 20000,\n}\n";
+        state.docs[doc].text = Rope::from_str(before);
+        // The end of the `bracket_scan` line, at its last character.
+        let at = state.docs[doc].line_range(2).1 - 1;
+        let column = at - state.docs[doc].line_range(2).0;
+        state.apply(Action::PlaceCursor { tab, pos: at, extend: false }, &w);
+        // Scrolled to the line above it, so the view has somewhere to slip to.
+        state.apply(Action::ScrollTo { tab, y: 1.0, x: 0.0, follow: false }, &w);
+
+        state.apply(
+            Action::FileReloaded { path, text: before.replace("false", "true") },
+            &w,
+        );
+
+        let cursor = state.views[&tab].cursor();
+        let doc = &state.docs[state.views[&tab].doc];
+        assert_eq!(doc.text.char_to_line(cursor), 2, "the caret changed lines");
+        assert_eq!(
+            cursor - doc.line_range(2).0,
+            column,
+            "the caret slid along the line the rewrite shortened above it"
+        );
+        assert_eq!(doc.text.char(cursor), ',', "not the character it was left on");
+        assert_eq!(state.views[&tab].scroll_y, 1.0, "the view slipped a line");
     }
 
     /// A session that edited nothing and asked for nothing does not rewrite

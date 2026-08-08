@@ -70,6 +70,69 @@ pub fn map_position(mut pos: usize, edits: &[Edit]) -> usize {
     pos
 }
 
+/// What the same place in the text is called after the file changed under it.
+///
+/// A reload replaces the whole rope, so there are no edits to walk: what there
+/// is instead is two texts that agree at both ends, because a file rewritten
+/// while it is open has almost always changed in one place — a formatter, a
+/// generator, or this editor writing a preference into its own `settings.json`
+/// while the user is reading it. Measuring how far they agree from each end
+/// says where everything below the change moved to.
+///
+/// Without this a caret is kept at its character *offset*, and a rewrite that
+/// is one character shorter above it — `"word_wrap": false` becoming `true` —
+/// slides every caret in the file along by one. That is the caret moving on its
+/// own, which nothing the user did asked for.
+///
+/// Both scans are bounded by the file, which is what reading it cost in the
+/// first place, and they run once for all the carets rather than once each.
+pub struct Reload {
+    head: usize,
+    tail: usize,
+    old_len: usize,
+    new_len: usize,
+}
+
+impl Reload {
+    pub fn new(old: &Rope, new: &Rope) -> Reload {
+        let (old_len, new_len) = (old.len_chars(), new.len_chars());
+        let mut head = 0;
+        let mut a = old.chars();
+        let mut b = new.chars();
+        while head < old_len.min(new_len) {
+            match (a.next(), b.next()) {
+                (Some(x), Some(y)) if x == y => head += 1,
+                _ => break,
+            }
+        }
+        let mut tail = 0;
+        let mut a = old.chars_at(old_len);
+        let mut b = new.chars_at(new_len);
+        while tail < old_len.min(new_len) - head {
+            match (a.prev(), b.prev()) {
+                (Some(x), Some(y)) if x == y => tail += 1,
+                _ => break,
+            }
+        }
+        Reload { head, tail, old_len, new_len }
+    }
+
+    /// A position above the change stays where it is, one below it moves with
+    /// the text, and one *inside* what was replaced lands at the end of what
+    /// replaced it — the same answer `map_position` gives for text an edit took
+    /// away, for the same reason: it is the only one that cannot point into the
+    /// middle of something that is no longer there.
+    pub fn map(&self, pos: usize) -> usize {
+        if pos <= self.head {
+            return pos.min(self.new_len);
+        }
+        if pos >= self.old_len - self.tail {
+            return self.new_len - (self.old_len - pos);
+        }
+        self.new_len - self.tail
+    }
+}
+
 /// Ordered worst first, which is the order anything showing several of them
 /// wants: `Error` sorts before `Hint` because that is how they are written.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
