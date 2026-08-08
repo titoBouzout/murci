@@ -108,10 +108,19 @@ struct PendingDrop {
     at: std::time::Instant,
 }
 
-/// How long a dropped tab waits for a window to claim it. Long enough for the
-/// pointer to arrive, short enough that a drop onto the desktop still feels
-/// like it opened a window straight away.
-const DROP_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+/// How long a dropped tab waits for a window to claim it.
+///
+/// Only ever reached when *no* window has the pointer — a drop onto the desktop
+/// or onto another program. A drop onto one of ours is settled on the frame that
+/// window is drawn holding the pointer, and a drop back onto the window it came
+/// from ends the wait the same way, so this is not a delay on either of them.
+/// It has to outlast the display server delivering the pointer to the window
+/// under it and that window painting once, which is a frame or two; the rest is
+/// margin for a compositor mid-animation or a loaded machine. Undershooting is
+/// not merely brisk — it opens a new window on top of the one the tab was aimed
+/// at, which is the wrong answer, so the margin stays several times what the
+/// wait actually costs.
+const DROP_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// The window the platform gave us at startup, and the one `settings.json`
 /// follows. Every other window is opened by us, numbered from two, and is a
