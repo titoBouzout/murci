@@ -40,6 +40,27 @@ pub enum WatchScope {
     User,
 }
 
+impl WatchScope {
+    /// Whether everything inside the directories this scope names is worth
+    /// hearing about, or only the files it named alongside them.
+    ///
+    /// The tree draws a folder's *contents*: a file appearing in one, or going
+    /// away, or being renamed, changes what is on screen whether or not
+    /// anything here has it open, so every child of a shown folder counts. The
+    /// user folder is the same for a different reason — a colour scheme dropped
+    /// in has a name nobody here knows in advance.
+    ///
+    /// The others watch a folder to hear about the few files they named: the
+    /// documents that are open, a repository's `HEAD`. Whatever else is written
+    /// in those folders — a build's output beside an open file, the index git
+    /// rewrites on every `git status` — is somebody else's business, and it
+    /// stops at the watcher rather than crossing to the UI thread to be
+    /// looked up, filtered and thrown away.
+    fn whole(self) -> bool {
+        matches!(self, WatchScope::Tree | WatchScope::User)
+    }
+}
+
 pub enum FsRequest {
     ListDir(PathBuf),
     /// Read a file into a tab. `binary` says whether a file with a NUL in it
@@ -72,6 +93,9 @@ pub enum FsRequest {
     Watch {
         scope: WatchScope,
         dirs: Vec<PathBuf>,
+        /// The files inside them this scope is actually watching for, when it
+        /// is not watching for the whole folder. See `WatchScope::whole`.
+        files: Vec<PathBuf>,
     },
     /// Tear every watch down and install the union again. A directory that was
     /// deleted and recreated has the same path and a different inode, so the
@@ -169,8 +193,8 @@ impl FsHandle {
     /// them. Each one is watched non-recursively: a recursive watch on a deep
     /// tree walks it to install the watches, which is exactly the multi-second
     /// stall this editor refuses to have.
-    pub fn watch(&self, scope: WatchScope, dirs: Vec<PathBuf>) {
-        let _ = self.tree.send(FsRequest::Watch { scope, dirs });
+    pub fn watch(&self, scope: WatchScope, dirs: Vec<PathBuf>, files: Vec<PathBuf>) {
+        let _ = self.tree.send(FsRequest::Watch { scope, dirs, files });
     }
     /// Re-arm every watch without changing what is wanted.
     pub fn rewatch(&self) {
@@ -316,27 +340,69 @@ impl FsRequest {
 
 type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
 
+/// What is worth waking the editor for, as one set the watcher thread can ask.
+///
+/// The watcher hears about everything in every directory it is watching, and
+/// most of it is nobody's business: a build writing beside an open file, git
+/// rewriting its index, a formatter passing over a folder the sidebar is not
+/// showing. Deciding here — where the event already is — is the difference
+/// between the UI thread looking a path up and throwing it away, and never
+/// hearing about it at all.
+#[derive(Default)]
+struct Interest {
+    /// Folders whose every child counts: what the sidebar is showing.
+    whole: HashSet<PathBuf>,
+    /// And the individual files, for the folders watched for their sake.
+    files: HashSet<PathBuf>,
+}
+
+impl Interest {
+    fn wants(&self, path: &Path) -> bool {
+        // A folder the tree shows: anything appearing in it, going from it or
+        // renamed inside it is a row that has to change, open or not.
+        path.parent().is_some_and(|dir| self.whole.contains(dir))
+            // The folder itself — it can be deleted or replaced under us.
+            || self.whole.contains(path)
+            // Or one of the few files something here is holding.
+            || self.files.contains(path)
+    }
+}
+
 /// The application's watch set: what each scope asked for, and what is
 /// actually installed. Nothing here is proportional to the tree — only to the
 /// handful of directories the scopes named.
 #[derive(Default)]
 struct Watches {
-    wanted: HashMap<WatchScope, Vec<PathBuf>>,
+    wanted: HashMap<WatchScope, (Vec<PathBuf>, Vec<PathBuf>)>,
     /// Watching the same directory twice would deliver every event twice, so
     /// the union is installed once no matter how many scopes want it.
     installed: HashSet<PathBuf>,
 }
 
 impl Watches {
-    fn declare(&mut self, scope: WatchScope, dirs: Vec<PathBuf>) {
-        self.wanted.insert(scope, dirs);
+    fn declare(&mut self, scope: WatchScope, dirs: Vec<PathBuf>, files: Vec<PathBuf>) {
+        self.wanted.insert(scope, (dirs, files));
+    }
+
+    /// What the watcher thread should let through, rebuilt whenever a scope
+    /// changes its mind. Bounded by what the scopes named, and read under a
+    /// lock no UI thread ever takes.
+    fn interest(&self) -> Interest {
+        let mut interest = Interest::default();
+        for (scope, (dirs, files)) in &self.wanted {
+            if scope.whole() {
+                interest.whole.extend(dirs.iter().cloned());
+            }
+            interest.files.extend(files.iter().cloned());
+        }
+        interest
     }
 
     /// What to drop and what to add: the watches nobody wants any more, and
     /// the wanted ones not installed yet. A directory two scopes want survives
     /// either of them dropping it — that is the whole point of the union.
     fn diff(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let union: HashSet<&PathBuf> = self.wanted.values().flatten().collect();
+        let union: HashSet<&PathBuf> = self.wanted.values().flat_map(|(dirs, _)| dirs).collect();
         let drop = self
             .installed
             .iter()
@@ -379,6 +445,11 @@ impl Watches {
 fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
     // Held for the life of the thread so watching keeps working.
     let watch_actions = actions.clone();
+    // What the callback is allowed to pass on. Written by this thread when a
+    // scope changes what it wants, read by the watcher's own thread on every
+    // batch; the UI thread never touches it, and never waits for it.
+    let interest: std::sync::Arc<std::sync::Mutex<Interest>> = Default::default();
+    let wanted = interest.clone();
     let mut debouncer = new_debouncer(
         // Short enough that a file dropped in by a file manager shows up while
         // the user is still looking at the window, long enough that unpacking
@@ -423,16 +494,30 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         continue;
                     };
                     if let [from, to] = &event.event.paths[..] {
+                        // Either end is reason enough: a file moved *out* of a
+                        // folder the tree shows is a row that has to go, and one
+                        // moved *in* is a row that has to appear. A buffer at
+                        // either name has to follow it, or its next save writes
+                        // the file back into existence where it used to be.
+                        let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
+                        if !wanted.wants(from) && !wanted.wants(to) {
+                            continue;
+                        }
+                        drop(wanted);
                         let _ = watch_actions.send(Action::PathMoved {
                             from: from.clone(),
                             to: to.clone(),
                         });
                     }
                 }
+                let wanted = wanted.lock().unwrap_or_else(|e| e.into_inner());
                 let mut paths: Vec<PathBuf> = events
                     .into_iter()
                     .filter(|e| changes_content(&e.event.kind))
                     .flat_map(|e| e.event.paths.clone())
+                    // Everything else in the folders we watch belongs to
+                    // somebody else. This is where it stops.
+                    .filter(|path| wanted.wants(path))
                     .collect();
                 paths.sort();
                 paths.dedup();
@@ -461,7 +546,10 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         listings.push(path);
                     }
                 }
-                FsRequest::Watch { scope, dirs } => watches.declare(scope, dirs),
+                FsRequest::Watch { scope, dirs, files } => {
+                    watches.declare(scope, dirs, files);
+                    *interest.lock().unwrap_or_else(|e| e.into_inner()) = watches.interest();
+                }
                 FsRequest::Rewatch => rearm = true,
                 // Not coalesced: two of these are two things the user asked
                 // for, and each has to be answered.
@@ -1504,6 +1592,48 @@ mod tests {
     /// One watcher, many scopes: a folder the sidebar and an open file both
     /// want is watched once, and collapsing it in the sidebar does not take
     /// the watch away from the editor.
+    /// What the watcher lets through. A folder the sidebar shows is watched for
+    /// its *contents* — a file appearing in it is a row that has to appear,
+    /// open or not — and every other folder is watched for the few files
+    /// something here is holding.
+    #[test]
+    fn only_what_something_here_is_holding_gets_past_the_watcher() {
+        let dir = |s: &str| PathBuf::from(s);
+        let mut watches = Watches::default();
+        // The sidebar shows `/p`. A file is open in `/p/build`, which it does
+        // not show, and the repository is `/p/.git`.
+        watches.declare(WatchScope::Tree, vec![dir("/p")], Vec::new());
+        watches.declare(
+            WatchScope::Docs,
+            vec![dir("/p/build")],
+            vec![dir("/p/build/out.rs")],
+        );
+        watches.declare(
+            WatchScope::Repos,
+            vec![dir("/p/.git")],
+            vec![dir("/p/.git/HEAD")],
+        );
+        let wants = watches.interest();
+
+        // Anything at all in the folder on screen.
+        assert!(wants.wants(&dir("/p/new-file.txt")));
+        assert!(wants.wants(&dir("/p/a-folder")));
+        // And that folder itself, which can be renamed or deleted under us.
+        assert!(wants.wants(&dir("/p")));
+        // The file that is open, and the branch.
+        assert!(wants.wants(&dir("/p/build/out.rs")));
+        assert!(wants.wants(&dir("/p/.git/HEAD")));
+
+        // But not the five hundred other files the build wrote beside it, and
+        // not what git rewrites on every `git status`. These are the events
+        // that used to cross to the UI thread to be looked up and dropped.
+        assert!(!wants.wants(&dir("/p/build/out.o")));
+        assert!(!wants.wants(&dir("/p/build/tmp/thing")));
+        assert!(!wants.wants(&dir("/p/.git/index")));
+        assert!(!wants.wants(&dir("/p/.git/index.lock")));
+        assert!(!wants.wants(&dir("/p/.git/refs/heads/main")));
+    }
+
     #[test]
     fn scopes_share_one_watch_and_only_the_last_one_out_drops_it() {
         let dir = |s: &str| PathBuf::from(s);
@@ -1513,8 +1643,8 @@ mod tests {
         };
         let mut watches = Watches::default();
 
-        watches.declare(WatchScope::Tree, vec![dir("/p"), dir("/p/src")]);
-        watches.declare(WatchScope::Docs, vec![dir("/p/src")]);
+        watches.declare(WatchScope::Tree, vec![dir("/p"), dir("/p/src")], Vec::new());
+        watches.declare(WatchScope::Docs, vec![dir("/p/src")], vec![dir("/p/src/a.rs")]);
         let (drop, add) = watches.diff();
         assert!(drop.is_empty());
         assert_eq!(sorted(add), [dir("/p"), dir("/p/src")]);
@@ -1522,12 +1652,12 @@ mod tests {
         watches.installed = [dir("/p"), dir("/p/src")].into_iter().collect();
 
         // The sidebar collapses `/p/src`; the open file in it still wants it.
-        watches.declare(WatchScope::Tree, vec![dir("/p")]);
+        watches.declare(WatchScope::Tree, vec![dir("/p")], Vec::new());
         let (drop, add) = watches.diff();
         assert!(drop.is_empty() && add.is_empty());
 
         // The tab closes too, and now nobody wants it.
-        watches.declare(WatchScope::Docs, Vec::new());
+        watches.declare(WatchScope::Docs, Vec::new(), Vec::new());
         let (drop, add) = watches.diff();
         assert_eq!(drop, [dir("/p/src")]);
         assert!(add.is_empty());

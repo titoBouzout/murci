@@ -351,7 +351,7 @@ pub struct AppState {
     conflicts: HashSet<PathBuf>,
     /// What each watch scope last asked the fs worker for, so a resync that
     /// changes nothing costs one comparison instead of a message and a diff.
-    watching: HashMap<WatchScope, Vec<PathBuf>>,
+    watching: HashMap<WatchScope, (Vec<PathBuf>, Vec<PathBuf>)>,
     /// The undo histories kept from last time, once somebody has asked for
     /// them. `None` is "not read yet", which is the ordinary state of a
     /// session where nobody pressed Ctrl+Z — the file is never opened.
@@ -830,12 +830,25 @@ impl AppState {
     /// Tell the one global watcher what a scope wants now. The set is declared
     /// whole rather than nudged, so no call site can leak a watch by forgetting
     /// to pair it with an unwatch — and an unchanged set is not sent at all.
-    fn sync_watches(&mut self, scope: WatchScope, dirs: Vec<PathBuf>, w: &Workers) {
-        if self.watching.get(&scope).is_some_and(|last| *last == dirs) {
+    /// `files` is what this scope is actually watching for inside those
+    /// directories, for the scopes that are not watching for the whole of them
+    /// — see `WatchScope::whole`. The watcher lets nothing else through.
+    fn sync_watches(
+        &mut self,
+        scope: WatchScope,
+        dirs: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+        w: &Workers,
+    ) {
+        if self
+            .watching
+            .get(&scope)
+            .is_some_and(|last| last.0 == dirs && last.1 == files)
+        {
             return;
         }
-        w.fs.watch(scope, dirs.clone());
-        self.watching.insert(scope, dirs);
+        w.fs.watch(scope, dirs.clone(), files.clone());
+        self.watching.insert(scope, (dirs, files));
     }
 
     /// The folders the sidebar shows, and the folders open documents live in.
@@ -852,7 +865,9 @@ impl AppState {
             .collect();
         dirs.sort();
         dirs.dedup();
-        self.sync_watches(WatchScope::Tree, dirs, w);
+        // The sidebar draws these folders' contents, so everything in them
+        // counts and there are no particular files to name.
+        self.sync_watches(WatchScope::Tree, dirs, Vec::new(), w);
     }
 
     /// Whether any window still shows this path — what says if the listings
@@ -886,7 +901,7 @@ impl AppState {
                 ]
             })
             .collect();
-        self.sync_watches(WatchScope::User, dirs, w);
+        self.sync_watches(WatchScope::User, dirs, Vec::new(), w);
     }
 
     /// A file open in a tab follows what is on disk whether or not the sidebar
@@ -894,14 +909,24 @@ impl AppState {
     /// own. One watch per containing directory, shared with the tree's when
     /// they overlap.
     fn sync_doc_watches(&mut self, w: &Workers) {
-        let mut dirs: Vec<PathBuf> = self
+        // The folders are watched; the files in them that matter are the ones
+        // open here. A build writing beside an open file, a formatter passing
+        // over the folder: those are events this editor has no use for, and
+        // naming what it *is* holding is what lets the watcher drop them.
+        let mut files: Vec<PathBuf> = self
             .docs
             .values()
-            .filter_map(|d| d.path.as_ref()?.parent().map(|p| p.to_path_buf()))
+            .filter_map(|d| d.path.clone())
+            .collect();
+        files.sort();
+        files.dedup();
+        let mut dirs: Vec<PathBuf> = files
+            .iter()
+            .filter_map(|path| path.parent().map(|p| p.to_path_buf()))
             .collect();
         dirs.sort();
         dirs.dedup();
-        self.sync_watches(WatchScope::Docs, dirs.clone(), w);
+        self.sync_watches(WatchScope::Docs, dirs.clone(), files, w);
 
         // And the repositories those files are in, for their `HEAD` — the one
         // file that says which branch you are on. Switch branches in a terminal
@@ -919,7 +944,11 @@ impl AppState {
             .collect();
         repos.sort();
         repos.dedup();
-        self.sync_watches(WatchScope::Repos, repos, w);
+        // One file in each of them is the reason for the watch. Everything else
+        // git writes there — the index on every `git status`, the locks, the
+        // logs — is churn this editor does not read.
+        let heads: Vec<PathBuf> = repos.iter().map(|dir| dir.join("HEAD")).collect();
+        self.sync_watches(WatchScope::Repos, repos, heads, w);
     }
 
     /// A path that was on its way to becoming a tab and will not be one.
@@ -15140,7 +15169,9 @@ mod tests {
             .watching
             .get(&WatchScope::Repos)
             .expect("the repository is watched");
-        assert_eq!(watched, &vec![root.join(".git")]);
+        assert_eq!(watched.0, vec![root.join(".git")]);
+        // And the one file in it that is worth waking anybody for.
+        assert_eq!(watched.1, vec![root.join(".git/HEAD")]);
 
         // The write to it is what asks again, for the folders of the files
         // open under that repository.
@@ -15161,7 +15192,7 @@ mod tests {
         // And the watch goes when the last file in the repository closes.
         state.apply(Action::CloseTab(0), &w);
         state.sync_doc_watches(&w);
-        assert!(state.watching[&WatchScope::Repos].is_empty());
+        assert!(state.watching[&WatchScope::Repos].0.is_empty());
 
         let _ = crate::workers::delete::dir_all(&root);
     }
