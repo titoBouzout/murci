@@ -62,10 +62,15 @@ use ropey::Rope;
 use super::document::Edit;
 
 /// How far past a blank line the search for "does a block start here" will
-/// look. A run of empty lines longer than this is not a gap in a block, it is
-/// the end of one — and this is what keeps the question a visible row asks
-/// about itself from becoming a scan of the file below it.
-const BLANK_RUN: usize = 64;
+/// look. A block's first line follows its head immediately or after a blank or
+/// two; a longer gap than this is not a gap in a block, it is the end of one.
+///
+/// Small on purpose. This is the question the gutter asks about *every row on
+/// screen* while the pointer is in it, so it is a per-frame cost multiplied by
+/// the height of the window — and both the arrow and the fold behind it ask it
+/// through the same constant, so they cannot come to different answers about
+/// whether a block starts here.
+const HEAD_GAP: usize = 4;
 
 /// How much of a line is read to measure its indentation. A line indented past
 /// this is one nothing sensible can be said about, and reading all of a
@@ -97,10 +102,10 @@ fn indent(text: &Rope, line: usize, tab_width: usize) -> Option<u32> {
 }
 
 /// The first line after `line` that has an indentation of its own, and what it
-/// is. Blank lines are skipped, up to [`BLANK_RUN`] of them.
+/// is. Blank lines are skipped, up to [`HEAD_GAP`] of them.
 fn next_indented(text: &Rope, tab_width: usize, line: usize) -> Option<(usize, u32)> {
     let last = text.len_lines();
-    for at in line + 1..(line + 1 + BLANK_RUN).min(last) {
+    for at in line + 1..(line + 1 + HEAD_GAP).min(last) {
         if let Some(col) = indent(text, at, tab_width) {
             return Some((at, col));
         }
@@ -112,7 +117,7 @@ fn next_indented(text: &Rope, tab_width: usize, line: usize) -> Option<(usize, u
 /// says anything indented past it?
 ///
 /// This is the question the gutter asks about every row on screen, so it costs
-/// one line's leading whitespace and — across a gap — at most [`BLANK_RUN`] of
+/// one line's leading whitespace and — across a gap — at most [`HEAD_GAP`] of
 /// them. Finding out where that block *ends* is [`extent`], and is only asked
 /// when the user actually folds it.
 pub fn foldable(text: &Rope, tab_width: usize, line: usize) -> bool {
@@ -449,6 +454,12 @@ impl Folds {
             self.version = version;
             return;
         }
+        // Note what this cannot say yes to: a fold running to the end of the
+        // file, whose exclusive end is one *past* the last character, so no
+        // edit can start after it. That is not a missed saving, it is the
+        // answer — where such a fold stops is "the end", and appending to the
+        // file moves it. Anything else that reached this path would have to
+        // know that.
         let below = self
             .rows
             .last()
@@ -598,6 +609,13 @@ impl Folds {
         heads
     }
 
+    /// Whether the line numbers still describe this version of the buffer —
+    /// asked before the rope is fetched, so a folded view that nobody has typed
+    /// in costs a comparison per frame rather than a snapshot.
+    pub fn is_stale(&self, version: u64) -> bool {
+        self.version != version
+    }
+
     /// The fold hiding one character, if one is. The same question
     /// [`Folds::heads_hiding`] answers for a list, as a binary search for the
     /// one caller that has a single offset to ask about.
@@ -657,6 +675,53 @@ mod tests {
         // The blank line between the two functions belongs to neither.
         assert!(foldable(&text, 4, 5));
         assert_eq!(extent(&text, 4, 5), Some(6));
+    }
+
+    /// A blank line or two between a head and its body is a gap in the block,
+    /// not the end of it — and past that it is the end. Whatever the answer,
+    /// the arrow in the gutter and the fold behind it give the same one,
+    /// because both ask through the same constant.
+    #[test]
+    fn the_arrow_and_the_fold_agree_about_where_a_block_starts() {
+        for gap in 0..HEAD_GAP + 2 {
+            let text = Rope::from_str(&format!("def f():{}\n    x\n", "\n".repeat(gap)));
+            let reachable = gap < HEAD_GAP;
+            assert_eq!(foldable(&text, 4, 0), reachable, "a gap of {gap}");
+            assert_eq!(
+                extent(&text, 4, 0).is_some(),
+                reachable,
+                "the arrow and the fold disagree at a gap of {gap}"
+            );
+            if reachable {
+                assert_eq!(extent(&text, 4, 0), Some(gap + 1));
+            }
+        }
+    }
+
+    /// A block that ran to the end of the file stops running there once the
+    /// file is longer: what was appended is below it, on screen, not swallowed
+    /// by a fold that happened to reach the end when it was made.
+    #[test]
+    fn appending_to_a_file_that_ends_inside_a_fold_is_not_folded() {
+        let mut text = Rope::from_str("def m():\n    one()");
+        let mut folds = Folds::default();
+        folds.fold(&text, 1, 0, 1);
+        assert_eq!(folds.visible_lines(2), 1, "the whole file is one row");
+
+        let at = text.len_chars();
+        let edit = Edit {
+            start: at,
+            removed: String::new(),
+            inserted: "\nnext()".into(),
+        };
+        text.insert(at, &edit.inserted);
+        folds.edited(std::slice::from_ref(&edit), &text, 2);
+
+        assert_eq!(folds.heads(), vec![0], "still folded");
+        assert_eq!(folds.visible_lines(3), 2, "and the new line is on screen");
+        // And a motion out of the fold now has somewhere to land.
+        let head_end = line_end(&text, 0);
+        assert_eq!(folds.step_out(head_end + 1, true), text.line_to_char(2));
     }
 
     #[test]

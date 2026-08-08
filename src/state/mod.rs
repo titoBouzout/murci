@@ -8193,9 +8193,26 @@ impl AppState {
             let Some(doc_id) = self.views.get(&id).map(|v| v.doc) else {
                 continue;
             };
-            let Some((text, version)) =
-                self.docs.get(doc_id).map(|d| (d.text.clone(), d.version))
-            else {
+            let Some(version) = self.docs.get(doc_id).map(|d| d.version) else {
+                continue;
+            };
+            let Some(view) = self.views.get(&id) else { continue };
+            // Both questions asked before the rope is touched, because in the
+            // steady state — a folded view nobody is typing in — the answer to
+            // both is no, and a snapshot per view per frame for that is a
+            // snapshot for nothing.
+            //
+            // The caret walk stops at the last fold rather than running to the
+            // end of the carets: the folds and the carets are both sorted, so
+            // once it is past the last fold there is nothing left to find. A
+            // hundred carets below what is folded cost nothing.
+            let hidden = view
+                .folds
+                .heads_hiding(view.carets().iter().map(|c| c.cursor));
+            if !view.folds.is_stale(version) && hidden.is_empty() {
+                continue;
+            }
+            let Some(text) = self.docs.get(doc_id).map(|d| d.text.clone()) else {
                 continue;
             };
             let Some(view) = self.views.get_mut(&id) else {
@@ -8204,11 +8221,15 @@ impl AppState {
             view.folds.sync(&text, version);
             // A caret found inside a fold got there by *arriving* — a search
             // hit, a symbol picked out of a list, a definition jumped to, an
-            // undo that put the text back. Moving cannot do it: every motion
-            // steps out (`Folds::step_out`), and a click has no row inside a
-            // fold to land on. So this one walk of two sorted lists is the
-            // whole of "arriving somewhere hidden opens it", and no jump
-            // command has to know that folding exists.
+            // undo that put the text back, which counts as arriving too: it is
+            // a command, and what it undid is the thing you want to see.
+            // Moving cannot do it: every motion steps out (`Folds::step_out`),
+            // and a click has no row inside a fold to land on. So this one walk
+            // of two sorted lists is the whole of "arriving somewhere hidden
+            // opens it", and no jump command has to know folding exists.
+            //
+            // Asked again below, because the sync above may have moved the
+            // folds under the answer worked out before the rope was fetched.
             let heads = view
                 .folds
                 .heads_hiding(view.carets().iter().map(|c| c.cursor));
