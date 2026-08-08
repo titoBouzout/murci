@@ -251,7 +251,13 @@ impl Panel for FileTreePanel {
                 // — open or shut is the picture, not an arrow beside it — so
                 // there is one glyph per row and it comes from the same font
                 // as every other icon in the chrome.
-                let color: Color32 = if row.entry.is_dir {
+                // A file is quieter than a folder, which is what makes the
+                // shape of a directory readable at a glance — but not when it
+                // is the row you picked: the selection paints the row in
+                // `chrome_active`, and dim text on it is the one combination
+                // here with nothing between the letters and their background.
+                // A chosen file says so at the folders' weight.
+                let color: Color32 = if row.entry.is_dir || selected {
                     theme.text
                 } else {
                     theme.text_dim
