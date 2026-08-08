@@ -6,10 +6,12 @@
 //! [`EditorView`](super::tab::EditorView) and never on the document.
 //!
 //! What a fold is, exactly: a *head* line, which stays on screen, and a run of
-//! lines after it, which do not. Nothing else. There is no tree of nested
-//! regions — a fold that lands inside another is absorbed by it, because the
-//! outer one already hides the inner one's head and a hidden head is a thing
-//! nobody can point at.
+//! lines after it, which do not. Folds nest — folding a method and then the
+//! class around it leaves two — but only the outermost of a nest is on screen,
+//! since the one inside it has no head anybody can point at. So the list the
+//! user made is kept whole and *projected* onto disjoint rows for the screen,
+//! and opening a fold takes off one layer: what was folded inside it is on
+//! screen again, still folded.
 //!
 //! # Two coordinates, and why
 //!
@@ -34,6 +36,11 @@
 //! `AppState::sync_folds` rebuilds the ones whose version has moved, once a
 //! frame, before anything is drawn. A fold whose lines were edited away — its
 //! head and its end now the same line — hides nothing and is dropped.
+//!
+//! The rebuild costs a lookup per fold, so it is skipped when it cannot change
+//! anything: an edit below everything folded moves nothing, and an edit that
+//! adds and removes no line leaves every fold on the line it was already on.
+//! Between them that is nearly all typing.
 
 use ropey::Rope;
 
@@ -152,6 +159,11 @@ const ENCLOSING_SCAN: usize = 4096;
 /// which for any indented language is the line the block opens on.
 pub fn enclosing(text: &Rope, tab_width: usize, line: usize) -> Option<usize> {
     let own = indent(text, line, tab_width)?;
+    // Nothing encloses column zero, and looking for it is the one case that
+    // would walk the whole window above: no line can be indented less.
+    if own == 0 {
+        return None;
+    }
     let floor = line.saturating_sub(ENCLOSING_SCAN);
     let mut at = line;
     while at > floor {
@@ -182,14 +194,30 @@ struct Row {
     to: usize,
 }
 
+/// One fold as the user made it, before anything is worked out from it: the
+/// anchors an edit shifts, and the lines they were last resolved to.
+///
+/// The two are kept in step by the rebuild and never disagree — the anchors are
+/// line starts, so the round trip is exact. Having the lines here as well is
+/// what lets a fold be named and removed without a lookup in the rope.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Span {
+    at: (usize, usize),
+    lines: (usize, usize),
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Folds {
-    /// Authoritative: `(head, end)` as character offsets, so an edit moves a
-    /// fold the way it moves a caret. Kept in step with `rows` — the rebuild
-    /// writes both — so this is never the odd one out.
-    spans: Vec<(usize, usize)>,
-    /// The same folds as line numbers, sorted by `head`, disjoint, each with
-    /// the running total above it. Every lookup is a binary search over this.
+    /// Authoritative: every fold the user made, sorted, *including the ones
+    /// inside other ones*. A fold nested in another is hidden by it and cannot
+    /// be pointed at, but it has not stopped existing — opening the outer one
+    /// has to leave the inner ones closed, or folding a file up and opening one
+    /// function of it would flatten everything inside that function too.
+    spans: Vec<Span>,
+    /// What the screen sees: the same folds merged into disjoint runs, sorted
+    /// by `head`, each with the running total above it. Every lookup is a
+    /// binary search over this, and nesting has already been resolved away —
+    /// the outermost fold is the one with a head to point at.
     rows: Vec<Row>,
     /// Lines hidden altogether.
     hidden: usize,
@@ -283,11 +311,20 @@ impl Folds {
         }
     }
 
-    /// The head lines, for a session to carry. Only the heads: where each fold
-    /// *ends* is worked out again from the text it is restored against, which
-    /// is the only honest thing to do with a file that may have been edited by
-    /// something else in the meantime.
+    /// The head lines, for a session to carry — every fold, nested ones
+    /// included, so a file comes back folded the way it was left. Only the
+    /// heads: where each fold *ends* is worked out again from the text it is
+    /// restored against, which is the only honest thing to do with a file that
+    /// may have been edited by something else in the meantime.
     pub fn heads(&self) -> Vec<usize> {
+        self.spans.iter().map(|s| s.lines.0).collect()
+    }
+
+    /// The heads the screen has an arrow for: the outermost folds. What a test
+    /// asks about when it means "what is closed", as against `heads`, which is
+    /// everything that is remembered.
+    #[cfg(test)]
+    fn visible_heads(&self) -> Vec<usize> {
         self.rows.iter().map(|r| r.head).collect()
     }
 
@@ -297,21 +334,32 @@ impl Folds {
             return;
         }
         let end = end.min(text.len_lines() - 1);
-        self.spans
-            .push((text.line_to_char(head), text.line_to_char(end)));
+        self.spans.push(Span {
+            at: (text.line_to_char(head), text.line_to_char(end)),
+            lines: (head, end),
+        });
         self.rebuild(text, version);
     }
 
     /// Unfold whatever is folded at `line` — the fold it heads, or the fold
     /// that hides it. `true` when something was actually unfolded.
+    ///
+    /// One layer, not all of them: what goes is the outermost fold at that
+    /// line, and anything that was folded inside it is on screen again as its
+    /// own closed block. Pressing again opens the next layer down, which is
+    /// what folding by hand and then opening it back up should feel like.
     pub fn unfold(&mut self, text: &Rope, version: u64, line: usize) -> bool {
         let head = match self.fold_at(line) {
             Some(_) => Some(line),
             None => self.covering(line).map(|r| r.head),
         };
         let Some(head) = head else { return false };
-        self.rows.retain(|r| r.head != head);
-        self.write_back(text, version);
+        let before = self.spans.len();
+        self.spans.retain(|s| s.lines.0 != head);
+        if self.spans.len() == before {
+            return false;
+        }
+        self.rebuild(text, version);
         true
     }
 
@@ -322,29 +370,64 @@ impl Folds {
     }
 
     /// Fold every one of these heads, working the extent of each out from the
-    /// text. What a restored session and Fold All both arrive as.
+    /// text. How a session comes back: the file may have been edited by
+    /// something else since it was written, so the head lines are taken as
+    /// given and every block is measured again.
     pub fn set_heads(&mut self, text: &Rope, version: u64, tab_width: usize, heads: &[usize]) {
         self.clear();
         for head in heads {
             if let Some(end) = extent(text, tab_width, *head) {
-                self.spans
-                    .push((text.line_to_char(*head), text.line_to_char(end)));
+                self.spans.push(Span {
+                    at: (text.line_to_char(*head), text.line_to_char(end)),
+                    lines: (*head, end),
+                });
             }
         }
         self.rebuild(text, version);
     }
 
     /// The text changed under these folds: move them with it, exactly as the
-    /// carets move. Cheap and common cases first — nothing folded, or nothing
-    /// to move.
+    /// carets move.
+    ///
+    /// Two ways out before the rebuild, because this runs on every keystroke
+    /// and the rebuild is a lookup in the rope per fold:
+    ///
+    /// - every edit is *below* everything folded, so no anchor moves at all.
+    ///   Typing under what you folded is the ordinary case, and it costs a
+    ///   comparison per edit;
+    /// - no edit adds or removes a line. Text cannot merge or split lines
+    ///   without a newline, so every fold is still on the line it was on: the
+    ///   anchors shift, and nothing derived from them changes. Costs integer
+    ///   arithmetic over the folds and no rope at all.
     pub fn edited(&mut self, edits: &[Edit], text: &Rope, version: u64) {
         if self.spans.is_empty() {
             self.version = version;
             return;
         }
-        for (head, end) in self.spans.iter_mut() {
-            *head = super::document::map_position(*head, edits);
-            *end = super::document::map_position(*end, edits);
+        let below = self
+            .rows
+            .last()
+            .is_some_and(|last| edits.iter().all(|e| e.start >= last.to));
+        if below {
+            self.version = version;
+            return;
+        }
+        let shift = |pos: usize| super::document::map_position(pos, edits);
+        let same_lines = edits
+            .iter()
+            .all(|e| !e.removed.contains('\n') && !e.inserted.contains('\n'));
+        for span in self.spans.iter_mut() {
+            span.at = (shift(span.at.0), shift(span.at.1));
+        }
+        if same_lines {
+            // The rows keep their line numbers; only the character ranges they
+            // answer "is this caret out of sight" with have moved.
+            for row in self.rows.iter_mut() {
+                row.from = shift(row.from);
+                row.to = shift(row.to);
+            }
+            self.version = version;
+            return;
         }
         self.rebuild(text, version);
     }
@@ -357,9 +440,8 @@ impl Folds {
             self.version = version;
             return;
         }
-        for (head, end) in self.spans.iter_mut() {
-            *head = reload.map(*head);
-            *end = reload.map(*end);
+        for span in self.spans.iter_mut() {
+            span.at = (reload.map(span.at.0), reload.map(span.at.1));
         }
         self.rebuild(text, version);
     }
@@ -382,26 +464,32 @@ impl Folds {
     fn rebuild(&mut self, text: &Rope, version: u64) {
         self.version = version;
         let len = text.len_chars();
-        let mut spans: Vec<(usize, usize)> = self
-            .spans
-            .iter()
-            .map(|(head, end)| {
-                (
-                    text.char_to_line((*head).min(len)),
-                    text.char_to_line((*end).min(len)),
-                )
-            })
-            // A fold whose lines were edited away hides nothing.
-            .filter(|(head, end)| end > head)
-            .collect();
-        spans.sort_unstable();
+        // The anchors say where each fold is now; the lines follow from them.
+        // A fold whose lines were edited away hides nothing and goes.
+        for span in self.spans.iter_mut() {
+            span.lines = (
+                text.char_to_line(span.at.0.min(len)),
+                text.char_to_line(span.at.1.min(len)),
+            );
+        }
+        self.spans.retain(|s| s.lines.1 > s.lines.0);
+        self.spans.sort_unstable_by_key(|s| s.lines);
+        self.spans.dedup_by_key(|s| s.lines);
+        // Back to line starts, so the two halves of a span cannot drift apart
+        // over a run of edits.
+        for span in self.spans.iter_mut() {
+            span.at = (
+                text.line_to_char(span.lines.0),
+                text.line_to_char(span.lines.1),
+            );
+        }
 
+        // The rows are the projection of that onto the screen: overlapping and
+        // nested folds are one run, because between them they hide one stretch
+        // of lines and the eye meets one arrow.
         self.rows.clear();
-        self.hidden = 0;
-        for (head, end) in spans {
-            // Inside the fold above it: that one already hides this head, so
-            // there is nothing here to fold and nothing to point at. The outer
-            // fold grows if this one reached further.
+        for span in &self.spans {
+            let (head, end) = span.lines;
             if let Some(last) = self.rows.last_mut().filter(|last| head <= last.end) {
                 last.end = last.end.max(end);
                 continue;
@@ -415,7 +503,6 @@ impl Folds {
             });
         }
         self.total(text);
-        self.write_spans(text);
     }
 
     /// The running totals and the hidden character ranges, from the line
@@ -434,24 +521,6 @@ impl Folds {
                 len
             };
         }
-    }
-
-    /// After a change made in line terms, put the anchors back where the rows
-    /// say they are. Anchors are line starts, so the round trip is exact and
-    /// the two halves cannot drift apart.
-    fn write_spans(&mut self, text: &Rope) {
-        self.spans = self
-            .rows
-            .iter()
-            .map(|r| (text.line_to_char(r.head), text.line_to_char(r.end)))
-            .collect();
-    }
-
-    /// A row was removed by hand: the totals and the anchors follow it.
-    fn write_back(&mut self, text: &Rope, version: u64) {
-        self.version = version;
-        self.total(text);
-        self.write_spans(text);
     }
 
     /// Which folds are hiding one of these positions — the heads to unfold so
@@ -561,14 +630,66 @@ mod tests {
         assert_eq!(folds.next_line(5), 7);
     }
 
+    /// A fold inside another is hidden by it — one arrow, one run of hidden
+    /// lines — but it has not stopped existing: opening the outer one leaves it
+    /// closed, which is what makes folding a class around a folded method
+    /// something you can take back a layer at a time.
     #[test]
-    fn a_fold_inside_a_fold_is_the_outer_one() {
+    fn a_fold_inside_a_fold_survives_the_one_around_it() {
         let text = Rope::from_str("a\n  b\n    c\n    d\n  e\nf\n");
         let mut folds = Folds::default();
-        folds.fold(&text, 1, 0, 4);
         folds.fold(&text, 1, 1, 3);
-        assert_eq!(folds.heads(), vec![0]);
+        folds.fold(&text, 1, 0, 4);
+        // One block on screen, hiding everything under line 0.
+        assert_eq!(folds.visible_heads(), vec![0]);
         assert_eq!(folds.visible_lines(7), 3);
+        // Both are remembered, so both are carried across a restart.
+        assert_eq!(folds.heads(), vec![0, 1]);
+
+        // Opening it takes off one layer: the inner fold is on screen again,
+        // and still closed.
+        assert!(folds.unfold(&text, 1, 0));
+        assert_eq!(folds.visible_heads(), vec![1]);
+        assert_eq!(folds.visible_lines(7), 5);
+        assert!(folds.unfold(&text, 1, 1));
+        assert!(folds.is_empty());
+    }
+
+    /// Typing where it cannot move a fold does not cost a rebuild — and, much
+    /// more to the point, does not move one either.
+    #[test]
+    fn an_edit_that_moves_no_line_leaves_every_fold_where_it_was() {
+        let mut text = rope();
+        let mut folds = Folds::default();
+        folds.fold(&text, 1, 0, 2);
+        folds.fold(&text, 1, 5, 6);
+
+        // A word typed into the head of the first block: no newline, so the
+        // lines are exactly where they were.
+        let edit = Edit {
+            start: 3,
+            removed: String::new(),
+            inserted: "xy".into(),
+        };
+        text.insert(3, &edit.inserted);
+        folds.edited(std::slice::from_ref(&edit), &text, 2);
+        assert_eq!(folds.heads(), vec![0, 5]);
+        assert_eq!(folds.visible_lines(9), 6);
+        // And what is out of sight is still out of sight, at its new offsets.
+        assert_eq!(folds.head_hiding(text.line_to_char(1)), Some(0));
+        assert_eq!(folds.head_hiding(text.line_to_char(6)), Some(5));
+
+        // The same again below everything folded: nothing to do at all.
+        let end = text.len_chars();
+        let edit = Edit {
+            start: end,
+            removed: String::new(),
+            inserted: "// tail\n".into(),
+        };
+        text.insert(end, &edit.inserted);
+        folds.edited(std::slice::from_ref(&edit), &text, 3);
+        assert_eq!(folds.heads(), vec![0, 5]);
+        assert_eq!(folds.visible_lines(10), 7);
     }
 
     #[test]

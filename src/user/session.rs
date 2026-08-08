@@ -223,9 +223,10 @@ pub struct ViewSession {
 /// without bound. The first of them is what you came back for anyway.
 pub const MAX_CARETS: usize = 512;
 
-/// And how many folds. Fold All over a large file makes as many as the file
-/// has blocks, and a session that carries every one of them is a session file
-/// proportional to the project — which is the one thing it may not be.
+/// And how many folds. Folds are made one at a time by hand, so this is a
+/// ceiling nobody reaches rather than a number the format struggles with —
+/// but a session file may not be proportional to anything, and nested folds
+/// are all remembered, so it is here.
 pub const MAX_FOLDS: usize = 512;
 
 /// Restoring must never cost more than opening the same things by hand would,

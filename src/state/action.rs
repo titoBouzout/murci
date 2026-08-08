@@ -392,17 +392,6 @@ pub enum Action {
     /// Show everything this view is hiding. Costs nothing: it is a list being
     /// emptied, not a document being read.
     UnfoldAll { tab: TabId },
-    /// Fold every block in the file. The one folding operation that is
-    /// proportional to the document rather than to the screen, so it is worked
-    /// out on a thread of its own and arrives as `FoldsFound`.
-    FoldAll { tab: TabId },
-    /// What that thread found, against the version of the buffer it was given.
-    /// A reply for text that has since been typed into is dropped, not shown.
-    FoldsFound {
-        tab: TabId,
-        version: u64,
-        heads: Vec<usize>,
-    },
     Undo { tab: TabId },
     Redo { tab: TabId },
     /// Ask the language server about a position: hover text, or where a

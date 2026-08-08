@@ -2249,21 +2249,6 @@ impl AppState {
             }
             Action::Fold { tab, at, how } => self.fold(tab, at, how),
             Action::UnfoldAll { tab } => self.refold(tab, |folds, _, _, _| folds.clear()),
-            Action::FoldAll { tab } => self.fold_all(tab, w),
-            Action::FoldsFound { tab, version, heads } => {
-                // The buffer it was measured against is the buffer that is
-                // here, or the answer describes lines that have moved.
-                let now = self
-                    .views
-                    .get(&tab)
-                    .and_then(|v| self.docs.get(v.doc))
-                    .map(|d| d.version);
-                if now == Some(version) {
-                    self.refold(tab, |folds, text, version, tab_width| {
-                        folds.set_heads(text, version, tab_width, &heads)
-                    });
-                }
-            }
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
             Action::LspQuery { view, kind, at, peek, auto } => {
@@ -7542,6 +7527,14 @@ impl AppState {
         for view in self.views.values_mut().filter(|v| v.doc == stale) {
             view.doc = keep;
             view.clamp(len);
+            // The folds do not come across. A caret carried into the surviving
+            // rope is an offset clamped into it — a few lines out at worst, and
+            // the same answer a reload gives — but a fold is a *range*, and a
+            // range that lands somewhere arbitrary hides forty lines of a file
+            // the user never folded. Two documents turning out to be one file
+            // is rare and is already a surprise; the honest thing is to show
+            // all of it.
+            view.folds.clear();
         }
         if let Some(doc) = self.docs.remove(stale) {
             if let Some(path) = doc.path {
@@ -8294,49 +8287,6 @@ impl AppState {
                     folds.fold(text, version, head, end);
                 }
             }
-        });
-    }
-
-    /// Every block in the file, worked out on a thread of its own.
-    ///
-    /// The one folding operation proportional to the document: it has to read
-    /// the indentation of every line, which is exactly the kind of walk that
-    /// may not happen on the UI thread. The rope goes across as it is — a
-    /// snapshot, shared rather than copied — and the answer arrives as an
-    /// `Action` like every other worker's, carrying the version it was
-    /// measured at so a reply for text that has moved on is dropped.
-    ///
-    /// What comes back is the *outermost* blocks: a fold that lands inside
-    /// another is absorbed by it, so folding everything folds the file to its
-    /// top level, which is what a person asking to fold everything is looking
-    /// at.
-    fn fold_all(&mut self, tab: TabId, w: &Workers) {
-        let Some((text, version)) = self
-            .views
-            .get(&tab)
-            .and_then(|v| self.docs.get(v.doc))
-            .map(|d| (d.text.clone(), d.version))
-        else {
-            return;
-        };
-        let tab_width = self.settings().tab_width;
-        let tx = w.actions.clone();
-        std::thread::spawn(move || {
-            let mut heads: Vec<usize> = Vec::new();
-            let mut line = 0usize;
-            while line < text.len_lines() {
-                match fold::extent(&text, tab_width, line) {
-                    // Past the block, not into it: everything inside would be
-                    // absorbed anyway, and skipping it is what keeps this one
-                    // pass over the file rather than one per level.
-                    Some(end) => {
-                        heads.push(line);
-                        line = end + 1;
-                    }
-                    None => line += 1,
-                }
-            }
-            let _ = tx.send(Action::FoldsFound { tab, version, heads });
         });
     }
 
@@ -11977,8 +11927,19 @@ mod tests {
             .docs
             .insert(Document::new(Some(two.clone()), Rope::from_str("second\n")));
         state.open_doc_tab(a);
+        let first = state.active_tab_id().unwrap();
         state.open_doc_tab(b);
+        let second = state.active_tab_id().unwrap();
         assert_eq!(state.win().tabs.len(), 2);
+        // The view that is about to be moved onto the other rope has a fold in
+        // it, measured against the text it is losing.
+        state
+            .views
+            .get_mut(&second)
+            .unwrap()
+            .folds
+            .fold(&Rope::from_str("second\nx\ny\n"), 1, 0, 1);
+        assert!(!state.views[&second].folds.is_empty());
 
         // Save the first one over the second: one path, so one buffer.
         state.apply(Action::SavedAs { doc: a, path: two.clone(), disk: None }, &w);
@@ -11993,6 +11954,11 @@ mod tests {
         for tab in state.win().tabs.iter() {
             assert_eq!(state.views.get(&tab.id).unwrap().doc, a);
         }
+        // And the folds of the view that changed rope went with the rope they
+        // were measured in: a range carried across would hide lines of a file
+        // nobody folded. The other view keeps its own.
+        assert!(state.views[&second].folds.is_empty());
+        assert!(state.views[&first].folds.is_empty());
     }
 
     /// And that it answered nothing at all, which is what a notification about
@@ -13592,6 +13558,45 @@ mod tests {
         );
     }
 
+    /// Folding a block around a block that is already folded, and then opening
+    /// the outer one: what was inside it is on screen again and still folded.
+    /// One arrow opens one layer.
+    #[test]
+    fn opening_a_fold_takes_off_one_layer() {
+        let (workers, _rx) = Workers::new();
+        let text = "class C:\n    def m(self):\n        one()\n        two()\n    def n(self):\n        three()\n";
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/f.py")),
+            Rope::from_str(text),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let inner = at_line(&state, doc, 1);
+        let outer = at_line(&state, doc, 0);
+
+        state.apply(
+            Action::Fold { tab, at: Some(inner), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        assert_eq!(state.views[&tab].folds.visible_lines(7), 5);
+        state.apply(
+            Action::Fold { tab, at: Some(outer), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        assert_eq!(state.views[&tab].folds.visible_lines(7), 2, "all of the class");
+
+        // Open the class: the method is back on screen, and still shut.
+        state.apply(
+            Action::Fold { tab, at: Some(outer), how: tab::FoldOp::Toggle },
+            &workers,
+        );
+        let folds = &state.views[&tab].folds;
+        assert_eq!(folds.visible_lines(7), 5);
+        assert_eq!(folds.fold_at(1), Some(3), "the method is the fold that is left");
+        assert!(folds.fold_at(0).is_none());
+    }
+
     /// A caret arriving inside a fold from somewhere else — a search hit, a
     /// definition jumped to — opens it, which is the whole of what `sync_folds`
     /// is for.
@@ -13647,32 +13652,6 @@ mod tests {
         );
         state.sync_folds();
         assert_eq!(state.views[&tab].folds.heads(), vec![6]);
-    }
-
-    /// The whole file at once, which is the one folding operation proportional
-    /// to the document — so it arrives as a reply, and one measured against a
-    /// buffer that has since been typed into is dropped.
-    #[test]
-    fn folding_everything_folds_the_outermost_blocks() {
-        let (workers, _rx) = Workers::new();
-        let (mut state, tab, doc) = folded_state();
-        let version = state.docs[doc].version;
-        state.apply(
-            Action::FoldsFound { tab, version, heads: vec![0, 5] },
-            &workers,
-        );
-        assert_eq!(state.views[&tab].folds.heads(), vec![0, 5]);
-        assert_eq!(state.views[&tab].folds.visible_lines(9), 6);
-
-        state.apply(Action::UnfoldAll { tab }, &workers);
-        state.apply(
-            Action::FoldsFound { tab, version: version + 7, heads: vec![0] },
-            &workers,
-        );
-        assert!(
-            state.views[&tab].folds.is_empty(),
-            "an answer about text that has moved on is dropped"
-        );
     }
 
     /// The caret is drawn where it can be seen, whatever the window's height

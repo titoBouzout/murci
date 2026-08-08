@@ -78,8 +78,14 @@ const MAP_DIM: f32 = 0.55;
 /// Characters read per minimap line. Bounds the cost of one absurdly long line,
 /// however wide the strip has been dragged.
 const MAP_MAX_CHARS: usize = 400;
-/// The most lines one request for colours will cover. Only a view with folds
-/// can ask for more than a window's worth — see where it is used.
+/// The most lines one request for colours will cover.
+///
+/// Only a view with folds can ask for more than a window's worth: the rows on
+/// screen straddle the blocks hidden between them, and the colourer answers in
+/// one contiguous run of lines. Folds are made by hand, so reaching this takes
+/// several very large blocks folded at once — and what it costs then is the
+/// deepest rows drawn in the plain colour until the view is scrolled, never a
+/// map of the whole document built for one screenful.
 const MAX_COLOURED: usize = 4096;
 /// The strip of the minimap's left edge that resizes it, in points. The same
 /// gesture the sidebar's edge offers, and the same width, so the two feel like
@@ -467,11 +473,8 @@ fn draw(
     //
     // In *document* lines, because that is what a colourer reads: a fold means
     // the rows on screen can straddle a wider span of the file than they used
-    // to, so the span is capped at `MAX_COLOURED`. Past that the deep rows of a
-    // heavily folded file are drawn in the plain colour until the view is
-    // scrolled — the top of the screen is always right, which is the part being
-    // read, and the alternative is a map of the whole document built for fifty
-    // visible lines.
+    // to, so the span is capped at `MAX_COLOURED` — the top of the screen is
+    // always right, which is the part being read.
     {
         let (mut first, mut last) = (
             first_line,
@@ -3756,6 +3759,133 @@ mod tests {
         // A caret that does not blink is a caret that never needs a frame.
         assert_eq!(caret_wake(0.3, 0, true), None);
         assert_eq!(caret_wake(0.3, 0, false), None);
+    }
+
+    // ---- folding, through the layout ------------------------------------
+    //
+    // The row walk is the one piece of folding every other piece inverts: the
+    // paint pass, the caret, and every hit test read the layout it produces, so
+    // a fold it gets wrong is a click that lands on the wrong character rather
+    // than a fold in the wrong place. These build a real `Document` and real
+    // `Folds` rather than the hand-made `flat_layout` above, because the walk
+    // itself is what is under test.
+
+    /// Ten lines, with a block at 1..=3 and another at 6..=7.
+    fn folded_doc() -> crate::state::document::Document {
+        crate::state::document::Document::new(
+            None,
+            ropey::Rope::from_str(
+                "zero\nfn a() {\n    one\n    two\n}\nfive\nfn b() {\n    seven\n}\nnine\n",
+            ),
+        )
+    }
+
+    fn folded_at(doc: &crate::state::document::Document, heads: &[usize]) -> Folds {
+        let mut folds = Folds::default();
+        folds.set_heads(&doc.text, doc.version, 4, heads);
+        folds
+    }
+
+    /// The walk lays out the head and resumes past the block: the rows are the
+    /// rows on screen, and nothing hidden is read at all.
+    #[test]
+    fn the_layout_steps_over_a_folded_block() {
+        let doc = folded_doc();
+        let folds = folded_at(&doc, &[1]);
+        assert_eq!(folds.visible_lines(doc.len_lines()), doc.len_lines() - 2);
+
+        let layout = Layout::visible(&doc, &folds, 4, 0, 6, None, false);
+        let lines: Vec<usize> = layout
+            .rows
+            .iter()
+            .map(|row| layout.lines[row.line].line)
+            .collect();
+        assert_eq!(lines, vec![0, 1, 4, 5, 6, 7], "2 and 3 are inside the fold");
+        // The head knows what it is hiding — the arrow and the mark in the text
+        // are both drawn from this.
+        assert_eq!(layout.lines[1].folded, Some(3));
+        assert_eq!(layout.lines[0].folded, None);
+    }
+
+    /// Two folds, and a first row that is itself past one of them: the walk
+    /// starts at the line the scroll names and skips what it meets.
+    #[test]
+    fn the_layout_starts_where_the_scroll_points_and_skips_from_there() {
+        let doc = folded_doc();
+        let folds = folded_at(&doc, &[1, 6]);
+        // Rows 0..5 are lines 0, 1, 4, 5, 6, 8.
+        assert_eq!(folds.to_doc(2), 4);
+        assert_eq!(folds.to_doc(5), 8);
+        assert_eq!(folds.to_visible(3), 1, "hidden lines draw at their head");
+
+        let layout = Layout::visible(&doc, &folds, 4, folds.to_doc(2), 4, None, false);
+        let lines: Vec<usize> = layout
+            .rows
+            .iter()
+            .map(|row| layout.lines[row.line].line)
+            .collect();
+        assert_eq!(lines, vec![4, 5, 6, 8]);
+        assert_eq!(layout.lines[2].folded, Some(7));
+    }
+
+    /// And the inverse holds: a click on a row below a fold lands on the
+    /// character that was painted there, not on the one the line number would
+    /// have put there.
+    #[test]
+    fn clicks_below_a_fold_land_on_the_line_that_was_painted() {
+        let doc = folded_doc();
+        let folds = folded_at(&doc, &[1]);
+        let m = metrics(0, 0.0);
+        let layout = Layout::visible(&doc, &folds, 4, 0, 8, None, false);
+
+        // Third row down is line 4 — the `}` that closed the folded block.
+        let y = m.rect.top() + m.row_h * 2.5;
+        assert_eq!(layout.line_at(&m, Pos2::new(m.text_x0 + 1.0, y)), 4);
+        assert_eq!(
+            layout.char_at(&m, Pos2::new(m.text_x0 + 0.1, y)),
+            doc.line_range(4).0
+        );
+        // And the row after it is "five", not line 5's neighbour by number.
+        let y = m.rect.top() + m.row_h * 3.5;
+        assert_eq!(layout.line_at(&m, Pos2::new(m.text_x0 + 1.0, y)), 5);
+        assert_eq!(
+            layout.char_at(&m, Pos2::new(m.text_x0 + 2.0 * m.char_w, y)),
+            doc.line_range(5).0 + 2
+        );
+    }
+
+    /// The caret is placed by the same layout, so a caret on a line below a
+    /// fold is drawn on the row that line is actually on.
+    #[test]
+    fn a_caret_below_a_fold_is_drawn_on_its_row() {
+        let doc = folded_doc();
+        let folds = folded_at(&doc, &[1]);
+        let m = metrics(0, 0.0);
+        let layout = Layout::visible(&doc, &folds, 4, 0, 8, None, false);
+        let at = doc.line_range(5).0 + 1;
+        let (row, x) = layout.caret(&m, at).expect("on screen");
+        assert_eq!(row, 3, "two lines hidden above it");
+        assert_eq!(x, m.text_x0 + m.char_w);
+        // A caret inside the fold is not on any row: nothing draws it, which is
+        // why `sync_folds` opens the fold rather than leaving it there.
+        assert_eq!(layout.caret(&m, doc.line_range(2).0 + 1), None);
+    }
+
+    /// Where scrolling stops counts rows, so a fold brings the end of the file
+    /// closer — otherwise the last screenful would be blank.
+    #[test]
+    fn a_fold_brings_the_end_of_the_file_closer() {
+        let doc = folded_doc();
+        let none = Folds::default();
+        // Eleven lines (the trailing newline makes a last empty one), three
+        // rows of window: the third from the end is as far as it goes.
+        assert_eq!(tail_line(&doc, &none, 4, None, 3), doc.len_lines() - 3);
+        let folds = folded_at(&doc, &[1, 6]);
+        assert_eq!(
+            tail_line(&doc, &folds, 4, None, 3),
+            folds.visible_lines(doc.len_lines()) - 3,
+            "in rows, which is what a scroll offset counts in"
+        );
     }
 
     fn metrics(first_line: usize, frac: f32) -> Metrics {

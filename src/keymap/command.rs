@@ -248,8 +248,7 @@ pub enum Command {
     Fold,
     Unfold,
     ToggleFold,
-    /// Every block in the file, and everything the view is hiding.
-    FoldAll,
+    /// Everything the view is hiding, back on screen.
     UnfoldAll,
     /// Select the lines the selection touches, terminator included. Pointed at
     /// a character, the line that holds it — as another caret when `add`.
@@ -454,7 +453,6 @@ impl Command {
             ("Fold".into(), Command::Fold),
             ("Unfold".into(), Command::Unfold),
             ("Toggle Fold".into(), Command::ToggleFold),
-            ("Fold All".into(), Command::FoldAll),
             ("Unfold All".into(), Command::UnfoldAll),
             ("Select All".into(), Command::SelectAll),
             ("Select Line".into(), Command::SelectLine { add: false }),
@@ -951,7 +949,6 @@ impl Command {
             "fold" => Command::Fold,
             "unfold" => Command::Unfold,
             "toggle_fold" => Command::ToggleFold,
-            "fold_all" => Command::FoldAll,
             "unfold_all" => Command::UnfoldAll,
             "select_line" | "select_lines" => Command::SelectLine { add: flag("add")? },
             "select_word" => Command::SelectWord { add: flag("add")? },
@@ -1446,7 +1443,6 @@ impl Command {
                 at: at(),
                 how: crate::state::tab::FoldOp::Toggle,
             },
-            Command::FoldAll => Action::FoldAll { tab: view? },
             Command::UnfoldAll => Action::UnfoldAll { tab: view? },
             Command::SelectLine { add } => Action::SelectLine {
                 tab: view?,
