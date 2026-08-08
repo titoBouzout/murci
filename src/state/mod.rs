@@ -1124,6 +1124,19 @@ impl AppState {
                 let on = self.settings().show_line_numbers;
                 self.set_status(format!("line numbers {}", if on { "shown" } else { "hidden" }));
             }
+            // Off means nothing is folded: see the note on `Settings::folding`.
+            // Every view in this window, since the preference is the window's.
+            Action::ToggleFolding => {
+                self.settings_mut().folding = !self.settings().folding;
+                let on = self.settings().folding;
+                if !on {
+                    let tabs: Vec<TabId> = self.win().tabs.iter().map(|t| t.id).collect();
+                    for tab in tabs {
+                        self.refold(tab, |folds, _, _, _| folds.clear());
+                    }
+                }
+                self.set_status(format!("folding {}", if on { "on" } else { "off" }));
+            }
             Action::ToggleTreeStickyParents => {
                 self.settings_mut().tree_sticky_parents = !self.settings().tree_sticky_parents;
                 let on = self.settings().tree_sticky_parents;
@@ -8189,12 +8202,13 @@ impl AppState {
                 continue;
             };
             view.folds.sync(&text, version);
-            // A caret can arrive inside a fold from anywhere — a search hit, a
-            // symbol picked out of a list, a definition jumped to, an undo that
-            // put the text back. Rather than teach every one of those about
-            // folding, the fold gives way here: it is one walk of two sorted
-            // lists, and the folds a caret is in are opened before the frame
-            // that would have typed into the dark.
+            // A caret found inside a fold got there by *arriving* — a search
+            // hit, a symbol picked out of a list, a definition jumped to, an
+            // undo that put the text back. Moving cannot do it: every motion
+            // steps out (`Folds::step_out`), and a click has no row inside a
+            // fold to land on. So this one walk of two sorted lists is the
+            // whole of "arriving somewhere hidden opens it", and no jump
+            // command has to know that folding exists.
             let heads = view
                 .folds
                 .heads_hiding(view.carets().iter().map(|c| c.cursor));
@@ -8234,7 +8248,7 @@ impl AppState {
             else {
                 continue;
             };
-            let end = line_end(&text, head);
+            let end = fold::line_end(&text, head);
             caret.cursor = end;
             caret.anchor = end;
             caret.goal_col = None;
@@ -8252,6 +8266,11 @@ impl AppState {
 
     /// Fold, unfold or toggle at each of the lines a fold command names.
     fn fold(&mut self, tab: TabId, at: Option<usize>, how: tab::FoldOp) {
+        // A window that does not fold does not fold from a chord either, or the
+        // command would make folds the gutter has no arrow to undo.
+        if !self.settings().folding {
+            return;
+        }
         let lines = self.fold_lines(tab, at);
         if lines.is_empty() {
             return;
@@ -9777,24 +9796,6 @@ fn occurrences(
     Some(carets)
 }
 
-/// Where a line's text ends, its terminator not counted — `Document::line_range`
-/// for the callers that have the rope in hand and not the document.
-fn line_end(text: &Rope, line: usize) -> usize {
-    if line >= text.len_lines() {
-        return text.len_chars();
-    }
-    let slice = text.line(line);
-    let mut end = text.line_to_char(line) + slice.len_chars();
-    let mut chars = slice.chars_at(slice.len_chars());
-    if let Some('\n') = chars.prev() {
-        end -= 1;
-        if let Some('\r') = chars.prev() {
-            end -= 1;
-        }
-    }
-    end
-}
-
 fn resolve_motion(
     doc: &Document,
     folds: &fold::Folds,
@@ -9821,7 +9822,18 @@ fn resolve_motion(
         ((start + col).min(end), Some(col))
     };
 
-    match motion {
+    // Which way this motion is going, for the step out of a fold below.
+    let forward = matches!(
+        motion,
+        Motion::Right
+            | Motion::Down
+            | Motion::PageDown(_)
+            | Motion::WordRight
+            | Motion::LineEnd
+            | Motion::DocEnd
+    );
+
+    let (to, goal) = match motion {
         Motion::Left => (pos.saturating_sub(1), None),
         Motion::Right => ((pos + 1).min(len), None),
         Motion::Up => vertical(-1, caret.goal_col),
@@ -9844,7 +9856,24 @@ fn resolve_motion(
         Motion::LineEnd => (doc.line_range(line).1, None),
         Motion::DocStart => (0, None),
         Motion::DocEnd => (len, None),
-    }
+    };
+
+    // And out of any fold it landed in, the way it was already travelling.
+    // Moving never opens a fold: `{|` and Right is `{…|`, not the block
+    // springing open under the hand. Every motion comes through here, so there
+    // is one rule rather than one per arrow — and a view with nothing folded
+    // pays a comparison.
+    //
+    // Only *moving*. A caret that arrives somewhere by name — Go To Line, a
+    // search hit, a definition — is not moving, and that is the one thing
+    // allowed to unfold; `AppState::sync_folds` does it. Which is exactly why
+    // this has to be complete: once a motion cannot land inside a fold,
+    // anything found inside one got there by arriving.
+    // A vertical motion cannot land inside one — it walks in rows, and the
+    // column is clamped to the end of the line's text, which on a fold's head
+    // is where the mark is — so the goal column it carries is untouched and
+    // arrow-key columns still work over a folded block.
+    (folds.step_out(to, forward), goal)
 }
 
 /// Split a run of text off its line terminator: `"foo\r\n"` -> `("foo", "\r\n")`.
@@ -13595,6 +13624,109 @@ mod tests {
         assert_eq!(folds.visible_lines(7), 5);
         assert_eq!(folds.fold_at(1), Some(3), "the method is the fold that is left");
         assert!(folds.fold_at(0).is_none());
+    }
+
+    /// Moving over a fold steps past it and leaves it shut. Right at the end of
+    /// the head line is `{|` becoming `{…|`, not the block springing open.
+    #[test]
+    fn moving_across_a_fold_steps_over_it_and_never_opens_it() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        state.apply(
+            Action::Fold { tab, at: Some(at_line(&state, doc, 0)), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        // The end of the folded line, where the mark is drawn.
+        let head_end = state.docs[doc].line_range(0).1;
+        let after = at_line(&state, doc, 3);
+        state.views.get_mut(&tab).unwrap().set_cursor(head_end, false);
+
+        for motion in [Motion::Right, Motion::WordRight] {
+            state.views.get_mut(&tab).unwrap().set_cursor(head_end, false);
+            state.apply(Action::MoveCursor { tab, motion, extend: false }, &workers);
+            state.sync_folds();
+            assert_eq!(state.views[&tab].cursor(), after, "{motion:?} went into the fold");
+            assert!(!state.views[&tab].folds.is_empty(), "{motion:?} opened it");
+        }
+
+        // And back the other way, to the end of the line that is still on show.
+        for motion in [Motion::Left, Motion::WordLeft] {
+            state.views.get_mut(&tab).unwrap().set_cursor(after, false);
+            state.apply(Action::MoveCursor { tab, motion, extend: false }, &workers);
+            state.sync_folds();
+            assert_eq!(state.views[&tab].cursor(), head_end, "{motion:?}");
+            assert!(!state.views[&tab].folds.is_empty(), "{motion:?} opened it");
+        }
+    }
+
+    /// A block that runs to the very end of the file — no trailing newline, so
+    /// there is not even an empty line under it — has nothing after it to step
+    /// out to, so the end of the document is the end of the line still on show.
+    #[test]
+    fn the_end_of_the_document_inside_a_fold_is_the_head_of_it() {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/f.py")),
+            Rope::from_str("def m():\n    one()\n    two()"),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let head_end = state.docs[doc].line_range(0).1;
+        state.apply(
+            Action::Fold { tab, at: Some(0), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        assert!(!state.views[&tab].folds.is_empty());
+
+        state.apply(
+            Action::MoveCursor { tab, motion: Motion::DocEnd, extend: false },
+            &workers,
+        );
+        state.sync_folds();
+        assert_eq!(state.views[&tab].cursor(), head_end);
+        assert!(!state.views[&tab].folds.is_empty(), "and it is still shut");
+    }
+
+    /// Arriving is not moving: a line asked for by name opens the fold hiding
+    /// it, because a caret nobody can see is a caret typing into the dark.
+    #[test]
+    fn going_to_a_line_inside_a_fold_opens_it() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        state.apply(
+            Action::Fold { tab, at: Some(at_line(&state, doc, 0)), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        state.apply(Action::GotoLine { tab, line: 2 }, &workers);
+        state.sync_folds();
+        assert!(state.views[&tab].folds.is_empty(), "the fold gave way");
+        assert_eq!(state.docs[doc].line_of(state.views[&tab].cursor()), 2);
+    }
+
+    /// A window that does not fold has nothing folded: the preference and what
+    /// is on screen cannot disagree, so turning it off shows everything and the
+    /// commands stop making folds the gutter has no arrow to undo.
+    #[test]
+    fn turning_folding_off_shows_everything_again() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let head = at_line(&state, doc, 0);
+        state.apply(Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold }, &workers);
+        assert!(!state.views[&tab].folds.is_empty());
+
+        state.apply(Action::ToggleFolding, &workers);
+        assert!(!state.settings().folding);
+        assert!(state.views[&tab].folds.is_empty(), "nothing is hidden any more");
+
+        // And a chord makes no new ones while it is off.
+        state.apply(Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold }, &workers);
+        assert!(state.views[&tab].folds.is_empty());
+
+        state.apply(Action::ToggleFolding, &workers);
+        assert!(state.settings().folding);
+        state.apply(Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold }, &workers);
+        assert_eq!(state.views[&tab].folds.heads(), vec![0], "and works again after");
     }
 
     /// A caret arriving inside a fold from somewhere else — a search hit, a

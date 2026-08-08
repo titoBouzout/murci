@@ -26,6 +26,21 @@
 //! screen, and a view with no folds at all takes the identity fast path and
 //! pays a `is_empty()`.
 //!
+//! # Moving over a fold, and arriving inside one
+//!
+//! A motion never opens a fold: it steps over it. Every motion's answer goes
+//! through [`Folds::step_out`], so Right at the end of a folded line lands past
+//! the block rather than inside it, and the block stays shut — one rule, not
+//! one per arrow.
+//!
+//! What *is* allowed to open a fold is arriving somewhere by name: Go To Line,
+//! a search hit, a definition jumped to. That is not moving — the user said
+//! where — and a caret left in text nobody can see is a caret typing into the
+//! dark. Since motions land outside and a click has no row inside a fold to
+//! land on, anything found inside one got there by arriving, which is why
+//! `AppState::sync_folds` can enforce it in one place instead of every jump
+//! command having to remember.
+//!
 //! # Never stale
 //!
 //! A fold is authoritative — the user said "hide these lines" — so it is
@@ -176,6 +191,23 @@ pub fn enclosing(text: &Rope, tab_width: usize, line: usize) -> Option<usize> {
     None
 }
 
+/// Where a line's text ends, its terminator not counted.
+pub fn line_end(text: &Rope, line: usize) -> usize {
+    if line >= text.len_lines() {
+        return text.len_chars();
+    }
+    let slice = text.line(line);
+    let mut end = text.line_to_char(line) + slice.len_chars();
+    let mut chars = slice.chars_at(slice.len_chars());
+    if let Some('\n') = chars.prev() {
+        end -= 1;
+        if let Some('\r') = chars.prev() {
+            end -= 1;
+        }
+    }
+    end
+}
+
 /// One fold, in the coordinates the screen counts in.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Row {
@@ -190,8 +222,21 @@ struct Row {
     /// Kept so that "is anything at this offset out of sight" — which is asked
     /// of every caret, every frame a view has folds — is integer comparisons
     /// and not a lookup per caret in the rope.
+    ///
+    /// `from` is one past the *text* of the head line, not the start of the
+    /// line below: on a file with CRLF terminators those are two different
+    /// places, and the position between the `\r` and the `\n` is as much out
+    /// of sight as the lines under it.
+    ///
+    /// A fold that runs to the end of the document — a Python file ending
+    /// inside a block, which is most of them — has no character after it, so
+    /// `to` is one past the last, and the end of the document is hidden like
+    /// everything else in the block.
     from: usize,
     to: usize,
+    /// Where a caret travelling forward lands when it steps out: past the
+    /// block, or back on the head when the block is the end of the file.
+    out: usize,
 }
 
 /// One fold as the user made it, before anything is worked out from it: the
@@ -500,6 +545,7 @@ impl Folds {
                 before: 0,
                 from: 0,
                 to: 0,
+                out: 0,
             });
         }
         self.total(text);
@@ -514,12 +560,10 @@ impl Folds {
         for row in self.rows.iter_mut() {
             row.before = self.hidden;
             self.hidden += row.end - row.head;
-            row.from = text.line_to_char((row.head + 1).min(lines - 1));
-            row.to = if row.end + 1 < lines {
-                text.line_to_char(row.end + 1)
-            } else {
-                len
-            };
+            row.from = line_end(text, row.head) + 1;
+            let tail = row.end + 1 >= lines;
+            row.to = if tail { len + 1 } else { text.line_to_char(row.end + 1) };
+            row.out = if tail { row.from - 1 } else { row.to };
         }
     }
 
@@ -555,11 +599,39 @@ impl Folds {
     /// [`Folds::heads_hiding`] answers for a list, as a binary search for the
     /// one caller that has a single offset to ask about.
     pub fn head_hiding(&self, pos: usize) -> Option<usize> {
+        Some(self.row_hiding(pos)?.head)
+    }
+
+    fn row_hiding(&self, pos: usize) -> Option<&Row> {
         if self.rows.is_empty() {
             return None;
         }
         let at = self.rows.partition_point(|r| r.to <= pos);
-        self.rows.get(at).filter(|r| pos >= r.from).map(|r| r.head)
+        self.rows.get(at).filter(|r| pos >= r.from)
+    }
+
+    /// A position moved *out* of whatever fold it landed in, the way the caret
+    /// was already travelling: forward to the first character past the block,
+    /// back to the end of the line that heads it.
+    ///
+    /// This is the whole of "a motion steps over a fold". Every motion — an
+    /// arrow, a word, a page, the end of the document — comes through here, so
+    /// there is one rule and no motion can be added that forgets it: pressing
+    /// Right at the end of a folded line moves past the block, not into it, and
+    /// the fold stays shut. Costs a binary search, and nothing at all in a view
+    /// with no folds.
+    ///
+    /// Note what this deliberately does *not* do: open the fold. A caret
+    /// arriving somewhere by name — Go To Line, a search hit, a definition —
+    /// is not moving, and that is the one thing allowed to unfold, in
+    /// `AppState::sync_folds`. Because motions land outside, anything left
+    /// inside a fold got there by arriving.
+    pub fn step_out(&self, pos: usize, forward: bool) -> usize {
+        match self.row_hiding(pos) {
+            Some(row) if forward => row.out,
+            Some(row) => row.from - 1,
+            None => pos,
+        }
     }
 
 }

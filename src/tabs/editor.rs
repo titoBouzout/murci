@@ -333,7 +333,16 @@ fn draw(
     // The column the fold arrows live in, between the numbers and the text —
     // the side of the gutter the blocks they open are on. It is part of the
     // gutter, so a click in it is a click on a line and not on a character.
-    let fold_w = if has_gutter { metrics.fold_width } else { 0.0 };
+    //
+    // Zero takes the column away, and with it the arrows, the probing of the
+    // rows on screen for a block, and the press that would fold one. A window
+    // that does not fold has no folds either — `ToggleFolding` unfolds — so
+    // nothing else here needs to ask the preference.
+    let fold_w = if has_gutter && state.settings().folding {
+        metrics.fold_width
+    } else {
+        0.0
+    };
     let gutter_edge = match (has_gutter, numbers) {
         (false, _) => 0.0,
         (true, true) => {

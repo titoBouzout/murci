@@ -65,6 +65,14 @@ pub struct Settings {
     /// strip a few points wide — which is the answer for someone who wants to
     /// know where they are without counting.
     pub show_line_numbers: bool,
+    /// Whether blocks can be folded away in this window at all: the arrows in
+    /// the gutter, the commands, and the mark left where a block was folded.
+    ///
+    /// Turning it off shows everything again — a fold that is remembered but
+    /// not in force would be a second answer to "what is on screen", and every
+    /// place that asks the folds would have to ask this too. So off means
+    /// nothing is folded, and on again starts from a clean file.
+    pub folding: bool,
     /// Which colour scheme the editor draws with: the name of a file in
     /// `color-schemes/`, or of one of the schemes compiled in. A name nothing
     /// answers to leaves the built-in default in force rather than being an
@@ -287,6 +295,7 @@ impl Default for Settings {
             indent_guides: true,
             show_gutter: true,
             show_line_numbers: true,
+            folding: true,
             color_scheme: super::schemes::DEFAULT_SCHEME.to_string(),
             font: String::new(),
             sidebar_side: Side::Right,
@@ -513,6 +522,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("indent_guides", "Rule a hairline down each level of indentation."),
     ("show_gutter", "Draw the strip down the left edge: the line numbers, the band each caret's line carries across it, and the rule between it and the code."),
     ("show_line_numbers", "Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on."),
+    ("folding", "Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded."),
     ("color_scheme", "Which colour scheme to draw with: a name from color-schemes/, or a built-in one."),
     ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
     ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),

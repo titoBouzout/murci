@@ -189,9 +189,10 @@ pub struct Metrics {
     // ---- the editor ------------------------------------------------------
     pub editor_padding: Edges,
     pub gutter_padding: Edges,
-    /// The column between the line numbers and the text, where the arrow that
-    /// folds a block is drawn. Zero takes the column away altogether, arrows
-    /// and all — folding is then whatever the keyboard and the menu say it is.
+    /// How wide the column between the line numbers and the text is, where the
+    /// arrow that folds a block is drawn. Geometry only: whether this window
+    /// folds at all is `folding` in `settings.json`, which is a question about
+    /// behaviour rather than about width.
     pub fold_width: f32,
     /// Extra height given to every line of text, on top of the font's own.
     pub line_spacing: f32,
@@ -542,7 +543,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("statusbar_item_padding", "Air inside one thing on the status line — what a clickable one highlights around its caption, and what a plain fact wears too so the gaps stay even."),
     ("editor_padding", "Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code."),
     ("gutter_padding", "Air on each side of the line numbers."),
-    ("fold_width", "How wide the column of fold arrows beside the line numbers is, in points. Zero hides the arrows."),
+    ("fold_width", "How wide the column of fold arrows beside the line numbers is, in points. Whether folding happens at all is `folding` in settings.json."),
     ("line_spacing", "Extra height given to every line of text, on top of the font's own."),
     ("minimap_width", "How wide the miniature of the document is, in points. Dragged by its left edge."),
     ("popup_rounding", "Corner radius of a popup's frame."),

@@ -250,6 +250,9 @@ pub enum Command {
     ToggleFold,
     /// Everything the view is hiding, back on screen.
     UnfoldAll,
+    /// Whether this window folds at all — the arrows, the commands and the
+    /// mark in the text. Off shows everything.
+    ToggleFolding,
     /// Select the lines the selection touches, terminator included. Pointed at
     /// a character, the line that holds it — as another caret when `add`.
     SelectLine { add: bool },
@@ -454,6 +457,7 @@ impl Command {
             ("Unfold".into(), Command::Unfold),
             ("Toggle Fold".into(), Command::ToggleFold),
             ("Unfold All".into(), Command::UnfoldAll),
+            ("Toggle Folding".into(), Command::ToggleFolding),
             ("Select All".into(), Command::SelectAll),
             ("Select Line".into(), Command::SelectLine { add: false }),
             ("Select Word".into(), Command::SelectWord { add: false }),
@@ -764,6 +768,7 @@ impl Command {
                 !state.language_tool.skips_file(path)
             }
             Command::ToggleSidebar => state.settings().sidebar_visible,
+            Command::ToggleFolding => state.settings().folding,
             Command::ToggleMinimap => view.and_then(|v| state.views.get(&v))?.minimap,
             Command::ToggleMinimapScrollbar => state.settings().minimap_scrollbar,
             Command::ToggleCurrentLine => view.and_then(|v| state.views.get(&v))?.current_line,
@@ -950,6 +955,7 @@ impl Command {
             "unfold" => Command::Unfold,
             "toggle_fold" => Command::ToggleFold,
             "unfold_all" => Command::UnfoldAll,
+            "toggle_folding" | "folding" => Command::ToggleFolding,
             "select_line" | "select_lines" => Command::SelectLine { add: flag("add")? },
             "select_word" => Command::SelectWord { add: flag("add")? },
             "select_next_occurrence" | "find_under_expand" => {
@@ -1444,6 +1450,7 @@ impl Command {
                 how: crate::state::tab::FoldOp::Toggle,
             },
             Command::UnfoldAll => Action::UnfoldAll { tab: view? },
+            Command::ToggleFolding => Action::ToggleFolding,
             Command::SelectLine { add } => Action::SelectLine {
                 tab: view?,
                 pos: at(),

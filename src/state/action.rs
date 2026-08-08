@@ -76,6 +76,10 @@ pub enum Action {
     ToggleGutter,
     /// Show or hide the numbers in that strip, leaving the strip itself.
     ToggleLineNumbers,
+    /// Whether this window folds at all. Turning it off unfolds every view in
+    /// it: a fold that is remembered but not in force is a second answer to
+    /// what is on screen.
+    ToggleFolding,
     /// Slide into place on a notch of the wheel, or land there — in the
     /// editor and in every list, menu and panel alike.
     ToggleSmoothScrolling,

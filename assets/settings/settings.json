@@ -32,6 +32,9 @@
   // Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on.
   "show_line_numbers": true,
 
+  // Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded.
+  "folding": true,
+
   // Which colour scheme to draw with: a name from color-schemes/, or a built-in one.
   "color_scheme": "dark",
 
