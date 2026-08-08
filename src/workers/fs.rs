@@ -2,7 +2,7 @@
 //! The UI thread never calls into `std::fs` — every request here is
 //! fire-and-forget and comes back as an `Action`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -299,6 +299,21 @@ fn changes_content(kind: &EventKind) -> bool {
     }
 }
 
+impl FsRequest {
+    /// The path this request is *following* — a re-read of a file that is open,
+    /// whether it answers with the text or with a question about it. `None` for
+    /// everything else, and everything else is never dropped.
+    ///
+    /// Two of these about one path are one question asked twice, and only the
+    /// last one is about the file as it is now.
+    fn follows(&self) -> Option<&Path> {
+        match self {
+            FsRequest::ReloadFile { path, .. } | FsRequest::CheckFile { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+}
+
 type FsDebouncer = Debouncer<RecommendedWatcher, RecommendedCache>;
 
 /// The application's watch set: what each scope asked for, and what is
@@ -479,265 +494,305 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
 }
 
 /// Everything that can take a while: reads, writes, and the file operations.
+///
+/// Requests wait in a queue rather than being taken one at a time, because one
+/// kind of them can be dropped: a re-read of a file that is named again further
+/// along answers about a version nobody will want. Everything else keeps its
+/// place and its turn — a write, a rename, a delete is something the user asked
+/// for once, and two of them are two things that have to happen.
 fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
-    while let Ok(req) = rx.recv() {
-        match req {
-            FsRequest::ReadFile { path, binary } => match read_file(&path, binary) {
-                Ok(Some(text)) => {
-                    let disk = mark(&text);
-                    let _ = actions.send(Action::FileLoaded { path, text, disk: Some(disk) });
-                }
-                // Not ours to show. The desktop knows what opens it, so it
-                // goes there rather than into a tab full of replacement
-                // characters.
-                Ok(None) => {
-                    let _ = actions.send(Action::FileIsBinary { path });
-                }
-                Err(e) => {
-                    let error = format!("{}: {e}", path.display());
-                    let _ = actions.send(Action::FileFailed { path, error });
-                }
-            },
-            FsRequest::ReloadFile { path, binary, known } => match read_file(&path, binary) {
-                Ok(Some(text)) => {
-                    // The whole point of reading it: what came back, compared
-                    // with what we already have, here on the thread that has
-                    // the bytes. A file written with the same contents — a
-                    // formatter with nothing to do, a program that saves twice,
-                    // one process of this editor writing what another already
-                    // holds — stops at this line, and the UI thread pays
-                    // nothing: no string across the channel, no rope built from
-                    // it, no buffer emptied of its history to arrive back where
-                    // it was.
-                    let disk = mark(&text);
-                    if known != Some(disk) {
-                        let _ = actions.send(Action::FileReloaded { path, text, disk: Some(disk) });
-                    }
-                }
-                // A file that has become binary under an open tab: the tab
-                // keeps what it had rather than being handed nonsense, and
-                // says so.
-                Ok(None) => {
-                    let _ = actions.send(Action::Error(format!(
-                        "{}: no longer text, not reloaded",
-                        path.display()
-                    )));
-                }
-                Err(e) => {
-                    let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
-                }
-            },
-            // Read, marked, and thrown away: what is wanted is the one bit of
-            // information the bytes carry, and a modal question is not asked
-            // about a file that came back exactly as the buffer has it.
-            FsRequest::CheckFile { path, binary, known } => {
-                if let Ok(Some(text)) = read_file(&path, binary) {
-                    if known != Some(mark(&text)) {
-                        let _ = actions.send(Action::FileDiffers { path });
-                    }
-                }
+    let mut queue: VecDeque<FsRequest> = VecDeque::new();
+    while let Ok(first) = rx.recv() {
+        queue.push_back(first);
+        queue.extend(rx.try_iter());
+        while let Some(req) = queue.pop_front() {
+            // Coalesce, don't queue. A burst about one file — an archive
+            // unpacking over it, a build writing it every second — is one read
+            // of what it says now, not one read per event each answering about
+            // a version that was already gone before it started.
+            if req.follows().is_some_and(|path| {
+                queue.iter().any(|other| other.follows() == Some(path))
+            }) {
+                continue;
             }
-            FsRequest::WriteFile(path, text) => {
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                // Stringifying the rope is O(n) — deliberately here, not on the
-                // UI thread, which only paid for an O(1) clone.
-                let text = text.to_string();
-                let disk = mark(&text);
-                match std::fs::write(&path, text) {
-                    Ok(()) => {
-                        // What is on disk now, so the notification this write is
-                        // about to cause is recognised as this write.
-                        let _ = actions.send(Action::FileSaved { path, disk: Some(disk) });
+            match req {
+                FsRequest::ReadFile { path, binary } => match read_file(&path, binary) {
+                    Ok(Some(text)) => {
+                        let disk = mark(&text);
+                        let _ = actions.send(Action::FileLoaded { path, text, disk: Some(disk) });
+                    }
+                    // Not ours to show. The desktop knows what opens it, so it
+                    // goes there rather than into a tab full of replacement
+                    // characters.
+                    Ok(None) => {
+                        let _ = actions.send(Action::FileIsBinary { path });
                     }
                     Err(e) => {
-                        let error = format!("save {}: {e}", path.display());
-                        let _ = actions.send(Action::SaveFailed { path, error });
+                        let error = format!("{}: {e}", path.display());
+                        let _ = actions.send(Action::FileFailed { path, error });
                     }
-                }
-            }
-            FsRequest::UndoHistory => {
-                let mut store = crate::user::undo::Store::load();
-                // The `stat` per entry happens here rather than on the UI
-                // thread: what arrives is a store already stripped of every
-                // history whose file has been written by something else since,
-                // so adopting one costs a map lookup and no syscall at all.
-                store.verify();
-                let _ = actions.send(Action::UndoHistoryLoaded(Box::new(store)));
-            }
-            // Listings and watches belong to the tree thread.
-            FsRequest::ListDir(_)
-            | FsRequest::Watch { .. }
-            | FsRequest::Rewatch
-            | FsRequest::GitHead(_) => {}
-            // File operations report back as an FsChanged for the containing
-            // directory, which is the same path a change from outside takes.
-            FsRequest::Create { path, dir } => {
-                let result = if dir {
-                    std::fs::create_dir_all(&path)
-                } else {
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
+                },
+                FsRequest::ReloadFile { path, binary, known } => {
+                    let read = read_file(&path, binary);
+                    // The read took as long as it took, and the file may have
+                    // been written again while it ran. Whatever arrived
+                    // meanwhile is taken in here: if any of it names this file,
+                    // what was just read is already a version behind, and it is
+                    // dropped unsent — the newer request answers, once, with
+                    // what the file says now.
+                    queue.extend(rx.try_iter());
+                    if queue.iter().any(|other| other.follows() == Some(path.as_path())) {
+                        continue;
                     }
-                    // create_new: never truncate a file that is already there.
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&path)
-                        .map(|_| ())
-                };
-                match result {
-                    Ok(()) => {
-                        notify_parent(&actions, &path);
-                        if !dir {
-                            let _ = actions.send(Action::OpenPath(path));
+                    match read {
+                    Ok(Some(text)) => {
+                        // The whole point of reading it: what came back, compared
+                        // with what we already have, here on the thread that has
+                        // the bytes. A file written with the same contents — a
+                        // formatter with nothing to do, a program that saves twice,
+                        // one process of this editor writing what another already
+                        // holds — stops at this line, and the UI thread pays
+                        // nothing: no string across the channel, no rope built from
+                        // it, no buffer emptied of its history to arrive back where
+                        // it was.
+                        let disk = mark(&text);
+                        if known != Some(disk) {
+                            let _ = actions.send(Action::FileReloaded { path, text, disk: Some(disk) });
                         }
+                    }
+                    // A file that has become binary under an open tab: the tab
+                    // keeps what it had rather than being handed nonsense, and
+                    // says so.
+                    Ok(None) => {
+                        let _ = actions.send(Action::Error(format!(
+                            "{}: no longer text, not reloaded",
+                            path.display()
+                        )));
                     }
                     Err(e) => {
                         let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
                     }
+                    }
                 }
-            }
-            FsRequest::Rename { from, to } => match move_path(&from, &to) {
-                Ok(()) => {
-                    // Before the listings: a tab still pointing at the old name
-                    // is a tab whose next save writes the file back into
-                    // existence where it used to be.
-                    let _ = actions.send(Action::PathMoved {
-                        from: from.clone(),
-                        to: to.clone(),
-                    });
-                    notify_parent(&actions, &from);
-                    notify_parent(&actions, &to);
-                    let _ = actions.send(Action::Status(format!(
-                        "renamed to {}",
-                        to.file_name().unwrap_or_default().to_string_lossy()
-                    )));
-                }
-                Err(e) => {
-                    let _ = actions.send(Action::Error(format!("rename {}: {e}", from.display())));
-                }
-            },
-            FsRequest::Copy { from, to } => match copy_path(&from, &to) {
-                Ok(()) => {
-                    notify_parent(&actions, &to);
-                    let _ = actions.send(Action::Status(format!(
-                        "copied to {}",
-                        to.file_name().unwrap_or_default().to_string_lossy()
-                    )));
-                }
-                Err(e) => {
-                    let _ = actions.send(Action::Error(format!("copy {}: {e}", from.display())));
-                }
-            },
-            FsRequest::Remove { paths, permanent } => {
-                // Deleting is the one thing the editor does that its own undo
-                // cannot take back, so it goes to the desktop's trash, where
-                // the file manager can put it back. Whether there *is* a trash
-                // is not asked in advance and not remembered: it is per path
-                // and it changes under us — a file on a stick with no writable
-                // `.Trash-$uid`, a container with no data directory — so the
-                // filesystem is asked by trying, and the ones it refuses come
-                // back as a second question. That is also why nothing here
-                // falls through to `remove_file` on its own: permanent means
-                // the user answered that question.
-                let mut removed: Vec<PathBuf> = Vec::new();
-                let mut refused: Vec<PathBuf> = Vec::new();
-                let mut reason = String::new();
-                for path in paths {
-                    // Asked here as well as inside the three operations, which
-                    // all refuse it too: without this a path the filter stops
-                    // would look to the loop below like a path the *trash*
-                    // stopped, and the user would be offered the permanent
-                    // deletion of something nothing here will ever delete.
-                    if let Some(why) = delete::too_dangerous_to_delete(&path) {
-                        let _ = actions.send(Action::Error(why));
+                // Read, marked, and thrown away: what is wanted is the one bit of
+                // information the bytes carry, and a modal question is not asked
+                // about a file that came back exactly as the buffer has it.
+                FsRequest::CheckFile { path, binary, known } => {
+                    let read = read_file(&path, binary);
+                    // And the same again: a question about a version of the
+                    // file that has already been overwritten is not asked.
+                    queue.extend(rx.try_iter());
+                    if queue.iter().any(|other| other.follows() == Some(path.as_path())) {
                         continue;
                     }
-                    if !permanent {
-                        match delete::to_trash(&path) {
+                    if let Ok(Some(text)) = read {
+                        if known != Some(mark(&text)) {
+                            let _ = actions.send(Action::FileDiffers { path });
+                        }
+                    }
+                }
+                FsRequest::WriteFile(path, text) => {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    // Stringifying the rope is O(n) — deliberately here, not on the
+                    // UI thread, which only paid for an O(1) clone.
+                    let text = text.to_string();
+                    let disk = mark(&text);
+                    match std::fs::write(&path, text) {
+                        Ok(()) => {
+                            // What is on disk now, so the notification this write is
+                            // about to cause is recognised as this write.
+                            let _ = actions.send(Action::FileSaved { path, disk: Some(disk) });
+                        }
+                        Err(e) => {
+                            let error = format!("save {}: {e}", path.display());
+                            let _ = actions.send(Action::SaveFailed { path, error });
+                        }
+                    }
+                }
+                FsRequest::UndoHistory => {
+                    let mut store = crate::user::undo::Store::load();
+                    // The `stat` per entry happens here rather than on the UI
+                    // thread: what arrives is a store already stripped of every
+                    // history whose file has been written by something else since,
+                    // so adopting one costs a map lookup and no syscall at all.
+                    store.verify();
+                    let _ = actions.send(Action::UndoHistoryLoaded(Box::new(store)));
+                }
+                // Listings and watches belong to the tree thread.
+                FsRequest::ListDir(_)
+                | FsRequest::Watch { .. }
+                | FsRequest::Rewatch
+                | FsRequest::GitHead(_) => {}
+                // File operations report back as an FsChanged for the containing
+                // directory, which is the same path a change from outside takes.
+                FsRequest::Create { path, dir } => {
+                    let result = if dir {
+                        std::fs::create_dir_all(&path)
+                    } else {
+                        if let Some(parent) = path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        // create_new: never truncate a file that is already there.
+                        std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&path)
+                            .map(|_| ())
+                    };
+                    match result {
+                        Ok(()) => {
+                            notify_parent(&actions, &path);
+                            if !dir {
+                                let _ = actions.send(Action::OpenPath(path));
+                            }
+                        }
+                        Err(e) => {
+                            let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
+                        }
+                    }
+                }
+                FsRequest::Rename { from, to } => match move_path(&from, &to) {
+                    Ok(()) => {
+                        // Before the listings: a tab still pointing at the old name
+                        // is a tab whose next save writes the file back into
+                        // existence where it used to be.
+                        let _ = actions.send(Action::PathMoved {
+                            from: from.clone(),
+                            to: to.clone(),
+                        });
+                        notify_parent(&actions, &from);
+                        notify_parent(&actions, &to);
+                        let _ = actions.send(Action::Status(format!(
+                            "renamed to {}",
+                            to.file_name().unwrap_or_default().to_string_lossy()
+                        )));
+                    }
+                    Err(e) => {
+                        let _ = actions.send(Action::Error(format!("rename {}: {e}", from.display())));
+                    }
+                },
+                FsRequest::Copy { from, to } => match copy_path(&from, &to) {
+                    Ok(()) => {
+                        notify_parent(&actions, &to);
+                        let _ = actions.send(Action::Status(format!(
+                            "copied to {}",
+                            to.file_name().unwrap_or_default().to_string_lossy()
+                        )));
+                    }
+                    Err(e) => {
+                        let _ = actions.send(Action::Error(format!("copy {}: {e}", from.display())));
+                    }
+                },
+                FsRequest::Remove { paths, permanent } => {
+                    // Deleting is the one thing the editor does that its own undo
+                    // cannot take back, so it goes to the desktop's trash, where
+                    // the file manager can put it back. Whether there *is* a trash
+                    // is not asked in advance and not remembered: it is per path
+                    // and it changes under us — a file on a stick with no writable
+                    // `.Trash-$uid`, a container with no data directory — so the
+                    // filesystem is asked by trying, and the ones it refuses come
+                    // back as a second question. That is also why nothing here
+                    // falls through to `remove_file` on its own: permanent means
+                    // the user answered that question.
+                    let mut removed: Vec<PathBuf> = Vec::new();
+                    let mut refused: Vec<PathBuf> = Vec::new();
+                    let mut reason = String::new();
+                    for path in paths {
+                        // Asked here as well as inside the three operations, which
+                        // all refuse it too: without this a path the filter stops
+                        // would look to the loop below like a path the *trash*
+                        // stopped, and the user would be offered the permanent
+                        // deletion of something nothing here will ever delete.
+                        if let Some(why) = delete::too_dangerous_to_delete(&path) {
+                            let _ = actions.send(Action::Error(why));
+                            continue;
+                        }
+                        if !permanent {
+                            match delete::to_trash(&path) {
+                                Ok(()) => {
+                                    notify_parent(&actions, &path);
+                                    removed.push(path);
+                                }
+                                Err(e) => {
+                                    if reason.is_empty() {
+                                        reason = e.to_string();
+                                    }
+                                    refused.push(path);
+                                }
+                            }
+                            continue;
+                        }
+                        match delete::any(&path) {
                             Ok(()) => {
                                 notify_parent(&actions, &path);
                                 removed.push(path);
                             }
                             Err(e) => {
-                                if reason.is_empty() {
-                                    reason = e.to_string();
-                                }
-                                refused.push(path);
+                                let _ = actions
+                                    .send(Action::Error(format!("delete {}: {e}", path.display())));
                             }
                         }
-                        continue;
                     }
-                    match delete::any(&path) {
-                        Ok(()) => {
-                            notify_parent(&actions, &path);
-                            removed.push(path);
-                        }
-                        Err(e) => {
+                    match (removed.as_slice(), permanent) {
+                        ([], _) => {}
+                        ([one], false) => {
                             let _ = actions
-                                .send(Action::Error(format!("delete {}: {e}", path.display())));
+                                .send(Action::Status(format!("moved {} to the trash", one.display())));
+                        }
+                        (many, false) => {
+                            let _ = actions.send(Action::Status(format!(
+                                "moved {} items to the trash",
+                                many.len()
+                            )));
+                        }
+                        ([one], true) => {
+                            let _ =
+                                actions.send(Action::Status(format!("deleted {}", one.display())));
+                        }
+                        (many, true) => {
+                            let _ =
+                                actions.send(Action::Status(format!("deleted {} items", many.len())));
                         }
                     }
-                }
-                match (removed.as_slice(), permanent) {
-                    ([], _) => {}
-                    ([one], false) => {
-                        let _ = actions
-                            .send(Action::Status(format!("moved {} to the trash", one.display())));
-                    }
-                    (many, false) => {
-                        let _ = actions.send(Action::Status(format!(
-                            "moved {} items to the trash",
-                            many.len()
-                        )));
-                    }
-                    ([one], true) => {
-                        let _ =
-                            actions.send(Action::Status(format!("deleted {}", one.display())));
-                    }
-                    (many, true) => {
-                        let _ =
-                            actions.send(Action::Status(format!("deleted {} items", many.len())));
+                    if !refused.is_empty() {
+                        let _ = actions.send(Action::TrashUnavailable {
+                            paths: refused,
+                            reason,
+                        });
                     }
                 }
-                if !refused.is_empty() {
-                    let _ = actions.send(Action::TrashUnavailable {
-                        paths: refused,
-                        reason,
+                FsRequest::Search {
+                    root,
+                    query,
+                    case_sensitive,
+                    names,
+                    generation,
+                } => {
+                    // A dedicated thread per search: a slow walk over a huge tree
+                    // must not delay directory listings or file opens.
+                    let actions = actions.clone();
+                    std::thread::spawn(move || {
+                        search(&root, &query, case_sensitive, names, generation, actions)
                     });
                 }
-            }
-            FsRequest::Search {
-                root,
-                query,
-                case_sensitive,
-                names,
-                generation,
-            } => {
-                // A dedicated thread per search: a slow walk over a huge tree
-                // must not delay directory listings or file opens.
-                let actions = actions.clone();
-                std::thread::spawn(move || {
-                    search(&root, &query, case_sensitive, names, generation, actions)
-                });
-            }
-            // Never sent down this channel: it rides the tree thread, which
-            // is the one that answers while the user is waiting.
-            FsRequest::Resolve { .. } | FsRequest::Probe { .. } => {}
-            FsRequest::Replace {
-                root,
-                query,
-                replacement,
-                case_sensitive,
-            } => {
-                // Same reasoning as search, and it rewrites files: a long one
-                // must not hold up the tree.
-                let actions = actions.clone();
-                std::thread::spawn(move || {
-                    replace_all(&root, &query, &replacement, case_sensitive, actions)
-                });
+                // Never sent down this channel: it rides the tree thread, which
+                // is the one that answers while the user is waiting.
+                FsRequest::Resolve { .. } | FsRequest::Probe { .. } => {}
+                FsRequest::Replace {
+                    root,
+                    query,
+                    replacement,
+                    case_sensitive,
+                } => {
+                    // Same reasoning as search, and it rewrites files: a long one
+                    // must not hold up the tree.
+                    let actions = actions.clone();
+                    std::thread::spawn(move || {
+                        replace_all(&root, &query, &replacement, case_sensitive, actions)
+                    });
+                }
             }
         }
     }
@@ -1193,6 +1248,46 @@ fn replace_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Twenty notifications about one file are not twenty reads answered.
+    ///
+    /// A build writing its output every second, an archive unpacking over a
+    /// file, a generator run in a loop: each notification asks for a re-read,
+    /// and every answer but the last describes a version of the file that was
+    /// already gone. They collapse onto the one read that says what the file
+    /// holds now — at most one more, for a read already under way when the rest
+    /// arrived, which is answered or dropped depending on how far it had got.
+    #[test]
+    fn a_burst_of_re_reads_of_one_file_collapses_onto_the_last() {
+        use std::time::Duration;
+        let root = std::env::temp_dir().join(format!("te-burst-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("built.txt");
+        std::fs::write(&path, "the last word\n").unwrap();
+
+        let (workers, rx) = crate::workers::Workers::new();
+        for _ in 0..20 {
+            workers.fs.reload_file(path.clone(), false, None);
+        }
+
+        let mut answers: Vec<String> = Vec::new();
+        while let Ok(action) = rx.recv_timeout(Duration::from_millis(400)) {
+            if let Action::FileReloaded { text, .. } = action {
+                answers.push(text);
+            }
+        }
+        assert!(
+            answers.len() <= 2,
+            "twenty events about one file were answered {} times",
+            answers.len()
+        );
+        // And the answer that did come is about the file as it is now: the
+        // request nothing follows is never the one dropped.
+        assert_eq!(answers.last().map(String::as_str), Some("the last word\n"));
+
+        let _ = delete::dir_all(&root);
+    }
 
     /// A re-read that finds the same text says nothing at all.
     ///
