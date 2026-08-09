@@ -1176,11 +1176,18 @@ fn draw(
                 // Sized to the row rather than to the code: the mark is read as
                 // a shape down the edge, and a font-size icon beside a
                 // line-spaced row would sit in a puddle of air.
+                //
+                // Two thirds of the column, not all of it: a mark that fills
+                // its column touches the window's edge on one side and the
+                // numbers on the other, and reads as something that ran out of
+                // room rather than something placed. The air is biased to the
+                // left — the window's edge is a hard line and wants more of a
+                // gap than the numbers do, which are air already.
                 painter.text(
-                    Pos2::new(rect.left() + diag_w * 0.5, y + row_h * 0.5),
+                    Pos2::new(rect.left() + diag_w * 0.56, y + row_h * 0.5),
                     Align2::CENTER_CENTER,
                     glyph,
-                    FontId::proportional((diag_w * 0.85).min(row_h * 0.85)),
+                    FontId::proportional((diag_w * 0.66).min(row_h * 0.8)),
                     theme.severity(severity),
                 );
             }

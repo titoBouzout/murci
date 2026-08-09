@@ -128,9 +128,34 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // between them. It used to sit at the right, which is now where the
         // file's identity lives — and a message that comes and goes must not
         // push that around every time it does.
+        //
+        // One line, cropped to the room there is, with the whole of it in a
+        // tooltip: a compiler's complaint is a paragraph, and a paragraph laid
+        // out here is a status line three rows tall that shoves the editor up
+        // the window every time something is said. So the message never
+        // decides how tall the bar is — it takes what is left of the width and
+        // ends in an ellipsis when that is not enough.
         if !state.win().status.is_empty() {
             divider(ui, pad);
-            fact(ui, pad, small(state.win().status.clone()));
+            let full = state.win().status.clone();
+            let response = egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: pad as i8,
+                    right: pad as i8,
+                    top: 0,
+                    bottom: 0,
+                })
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(small(one_line(&full)))
+                            .truncate()
+                            // So the pointer resting on it is something egui
+                            // reports, which is what the tooltip hangs on.
+                            .sense(egui::Sense::hover()),
+                    )
+                })
+                .inner;
+            super::tooltip::on(state, &response, &full);
         }
 
         // What git is doing, and the way to stop it.
@@ -189,6 +214,28 @@ fn fact(ui: &mut egui::Ui, pad: f32, text: egui::RichText) -> egui::Response {
         })
         .show(ui, |ui| ui.label(text))
         .inner
+}
+
+/// The same words on one line: every run of whitespace with a break in it
+/// becomes one space.
+///
+/// A status line is one line, and what is put on it comes from places that had
+/// no say in that — a language server's complaint, a git error, a message read
+/// off a file. Cropping alone would not do it: the first line of a paragraph
+/// tells you nothing about the second, and the second is what a wrapped
+/// message would have grown the bar to show.
+fn one_line(text: &str) -> String {
+    if !text.contains(['\n', '\r']) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for (index, part) in text.split_whitespace().enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        out.push_str(part);
+    }
+    out
 }
 
 /// Where one group of items ends and the next begins.
