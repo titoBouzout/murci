@@ -40,10 +40,10 @@ pub struct App {
     /// The font name the atlas was built from, for the same reason.
     applied_font: String,
     /// The colours egui's own frames — menus, tooltips, the shadow under a
-    /// popup — were last dressed in: the scheme's name and the revision it was
-    /// built at. Windows may wear different ones, so this is per *pass* rather
-    /// than per frame, and only when it changed: see `dress`.
-    applied_scheme: (String, u64),
+    /// popup — were last dressed in, as the key that says which scheme and
+    /// when it was read. Windows may wear different ones, so this is per
+    /// *pass* rather than per frame, and only when it changed: see `dress`.
+    applied_scheme: u64,
     /// And the size egui's own text styles were last set to, for the same
     /// reason: it is a window's, so it is per pass rather than per frame.
     applied_ui_font: f32,
@@ -67,7 +67,7 @@ impl App {
             inbox,
             applied_zoom: 1.0,
             applied_font: String::new(),
-            applied_scheme: (String::new(), 0),
+            applied_scheme: 0,
             applied_ui_font: 0.0,
         };
 
@@ -253,8 +253,11 @@ fn claim_drop(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: 
 /// ordinary case, is one call on the first frame and none after it. Everything
 /// the editor paints itself already reads `state.theme()`, which is this
 /// window's; this is for the parts egui draws.
-fn dress(ctx: &egui::Context, state: &AppState, applied: &mut (String, u64)) {
-    let now = (state.settings().syntax_colors.clone(), state.theme_rev);
+fn dress(ctx: &egui::Context, state: &AppState, applied: &mut u64) {
+    // The key is which scheme and when it was read, which is the whole of what
+    // can have changed here — and it is a number, so this costs a comparison
+    // per window per frame rather than a name copied out to compare against.
+    let now = state.theme().syntax.key;
     if *applied == now {
         return;
     }
