@@ -139,6 +139,19 @@ impl Panel for FileTreePanel {
         // what double-clicking its edge is for.
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
 
+        // egui fades both ends of a scroll area to say there is more that way.
+        // At the bottom that is exactly what it is for; at the top it says the
+        // thing the pinned parents already say, and it says it *while they
+        // arrive*: the fade darkens over the first `fade.size` points of
+        // scroll, which is about the distance a folder travels to reach its
+        // pinned place, and then the pinned row is painted over it and the
+        // shadow it had just built disappears — a flicker at the top of every
+        // scroll. egui has one strength for both ends, so the fade is turned
+        // off here and the bottom half of it painted below, from the same
+        // numbers.
+        let fade = ui.spacing().scroll.fade;
+        ui.spacing_mut().scroll.fade.strength = 0.0;
+
         // A locate asks for a row that may not have existed yet when it was
         // asked for. Fill the request the frame the row turns up, and say so,
         // so it is not re-scrolled on every frame after.
@@ -474,6 +487,24 @@ impl Panel for FileTreePanel {
                     );
                 }
             }
+        }
+
+        // The bottom fade, egui's own, painted over the rows and the stack:
+        // strongest while there is a fade's worth of list still below, and
+        // gone as the last row arrives. Two triangles, whatever the list is
+        // long.
+        let below = out.content_size.y - out.state.offset.y - out.inner_rect.height();
+        if fade.strength > 0.0 && fade.size > 0.0 && below > 0.0 {
+            let t = (below / fade.size).clamp(0.0, 1.0) * fade.strength;
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(out.inner_rect.left(), out.inner_rect.bottom() - fade.size),
+                out.inner_rect.right_bottom(),
+            );
+            ui.painter().add(egui::Shape::gradient_rect(
+                rect,
+                egui::Direction::BottomUp,
+                [theme.sidebar.gamma_multiply(t), egui::Color32::TRANSPARENT],
+            ));
         }
 
         // Dragging a root does not reorder anything until it is dropped. The
