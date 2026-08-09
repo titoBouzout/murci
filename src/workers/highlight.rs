@@ -1133,7 +1133,6 @@ mod tests {
             },
         ];
         let syntaxes = Syntaxes::load();
-        let mut scopes = Scopes::default();
         let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments);
         for wanted in ["keyword", "entity.name.function", "support.type"] {
             assert!(
@@ -1307,6 +1306,39 @@ mod tests {
         );
         // And the indices are the table's own, so nothing points off the end.
         assert!(used.iter().all(|scope| (*scope as usize) < map.stacks.len()));
+    }
+
+    /// The whole way from text to colour, with nothing stubbed: a real line
+    /// of Rust through the real syntax definitions, and the answer handed to
+    /// a real scheme. The unit tests either side of this one can both pass
+    /// while the two halves disagree about what an index means.
+    #[test]
+    fn a_line_of_rust_comes_out_in_more_than_one_colour() {
+        use crate::user::syntax_colors::SyntaxColors;
+        let map = map_of("let s = \"x\"; // why\n", Language::Rust, (0, 1));
+        let colors = SyntaxColors::default().palette(&map.stacks);
+        assert_eq!(colors.len(), map.stacks.len());
+
+        let color_of = |term: &str| {
+            map.line(0)
+                .iter()
+                .find(|span| stack_of(&map, span).contains(term))
+                .map(|span| colors[span.scope as usize])
+                .unwrap_or_else(|| panic!("no {term} on the line: {:?}", runs(&map, 0)))
+        };
+        let keyword = color_of("storage.type");
+        let string = color_of("string.quoted");
+        let comment = color_of("comment.line");
+        let plain = SyntaxColors::default().foreground;
+        for (what, color) in [
+            ("a keyword", keyword),
+            ("a string", string),
+            ("a comment", comment),
+        ] {
+            assert_ne!(color, plain, "{what} is the plain foreground");
+        }
+        assert_ne!(keyword, string);
+        assert_ne!(string, comment);
     }
 
     /// Tabs and multi-byte characters are columns, not bytes.
