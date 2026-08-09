@@ -58,3 +58,10 @@ ab_glyph = "0.2.32"
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = "0.30.13"
 wl-clipboard-rs = "0.9.3"
+# The D-Bus layer accesskit already runs on — nothing new is linked in by naming
+# it here. It is named for one thing: the desktop's "open this with…" chooser,
+# which is `org.freedesktop.portal.OpenURI.OpenFile`, and takes the file as an
+# open descriptor. A descriptor cannot be sent down a command line, so the one
+# call this needs cannot be made by running `gdbus`. Must stay on the version
+# eframe resolves, or two D-Bus stacks would be built.
+zbus = "5.18.0"

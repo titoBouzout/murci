@@ -273,12 +273,9 @@ fn real_name(program: &str) -> String {
 /// rather than a program:
 ///
 /// - **Freedesktop** has it in the portal, which is what a sandboxed
-///   application uses to open anything: `OpenURI` with `ask: true` is the
-///   chooser, drawn by whichever portal backend is installed — GNOME's, KDE's,
-///   or the GTK one everything else falls back to. It is called through
-///   `gdbus` rather than a D-Bus crate because it is one call, made from a
-///   thread that is allowed to spawn processes, and a dependency to make one
-///   method call is a dependency to build on every platform.
+///   application uses to open anything: `OpenURI.OpenFile` with `ask: true` is
+///   the chooser, drawn by whichever portal backend is installed — GNOME's,
+///   KDE's, or the GTK one everything else falls back to.
 /// - **Windows** has the dialog in the shell itself: `OpenAs_RunDLL` is the
 ///   "Open with" box, exactly as double-clicking an unknown file raises it.
 /// - **macOS** has no chooser a command line can raise — `open -a` wants the
@@ -286,10 +283,10 @@ fn real_name(program: &str) -> String {
 ///   file goes to whatever opens it and the status line says the chooser was
 ///   not available, rather than the menu entry appearing to do nothing.
 ///
-/// The reply is checked rather than fire-and-forget: a portal call that fails
-/// fails immediately (nothing is listening on that name), which is exactly the
-/// case the fallback is for. The dialog itself is the *backend's* window, and
-/// `gdbus` returns as soon as the request is made.
+/// One path at a time, in order: `chooser` does not come back until that file's
+/// dialog has been answered, so the user is asked about the second file after
+/// they have decided about the first, rather than by a stack of identical
+/// windows.
 pub fn open_with(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     let actions = actions.clone();
     std::thread::spawn(move || {
@@ -308,45 +305,119 @@ pub fn open_with(actions: &Sender<Action>, paths: Vec<PathBuf>) {
     });
 }
 
-/// Raise the desktop's application chooser for one path. Whether it was raised
-/// is what comes back — the fallback needs to know.
+/// Raise the desktop's application chooser for one path and wait for it to be
+/// answered. Whether it was raised is what comes back — the fallback needs to
+/// know; a dialog the user cancelled *was* raised, and opening the file with
+/// the default application because they said no would be the opposite of what
+/// they asked for.
+#[cfg(windows)]
 fn chooser(path: &Path) -> bool {
-    if cfg!(windows) {
-        return Command::new("rundll32")
-            .arg("shell32.dll,OpenAs_RunDLL")
-            .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok();
-    }
-    if cfg!(target_os = "macos") {
-        return false;
-    }
-    Command::new("gdbus")
-        .args([
-            "call",
-            "--session",
-            "--dest",
-            "org.freedesktop.portal.Desktop",
-            "--object-path",
-            "/org/freedesktop/portal/desktop",
-            "--method",
-            "org.freedesktop.portal.OpenURI.OpenURI",
-            // The parent window, which we cannot name to another process: an
-            // empty handle means "no parent", and the chooser comes up on its
-            // own rather than not at all.
-            "",
-            &path_to_uri(path),
-            "{'ask': <true>}",
-        ])
+    Command::new("rundll32")
+        .arg("shell32.dll,OpenAs_RunDLL")
+        .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .spawn()
+        .is_ok()
+}
+
+/// Everywhere without a chooser to raise — macOS, and any unix the portal is
+/// not on. The caller opens the file with the default application and says so.
+#[cfg(not(any(windows, target_os = "linux")))]
+fn chooser(_path: &Path) -> bool {
+    false
+}
+
+/// The freedesktop portal's chooser. `OpenURI` — the method that takes a URI —
+/// is not the way to a local file: the portal refuses a `file://` URI outright
+/// (a request that answers with response 2 and no dialog, which is what "Open
+/// With…" did before), because a file is passed as an open descriptor, so the
+/// portal can see what it is being asked to hand over rather than take our word
+/// for a path. That is `OpenURI.OpenFile`, and it needs a real D-Bus
+/// connection: a descriptor cannot be sent down a command line.
+///
+/// The whole exchange happens on this thread, and the connection stays up until
+/// the answer arrives, because the portal watches the caller's bus name and
+/// cancels the request when it goes away — a call made and dropped takes its own
+/// dialog down with it.
+#[cfg(target_os = "linux")]
+fn chooser(path: &Path) -> bool {
+    use std::collections::HashMap;
+    use std::os::fd::AsFd;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use zbus::blocking::{Connection, Proxy};
+    use zbus::zvariant::{Fd, OwnedObjectPath, OwnedValue, Value};
+
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(connection) = Connection::session() else {
+        return false;
+    };
+    // Where the answer will come back, worked out before the call rather than
+    // taken from its reply: the backend may answer while the reply is still on
+    // its way, and a listener attached afterwards would miss it. The portal
+    // builds this path from our bus name and the token we hand it, so the token
+    // only has to be one this connection has not used.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let Some(unique) = connection.inner().unique_name().map(|n| n.to_string()) else {
+        return false;
+    };
+    let sender = unique.trim_start_matches(':').replace('.', "_");
+    let token = format!("texteditor{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let handle = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+    let Ok(request) = Proxy::new(
+        &connection,
+        "org.freedesktop.portal.Desktop",
+        handle,
+        "org.freedesktop.portal.Request",
+    ) else {
+        return false;
+    };
+    let Ok(mut answers) = request.receive_signal("Response") else {
+        return false;
+    };
+
+    let Ok(portal) = Proxy::new(
+        &connection,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.OpenURI",
+    ) else {
+        return false;
+    };
+    let mut options: HashMap<&str, Value> = HashMap::new();
+    options.insert("handle_token", token.as_str().into());
+    // The point of the whole call: ask, rather than open with the default.
+    options.insert("ask", true.into());
+    // The parent window, which we cannot name to another process: an empty
+    // handle means "no parent", and the chooser comes up on its own rather than
+    // not at all.
+    let call = portal.call::<_, _, OwnedObjectPath>(
+        "OpenFile",
+        &("", Fd::from(file.as_fd()), options),
+    );
+    if call.is_err() {
+        return false;
+    }
+
+    // No timeout: a dialog waits for a person, and there is no length of time
+    // after which it is safe to decide they are not coming and open the file
+    // with something they did not choose. The thread is doing nothing else.
+    let Some(answer) = answers.next() else {
+        return false;
+    };
+    let Ok((response, _results)) = answer
+        .body()
+        .deserialize::<(u32, HashMap<String, OwnedValue>)>()
+    else {
+        return false;
+    };
+    // 0 chose an application, 1 is the user closing the dialog — both mean the
+    // chooser was there. 2 is the portal ending it some other way, which is the
+    // case the default opener is for.
+    response != 2
 }
 
 /// Hand a URL to whatever the desktop opens URLs with — a browser, nearly
