@@ -633,10 +633,12 @@ fn draw(
     // answers it. Per caret, because every caret is a cursor — put five carets
     // inside five calls and all five pairs light up.
     //
-    // Only the carets inside the laid-out span are asked, so this is bounded by
-    // what is on screen, and each answer is bounded by `bracket_scan`. The list
-    // is tiny by construction, which is why the row loop below can scan it
-    // rather than index it.
+    // The carets asked are `matching_carets`: the ones on screen and the ones
+    // near enough off it that their partner can be, so a `}` scrolled to on
+    // its own is still marked as the answer to the `{` the caret is on. Each
+    // answer is bounded by `match_scan_limit`. The list is tiny by
+    // construction, which is why the row loop below can scan it rather than
+    // index it.
     let mut brackets: Vec<usize> = Vec::new();
     // `bracket_match` is the switch and `bracket_pairs` the vocabulary: either
     // one answers "no" and nothing is hunted for, so an editor with the marking
@@ -645,19 +647,12 @@ fn draw(
         && !state.settings().bracket_pairs.is_empty()
         && cx.is_active_tab
     {
-        let span = layout.span();
-        for caret in carets_touching(carets, span.0, span.1) {
-            // Only a caret that is *placed*, not one dragging a selection: a
-            // selection already says what it covers, and marking the bracket at
-            // its far end says it twice in a fainter colour.
-            if caret.anchor != caret.cursor {
-                continue;
-            }
+        for caret in matching_carets(carets, layout.span(), state.settings().match_scan_limit) {
             if let Some((open, close)) = bracket_pair(
                 &doc.text,
                 caret.cursor,
                 &state.settings().bracket_pairs,
-                state.settings().bracket_scan,
+                state.settings().match_scan_limit,
             ) {
                 brackets.push(open);
                 brackets.push(close);
@@ -666,20 +661,16 @@ fn draw(
     }
 
     // The tag names to underline: the one each caret is standing in, and the
-    // one that answers it. The same shape as the brackets above — per caret,
-    // only the carets on screen, each answer bounded by `bracket_scan` — and
-    // the same reason: a pair is a thing to see, not a thing to go looking
-    // for. Ranges rather than single characters, because what answers a name
-    // is a name.
+    // one that answers it. The same shape as the brackets above — the same
+    // carets, each answer bounded by the same `match_scan_limit` — and the
+    // same reason: a pair is a thing to see, not a thing to go looking for.
+    // Ranges rather than single characters, because what answers a name is a
+    // name.
     let mut tag_names: Vec<(usize, usize)> = Vec::new();
     if state.settings().match_tags && cx.is_active_tab {
-        let span = layout.span();
-        for caret in carets_touching(carets, span.0, span.1) {
-            if caret.anchor != caret.cursor {
-                continue;
-            }
+        for caret in matching_carets(carets, layout.span(), state.settings().match_scan_limit) {
             if let Some((here, there)) =
-                crate::state::tag_pair(&doc.text, caret.cursor, state.settings().bracket_scan)
+                crate::state::tag_pair(&doc.text, caret.cursor, state.settings().match_scan_limit)
             {
                 tag_names.push(here);
                 tag_names.push(there);
@@ -2848,6 +2839,50 @@ fn bracket_pair(text: &ropey::Rope, at: usize, pairs: &str, budget: usize) -> Op
     None
 }
 
+/// How many carets off each edge of the screen are asked for their pair.
+///
+/// A pair is worth marking when one of its ends is on screen, and the end on
+/// screen may belong to a caret that is not: the caret sits on the `{` at the
+/// top of a function and the user scrolls down to the `}`. So the carets just
+/// off the edges are asked too — but *how many* of them has to be a number,
+/// because "every caret within the scan limit" is a caret per character of it,
+/// and each one asked is a scan of the limit. The nearest few are the ones
+/// whose partner can plausibly be on screen; a hundred carets above the fold
+/// are a hundred pairs nobody is looking at.
+const MATCH_OFFSCREEN: usize = 8;
+
+/// The carets whose bracket or tag pair could have an end on screen: the ones
+/// inside the laid-out span, plus up to [`MATCH_OFFSCREEN`] either side of it
+/// within `limit` characters — the distance past which the scan gives up
+/// anyway, so a caret further off than that could not reach the screen.
+///
+/// Only *placed* carets, never one dragging a selection: a selection already
+/// says what it covers, and marking the bracket at its far end says it twice
+/// in a fainter colour.
+fn matching_carets(
+    carets: &[Caret],
+    span: (usize, usize),
+    limit: usize,
+) -> impl Iterator<Item = &Caret> + '_ {
+    let (lo, hi) = span;
+    // The window the scan can reach out of, then the on-screen part of it: the
+    // slice to ask is that part with a few carets of margin at each end.
+    let reach = carets_range(carets, lo.saturating_sub(limit), hi.saturating_add(limit));
+    let near = &carets[reach];
+    let on = carets_range(near, lo, hi);
+    let first = on.start.saturating_sub(MATCH_OFFSCREEN);
+    let last = (on.end + MATCH_OFFSCREEN).min(near.len());
+    near[first..last].iter().filter(|c| c.anchor == c.cursor)
+}
+
+/// The slice of carets reaching into `start..=end`. They are sorted and
+/// disjoint, so it is contiguous and both ends are a binary search.
+fn carets_range(carets: &[Caret], start: usize, end: usize) -> std::ops::Range<usize> {
+    let first = carets.partition_point(|c| c.range().1 < start);
+    let last = carets.partition_point(|c| c.range().0 <= end);
+    first..last.max(first)
+}
+
 fn carets_touching(
     carets: &[Caret],
     start: usize,
@@ -3864,6 +3899,34 @@ mod tests {
         assert_eq!(bracket_pair(&closed, 0, "()", 100), None);
         // Within it: found.
         assert_eq!(bracket_pair(&closed, 0, "()", 10_000), Some((0, 5_001)));
+    }
+
+    /// A caret above the screen is still asked for its pair: the `{` is off
+    /// the top and the `}` it answers is the thing being looked at. Bounded
+    /// all the same — by the scan limit, and by how many carets off the edge
+    /// are worth asking.
+    #[test]
+    fn a_caret_off_the_screen_still_marks_the_end_that_is_on_it() {
+        let span = (1_000, 2_000);
+        let limit = 500;
+        let asked = |carets: &[Caret]| -> Vec<usize> {
+            matching_carets(carets, span, limit).map(|c| c.cursor).collect()
+        };
+
+        // On screen, just off it, and further off than the scan could reach.
+        let carets = vec![Caret::at(10), Caret::at(600), Caret::at(1_500), Caret::at(2_400)];
+        assert_eq!(asked(&carets), vec![600, 1_500, 2_400]);
+
+        // A caret dragging a selection says what it covers itself.
+        let mut dragging = Caret::at(1_500);
+        dragging.anchor = 1_400;
+        assert!(asked(&[dragging]).is_empty());
+
+        // A crowd off the top: the nearest few are asked, not all of them.
+        let crowd: Vec<Caret> = (0..100).map(|i| Caret::at(600 + i * 2)).collect();
+        assert_eq!(asked(&crowd).len(), MATCH_OFFSCREEN);
+        // And they are the ones nearest the screen.
+        assert_eq!(asked(&crowd)[0], 600 + (100 - MATCH_OFFSCREEN) * 2);
     }
 
     /// No pairs configured is the feature turned off, not a crash and not a

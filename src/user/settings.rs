@@ -222,21 +222,30 @@ pub struct Settings {
     /// language whose blocks are `<` and `>` is one character away.
     ///
     /// The match is found by counting depth outwards from the caret, bounded
-    /// by `bracket_scan`: a bracket whose partner is further away than that is
+    /// by `match_scan_limit`: a bracket whose partner is further away than that is
     /// left unmarked rather than paid for.
     pub bracket_pairs: String,
     /// How many characters either side of the caret the search for a partner
     /// is allowed to read. The cost of drawing a frame has to be the cost of
     /// what is on it, and an unclosed brace at the top of a large file would
     /// otherwise be a search of the whole rope, sixty times a second.
-    pub bracket_scan: usize,
+    ///
+    /// One limit for every kind of pair — brackets, tags, and the tag an edit
+    /// closes for itself — because they are one question asked of the same
+    /// text: a file where a partner is far enough away to be given up on is
+    /// far enough away for both of them, and two numbers here would only be
+    /// two places to change it. It is a distance in the *document*, not in the
+    /// viewport: the partner of the bracket under the caret is marked when it
+    /// scrolls into view from this far off, which is exactly when seeing it
+    /// marked is worth anything.
+    pub match_scan_limit: usize,
     /// Whether a caret standing in a tag name underlines that name and the
     /// name of the tag that answers it — `bracket_match` for `<div>`…`</div>`.
     ///
     /// Textual, like `auto_close_tags`: it reads `<` and `>` rather than the
     /// syntax, so it works in JSX, in a template, in a docstring and in a file
     /// nobody has a grammar for — and in a string, where a pair of tags is
-    /// still a pair of tags. The hunt is bounded by `bracket_scan`, the same
+    /// still a pair of tags. The hunt is bounded by `match_scan_limit`, the same
     /// budget the bracket search spends.
     pub match_tags: bool,
     /// Whether saving first takes the spaces and tabs off the ends of lines.
@@ -326,7 +335,7 @@ impl Default for Settings {
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             bracket_match: true,
             bracket_pairs: "()[]{}".to_string(),
-            bracket_scan: 20_000,
+            match_scan_limit: 20_000,
             match_tags: true,
             trim_trailing_whitespace_on_save: false,
             copy_path_absolute: false,
@@ -452,7 +461,7 @@ impl Settings {
             let n = keep.chars().count() - 1;
             self.bracket_pairs = keep.chars().take(n).collect();
         }
-        self.bracket_scan = self.bracket_scan.clamp(64, 1_000_000);
+        self.match_scan_limit = self.match_scan_limit.clamp(64, 1_000_000);
         // Past this it is no longer a margin, it is centring the caret — which
         // is what "centre" is for. The view bounds it again by half its own
         // height, since a margin taller than the window has no answer at all.
@@ -554,8 +563,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
     ("bracket_match", "Whether touching a bracket marks it and its partner. The switch, where bracket_pairs is the vocabulary: turning it off here leaves the pairs written down for when it goes back on."),
     ("bracket_pairs", "Which characters are brackets, read two at a time: \"()[]{}\" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off."),
-    ("bracket_scan", "How many characters either side of the caret the hunt for the matching bracket may read. A partner further away than this is left unmarked rather than paid for."),
-    ("match_tags", "Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by bracket_scan."),
+    ("match_scan_limit", "How many characters either side of the caret the hunt for a partner may read — the one limit for brackets and for tags. Measured in the document, not on the screen: a partner this far off is still marked when it scrolls into view. A partner further away than this is left unmarked rather than paid for."),
+    ("match_tags", "Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by match_scan_limit."),
     ("trim_trailing_whitespace_on_save","Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of."),
     ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),

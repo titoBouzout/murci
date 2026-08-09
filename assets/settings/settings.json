@@ -98,10 +98,10 @@
   // Which characters are brackets, read two at a time: "()[]{}" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off.
   "bracket_pairs": "()[]{}",
 
-  // How many characters either side of the caret the hunt for the matching bracket may read. A partner further away than this is left unmarked rather than paid for.
-  "bracket_scan": 20000,
+  // How many characters either side of the caret the hunt for a partner may read — the one limit for brackets and for tags. Measured in the document, not on the screen: a partner this far off is still marked when it scrolls into view. A partner further away than this is left unmarked rather than paid for.
+  "match_scan_limit": 20000,
 
-  // Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by bracket_scan.
+  // Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by match_scan_limit.
   "match_tags": true,
 
   // Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of.

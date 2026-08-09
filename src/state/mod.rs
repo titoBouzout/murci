@@ -8672,7 +8672,7 @@ impl AppState {
         let tab_width = self.settings().tab_width;
         let tags = TagEdits {
             close: self.settings().auto_close_tags,
-            scan: self.settings().bracket_scan,
+            scan: self.settings().match_scan_limit,
         };
         let separators = self.settings().word_separators.clone();
         let separators = separators.as_str();
@@ -10123,7 +10123,7 @@ fn bands_for(text: &str, rules: &[usize], severities: &[Severity]) -> Vec<Band> 
 
 /// What the tag-aware parts of an edit may do: whether finishing a tag writes
 /// the one that answers it, and how far the search for the answer may read —
-/// `bracket_scan`, because it is the same question about the same budget.
+/// `match_scan_limit`, because it is the same question about the same budget.
 #[derive(Copy, Clone)]
 struct TagEdits {
     close: bool,
@@ -12827,9 +12827,9 @@ mod tests {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         let path = state.docs[doc].path.clone().unwrap();
-        let before = "{\n  \"word_wrap\": false,\n  \"bracket_scan\": 20000,\n}\n";
+        let before = "{\n  \"word_wrap\": false,\n  \"match_scan_limit\": 20000,\n}\n";
         state.docs[doc].text = Rope::from_str(before);
-        // The end of the `bracket_scan` line, at its last character.
+        // The end of the `match_scan_limit` line, at its last character.
         let at = state.docs[doc].line_range(2).1 - 1;
         let column = at - state.docs[doc].line_range(2).0;
         state.apply(Action::PlaceCursor { tab, pos: at, extend: false }, &w);
@@ -14358,7 +14358,7 @@ mod tests {
         let tab = state.active_tab_id().unwrap();
         let line = text
             .lines()
-            .position(|l| l.contains("bracket_scan"))
+            .position(|l| l.contains("match_scan_limit"))
             .expect("the setting this is about");
         // The end of that line, which is where the caret is hardest to keep.
         let at = state.docs[doc].line_range(line).1 - 1;
