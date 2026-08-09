@@ -597,16 +597,15 @@ impl FileTree {
     fn root_label(&self, root: &Path) -> String {
         let depth = root.components().count();
         for take in 1..=depth {
-            let label = tail(root, take);
             // Compared against the *same* number of components of every other
             // root: two roots are told apart by their tails, and a tail that
             // is nobody else's is as short as this one can be.
             let mine = self
                 .roots
                 .iter()
-                .all(|other| other == root || tail(other, take) != label);
+                .all(|other| other == root || !tail_eq(other, root, take));
             if mine {
-                return label;
+                return tail(root, take);
             }
         }
         // Two roots that are the same path, which `add_root` does not allow —
@@ -685,7 +684,7 @@ impl FileTree {
 /// Only the named ones, so the leading `/` — and a Windows `C:\` — is never
 /// one of them: they say nothing about which folder this is, and a label that
 /// grew to `/` would be a label that grew for nothing.
-fn tail(path: &Path, take: usize) -> String {
+pub fn tail(path: &Path, take: usize) -> String {
     let named: Vec<String> = path
         .components()
         .filter_map(|part| match part {
@@ -699,6 +698,23 @@ fn tail(path: &Path, take: usize) -> String {
         joined if joined.is_empty() => path.display().to_string(),
         joined => joined,
     }
+}
+
+/// Whether two paths end in the same `take` named components — the question
+/// "does this label belong to anyone else", asked without building either
+/// label. It is asked once per other candidate per level, so the answer is
+/// worth having for the price of no allocation at all.
+pub fn tail_eq(a: &Path, b: &Path, take: usize) -> bool {
+    fn names(path: &Path, take: usize) -> impl Iterator<Item = &std::ffi::OsStr> {
+        path.components()
+            .rev()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .take(take.max(1))
+    }
+    names(a, take).eq(names(b, take))
 }
 
 #[derive(Default)]

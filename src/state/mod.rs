@@ -802,6 +802,41 @@ impl AppState {
             .find_map(|w| w.popups.iter().position(&pred).map(|index| (w.id, index)))
     }
 
+    /// What a tab showing `path` is called on the bar: the file's name, and as
+    /// much of the folder above it as it takes to tell it from the other tabs
+    /// in this window.
+    ///
+    /// A project is full of files called `index.js`, and a row of tabs all
+    /// saying `index.js` is a row you have to click through to read. So they
+    /// say `something/index.js` and `src/index.js` instead, and a third one
+    /// under another `src/` grows again until it is its own — exactly what a
+    /// root's row does in the sidebar, and the same `tail`/`tail_eq` pair does
+    /// it, so the two read alike. Only the ones that collide grow: a name
+    /// nobody shares is never lengthened to keep the bar tidy.
+    ///
+    /// Costed against the tabs of this window, which are the row on screen,
+    /// and worked out on the way to painting one rather than kept anywhere —
+    /// so there is no second copy of a name to go stale when a tab opens,
+    /// closes, or is retargeted onto another path.
+    pub fn tab_label(&self, path: &Path) -> String {
+        let depth = path.components().count();
+        for take in 1..=depth {
+            // Another *view of the same file* is not a clash: two tabs on one
+            // path are one buffer by the fourth rule, and no amount of folder
+            // above them would ever tell them apart. Everything else with the
+            // same tail is.
+            let mine = self.win().tabs.iter().all(|tab| {
+                self.doc_of(tab.id)
+                    .and_then(|doc| doc.path.as_deref())
+                    .is_none_or(|other| other == path || !filetree::tail_eq(other, path, take))
+            });
+            if mine {
+                return filetree::tail(path, take);
+            }
+        }
+        path.display().to_string()
+    }
+
     pub fn doc_of(&self, tab: TabId) -> Option<&Document> {
         self.views.get(&tab).and_then(|v| self.docs.get(v.doc))
     }
@@ -12168,6 +12203,75 @@ mod tests {
         // The tab is still the tab, showing the new name.
         assert_eq!(state.win().tabs.len(), 1);
         assert_eq!(state.docs.get(doc).unwrap().title(), "new.rs");
+    }
+
+    /// Two tabs saying `index.js` say where they are instead. Each says as
+    /// much of the folder above it as it takes to be told from the others, and
+    /// no more — the sidebar's rule for roots, on the bar.
+    #[test]
+    fn tabs_that_share_a_name_say_where_they_are() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let open = |state: &mut AppState, path: &str| {
+            state.apply(
+                Action::FileLoaded {
+                    path: PathBuf::from(path),
+                    text: "x\n".into(),
+                    disk: None,
+                },
+                &w,
+            );
+        };
+
+        open(&mut state, "/p/src/index.js");
+        assert_eq!(state.tab_label(Path::new("/p/src/index.js")), "index.js");
+
+        // The second one arrives, and both names grow by exactly one folder.
+        open(&mut state, "/p/something/index.js");
+        assert_eq!(state.tab_label(Path::new("/p/src/index.js")), "src/index.js");
+        assert_eq!(
+            state.tab_label(Path::new("/p/something/index.js")),
+            "something/index.js"
+        );
+
+        // A name nobody shares is left as short as it can be.
+        open(&mut state, "/p/main.rs");
+        assert_eq!(state.tab_label(Path::new("/p/main.rs")), "main.rs");
+
+        // A third whose *parent* is called `src` too keeps going until it is
+        // its own, and takes only the one it collides with along.
+        open(&mut state, "/other/src/index.js");
+        assert_eq!(
+            state.tab_label(Path::new("/p/src/index.js")),
+            "p/src/index.js"
+        );
+        assert_eq!(
+            state.tab_label(Path::new("/other/src/index.js")),
+            "other/src/index.js"
+        );
+        assert_eq!(
+            state.tab_label(Path::new("/p/something/index.js")),
+            "something/index.js"
+        );
+
+        // And what a tab is actually painted with is that name.
+        let title = |state: &AppState, path: &str| {
+            let tab = state
+                .win()
+                .tabs
+                .iter()
+                .find(|tab| {
+                    state.doc_of(tab.id).and_then(|d| d.path.as_deref()) == Some(Path::new(path))
+                })
+                .expect("no tab for that path");
+            tab.content.title(&crate::ui::Ctx {
+                state,
+                tab: Some(tab.id),
+                is_active_tab: false,
+            })
+        };
+        assert_eq!(title(&state, "/p/src/index.js"), "p/src/index.js");
+        assert_eq!(title(&state, "/p/main.rs"), "main.rs");
     }
 
     /// The branch is a fact about the folder a file is in: asked once however

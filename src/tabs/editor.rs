@@ -98,11 +98,16 @@ impl TabContent for EditorTab {
     }
 
     fn title(&self, cx: &Ctx<'_>) -> String {
-        cx.state
-            .docs
-            .get(self.doc)
-            .map(|d| d.title())
-            .unwrap_or_else(|| "?".into())
+        let Some(doc) = cx.state.docs.get(self.doc) else {
+            return "?".into();
+        };
+        // A file's name is the tab's name, unless another tab in this window
+        // says the same word — then both grow upwards until they don't. A
+        // buffer with no path has only the one name it was given.
+        match doc.path.as_deref() {
+            Some(path) => cx.state.tab_label(path),
+            None => doc.title(),
+        }
     }
 
     fn tooltip(&self, cx: &Ctx<'_>) -> Option<String> {
