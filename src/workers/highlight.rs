@@ -667,7 +667,6 @@ fn parse_line(
 
     let mut spans: Vec<Span> = Vec::new();
     let mut run_start = 0usize;
-    let mut scope = scopes.intern(stack.as_slice());
     let mut is_prose = prose.as_mut().is_some_and(|p| p.proser.prose(stack.as_slice()));
     let mut is_color = color
         .as_mut()
@@ -732,6 +731,13 @@ fn parse_line(
         if offset > run_start {
             let from = column_at(run_start);
             let to = column_at(offset);
+            // The stack this run is under is the one in hand: the op that ends
+            // it has not been applied yet. Interned *here* rather than after
+            // every op, because a token is usually a pop and a push at the
+            // same offset, and the stack between the two covers no characters
+            // — an entry in the table for it would be a stack nothing points
+            // at, and one more colour for every scheme to work out.
+            let scope = scopes.intern(stack.as_slice());
             push(from, to, scope, &mut spans);
             if let Some(sink) = prose.as_mut() {
                 push_prose(from, to, is_prose, sink);
@@ -752,7 +758,6 @@ fn parse_line(
         if stack.apply(&op).is_err() {
             break;
         }
-        scope = scopes.intern(stack.as_slice());
         if let Some(sink) = prose.as_mut() {
             is_prose = sink.proser.prose(stack.as_slice());
         }
@@ -763,6 +768,7 @@ fn parse_line(
     if visible > run_start {
         let from = column_at(run_start);
         let to = column_at(visible);
+        let scope = scopes.intern(stack.as_slice());
         push(from, to, scope, &mut spans);
         if let Some(sink) = prose.as_mut() {
             push_prose(from, to, is_prose, sink);
@@ -1276,6 +1282,31 @@ mod tests {
         let map = map_of("{\n  \"name\": \"value\"\n}\n", Language::Json, (0, 3));
         assert!(has(&map, 1, "meta.mapping.key"), "no key: {:?}", runs(&map, 1));
         assert!(has(&map, 1, "meta.mapping.value"), "no value: {:?}", runs(&map, 1));
+    }
+
+    /// The table of scope stacks is what every window's scheme has to work
+    /// out a colour for, once each — so a stack in it that no span points at
+    /// is a colour computed for nothing, and there is one of those per token
+    /// if the interning is done a step too early: a token is usually a pop and
+    /// a push at the same offset, and the stack between them covers no
+    /// characters at all.
+    #[test]
+    fn the_table_holds_no_stack_that_nothing_is_drawn_under() {
+        let source = "fn main() { let s = \"x\"; } // and a comment\n";
+        let map = map_of(source, Language::Rust, (0, 1));
+        let used: std::collections::BTreeSet<u32> =
+            map.line(0).iter().map(|span| span.scope).collect();
+        assert!(!used.is_empty());
+        assert_eq!(
+            used.len(),
+            map.stacks.len(),
+            "{} of {} stacks are drawn: {:?}",
+            used.len(),
+            map.stacks.len(),
+            runs(&map, 0)
+        );
+        // And the indices are the table's own, so nothing points off the end.
+        assert!(used.iter().all(|scope| (*scope as usize) < map.stacks.len()));
     }
 
     /// Tabs and multi-byte characters are columns, not bytes.

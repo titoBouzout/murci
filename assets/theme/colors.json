@@ -18,16 +18,16 @@
   //"chrome_active": "#393d46"
 
   // Behind the sidebar: darker than the document, so the panel beside the text reads as being behind it rather than as more of it.
-  //"sidebar": "#252830"
+  //"sidebar": "#23272f"
 
   // Behind the tab strip, and behind the strip in the sidebar that holds the window's buttons: darker than the document, so the tab in force reads as sitting on the bar rather than in it.
-  //"tabbar": "#22262d"
+  //"tabbar": "#1f232b"
 
   // Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.
   //"tooltip": "#454953"
 
   // The hairline between one section and the next.
-  //"border": "#1d2025"
+  //"border": "#161a22"
 
   // Ordinary text, in the document and in the chrome.
   //"text": "#abb2bf"

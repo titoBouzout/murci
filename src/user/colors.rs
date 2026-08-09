@@ -329,8 +329,24 @@ fn toward(bg: Color32, fg: Color32, t: f32) -> Color32 {
 /// scheme is, which is what puts the sidebar and the tab strip *behind* the
 /// document. A light editor shades its panels down too: every window on every
 /// desktop does, because "behind" is what less light means to an eye.
+///
+/// The step has a floor, and it is the floor that matters. A *fraction* of the
+/// background is a fine step on a page that has some light in it and no step
+/// at all on one that has not: a tenth off `#191919` is two points, which
+/// nobody can see, and off `#000000` it is nothing whatsoever — the sidebar,
+/// the tab strip and every hairline in the window would be exactly the page.
+/// Two of the schemes compiled in are that dark. So the step is at least a
+/// fixed number of points, and where there is not that much light to take it
+/// is added instead: what matters is that the panel is not the page, not which
+/// side of it it is on.
 fn away(bg: Color32, t: f32) -> Color32 {
-    mix(bg, Color32::BLACK, t)
+    let lowest = bg.r().min(bg.g()).min(bg.b()) as f32;
+    let step = (lowest * t).max(t * 64.0).round();
+    let shift = |c: u8| match lowest >= step {
+        true => (c as f32 - step).max(0.0) as u8,
+        false => (c as f32 + step).min(255.0) as u8,
+    };
+    Color32::from_rgb(shift(bg.r()), shift(bg.g()), shift(bg.b()))
 }
 
 /// A fixed colour, pulled far enough towards the background to belong to this
@@ -494,6 +510,40 @@ mod tests {
         );
     }
 
+    /// A window has to have a shape in every scheme there is: the sidebar
+    /// behind the document, the tab strip behind that, and a hairline you can
+    /// see between them. Two of the schemes compiled in are on all but pure
+    /// black, where a step *down* is not available — and a flat black window
+    /// with no sidebar and no borders is what this catches.
+    #[test]
+    fn every_scheme_leaves_a_window_with_a_shape_in_it() {
+        let apart = |a: Color32, b: Color32| {
+            let d = |x: u8, y: u8| (x as i32 - y as i32).abs();
+            d(a.r(), b.r()).max(d(a.g(), b.g())).max(d(a.b(), b.b()))
+        };
+        for entry in crate::user::syntax_colors::list() {
+            let (syntax, _) = SyntaxColors::load(&entry.name, 0);
+            let c = Colors::from_syntax(&syntax);
+            for (what, color, from, wanted) in [
+                ("sidebar", c.sidebar, c.bg, 4),
+                ("tabbar", c.tabbar, c.bg, 7),
+                ("border", c.border, c.bg, 14),
+                ("chrome", c.chrome, c.bg, 3),
+                ("the tab strip from the sidebar", c.tabbar, c.sidebar, 3),
+                ("the text", c.text, c.bg, 40),
+                ("a line number", c.gutter_text, c.bg, 20),
+            ] {
+                assert!(
+                    apart(color, from) >= wanted,
+                    "{}: {what} is {} against {}",
+                    entry.name,
+                    to_hex(color),
+                    to_hex(from)
+                );
+            }
+        }
+    }
+
     /// A hand-edited file says what it says, and a typo in it is reported
     /// rather than dropped.
     #[test]
@@ -507,3 +557,4 @@ mod tests {
         assert_eq!(errors.len(), 2, "{errors:?}");
     }
 }
+
