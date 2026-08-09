@@ -289,7 +289,7 @@ impl Default for Metrics {
             statusbar_item_padding: 4.0,
 
             editor_padding: Edges::new(3.0, 0.0, 0.0, 5.0),
-            gutter_padding: Edges::symmetric(0.0, 6.0),
+            gutter_padding: Edges::symmetric(0.0, 3.0),
             fold_width: 10.0,
             diagnostic_width: 11.0,
             line_spacing: 0.0,
