@@ -5,6 +5,7 @@
   { "keys": "ctrl+r", "command": "goto_symbol" },
 
   { "keys": "ctrl+n", "command": "new_file" },
+  { "keys": "ctrl+t", "command": "new_file" },
   { "keys": "ctrl+o", "command": "open_file" },
   { "keys": "ctrl+shift+o", "command": "open_folder" },
   { "keys": "alt+d", "command": "open_under_cursor" },

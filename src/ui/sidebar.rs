@@ -113,11 +113,46 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // only the gaps between them are left for the drag.
             if owns_window_buttons(state) {
                 let band = ui.available_rect_before_wrap();
+                // In the tab bar's colour, not the sidebar's, and exactly as
+                // tall as the tab bar beside it: this strip and that bar are
+                // one band across the top of the window — the same height, the
+                // same buttons' line, the same hairline under them — and a
+                // corner painted in the sidebar's shade breaks it in two at
+                // the sidebar's edge for no reason the user can name. So the
+                // colour follows what the strip *is*, which is the top of the
+                // window, rather than which panel happens to be drawing it.
+                //
+                // Out to the panel's own edges, past `sidebar_padding`, which
+                // means past this `Ui`'s rect: `with_clip_rect` sets the clip
+                // to the band rather than narrowing the one the frame left.
+                let metrics = &state.theme().metrics;
+                let pad = metrics.sidebar_padding;
+                let top = egui::Rect::from_min_size(
+                    band.min - egui::vec2(pad.left, pad.top),
+                    egui::vec2(band.width() + pad.left + pad.right, metrics.tabbar_height),
+                );
+                let painter = ui.painter().with_clip_rect(top);
+                painter.rect_filled(top, 0.0, state.theme().tabbar);
+                // The hairline the tab bar draws under itself, carried across
+                // the strip so the band is closed off along its whole width.
+                painter.line_segment(
+                    [
+                        egui::pos2(top.left(), top.bottom() - 0.5),
+                        egui::pos2(top.right(), top.bottom() - 0.5),
+                    ],
+                    egui::Stroke::new(1.0, state.theme().border),
+                );
+                // The strip is what is left of the band once the sidebar's own
+                // top padding is paid — never less than a button — and it is
+                // said outright rather than left to `ui.horizontal`, which
+                // sizes a row to egui's `interact_size`: 18 points, where an
+                // icon button is 24. Claiming the whole band is also what
+                // keeps the tree below it: a row only as tall as a button
+                // leaves the last points of the band for the first file, which
+                // would then be painted over the hairline that closes it.
+                let height = (metrics.tabbar_height - pad.top).max(metrics.icon_button);
                 let grip = ui.interact(
-                    egui::Rect::from_min_size(
-                        band.min,
-                        egui::vec2(band.width(), state.theme().metrics.icon_button),
-                    ),
+                    egui::Rect::from_min_size(band.min, egui::vec2(band.width(), height)),
                     ui.id().with("sidebar_grip"),
                     egui::Sense::click_and_drag(),
                 );
@@ -125,10 +160,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     actions.push(Action::DragWindow(state.win().id));
                     crate::ui::handed_over_drag(ui.ctx());
                 }
-                // The strip is exactly one button tall, and said so rather than
-                // left to `ui.horizontal`, which sizes a row to egui's
-                // `interact_size` — 18 points, where an icon button is 24.
-                let row = egui::vec2(ui.available_width(), state.theme().metrics.icon_button);
+                let row = egui::vec2(ui.available_width(), height);
                 ui.allocate_ui_with_layout(
                     row,
                     egui::Layout::right_to_left(egui::Align::Center),

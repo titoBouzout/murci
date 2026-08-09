@@ -11,8 +11,8 @@
   // Behind the sidebar: darker than the document, so the panel beside the text reads as being behind it rather than as more of it.
   "sidebar": "#1a1c20",
 
-  // Behind the tab strip: darker than the document, so the tab in force reads as sitting on the bar rather than in it.
-  "tabbar": "#15171a",
+  // Behind the tab strip, and behind the strip in the sidebar that holds the window's buttons: darker than the document, so the tab in force reads as sitting on the bar rather than in it.
+  "tabbar": "#1c1e22",
 
   // Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.
   "tooltip": "#363b42",
