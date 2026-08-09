@@ -285,7 +285,13 @@ impl Default for Metrics {
             ui_font_scale: 0.75,
 
             tabbar_height: 30.0,
-            tabbar_padding: Edges::new(3.0, 0.0, 0.0, 3.0),
+            // Nothing above the tabs: they reach the top edge of the window,
+            // the way a maximised browser's do. A band of bar over them is
+            // chrome that says nothing and costs height on the one strip that
+            // is already the window's title bar. Nothing below them either —
+            // that gap is what would stop the tab in force from meeting the
+            // document under it — so the padding is the left-hand one only.
+            tabbar_padding: Edges::new(0.0, 0.0, 0.0, 3.0),
             tab_padding: Edges::new(2.0, 4.0, 2.0, 8.0),
             // The same air the strip keeps at its own edge, so the gap between
             // two tabs is *one* margin rather than each tab's own: at four
@@ -591,7 +597,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("button_padding", "Air inside an ordinary button."),
     ("ui_font_scale", "How big the text in the chrome is — tabs, sidebar, status line, menus, popups — as a fraction of the editor's font_size, so turning the code up turns the rest up with it."),
     ("tabbar_height", "Height of the tab strip."),
-    ("tabbar_padding", "Air around the tabs inside that strip."),
+    ("tabbar_padding", "Air around the tabs inside that strip. Left only by default: a tab reaches the top edge of the window, and the bottom is where it meets the document."),
     ("tab_padding", "Air inside one tab, around its name. Wider on the left than on the right on purpose: the right is measured to the close square, which is a box larger than the dot or the cross drawn inside it, so an equal number leaves the name looking flush against the edge while the mark looks spaced."),
     ("tab_spacing", "Gap between two tabs. The same as the strip's own left padding by default, so the air between two tabs is one margin, the same one the first tab keeps from the edge of the window."),
     ("tab_min_width", "How narrow a tab may be squeezed before the strip starts to scroll."),

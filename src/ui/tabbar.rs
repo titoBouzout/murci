@@ -86,8 +86,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // between that box's centre and the line its name and its close cross were
     // drawn on. The box wins: a mark inside a box is aligned to the box, and
     // the buttons beside it follow the same line so the whole bar reads as one
-    // row. What is left over is `tabbar_padding` of blank chrome above all of
-    // it, which is what that padding is for.
+    // row. Whatever `tabbar_padding` asks for above the tabs is blank chrome
+    // over the whole strip, buttons included — none of it by default, since a
+    // tab reaches the top edge of the window.
     let buttons_y = full.center().y;
     // The corner controls: the folder list, then the window's own buttons. They
     // belong in the window's top-right corner — and that corner is only this
