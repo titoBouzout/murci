@@ -23,8 +23,8 @@
   // Air inside one tab, around its name. Wider on the left than on the right on purpose: the right is measured to the close square, which is a box larger than the dot or the cross drawn inside it, so an equal number leaves the name looking flush against the edge while the mark looks spaced.
   "tab_padding": [2.0,4.0,2.0,8.0],
 
-  // Gap between two tabs.
-  "tab_spacing": 4.0,
+  // Gap between two tabs. The same as the strip's own left padding by default, so the air between two tabs is one margin, the same one the first tab keeps from the edge of the window.
+  "tab_spacing": 3.0,
 
   // How narrow a tab may be squeezed before the strip starts to scroll.
   "tab_min_width": 44.0,
