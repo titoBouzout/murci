@@ -481,11 +481,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.push(Action::DragWindow(state.win().id));
             crate::ui::handed_over_drag(ui.ctx());
         }
-        // Double-clicking the empty end of the strip is how every tabbed
-        // program asks for one more tab, and with no `+` on the bar it is the
-        // one that is here — a command, resolved by name like every other.
+        // And double-clicking it maximizes, the way double-clicking a title bar
+        // does everywhere else. This blank *is* the title bar — it is the thing
+        // you drag the window to the next screen by — so it answers the two
+        // gestures a title bar answers, and it answers them the same here and
+        // in the sidebar's corner strip, which is the same band of chrome. A
+        // command, resolved by name like every other, and it toggles: the
+        // desktop is asked whether the window is maximized when the action
+        // lands, because the user can have maximized it by other means.
         if response.double_clicked() {
-            actions.extend(crate::keymap::Command::NewFile.to_action(state));
+            actions.extend(crate::keymap::Command::MaximizeWindow.to_action(state));
         }
         // And right-clicking it is the same menu a tab has. `Target::None`
         // rather than a tab index: nothing here was pointed at, so every entry
@@ -650,7 +655,11 @@ fn paint_tab(
             rounding,
             match response.hovered() {
                 true => theme.chrome_active,
-                false => theme.tabbar.lerp_to_gamma(Color32::WHITE, 0.07),
+                // A lift of a few percent and no more: the bar came up a shade
+                // and the tabs on it came up with it, until an inactive tab was
+                // nearly as bright as the one in force. It only has to be
+                // enough to draw the edges of the box.
+                false => theme.tabbar.lerp_to_gamma(Color32::WHITE, 0.035),
             },
         );
     }

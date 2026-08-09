@@ -160,6 +160,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     actions.push(Action::DragWindow(state.win().id));
                     crate::ui::handed_over_drag(ui.ctx());
                 }
+                // And double-clicking it maximizes, exactly as the blank of the
+                // tab bar does: the two are one band across the top of the
+                // window, and a gesture that works on one half of a title bar
+                // and not the other is a title bar the user has to remember the
+                // shape of.
+                if grip.double_clicked() {
+                    actions.extend(crate::keymap::Command::MaximizeWindow.to_action(state));
+                }
                 let row = egui::vec2(ui.available_width(), height);
                 ui.allocate_ui_with_layout(
                     row,
