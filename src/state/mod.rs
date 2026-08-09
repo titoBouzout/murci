@@ -1821,6 +1821,20 @@ impl AppState {
                 });
             }
             Action::ShowText { label, text, syntax } => {
+                // Asked for twice is the same answer twice, and a second tab
+                // saying it is a second tab to close. The fourth rule has
+                // nothing to say about a buffer with no file under it, but the
+                // habit it describes is the right one here too: go to the one
+                // that is already open.
+                if let Some(open) = self
+                    .docs
+                    .iter()
+                    .find(|(_, doc)| doc.path.is_none() && doc.label.as_deref() == Some(&label))
+                    .map(|(id, _)| id)
+                {
+                    self.focus_doc(open);
+                    return;
+                }
                 let mut document = Document::new(None, Rope::from_str(&text));
                 document.label = Some(label);
                 document.syntax_choice = syntax;
@@ -4924,7 +4938,7 @@ impl AppState {
             .find(|(_, doc)| doc.commit.as_deref() == Some(&pending))
             .map(|(id, _)| id)
         {
-            self.git_focus_doc(id);
+            self.focus_doc(id);
             self.set_status("the message for this commit is already open");
             return;
         }
@@ -5245,7 +5259,7 @@ impl AppState {
                     false => text.clone(),
                 };
                 match doc {
-                    Some(doc) => self.git_focus_doc(doc),
+                    Some(doc) => self.focus_doc(doc),
                     None => {
                         let doc = self.git_buffer(&run, None, w);
                         self.git_append(doc, &format!("{said}\n"), w);
@@ -5277,7 +5291,7 @@ impl AppState {
 
         match doc {
             // Already read as it arrived; there is nothing left to place.
-            Some(doc) => self.git_focus_doc(doc),
+            Some(doc) => self.focus_doc(doc),
             // A short operation that turned out to have plenty to say — a
             // `pull` that merged twelve files — is a report, not a line.
             None if text.chars().count() > GIT_STATUS_MAX => {
@@ -5414,7 +5428,7 @@ impl AppState {
                 for view in self.views.values_mut().filter(|v| v.doc == id) {
                     view.clamp(0);
                 }
-                self.git_focus_doc(id);
+                self.focus_doc(id);
                 id
             }
             None => {
@@ -5445,7 +5459,7 @@ impl AppState {
 
     /// Bring the tab showing a document to the front, in whichever window has
     /// it: the answer to a question asked here may be showing over there.
-    fn git_focus_doc(&mut self, doc: DocId) {
+    fn focus_doc(&mut self, doc: DocId) {
         let found = self.windows.iter().find_map(|win| {
             win.tabs
                 .iter()
@@ -15028,6 +15042,31 @@ mod tests {
         state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
         assert!(state.win().report.is_none());
         assert!(state.language_tool.ignores_word("main"));
+    }
+
+    /// Text the editor made is one tab, however many times it is asked for:
+    /// the answer has not changed, and a second copy of it is a second tab to
+    /// close. The habit the fourth rule describes, for a buffer with no file
+    /// under it.
+    #[test]
+    fn asking_twice_for_the_same_answer_lands_in_the_same_tab() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let show = || Action::ShowText {
+            label: "Acknowledgements".to_string(),
+            text: "whose the syntaxes are".to_string(),
+            syntax: Some(std::sync::Arc::from("Markdown")),
+        };
+        state.apply(show(), &w);
+        let first = state.active_tab_id().expect("a tab");
+        assert_eq!(state.win().tabs.len(), 1);
+
+        // Somewhere else, and then asked again.
+        state.apply(Action::NewFile, &w);
+        assert_eq!(state.win().tabs.len(), 2);
+        state.apply(show(), &w);
+        assert_eq!(state.win().tabs.len(), 2, "a second copy was opened");
+        assert_eq!(state.active_tab_id(), Some(first), "not the one already open");
     }
 
     /// A map arrives saying what each run of text *is*; the window says what
