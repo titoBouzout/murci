@@ -77,6 +77,8 @@
   { "keys": "alt+f12", "command": "goto_type_definition" },
   { "keys": "ctrl+alt+f12", "command": "peek_type_definition" },
   { "keys": "ctrl+shift+f12", "command": "goto_implementation" },
+  { "keys": "f8", "command": "next_diagnostic" },
+  { "keys": "shift+f8", "command": "prev_diagnostic" },
   { "keys": "escape", "command": "close_popup" },
 
   { "keys": "f5", "command": "reload" },

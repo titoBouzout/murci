@@ -10,7 +10,7 @@ use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::state::action::Action;
 use crate::state::AppState;
-use crate::state::document::{DocId, Document};
+use crate::state::document::{DocId, Document, Severity};
 use crate::state::fold::Folds;
 use crate::state::tab::{Caret, EditOp, EditorView, Motion, TabId};
 use crate::syntax::Style;
@@ -343,12 +343,26 @@ fn draw(
     } else {
         0.0
     };
+    // The column at the far left, where a line the server complained about is
+    // marked. Outside the numbers rather than between them and the text: it is
+    // read down the edge of the window as a shape — where the problems are —
+    // and a mark that moved with the width of the line number would not be a
+    // column at all. Zero takes it away with the preference.
+    let diag_w = if has_gutter && state.settings().gutter_diagnostics {
+        metrics.diagnostic_width
+    } else {
+        0.0
+    };
     let gutter_edge = match (has_gutter, numbers) {
         (false, _) => 0.0,
         (true, true) => {
-            digits(line_count) as f32 * char_w + metrics.gutter_padding.horizontal() + 2.0 + fold_w
+            diag_w
+                + digits(line_count) as f32 * char_w
+                + metrics.gutter_padding.horizontal()
+                + 2.0
+                + fold_w
         }
-        (true, false) => metrics.gutter_padding.horizontal() + fold_w,
+        (true, false) => diag_w + metrics.gutter_padding.horizontal() + fold_w,
     };
     let gutter_w = gutter_edge + metrics.editor_padding.left;
 
@@ -1094,6 +1108,39 @@ fn draw(
             0.0,
             theme.gutter,
         );
+        // The worst thing the server has to say about each line on screen, one
+        // entry per laid-out line. Built once for the whole gutter rather than
+        // searched per row: the diagnostics are sorted by line, so the ones in
+        // the span on screen are a slice found by binary search, and what this
+        // costs is the problems *visible* — a file with a thousand of them
+        // three screens down costs nothing here.
+        //
+        // A folded line answers for the block it swallowed: the mark is the
+        // only thing left saying there is a problem under it, and the block's
+        // problems are another slice of the same sorted list.
+        let mut marks: Vec<Option<Severity>> = Vec::new();
+        if diag_w > 0.0 && !layout.lines.is_empty() {
+            marks = vec![None; layout.lines.len()];
+            let first = layout.lines[0].line;
+            let last = layout.lines[layout.lines.len() - 1].line;
+            let last = layout.lines.last().and_then(|l| l.folded).unwrap_or(last);
+            for item in doc.diagnostics_in(first..last + 1) {
+                // Which laid-out line owns it: the one it is on, or — when that
+                // line is hidden — the fold head above it, which is the last
+                // line laid out before it.
+                let at = layout.lines.partition_point(|l| l.line <= item.line);
+                let Some(index) = at.checked_sub(1) else {
+                    continue;
+                };
+                let entry = &layout.lines[index];
+                if entry.line != item.line && entry.folded.is_none_or(|end| item.line > end) {
+                    continue;
+                }
+                // Worst wins: `Severity` orders error first, so a line with
+                // both is a line with an error on it.
+                marks[index] = Some(marks[index].map_or(item.severity, |s| s.min(item.severity)));
+            }
+        }
         for (index, row) in layout.rows.iter().enumerate() {
             let entry = &layout.lines[row.line];
             let y = top + index as f32 * row_h - frac * row_h;
@@ -1114,6 +1161,28 @@ fn draw(
                 // "this line" across one band.
                 painter.rect_filled(band, 0.0, theme.bg);
                 painter.rect_filled(band, 0.0, theme.current_line);
+            }
+            // What the server said about this line, at the gutter's left edge.
+            // On the first row of a line, like the number and the arrow: a
+            // wrapped line is one line and gets one mark.
+            if let Some(severity) = marks.get(row.line).copied().flatten()
+                && row.range.0 == 0
+            {
+                let glyph = match severity {
+                    Severity::Error => crate::ui::icon::ERROR,
+                    Severity::Warning => crate::ui::icon::WARNING,
+                    _ => crate::ui::icon::INFO,
+                };
+                // Sized to the row rather than to the code: the mark is read as
+                // a shape down the edge, and a font-size icon beside a
+                // line-spaced row would sit in a puddle of air.
+                painter.text(
+                    Pos2::new(rect.left() + diag_w * 0.5, y + row_h * 0.5),
+                    Align2::CENTER_CENTER,
+                    glyph,
+                    FontId::proportional((diag_w * 0.85).min(row_h * 0.85)),
+                    theme.severity(severity),
+                );
             }
             // The arrow that folds this line's block, if it has one. Always
             // drawn, in the gutter's own dim colour until the pointer is on it:

@@ -194,6 +194,10 @@ pub struct Metrics {
     /// folds at all is `folding` in `settings.json`, which is a question about
     /// behaviour rather than about width.
     pub fold_width: f32,
+    /// How wide the column at the gutter's left edge is, where the mark for a
+    /// line the server complained about is drawn. Geometry only: whether that
+    /// mark is drawn at all is `gutter_diagnostics` in `settings.json`.
+    pub diagnostic_width: f32,
     /// Extra height given to every line of text, on top of the font's own.
     pub line_spacing: f32,
     /// How wide the minimap strip is. Dragged by its left edge, like the
@@ -287,6 +291,7 @@ impl Default for Metrics {
             editor_padding: Edges::new(3.0, 0.0, 0.0, 5.0),
             gutter_padding: Edges::symmetric(0.0, 8.0),
             fold_width: 12.0,
+            diagnostic_width: 16.0,
             line_spacing: 0.0,
             minimap_width: 90.0,
 
@@ -424,6 +429,7 @@ impl Metrics {
         self.editor_padding = edges(self.editor_padding);
         self.gutter_padding = edges(self.gutter_padding);
         self.fold_width = self.fold_width.clamp(0.0, 40.0);
+        self.diagnostic_width = self.diagnostic_width.clamp(0.0, 40.0);
         self.line_spacing = self.line_spacing.clamp(0.0, 20.0);
         // Narrower than this the diagram is a smear; wider and it is a second
         // editor nobody can read.
@@ -544,6 +550,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("editor_padding", "Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code."),
     ("gutter_padding", "Air on each side of the line numbers."),
     ("fold_width", "How wide the column of fold arrows beside the line numbers is, in points. Whether folding happens at all is `folding` in settings.json."),
+    ("diagnostic_width", "How wide the column at the gutter's left edge is, in points, where the mark for a line the language server complained about is drawn. Whether it is drawn at all is `gutter_diagnostics` in settings.json."),
     ("line_spacing", "Extra height given to every line of text, on top of the font's own."),
     ("minimap_width", "How wide the miniature of the document is, in points. Dragged by its left edge."),
     ("popup_rounding", "Corner radius of a popup's frame."),

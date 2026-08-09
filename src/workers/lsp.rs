@@ -2017,6 +2017,14 @@ fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Option<u64>, Vec<Diagno
                 .map(|s| s.to_string()),
         });
     }
+    // Sorted here, on the worker, because everything that reads them wants
+    // them in this order: the gutter marks are the ones in the span of lines on
+    // screen, found by binary search, and "the next problem after the caret" is
+    // the one after the caret's line. A server publishes in whatever order it
+    // found them, and sorting once per publish off the UI thread is what keeps
+    // both of those proportional to the answer rather than to the file's
+    // problems. Severity second, so the worst on a line is the first of them.
+    out.sort_by_key(|d| (d.line, d.start_u16, d.severity));
     Some((path, version, out))
 }
 

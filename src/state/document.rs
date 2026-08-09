@@ -467,6 +467,11 @@ pub struct Document {
     pub language: Language,
 
     pub highlights: Derived<HighlightMap>,
+    /// What the language server has complained about, **sorted by line** and
+    /// then by column and severity — `workers::lsp::parse_diagnostics` sorts
+    /// before sending, and everything here relies on it: the gutter marks are
+    /// found by binary search over the lines on screen (`diagnostics_in`), and
+    /// the worst on a line is the first of the ones on it.
     pub diagnostics: Derived<Vec<Diagnostic>>,
     /// What the prose checker says about the prose on screen. Windowed the way
     /// the highlights are — it is computed *from* them — so it describes the
@@ -743,6 +748,57 @@ impl Document {
             .collect();
         hit.sort_by_key(|d| d.severity);
         hit
+    }
+
+    /// The diagnostics that start on a line in `lines`, as a contiguous slice.
+    ///
+    /// This is how the gutter asks: they are sorted by line, so the ones on
+    /// screen are found by two binary searches and the marks cost the problems
+    /// *visible*, never the problems in the file.
+    pub fn diagnostics_in(&self, lines: std::ops::Range<usize>) -> &[Diagnostic] {
+        let Some(items) = self.diagnostics.get() else {
+            return &[];
+        };
+        let first = items.partition_point(|d| d.line < lines.start);
+        let last = items.partition_point(|d| d.line < lines.end);
+        &items[first..last]
+    }
+
+    /// The problem to go to from `at`: the next one along, or the previous one
+    /// when `back`, wrapping round the file so a cycle keeps cycling. `want`
+    /// narrows it to one severity — what the two counts on the status line are
+    /// each about — and `None` takes them all.
+    ///
+    /// Bounded by the problems in this file, which is the same bound
+    /// `diagnostics_at` accepts and for the same reason: it is asked once per
+    /// press, never per row and never per frame.
+    pub fn next_diagnostic(
+        &self,
+        at: usize,
+        want: Option<Severity>,
+        back: bool,
+    ) -> Option<&Diagnostic> {
+        let items = self.diagnostics.get()?;
+        let mine = || {
+            items
+                .iter()
+                .filter(|d| want.is_none_or(|s| d.severity == s))
+                .map(|d| (self.char_of_lsp(d.line, d.start_u16), d))
+        };
+        // Strictly past where the caret is, so pressing again moves on rather
+        // than landing on the same complaint for ever. Nothing past it means
+        // the end of the file was reached, and the answer starts over.
+        match back {
+            false => mine()
+                .filter(|(start, _)| *start > at)
+                .min_by_key(|(start, _)| *start)
+                .or_else(|| mine().min_by_key(|(start, _)| *start)),
+            true => mine()
+                .filter(|(start, _)| *start < at)
+                .max_by_key(|(start, _)| *start)
+                .or_else(|| mine().max_by_key(|(start, _)| *start)),
+        }
+        .map(|(_, d)| d)
     }
 
     /// What the prose checker says about the character at `at`, or nothing.

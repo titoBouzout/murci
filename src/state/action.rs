@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use crate::panels::PanelId;
-use crate::state::document::{Correction, DocId, Diagnostic};
+use crate::state::document::{Correction, DocId, Diagnostic, Severity};
 use crate::state::filetree::{DirListing, SearchHit, SelectMode};
 use crate::state::popup::Job;
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
@@ -396,6 +396,12 @@ pub enum Action {
     /// Show everything this view is hiding. Costs nothing: it is a list being
     /// emptied, not a document being read.
     UnfoldAll { tab: TabId },
+    /// Put the caret on the next problem the server reported in this view's
+    /// document — the previous one when `back` — wrapping at the end of the
+    /// file so the counts on the status line can be clicked round and round.
+    /// `severity` narrows it to the one those counts are each about; `None`
+    /// takes whatever comes next.
+    NextDiagnostic { tab: TabId, severity: Option<Severity>, back: bool },
     Undo { tab: TabId },
     Redo { tab: TabId },
     /// Ask the language server about a position: hover text, or where a

@@ -2272,6 +2272,9 @@ impl AppState {
             }
             Action::Fold { tab, at, how } => self.fold(tab, at, how),
             Action::UnfoldAll { tab } => self.refold(tab, |folds, _, _, _| folds.clear()),
+            Action::NextDiagnostic { tab, severity, back } => {
+                self.go_to_diagnostic(tab, severity, back)
+            }
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
             Action::LspQuery { view, kind, at, peek, auto } => {
@@ -5633,6 +5636,45 @@ impl AppState {
         if let Some(view) = self.views.get_mut(&jump.view) {
             view.set_cursor(jump.pos.min(len), false);
         }
+    }
+
+    /// Go to the next problem in this view's document, wrapping at the end.
+    ///
+    /// One view, not every view of the document: this is somebody reading their
+    /// way through the complaints in the file in front of them, and the other
+    /// views of it are other places somebody else is reading. The caret becomes
+    /// the only one for the same reason — arriving somewhere is a place, and
+    /// keeping the carets that were somewhere else would make the next press
+    /// ambiguous about which of them is being cycled.
+    ///
+    /// A target inside a folded block needs nothing here: a caret that arrives
+    /// somewhere hidden opens what hides it (`sync_folds`).
+    fn go_to_diagnostic(&mut self, view: TabId, severity: Option<document::Severity>, back: bool) {
+        let Some(doc_id) = self.views.get(&view).map(|v| v.doc) else {
+            return;
+        };
+        let Some(doc) = self.docs.get(doc_id) else { return };
+        let at = self.views.get(&view).map(|v| v.cursor()).unwrap_or(0);
+        let Some(item) = doc.next_diagnostic(at.min(doc.len_chars()), severity, back) else {
+            // Said plainly rather than passed over in silence: the counts on
+            // the status line are clickable, and a click that does nothing has
+            // to say why.
+            let what = severity.map(|s| s.label()).unwrap_or("problem");
+            self.set_status(format!("no {what} in this file"));
+            return;
+        };
+        let pos = doc.char_of_lsp(item.line, item.start_u16);
+        // The whole complaint, where the eye already is while the caret moves
+        // across the file: it is the reason for going there, and the squiggle
+        // it lands on only says that something is wrong.
+        let message = format!("{}: {}", item.line + 1, item.message);
+        if let Some(v) = self.views.get_mut(&view) {
+            v.set_cursor(pos, false);
+            // Arriving, not walking — the same as a definition or a symbol out
+            // of a list, so the problem is read with the code around it.
+            v.center_cursor = true;
+        }
+        self.set_status(message);
     }
 
     /// Apply a jump once the target file actually has a tab.
@@ -13603,6 +13645,100 @@ mod tests {
 
     fn at_line(state: &AppState, doc: DocId, line: usize) -> usize {
         state.docs[doc].line_range(line).0
+    }
+
+    /// The status line's counts are each a way through the problems they count:
+    /// the next one of that severity, wrapping at the end of the file so
+    /// pressing again keeps going round. A folded block does not hide the
+    /// answer — arriving inside one opens it.
+    #[test]
+    fn the_problems_are_cycled_one_severity_at_a_time() {
+        use crate::state::document::{Diagnostic, Severity};
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let at = |line, severity| Diagnostic {
+            line,
+            start_u16: 4,
+            end_line: line,
+            end_u16: 6,
+            severity,
+            message: format!("about line {}", line + 1),
+            source: None,
+        };
+        let version = state.docs[doc].version;
+        // Sorted by line, the way the worker sends them.
+        state.docs[doc].diagnostics.accept(
+            version,
+            vec![
+                at(1, Severity::Warning),
+                at(2, Severity::Error),
+                at(6, Severity::Error),
+            ],
+        );
+        let line_of = |state: &AppState| state.docs[doc].line_of(state.views[&tab].cursor());
+
+        let next = |severity| Action::NextDiagnostic { tab, severity, back: false };
+        state.apply(next(Some(Severity::Error)), &workers);
+        assert_eq!(line_of(&state), 2);
+        state.apply(next(Some(Severity::Error)), &workers);
+        assert_eq!(line_of(&state), 6);
+        // Past the last one there is the first one again.
+        state.apply(next(Some(Severity::Error)), &workers);
+        assert_eq!(line_of(&state), 2, "the cycle wraps");
+        // Warnings are their own cycle, and the one warning is always it.
+        state.apply(next(Some(Severity::Warning)), &workers);
+        assert_eq!(line_of(&state), 1);
+        // Nothing narrows it: whatever comes next, and backwards is the other
+        // way round the same ring.
+        state.apply(next(None), &workers);
+        assert_eq!(line_of(&state), 2);
+        state.apply(Action::NextDiagnostic { tab, severity: None, back: true }, &workers);
+        assert_eq!(line_of(&state), 1);
+        // One caret at the end of it: arriving somewhere is a place.
+        assert_eq!(state.views[&tab].carets().len(), 1);
+
+        // Inside a fold, which opens rather than leaving the caret out of sight.
+        state.apply(
+            Action::Fold { tab, at: Some(at_line(&state, doc, 0)), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        assert_eq!(state.views[&tab].folds.heads(), vec![0]);
+        state.apply(next(Some(Severity::Warning)), &workers);
+        state.sync_folds();
+        assert_eq!(line_of(&state), 1);
+        assert!(
+            !state.views[&tab].folds.hides(1),
+            "the block that hid the problem opened to show it"
+        );
+    }
+
+    /// What the gutter asks for: the problems on the lines it is about to
+    /// paint, as a slice of the sorted list rather than a walk of the file's.
+    #[test]
+    fn the_gutter_sees_only_the_problems_on_screen() {
+        use crate::state::document::{Diagnostic, Severity};
+        let (state, _tab, doc) = folded_state();
+        let at = |line| Diagnostic {
+            line,
+            start_u16: 0,
+            end_line: line,
+            end_u16: 1,
+            severity: Severity::Error,
+            message: String::new(),
+            source: None,
+        };
+        let mut document = Document::new(None, state.docs[doc].text.clone());
+        document.diagnostics.accept(0, vec![at(0), at(2), at(2), at(6)]);
+        let lines = |from, to| {
+            document
+                .diagnostics_in(from..to)
+                .iter()
+                .map(|d| d.line)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(2, 5), vec![2, 2]);
+        assert_eq!(lines(3, 6), Vec::<usize>::new());
+        assert_eq!(lines(0, 7), vec![0, 2, 2, 6]);
     }
 
     /// Folding hides the block under the line pointed at, and what is below it

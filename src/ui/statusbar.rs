@@ -488,19 +488,51 @@ fn lsp(
             .filter(|d| d.severity == Severity::Warning)
             .count();
         if errors + warnings > 0 {
-            fact(
+            // Each count is the way to the thing it counts: a click puts the
+            // caret on the next one of that severity and wraps at the end of
+            // the file, so pressing it repeatedly walks the file's errors —
+            // or its warnings — round and round.
+            //
+            // A `selectable_label` in the severity's own colour, like the
+            // branch at the other end: it reads as the fact it was, and the
+            // count is what says how far there is to walk. It resolves the
+            // command rather than the action, so the chord, the palette and
+            // this are one path.
+            let mut count = |ui: &mut egui::Ui, icon: &str, n: usize, color, severity, hint| {
+                let response = ui
+                    .scope_builder(egui::UiBuilder::new(), |ui| {
+                        ui.style_mut().spacing.button_padding.x = pad;
+                        ui.selectable_label(
+                            false,
+                            egui::RichText::new(format!("{icon} {n}"))
+                                .size(state.ui_font_size())
+                                .color(color),
+                        )
+                    })
+                    .inner;
+                super::tooltip::on(state, &response, hint);
+                if response.clicked() {
+                    actions.push(Action::RunCommand(Command::NextDiagnostic {
+                        severity: Some(severity),
+                        back: false,
+                    }));
+                }
+            };
+            count(
                 ui,
-                pad,
-                egui::RichText::new(format!("{} {warnings}", super::icon::WARNING))
-                    .size(state.ui_font_size())
-                    .color(theme.warning),
+                super::icon::WARNING,
+                warnings,
+                theme.warning,
+                Severity::Warning,
+                "warnings in this file: click to go to the next one",
             );
-            fact(
+            count(
                 ui,
-                pad,
-                egui::RichText::new(format!("{} {errors}", super::icon::ERROR))
-                    .size(state.ui_font_size())
-                    .color(theme.error),
+                super::icon::ERROR,
+                errors,
+                theme.error,
+                Severity::Error,
+                "errors in this file: click to go to the next one",
             );
         }
     }

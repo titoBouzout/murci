@@ -35,6 +35,9 @@
   // Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded.
   "folding": true,
 
+  // Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says.
+  "gutter_diagnostics": true,
+
   // Which colour scheme to draw with: a name from color-schemes/, or a built-in one.
   "color_scheme": "dark",
 

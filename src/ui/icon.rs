@@ -139,6 +139,9 @@ pub const LINK: &str = "\u{e250}"; // link
 pub const DOWNLOAD: &str = "\u{f090}"; // download
 pub const WARNING: &str = "\u{f083}"; // warning
 pub const ERROR: &str = "\u{f8b6}"; // error
+/// What the server said that is neither wrong nor suspect: an `Info` or a
+/// `Hint`, in the gutter beside the line it is about.
+pub const INFO: &str = "\u{e88e}"; // info
 /// What a switch in a menu wears: a box, ticked or empty. Both are drawn, never
 /// one and a blank — an empty box says "this can be turned on", and a gap says
 /// nothing at all.
@@ -409,6 +412,7 @@ mod tests {
             (super::DOWNLOAD, "DOWNLOAD"),
             (super::WARNING, "WARNING"),
             (super::ERROR, "ERROR"),
+            (super::INFO, "INFO"),
             (super::CHECK_BOX, "CHECK_BOX"),
             (super::CHECK_BOX_BLANK, "CHECK_BOX_BLANK"),
             (super::BRANCH, "BRANCH"),

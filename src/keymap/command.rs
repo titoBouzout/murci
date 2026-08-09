@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::panels::PanelId;
 use crate::state::action::{Action, ClipOp, Side};
 use crate::state::filetree::SelectMode;
+use crate::state::document::Severity;
 use crate::state::tab::{Case, EditOp, Occurrence, TabId, Transform};
 use crate::state::AppState;
 use crate::syntax::Language;
@@ -250,6 +251,11 @@ pub enum Command {
     ToggleFold,
     /// Everything the view is hiding, back on screen.
     UnfoldAll,
+    /// Go to the next thing the language server complained about — the one
+    /// before it when `back` — wrapping at the end of the file. `severity`
+    /// picks the errors alone or the warnings alone, which is what the two
+    /// counts on the status line are each about; `None` takes them all.
+    NextDiagnostic { severity: Option<Severity>, back: bool },
     /// Whether this window folds at all — the arrows, the commands and the
     /// mark in the text. Off shows everything.
     ToggleFolding,
@@ -457,6 +463,30 @@ impl Command {
             ("Unfold".into(), Command::Unfold),
             ("Toggle Fold".into(), Command::ToggleFold),
             ("Unfold All".into(), Command::UnfoldAll),
+            (
+                "Next Problem".into(),
+                Command::NextDiagnostic { severity: None, back: false },
+            ),
+            (
+                "Previous Problem".into(),
+                Command::NextDiagnostic { severity: None, back: true },
+            ),
+            (
+                "Next Error".into(),
+                Command::NextDiagnostic { severity: Some(Severity::Error), back: false },
+            ),
+            (
+                "Previous Error".into(),
+                Command::NextDiagnostic { severity: Some(Severity::Error), back: true },
+            ),
+            (
+                "Next Warning".into(),
+                Command::NextDiagnostic { severity: Some(Severity::Warning), back: false },
+            ),
+            (
+                "Previous Warning".into(),
+                Command::NextDiagnostic { severity: Some(Severity::Warning), back: true },
+            ),
             ("Toggle Folding".into(), Command::ToggleFolding),
             ("Select All".into(), Command::SelectAll),
             ("Select Line".into(), Command::SelectLine { add: false }),
@@ -955,6 +985,20 @@ impl Command {
             "unfold" => Command::Unfold,
             "toggle_fold" => Command::ToggleFold,
             "unfold_all" => Command::UnfoldAll,
+            "next_diagnostic" | "next_problem" => {
+                Command::NextDiagnostic { severity: None, back: false }
+            }
+            "prev_diagnostic" | "prev_problem" => {
+                Command::NextDiagnostic { severity: None, back: true }
+            }
+            "next_error" => Command::NextDiagnostic { severity: Some(Severity::Error), back: false },
+            "prev_error" => Command::NextDiagnostic { severity: Some(Severity::Error), back: true },
+            "next_warning" => {
+                Command::NextDiagnostic { severity: Some(Severity::Warning), back: false }
+            }
+            "prev_warning" => {
+                Command::NextDiagnostic { severity: Some(Severity::Warning), back: true }
+            }
             "toggle_folding" | "folding" => Command::ToggleFolding,
             "select_line" | "select_lines" => Command::SelectLine { add: flag("add")? },
             "select_word" => Command::SelectWord { add: flag("add")? },
@@ -1450,6 +1494,11 @@ impl Command {
                 how: crate::state::tab::FoldOp::Toggle,
             },
             Command::UnfoldAll => Action::UnfoldAll { tab: view? },
+            Command::NextDiagnostic { severity, back } => Action::NextDiagnostic {
+                tab: view?,
+                severity: *severity,
+                back: *back,
+            },
             Command::ToggleFolding => Action::ToggleFolding,
             Command::SelectLine { add } => Action::SelectLine {
                 tab: view?,
