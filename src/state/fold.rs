@@ -239,9 +239,9 @@ struct Row {
     /// everything else in the block.
     from: usize,
     to: usize,
-    /// Where a caret travelling forward lands when it steps out: past the
-    /// block, or back on the head when the block is the end of the file.
-    out: usize,
+    /// Whether this fold runs to the end of the document, so a caret
+    /// travelling forward out of it has nowhere past the block to land.
+    tail: bool,
 }
 
 /// One fold as the user made it, before anything is worked out from it: the
@@ -254,6 +254,23 @@ struct Row {
 struct Span {
     at: (usize, usize),
     lines: (usize, usize),
+}
+
+impl Row {
+    /// Where a caret travelling forward lands when it steps out of this fold:
+    /// the first character past the block, or — for a block that is the end of
+    /// the file, with nothing past it — back on the line that heads it.
+    ///
+    /// Worked out rather than stored. It was a field once, and a field is a
+    /// number somebody has to remember to move: it was left behind by the
+    /// shortcut in `edited` twice, once by omission and once because the
+    /// position it sat at was exactly the one a splice does not move.
+    fn out(&self) -> usize {
+        match self.tail {
+            true => self.from - 1,
+            false => self.to,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -472,9 +489,7 @@ impl Folds {
         let same_lines = edits
             .iter()
             .all(|e| !e.removed.contains('\n') && !e.inserted.contains('\n'));
-        for span in self.spans.iter_mut() {
-            span.at = (shift(span.at.0), shift(span.at.1));
-        }
+        self.shift_anchors(edits);
         if same_lines {
             // The rows keep their line numbers; every character offset they
             // carry has moved. All of them — `out` is where a motion steps to,
@@ -483,11 +498,36 @@ impl Folds {
             for row in self.rows.iter_mut() {
                 row.from = shift(row.from);
                 row.to = shift(row.to);
-                row.out = shift(row.out);
             }
             self.version = version;
             return;
         }
+        self.rebuild(text, version);
+    }
+
+    /// Move the anchors under a splice, and nothing else. The one thing every
+    /// path through [`Folds::edited`] agrees on.
+    fn shift_anchors(&mut self, edits: &[Edit]) {
+        for span in self.spans.iter_mut() {
+            span.at = (
+                super::document::map_position(span.at.0, edits),
+                super::document::map_position(span.at.1, edits),
+            );
+        }
+    }
+
+    /// What [`Folds::edited`] would answer with none of its shortcuts: the
+    /// anchors moved and everything worked out again from the text.
+    ///
+    /// The reference the shortcuts are checked against, and the reason there is
+    /// a test that checks them: a shortcut updates the derived numbers by hand,
+    /// so it is right until somebody adds a number and updates the rebuild
+    /// only. That has already happened once — `out`, where a motion steps to,
+    /// went un-shifted and sent the caret a few characters short of the end of
+    /// a block.
+    #[cfg(test)]
+    fn edited_the_long_way(&mut self, edits: &[Edit], text: &Rope, version: u64) {
+        self.shift_anchors(edits);
         self.rebuild(text, version);
     }
 
@@ -559,7 +599,7 @@ impl Folds {
                 before: 0,
                 from: 0,
                 to: 0,
-                out: 0,
+                tail: false,
             });
         }
         self.total(text);
@@ -575,9 +615,12 @@ impl Folds {
             row.before = self.hidden;
             self.hidden += row.end - row.head;
             row.from = line_end(text, row.head) + 1;
-            let tail = row.end + 1 >= lines;
-            row.to = if tail { len + 1 } else { text.line_to_char(row.end + 1) };
-            row.out = if tail { row.from - 1 } else { row.to };
+            row.tail = row.end + 1 >= lines;
+            row.to = if row.tail {
+                len + 1
+            } else {
+                text.line_to_char(row.end + 1)
+            };
         }
     }
 
@@ -649,7 +692,7 @@ impl Folds {
     /// inside a fold got there by arriving.
     pub fn step_out(&self, pos: usize, forward: bool) -> usize {
         match self.row_hiding(pos) {
-            Some(row) if forward => row.out,
+            Some(row) if forward => row.out(),
             Some(row) => row.from - 1,
             None => pos,
         }
@@ -675,6 +718,77 @@ mod tests {
         // The blank line between the two functions belongs to neither.
         assert!(foldable(&text, 4, 5));
         assert_eq!(extent(&text, 4, 5), Some(6));
+    }
+
+    /// Every shortcut in `edited` must answer exactly what the long way round
+    /// answers — for any edit, anywhere.
+    ///
+    /// This is a guard on a *class* of bug rather than on a case. A shortcut
+    /// updates the derived numbers by hand, so it stays right only as long as
+    /// nobody adds a number and updates the rebuild alone; that has happened
+    /// once already, and this fails the moment it happens again. `Folds` is
+    /// compared whole — anchors, rows, hidden count, version — so a field added
+    /// tomorrow is covered without anybody remembering to come back here.
+    #[test]
+    fn every_shortcut_agrees_with_working_it_out_again() {
+        // A file with two blocks, one nested, and one that runs to the end —
+        // which is the case with no character after it to step out to.
+        let base = "fn a() {\n    one();\n    if x {\n        deep();\n    }\n}\n\nfn b() {\n    two();";
+        let heads = [0usize, 2, 7];
+
+        let mut cases = 0;
+        for head_set in [&heads[..1], &heads[..2], &heads[..], &heads[2..]] {
+            let text = Rope::from_str(base);
+            let mut folds = Folds::default();
+            folds.set_heads(&text, 1, 4, head_set);
+            assert!(!folds.is_empty(), "the fixture folded nothing");
+
+            // Every position that means something to a fold — above it, on its
+            // head, inside it, on its last hidden line, just after it, and the
+            // end of the file — times every shape of edit.
+            let mut spots: Vec<usize> = vec![0, text.len_chars()];
+            for line in 0..text.len_lines() {
+                spots.push(text.line_to_char(line));
+                spots.push(line_end(&text, line));
+            }
+            spots.sort_unstable();
+            spots.dedup();
+
+            for at in spots {
+                for inserted in ["", "x", "xy", "\n", "a\nb", "\n\n"] {
+                    for removed in [0usize, 1, 3, 12, 40] {
+                        let removed = removed.min(text.len_chars() - at);
+                        if removed == 0 && inserted.is_empty() {
+                            continue;
+                        }
+                        let edit = Edit {
+                            start: at,
+                            removed: text.slice(at..at + removed).to_string(),
+                            inserted: inserted.to_string(),
+                        };
+                        let mut after = text.clone();
+                        if removed > 0 {
+                            after.remove(at..at + removed);
+                        }
+                        if !inserted.is_empty() {
+                            after.insert(at, inserted);
+                        }
+
+                        let edits = std::slice::from_ref(&edit);
+                        let mut fast = folds.clone();
+                        fast.edited(edits, &after, 2);
+                        let mut slow = folds.clone();
+                        slow.edited_the_long_way(edits, &after, 2);
+                        assert_eq!(
+                            fast, slow,
+                            "at {at}, -{removed} +{inserted:?}, heads {head_set:?}"
+                        );
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert!(cases > 1000, "only {cases} cases: the matrix collapsed");
     }
 
     /// A blank line or two between a head and its body is a gap in the block,
