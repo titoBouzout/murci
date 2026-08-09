@@ -18,7 +18,7 @@
   "tabbar_padding": [3.0,0.0,0.0,3.0],
 
   // Air inside one tab, around its name.
-  "tab_padding": [2.0,6.0,2.0,6.0],
+  "tab_padding": [2.0,4.0,2.0,4.0],
 
   // Gap between two tabs.
   "tab_spacing": 4.0,

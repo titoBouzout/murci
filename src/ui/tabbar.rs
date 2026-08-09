@@ -7,11 +7,17 @@ use crate::user::menus::MenuId;
 
 /// Below this a tab has no room for a name, so it does not try to draw one.
 const NAMED: f32 = 44.0;
-/// The square you click to close a tab, and the air between it and the name.
-/// The tab reserves exactly this much for it — it used to reserve half again
-/// as much, which read as a hole between the title and the cross.
+/// The square you click to close a tab — and the square the dot showing it is
+/// unsaved is drawn in, since the two take turns in one place. The tab reserves
+/// exactly this much for it and no more, which is what stops a hole opening
+/// between the title and the cross.
+///
+/// The air on each side of that square is `tab_padding.right`, both sides the
+/// same: the mark is a thing inside the tab, and a thing inside a box sits at
+/// an equal distance from what is beside it and from the edge it is against.
+/// It used to be 3 points from the name and a padding from the edge, so the
+/// dot and the cross rode against the right-hand side of every tab.
 const CLOSE_BOX: f32 = 15.0;
-const CLOSE_GAP: f32 = 3.0;
 /// The buttons at the right-hand end: the folder list and the window's own.
 const BUTTON_W: f32 = 28.0;
 /// Points of wheel travel that count as one notch, for the devices that report
@@ -135,7 +141,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // one — and it stops at `squeezed`, where the name is gone and only the
     // close target is left to preserve.
     let font = FontId::proportional(11.0);
-    let reserved = metrics.tab_padding.horizontal() + CLOSE_BOX + CLOSE_GAP;
+    // The name's own width, plus the padding at both ends, plus the close
+    // square and the air before it — which is a padding too, so the mark is
+    // spaced the same from the name as from the edge.
+    let reserved = metrics.tab_padding.horizontal() + CLOSE_BOX + metrics.tab_padding.right;
     let natural: Vec<f32> = state
         .win()
         .tabs
@@ -664,12 +673,13 @@ fn paint_tab(
         );
     }
 
-    // The close affordance sits against the tab's right padding, and the name
-    // stops one gap short of it — no reserve wider than the thing reserved.
+    // The close affordance sits a padding in from the tab's right edge, and the
+    // name stops a padding short of it — the same number on both sides of it,
+    // and no reserve wider than the thing reserved.
     //
     // Its middle is the tab's middle — the box it is drawn inside — which is
-    // also the line the `+` and the window's buttons are on, since those are
-    // centred on the same padded rect. It used to be offset up by half
+    // also the line the window's buttons are on, since those are centred on the
+    // same padded rect. It used to be offset up by half
     // `tabbar_padding` to sit on the unpadded bar's centre instead, which left
     // every dirty dot and close cross floating a point and a half above the
     // middle of its own tab.
@@ -694,7 +704,7 @@ fn paint_tab(
         let label_rect = Rect::from_min_max(
             rect.left_top() + Vec2::new(metrics.tab_padding.left, metrics.tab_padding.top),
             Pos2::new(
-                close_box.left() - CLOSE_GAP,
+                close_box.left() - metrics.tab_padding.right,
                 rect.bottom() - metrics.tab_padding.bottom,
             ),
         );
