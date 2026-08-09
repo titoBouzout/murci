@@ -254,7 +254,7 @@ fn claim_drop(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: 
 /// the editor paints itself already reads `state.theme()`, which is this
 /// window's; this is for the parts egui draws.
 fn dress(ctx: &egui::Context, state: &AppState, applied: &mut (String, u64)) {
-    let now = (state.settings().color_scheme.clone(), state.theme_rev);
+    let now = (state.settings().syntax_colors.clone(), state.theme_rev);
     if *applied == now {
         return;
     }

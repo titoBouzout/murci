@@ -156,45 +156,51 @@ pub const RADIO_OFF: &str = "\u{e836}"; // radio_button_unchecked
 /// What to draw beside a symbol in the list of what a file declares, and what
 /// colour to draw it in.
 ///
-/// The number is the protocol's `SymbolKind`, and the colour is the one the
-/// *text* of that kind is drawn in — a function's icon is the colour functions
-/// are in the file it came from, a string's the colour of strings. So the list
-/// reads as the file does, and switching colour scheme moves both together
-/// rather than leaving a palette of colours from the scheme before last.
+/// The number is the protocol's `SymbolKind`, and the colour is named as a
+/// *scope* — the same vocabulary a syntax colour scheme writes its rules in —
+/// so that a function's icon is the colour functions are in the file it came
+/// from and a string's is the colour of strings. The list reads as the file
+/// does, and switching schemes moves both together.
 ///
-/// Kinds nothing sensible maps to get the label glyph and the default colour,
-/// which is a mark that says "something is here" without claiming to know
-/// what. A server that invents a kind number is one of those.
-pub fn symbol(kind: u32) -> (&'static str, crate::syntax::Style) {
-    use crate::syntax::Style;
+/// A scope rather than a colour because there is no text here to read a scope
+/// stack off: a completion row is a kind and a label, arriving from a language
+/// server with no document under it. The names used are in
+/// [`crate::user::syntax_colors::NAMED`], which is the short list every scheme
+/// is asked about once when it is read.
+///
+/// Kinds nothing sensible maps to get the label glyph and the plain
+/// foreground, which is a mark that says "something is here" without claiming
+/// to know what. A server that invents a kind number is one of those.
+pub fn symbol(kind: u32) -> (&'static str, &'static str) {
+    const PLAIN: &str = "";
     match kind {
-        1 => (FILE, Style::Default),                    // File
-        2 => ("\u{e8f0}", Style::Namespace),            // Module      view_module
-        3 => ("\u{e97a}", Style::Namespace),            // Namespace   account_tree
-        4 => (FOLDER, Style::Namespace),                // Package
-        5 => ("\u{e72c}", Style::Type),                 // Class       category
-        6 => ("\u{e24a}", Style::Function),             // Method      functions
-        7 => ("\u{e893}", Style::Property),             // Property    label
-        8 => ("\u{e893}", Style::Property),             // Field
-        9 => ("\u{e24a}", Style::Constructor),          // Constructor
-        10 => ("\u{e896}", Style::Type),                // Enum        list
-        11 => ("\u{e87b}", Style::Type),                // Interface   extension
-        12 => ("\u{e24a}", Style::Function),            // Function
-        13 => ("\u{e86f}", Style::Variable),            // Variable    code
-        14 => ("\u{e899}", Style::Constant),            // Constant    lock
-        15 => ("\u{e262}", Style::String),              // String      text_fields
-        16 => ("\u{e400}", Style::Number),              // Number      looks_one
-        17 => ("\u{e836}", Style::Keyword),             // Boolean     radio_button
-        18 => ("\u{e896}", Style::Type),                // Array
-        19 => ("\u{e1bd}", Style::Type),                // Object      widgets
-        20 => ("\u{e893}", Style::Property),            // Key
-        21 => ("\u{e836}", Style::Keyword),             // Null
-        22 => ("\u{e893}", Style::Constant),            // EnumMember
-        23 => ("\u{e72c}", Style::Type),                // Struct
-        24 => ("\u{e87b}", Style::Function),            // Event
-        25 => ("\u{e8b8}", Style::Operator),            // Operator    settings
-        26 => ("\u{e86f}", Style::Type),                // TypeParameter
-        _ => ("\u{e893}", Style::Default),
+        1 => (FILE, PLAIN),                              // File
+        2 => ("\u{e8f0}", "entity.name.namespace"),      // Module      view_module
+        3 => ("\u{e97a}", "entity.name.namespace"),      // Namespace   account_tree
+        4 => (FOLDER, "entity.name.namespace"),          // Package
+        5 => ("\u{e72c}", "entity.name.type"),           // Class       category
+        6 => ("\u{e24a}", "entity.name.function"),       // Method      functions
+        7 => ("\u{e893}", "variable.other.member"),      // Property    label
+        8 => ("\u{e893}", "variable.other.member"),      // Field
+        9 => ("\u{e24a}", "entity.name.type"),           // Constructor
+        10 => ("\u{e896}", "entity.name.type"),          // Enum        list
+        11 => ("\u{e87b}", "entity.name.type"),          // Interface   extension
+        12 => ("\u{e24a}", "entity.name.function"),      // Function
+        13 => ("\u{e86f}", "variable"),                  // Variable    code
+        14 => ("\u{e899}", "constant"),                  // Constant    lock
+        15 => ("\u{e262}", "string"),                    // String      text_fields
+        16 => ("\u{e400}", "constant.numeric"),          // Number      looks_one
+        17 => ("\u{e836}", "keyword"),                   // Boolean     radio_button
+        18 => ("\u{e896}", "entity.name.type"),          // Array
+        19 => ("\u{e1bd}", "entity.name.type"),          // Object      widgets
+        20 => ("\u{e893}", "variable.other.member"),     // Key
+        21 => ("\u{e836}", "keyword"),                   // Null
+        22 => ("\u{e893}", "constant"),                  // EnumMember
+        23 => ("\u{e72c}", "entity.name.type"),          // Struct
+        24 => ("\u{e87b}", "entity.name.function"),      // Event
+        25 => ("\u{e8b8}", "keyword.operator"),          // Operator    settings
+        26 => ("\u{e86f}", "entity.name.type"),          // TypeParameter
+        _ => ("\u{e893}", PLAIN),
     }
 }
 

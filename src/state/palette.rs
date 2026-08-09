@@ -30,7 +30,7 @@ use crate::state::action::Action;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Kind {
     Command,
-    ColorScheme,
+    SyntaxColors,
     Folder,
     /// Go to a line. The one kind with nothing to list: the answer is the
     /// number the user types, so there is no row to pick and the query *is*
@@ -58,7 +58,7 @@ impl Kind {
     pub fn hint(&self) -> &str {
         match self {
             Kind::Command => "run a command",
-            Kind::ColorScheme => "pick a colour scheme",
+            Kind::SyntaxColors => "pick the colours of the code",
             Kind::Folder => "open a folder you have worked in",
             Kind::Line => "go to line",
             Kind::Symbol => "go to a symbol in this file",
@@ -173,7 +173,7 @@ impl Row {
     pub fn action(&self) -> Action {
         match &self.value {
             Value::Command(command) => Action::RunCommand(command.clone()),
-            Value::Scheme(name) => Action::SetColorScheme(name.clone()),
+            Value::Scheme(name) => Action::SetSyntaxColors(name.clone()),
             Value::Folder(path) => Action::AddTreeRoot(path.clone()),
             Value::Git { op, paths, branch } => Action::GitRun {
                 op: op.with_text(branch),
@@ -237,8 +237,8 @@ impl Palette {
 
     /// Every colour scheme there is, opened at the one in force — so the chord
     /// and Escape leave you exactly where you were.
-    pub fn color_schemes(current: &str) -> Palette {
-        let rows: Vec<Row> = crate::user::schemes::list()
+    pub fn syntax_colors(current: &str) -> Palette {
+        let rows: Vec<Row> = crate::user::syntax_colors::list()
             .into_iter()
             .map(|entry| Row::plain(entry.caption, Value::Scheme(entry.name)))
             .collect();
@@ -247,7 +247,7 @@ impl Palette {
             .position(|row| matches!(&row.value, Value::Scheme(name) if name == current))
             .unwrap_or(0);
         Palette {
-            kind: Kind::ColorScheme,
+            kind: Kind::SyntaxColors,
             rows,
             query: String::new(),
             selected,

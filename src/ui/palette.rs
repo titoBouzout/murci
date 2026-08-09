@@ -198,13 +198,13 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                                 0.0,
                             );
                         if let Some(kind) = row.symbol {
-                            let (glyph, style) = crate::ui::icon::symbol(kind);
+                            let (glyph, scope) = crate::ui::icon::symbol(kind);
                             ui.painter().text(
                                 left + Vec2::new(ICON_W * 0.5, 0.0),
                                 egui::Align2::CENTER_CENTER,
                                 glyph,
                                 egui::FontId::proportional(metrics.icon_size),
-                                theme.style(style),
+                                theme.syntax.of_named(scope),
                             );
                             left.x += ICON_W + 4.0;
                         }

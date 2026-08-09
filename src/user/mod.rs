@@ -19,6 +19,7 @@
 //! Every function here touches the filesystem, so none of them may be called
 //! from the UI thread — dispatch through the fs worker or a one-shot thread.
 
+pub mod colors;
 pub mod folders;
 pub mod git;
 pub mod jsonc;
@@ -26,7 +27,7 @@ pub mod language_tool;
 pub mod lsp;
 pub mod menus;
 pub mod places;
-pub mod schemes;
+pub mod syntax_colors;
 pub mod session;
 pub mod settings;
 pub mod theme;
@@ -41,11 +42,24 @@ pub const DEFAULT_MOUSEMAP: &str = include_str!("../../assets/shortcuts/mousemap
 /// What the editor does, as opposed to what it looks like: `settings/` holds
 /// the preferences and the prose checker's configuration, both of them answers
 /// to "how should it behave".
+///
+/// Two files, because there are two questions: `settings.json` is the
+/// *application* — the window, the sidebar, the pointer, what the desktop is
+/// asked to do — and `editor.json` is the *code*: what the text view draws,
+/// how it draws it, and what typing in it does. One struct behind both, so
+/// nothing in the program has to know which file an answer came from.
 pub const SETTINGS: &str = "settings/settings.json";
-/// What it looks like: the geometry, and beside it the colours it is drawn in.
-/// One folder, because a look is the two of them together — you tune
-/// `theme.json` and swap a scheme, and both questions are asked here.
+pub const EDITOR: &str = "settings/editor.json";
+/// What it looks like: the geometry in one file, the colours of the interface
+/// in the other. One folder, because a look is the two of them together — you
+/// tune the gaps and you pick the colours in the same sitting.
+///
+/// Neither of them is the colour of the *code*: that is a scheme in
+/// `syntaxes-colors/`, which is a different question asked by a different
+/// person, and calling both of them "the theme" is what made "switch colour
+/// scheme" sound like it would move the sidebar.
 pub const THEME: &str = "theme/theme.json";
+pub const COLORS: &str = "theme/colors.json";
 /// The two maps live together, because they are one question — what an input
 /// means — asked of two devices.
 pub const KEYMAP: &str = "shortcuts/keymap.json";
@@ -57,9 +71,6 @@ pub const SESSION: &str = "session/session.json";
 /// Where the user drops `.sublime-syntax` files of their own. A folder rather
 /// than a file, so adding a language is copying something in.
 pub const SYNTAXES_README: &str = "syntaxes/README.md";
-/// Same idea for colours: a folder of `.json` files, one scheme each, and
-/// adding one is copying it in.
-pub const SCHEMES_DIR: &str = "theme/color-schemes";
 /// Fonts the user drops in, the way they drop in schemes and syntaxes. Named
 /// by `settings.json`; a name nothing answers to leaves the built-in font in
 /// force rather than being an error, because the editor still has to be
@@ -73,13 +84,14 @@ pub const FONTS_README: &str = "fonts/README.md";
 /// from the moment the folder exists.
 ///
 /// `assets/` is laid out the same way, so each template sits at the path it
-/// will have in the user folder — `assets/theme/color-schemes/dark.json`
-/// becomes `<user>/theme/color-schemes/dark.json`. Sorting the folder by the
+/// will have in the user folder — `assets/theme/colors.json`
+/// becomes `<user>/theme/colors.json`. Sorting the folder by the
 /// question a file answers is only half the job if the copy it is made from is
 /// somewhere else entirely; a file that moves here moves there in the same
 /// change.
 const TEMPLATES: &[(&str, &str)] = &[
     (SETTINGS, settings::DEFAULT_SETTINGS),
+    (EDITOR, settings::DEFAULT_EDITOR),
     (THEME, theme::DEFAULT_THEME),
     (language_tool::LANGUAGE_TOOL, language_tool::DEFAULT_LANGUAGE_TOOL),
     (lsp::LSP, lsp::DEFAULT_LSP),
@@ -106,9 +118,10 @@ const TEMPLATES: &[(&str, &str)] = &[
         include_str!("../../assets/syntaxes/README.md"),
     ),
     (
-        schemes::README,
-        include_str!("../../assets/theme/color-schemes/README.md"),
+        syntax_colors::README,
+        include_str!("../../assets/syntaxes-colors/README.md"),
     ),
+    (COLORS, colors::DEFAULT_COLORS),
     (FONTS_README, include_str!("../../assets/fonts/README.md")),
 ];
 
@@ -311,6 +324,10 @@ pub fn settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join(SETTINGS))
 }
 
+pub fn editor_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(EDITOR))
+}
+
 pub fn theme_path() -> Option<PathBuf> {
     dir().map(|d| d.join(THEME))
 }
@@ -344,11 +361,10 @@ pub fn git_settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join(git::GIT))
 }
 
-/// The folder of colour schemes. One `.json` per scheme, listed when the
-/// switcher is opened and read when one is picked — never both at once, and
-/// never at start-up.
-pub fn schemes_dir() -> Option<PathBuf> {
-    dir().map(|d| d.join(SCHEMES_DIR))
+/// The colours of the interface. Written back when one changes, the way
+/// `theme.json` is.
+pub fn colors_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(COLORS))
 }
 
 /// The folder of fonts. Read once, at start and on a settings reload: adding a
@@ -384,10 +400,14 @@ pub fn undo_path() -> Option<PathBuf> {
 /// ignoring a word would quietly undo their zoom.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum UserFile {
-    /// `settings.json`: how the editor behaves.
+    /// `settings.json` or `editor.json`: how the editor behaves. One kind for
+    /// the two of them, because they are one struct: re-reading either means
+    /// reading both, which is `Settings::load`.
     Settings,
-    /// `theme.json` or a scheme under `color-schemes/`: how it looks.
+    /// `theme.json` or `colors.json`: how the editor itself looks.
     Theme,
+    /// A scheme under `syntaxes-colors/`: how the code looks.
+    SyntaxColors,
     /// `keymap.json` or `mousemap.json`: what an input means.
     Keymap,
     /// One of `menus/`.
@@ -407,17 +427,17 @@ pub enum UserFile {
 /// have to re-read it to stay in step.
 pub fn user_file(path: &Path) -> Option<UserFile> {
     let is = |p: Option<PathBuf>| p.is_some_and(|p| p == path);
-    if is(settings_path()) {
+    if is(settings_path()) || is(editor_path()) {
         return Some(UserFile::Settings);
     }
-    if is(theme_path()) {
+    if is(theme_path()) || is(colors_path()) {
         return Some(UserFile::Theme);
     }
-    // A scheme is only reread when it is picked, but the one in force is in
-    // the theme the editor is drawing with right now, so saving it has to
-    // reach the screen the way editing `theme.json` does.
-    if schemes_dir().is_some_and(|d| path.parent() == Some(d.as_path())) {
-        return Some(UserFile::Theme);
+    // A scheme is only reread when it is picked, but the one in force is what
+    // the editor is colouring with right now, so saving it has to reach the
+    // screen the way editing `theme.json` does.
+    if syntax_colors::dir().is_some_and(|d| path.parent() == Some(d.as_path())) {
+        return Some(UserFile::SyntaxColors);
     }
     if is(keymap_path()) || is(mousemap_path()) {
         return Some(UserFile::Keymap);
@@ -598,7 +618,7 @@ mod tests {
             (SESSION, "{ \"tabs\": [] }"),
             (folders::FOLDERS, "[\"/tmp\"]"),
             (language_tool::IGNORED_WORDS, "[\"rustacean\"]"),
-            ("theme/color-schemes/mine.json", "{}"),
+            ("syntaxes-colors/mine.tmTheme", "<plist/>"),
             ("syntaxes/mine.sublime-syntax", "name: mine"),
         ] {
             std::fs::write(dir.join(name), text).unwrap();
@@ -619,7 +639,7 @@ mod tests {
             (SESSION, "{ \"tabs\": [] }"),
             (folders::FOLDERS, "[\"/tmp\"]"),
             (language_tool::IGNORED_WORDS, "[\"rustacean\"]"),
-            ("theme/color-schemes/mine.json", "{}"),
+            ("syntaxes-colors/mine.tmTheme", "<plist/>"),
             ("syntaxes/mine.sublime-syntax", "name: mine"),
         ] {
             assert_eq!(
@@ -637,7 +657,9 @@ mod tests {
 fn path_for(name: &str) -> Option<PathBuf> {
     match name {
         SETTINGS => settings_path(),
+        EDITOR => editor_path(),
         THEME => theme_path(),
+        COLORS => colors_path(),
         folders::FOLDERS => folders::path(),
         KEYMAP => keymap_path(),
         MOUSEMAP => mousemap_path(),

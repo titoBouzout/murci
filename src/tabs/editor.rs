@@ -13,7 +13,6 @@ use crate::state::AppState;
 use crate::state::document::{DocId, Document, Severity};
 use crate::state::fold::Folds;
 use crate::state::tab::{Caret, EditOp, EditorView, Motion, TabId};
-use crate::syntax::Style;
 use crate::ui::theme::Theme;
 use crate::user::settings::CaretStyle;
 use crate::ui::Ctx;
@@ -835,11 +834,20 @@ fn draw(
 
         // Text, one draw call per contiguous style run, clipped to this row.
         let spans = highlights.map(|h| h.line(line.line)).unwrap_or(&[]);
+        // What those spans come to in colour, under this window's syntax
+        // scheme. Worked out when the map arrived, never here: a frame is not
+        // the place to run a scheme's seventy selectors over a scope stack.
+        let palette = highlights.and_then(|h| h.palette(theme.syntax.key));
+        let color_of = |scope: u32| {
+            palette
+                .and_then(|p| p.get(scope as usize).copied())
+                .unwrap_or(theme.syntax.foreground)
+        };
         // The runs this line wants heavier — a hover's emphasis, and nothing
         // at all in a file. Found by binary search, so a row pays for its own.
         let strong = doc.emphasis_on(line.line);
         let chars = &line.chars;
-        let emit = |from: usize, to: usize, style: Style, painter: &egui::Painter| {
+        let emit = |from: usize, to: usize, color: Color32, painter: &egui::Painter| {
             let from = from.clamp(row_start, row_end);
             let to = to.clamp(row_start, row_end);
             let (a, b) = (cols[from.min(n)] as usize, cols[to.min(n)] as usize);
@@ -856,7 +864,7 @@ fn draw(
                 Align2::LEFT_TOP,
                 text,
                 font.clone(),
-                theme.style(style),
+                color,
             );
             // Bold, without a bold font: the same glyphs a hair to the right,
             // which is what a monospace layout can afford — a real bold face
@@ -880,7 +888,7 @@ fn draw(
                     Align2::LEFT_TOP,
                     over,
                     font.clone(),
-                    theme.style(style),
+                    color,
                 );
             }
         };
@@ -892,15 +900,15 @@ fn draw(
                 continue;
             }
             if s > col {
-                emit(col, s, Style::Default, &painter);
+                emit(col, s, theme.syntax.foreground, &painter);
             }
             if e > s {
-                emit(s, e, span.style, &painter);
+                emit(s, e, color_of(span.scope), &painter);
             }
             col = e.max(col);
         }
         if col < row_end {
-            emit(col, row_end, Style::Default, &painter);
+            emit(col, row_end, theme.syntax.foreground, &painter);
         }
 
         // What the text pass left blank: the name of a character that draws
@@ -3650,6 +3658,7 @@ fn draw_minimap(
     let last = (map_first + map_rows + 1).min(visible_count);
     let y_of = |row: usize| rail.rect.top() + (row as f32 - rail.map_top) * MAP_ROW_H;
     let highlights = doc.highlights.get();
+    let palette = highlights.and_then(|h| h.palette(theme.syntax.key));
 
     // The caret's line, banded here as it is in the text — the minimap is a
     // map, and a map that does not say where you are is half of one. Only the
@@ -3720,11 +3729,14 @@ fn draw_minimap(
             while span_at < spans.len() && (spans[span_at].end as usize) <= i {
                 span_at += 1;
             }
-            let style = match spans.get(span_at) {
-                Some(span) if (span.start as usize) <= i => span.style,
-                _ => Style::Default,
+            let scope = match spans.get(span_at) {
+                Some(span) if (span.start as usize) <= i => Some(span.scope),
+                _ => None,
             };
-            let color = theme.style(style).gamma_multiply(MAP_DIM);
+            let color = scope
+                .and_then(|scope| palette?.get(scope as usize).copied())
+                .unwrap_or(theme.syntax.foreground)
+                .gamma_multiply(MAP_DIM);
             match run {
                 Some((_, current)) if current == color => {}
                 _ => {

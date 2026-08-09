@@ -1,45 +1,6 @@
 {
-  // Size of the text in the editor, in points.
-  "font_size": 14.0,
-
-  // How many columns wide a tab character is drawn.
-  "tab_width": 4,
-
   // Scale of the whole interface — chrome, spacing and text together.
   "zoom": 1.0,
-
-  // Wrap long lines to the width of the view instead of scrolling sideways.
-  "word_wrap": false,
-
-  // Draw the miniature of the document instead of a plain scrollbar.
-  "minimap": true,
-
-  // Whether the plain scrollbar is drawn beside the minimap as well, at the window's edge. A view with no minimap always has the scrollbar: there it is the only thing that says the document is longer than the window.
-  "minimap_scrollbar": true,
-
-  // Band the line each caret is on, and every line a selection reaches into.
-  "current_line": true,
-
-  // Draw a dot where a space is and an arrow where a tab is. Characters with no glyph at all — a zero-width space, a non-breaking space, a bidi override — are named on screen whatever this says.
-  "show_whitespace": false,
-
-  // Rule a hairline down each level of indentation.
-  "indent_guides": true,
-
-  // Draw the strip down the left edge: the line numbers, the band each caret's line carries across it, and the rule between it and the code.
-  "show_gutter": true,
-
-  // Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on.
-  "show_line_numbers": true,
-
-  // Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded.
-  "folding": true,
-
-  // Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says.
-  "gutter_diagnostics": true,
-
-  // Which colour scheme to draw with: a name from color-schemes/, or a built-in one.
-  "color_scheme": "dark",
 
   // The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it.
   "font": "",
@@ -59,68 +20,17 @@
   // Whether the folders a row hangs under stay pinned to the top of the sidebar once they have scrolled off it. Off: a folder scrolls away like any other row, and what is on screen does not say what it is inside.
   "tree_sticky_parents": true,
 
-  // Let a view scroll past the last line, leaving the end of the file above the bottom.
-  "scroll_past_end": true,
-
-  // How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is.
-  "scroll_off": 0,
-
   // Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately.
   "smooth_scrolling": false,
-
-  // How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid.
-  "caret_blink_ms": 1600,
-
-  // Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does.
-  "caret_blink_smooth": true,
-
-  // What shape the caret is: "thin" — a hairline between two characters — "line", the same thing at the width most editors draw it, "block" over the character it is on, or "underline" under it.
-  "caret_style": "thin",
 
   // How long the mouse pointer is hidden after a keystroke, in milliseconds. It goes as you start typing and comes back the moment the pointer is moved; this is only how long it stays away when nobody touches it. 0 leaves it visible always.
   "pointer_hide_ms": 1500,
 
-  // Whether a popup bands the line its caret is on, the way the editor does.
-  "popup_current_line": false,
-
   // What opening a file with no text in it does: "desktop" hands it to whatever the desktop opens it with, "open" shows the bytes here anyway, "refuse" says so and does nothing.
   "binary_files": "desktop",
 
-  // Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag.
-  "auto_close_tags": true,
-
-  // Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off.
-  "color_preview": true,
-
-  // Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off.
-  "color_scopes": "constant.other.color, support.constant.color, meta.function-call.css",
-
-  // Characters that end a word. Everything else that is not whitespace is inside one.
-  "word_separators": "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?",
-
-  // Whether touching a bracket marks it and its partner. The switch, where bracket_pairs is the vocabulary: turning it off here leaves the pairs written down for when it goes back on.
-  "bracket_match": true,
-
-  // Which characters are brackets, read two at a time: "()[]{}" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off.
-  "bracket_pairs": "()[]{}",
-
-  // How many characters either side of the caret the hunt for a partner may read — the one limit for brackets and for tags. Measured in the document, not on the screen: a partner this far off is still marked when it scrolls into view. A partner further away than this is left unmarked rather than paid for.
-  "match_scan_limit": 20000,
-
-  // Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by match_scan_limit.
-  "match_tags": true,
-
-  // Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of.
-  "trim_trailing_whitespace_on_save": false,
-
   // Make "Copy Relative Path" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way.
   "copy_path_absolute": false,
-
-  // Which syntax to colour an extension with, whatever the definitions would pick: {"json": "JSON (with comments)"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu.
-  "syntax_by_extension": {},
-
-  // Where "Update Sublime Syntaxes" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax.
-  "syntax_source": "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master",
 
   // Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made.
   "window_decorations": false,

@@ -27,8 +27,8 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
 use crate::state::action::Action;
 use crate::state::document::DocId;
-use crate::syntax::sublime::{Colorer, Proser, Styler, Syntaxes};
-use crate::syntax::{Colored, HighlightMap, Language, Prose, Segment, Span, Style};
+use crate::syntax::sublime::{Colorer, Proser, Scopes, Syntaxes};
+use crate::syntax::{Colored, HighlightMap, Language, Prose, Segment, Span};
 
 /// Lines between saved parse states. Small enough that an edit re-runs a
 /// trivial amount of text, large enough that a long file's checkpoints stay a
@@ -180,7 +180,6 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // Built once, here, and never mutated: the UI thread neither waits for it
     // nor shares it.
     let mut syntaxes = Syntaxes::load();
-    let mut styler = Styler::new();
     let mut docs: HashMap<DocId, DocCache> = HashMap::new();
     // What the set can colour with, said once as soon as it is known: this is
     // the only thread the set lives on, and the status bar's menu has to be
@@ -217,7 +216,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             // where it is going, never how far it has got.
             let req = resume.take().expect("a resumed pass with nothing to resume");
             let (doc, version) = (req.doc, req.version);
-            match highlight(&syntaxes, &mut styler, &mut docs, req) {
+            match highlight(&syntaxes, &mut docs, req) {
                 Pass::More(req) => resume = Some(req),
                 Pass::Done(map, syntax) => {
                     if actions
@@ -239,7 +238,6 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             }
             Message::Reload => {
                 syntaxes = Syntaxes::load();
-                styler = Styler::new();
                 docs.clear();
                 // Every checkpoint was produced by a syntax that may no longer
                 // exist, the half-finished walk's included.
@@ -270,7 +268,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             Message::Request(req) => {
                 let doc = req.doc;
                 let version = req.version;
-                match highlight(&syntaxes, &mut styler, &mut docs, req) {
+                match highlight(&syntaxes, &mut docs, req) {
                     Pass::More(req) => resume = Some(req),
                     Pass::Done(map, syntax) => {
                         if actions
@@ -304,7 +302,6 @@ enum Pass {
 
 fn highlight(
     syntaxes: &Syntaxes,
-    styler: &mut Styler,
     docs: &mut HashMap<DocId, DocCache>,
     mut req: Box<HighlightRequest>,
 ) -> Pass {
@@ -315,6 +312,9 @@ fn highlight(
     // from a file the user edits, and a request is a viewport.
     let mut proser = Proser::new(&req.prose_scopes, &req.skip_scopes);
     let mut colorer = Colorer::new(&req.color_scopes);
+    // Interned for this map alone: a span is an index into the table the map
+    // carries, so nothing has to agree with a table from a request before it.
+    let mut scopes = Scopes::default();
 
     let line_count = text.len_lines();
     let (first, last) = (
@@ -329,7 +329,7 @@ fn highlight(
     if !req.segments.is_empty() {
         docs.remove(&doc);
         return Pass::Done(
-            highlight_segments(syntaxes, styler, &text, &req.segments),
+            highlight_segments(syntaxes, &mut scopes, &text, &req.segments),
             None,
         );
     }
@@ -418,7 +418,7 @@ fn highlight(
         };
         let spans = parse_line(
             syntaxes.set(),
-            styler,
+            &mut scopes,
             &mut state,
             &mut stack,
             slice,
@@ -441,7 +441,17 @@ fn highlight(
         return Pass::More(req);
     }
 
-    Pass::Done(HighlightMap { first, lines, prose, colors }, Some(name))
+    Pass::Done(
+        HighlightMap {
+            first,
+            lines,
+            prose,
+            colors,
+            stacks: scopes.into_table(),
+            ..Default::default()
+        },
+        Some(name),
+    )
 }
 
 /// The scope stack at one character: the same resume-from-a-checkpoint walk the
@@ -619,7 +629,7 @@ fn flush_color(pending: &mut Option<Pending>, line: &str, sink: &mut ColorSink<'
 /// be the same state machine run three times over the same line.
 fn parse_line(
     set: &SyntaxSet,
-    styler: &mut Styler,
+    scopes: &mut Scopes,
     state: &mut ParseState,
     stack: &mut ScopeStack,
     line: &str,
@@ -657,7 +667,7 @@ fn parse_line(
 
     let mut spans: Vec<Span> = Vec::new();
     let mut run_start = 0usize;
-    let mut style = styler.style(stack.as_slice());
+    let mut scope = scopes.intern(stack.as_slice());
     let mut is_prose = prose.as_mut().is_some_and(|p| p.proser.prose(stack.as_slice()));
     let mut is_color = color
         .as_mut()
@@ -697,20 +707,20 @@ fn parse_line(
             }),
         }
     };
-    let push = |from: usize, to: usize, style: Style, spans: &mut Vec<Span>| {
-        if to <= from || style == Style::Default {
+    let push = |from: usize, to: usize, scope: u32, spans: &mut Vec<Span>| {
+        if to <= from {
             return;
         }
-        // Adjacent runs of one colour are one run: the paint pass draws a
-        // span at a time, so merging here is a draw call saved per line.
+        // Adjacent runs of one scope are one run: the paint pass draws a span
+        // at a time, so merging here is a draw call saved per line.
         match spans.last_mut() {
-            Some(last) if last.end == from as u32 && last.style == style => {
+            Some(last) if last.end == from as u32 && last.scope == scope => {
                 last.end = to as u32;
             }
             _ => spans.push(Span {
                 start: from as u32,
                 end: to as u32,
-                style,
+                scope,
             }),
         }
     };
@@ -720,7 +730,7 @@ fn parse_line(
         if offset > run_start {
             let from = column_at(run_start);
             let to = column_at(offset);
-            push(from, to, style, &mut spans);
+            push(from, to, scope, &mut spans);
             if let Some(sink) = prose.as_mut() {
                 push_prose(from, to, is_prose, sink);
             }
@@ -740,7 +750,7 @@ fn parse_line(
         if stack.apply(&op).is_err() {
             break;
         }
-        style = styler.style(stack.as_slice());
+        scope = scopes.intern(stack.as_slice());
         if let Some(sink) = prose.as_mut() {
             is_prose = sink.proser.prose(stack.as_slice());
         }
@@ -751,7 +761,7 @@ fn parse_line(
     if visible > run_start {
         let from = column_at(run_start);
         let to = column_at(visible);
-        push(from, to, style, &mut spans);
+        push(from, to, scope, &mut spans);
         if let Some(sink) = prose.as_mut() {
             push_prose(from, to, is_prose, sink);
         }
@@ -781,7 +791,7 @@ fn parse_line(
 /// place that reads all of a buffer — there is never much of it.
 fn highlight_segments(
     syntaxes: &Syntaxes,
-    styler: &mut Styler,
+    scopes: &mut Scopes,
     text: &Rope,
     segments: &[Segment],
 ) -> HighlightMap {
@@ -805,7 +815,7 @@ fn highlight_segments(
             // offer, and the colours in one are not text anybody can edit.
             lines[line] = parse_line(
                 syntaxes.set(),
-                styler,
+                scopes,
                 &mut state,
                 &mut stack,
                 slice,
@@ -813,7 +823,12 @@ fn highlight_segments(
             );
         }
     }
-    HighlightMap { first: 0, lines, prose: Vec::new(), colors: Vec::new() }
+    HighlightMap {
+        first: 0,
+        lines,
+        stacks: std::mem::take(scopes).into_table(),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -824,7 +839,6 @@ mod tests {
     /// second request does with what the first one left behind.
     struct Worker {
         syntaxes: Syntaxes,
-        styler: Styler,
         docs: HashMap<DocId, DocCache>,
         doc: DocId,
         /// Which scopes the colourer is to look for colours in. Off unless a
@@ -839,7 +853,6 @@ mod tests {
             let doc = keys.insert(());
             Worker {
                 syntaxes: Syntaxes::load(),
-                styler: Styler::new(),
                 docs: HashMap::new(),
                 doc,
                 color_scopes: String::new(),
@@ -896,7 +909,7 @@ mod tests {
                 color_scopes: self.color_scopes.clone(),
             });
             for pass in 1.. {
-                match highlight(&self.syntaxes, &mut self.styler, &mut self.docs, req) {
+                match highlight(&self.syntaxes, &mut self.docs, req) {
                     Pass::Done(map, _) => return (map, pass),
                     Pass::More(more) => req = more,
                 }
@@ -933,8 +946,38 @@ mod tests {
         Worker::new().ask(source, language, window, 0)
     }
 
-    fn styles(map: &HighlightMap, line: usize) -> Vec<Style> {
-        map.line(line).iter().map(|s| s.style).collect()
+    /// What each run on a line *is*: its whole scope stack, in the vocabulary
+    /// a colour scheme writes its rules against. What the colourer decides is
+    /// this and nothing else — the colour is the scheme's answer, later.
+    fn runs(map: &HighlightMap, line: usize) -> Vec<String> {
+        map.line(line)
+            .iter()
+            .map(|span| stack_of(map, span))
+            .collect()
+    }
+
+    fn stack_of(map: &HighlightMap, span: &Span) -> String {
+        map.stacks[span.scope as usize]
+            .iter()
+            .map(|scope| scope.build_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Is any run on this line inside a scope of this kind?
+    fn has(map: &HighlightMap, line: usize, term: &str) -> bool {
+        runs(map, line).iter().any(|run| {
+            run.split(' ').any(|scope| scope.starts_with(term))
+        })
+    }
+
+    /// Is *every* run on it?
+    fn all_are(map: &HighlightMap, line: usize, term: &str) -> bool {
+        let runs = runs(map, line);
+        !runs.is_empty()
+            && runs.iter().all(|run| {
+                run.split(' ').any(|scope| scope.starts_with(term))
+            })
     }
 
     /// The whole point: a TypeScript declaration is comments, strings,
@@ -943,12 +986,15 @@ mod tests {
     fn typescript_gets_every_kind_of_colour() {
         let source = "// a comment\nexport function greet(name: string): number {\n  return 42;\n}\n";
         let map = map_of(source, Language::TypeScript, (0, 4));
-        assert_eq!(styles(&map, 0), vec![Style::Comment]);
-        let head: Vec<Style> = styles(&map, 1);
-        for wanted in [Style::Keyword, Style::Function, Style::Type] {
-            assert!(head.contains(&wanted), "line 1 has no {wanted:?}: {head:?}");
+        assert!(all_are(&map, 0, "comment"), "{:?}", runs(&map, 0));
+        for wanted in ["keyword", "entity.name.function", "support.type"] {
+            assert!(
+                has(&map, 1, wanted),
+                "line 1 has no {wanted}: {:?}",
+                runs(&map, 1)
+            );
         }
-        assert!(styles(&map, 2).contains(&Style::Number), "no number");
+        assert!(has(&map, 2, "constant.numeric"), "no number");
     }
 
     /// A `<script>` body is JavaScript because the HTML definition says so —
@@ -957,10 +1003,10 @@ mod tests {
     fn html_colours_the_script_it_embeds() {
         let source = "<p>hi</p>\n<script>\nconst x = \"s\";\n</script>\n";
         let map = map_of(source, Language::Html, (0, 4));
-        let script = styles(&map, 2);
         assert!(
-            script.contains(&Style::Keyword) && script.contains(&Style::String),
-            "embedded script uncoloured: {script:?}"
+            has(&map, 2, "keyword") && has(&map, 2, "string"),
+            "embedded script uncoloured: {:?}",
+            runs(&map, 2)
         );
     }
 
@@ -971,8 +1017,8 @@ mod tests {
         let source = "fn a() {}\n".repeat(1000);
         let map = map_of(&source, Language::Rust, (500, 520));
         assert!(map.covers(500, 520));
-        assert!(!styles(&map, 500).is_empty());
-        assert!(styles(&map, 999).is_empty(), "outside the window");
+        assert!(!runs(&map, 500).is_empty());
+        assert!(runs(&map, 999).is_empty(), "outside the window");
     }
 
     /// Resuming from a checkpoint has to give the same answer as reading from
@@ -988,7 +1034,7 @@ mod tests {
         let line = 602;
 
         let whole = map_of(&source, Language::Python, (0, 610));
-        assert_eq!(styles(&whole, line), vec![Style::String]);
+        assert!(all_are(&whole, line, "string"), "{:?}", runs(&whole, line));
 
         // A cold worker walked to the bottom first, which is what lays the
         // checkpoints down; the second ask is the one that resumes from one.
@@ -998,12 +1044,12 @@ mod tests {
         assert!(laid >= 1);
         let window = worker.ask(&source, Language::Python, (line, line + 1), usize::MAX);
         assert!(worker.checkpoints() > laid, "no checkpoints on the way down");
-        assert_eq!(styles(&window, line), styles(&whole, line));
+        assert_eq!(runs(&window, line), runs(&whole, line));
 
         // And once they exist, the window really does resume from one rather
         // than reading the file again.
         let resumed = worker.ask(&source, Language::Python, (line, line + 1), usize::MAX);
-        assert_eq!(styles(&resumed, line), vec![Style::String]);
+        assert!(all_are(&resumed, line, "string"), "{:?}", runs(&resumed, line));
     }
 
     /// A walk into a region no checkpoint covers is handed back at the budget
@@ -1023,7 +1069,7 @@ mod tests {
 
         let mut worker = Worker::new();
         let (map, passes) = worker.passes(&source, Language::Python, (line, line + 2), 0, "", "");
-        assert_eq!(styles(&map, line), vec![Style::String]);
+        assert!(all_are(&map, line, "string"), "{:?}", runs(&map, line));
         // Three budgets of catch-up, so it cannot have been done in one; and
         // the number of pieces is the distance over the budget, not more.
         assert!((3..=5).contains(&passes), "{passes} passes");
@@ -1032,13 +1078,13 @@ mod tests {
         // laid down are its progress, and they survived it.
         let (again, passes) = worker.passes(&source, Language::Python, (line, line + 2), usize::MAX, "", "");
         assert_eq!(passes, 1, "a walk that had already arrived went again");
-        assert_eq!(styles(&again, line), vec![Style::String]);
+        assert!(all_are(&again, line, "string"), "{:?}", runs(&again, line));
 
         // And a window a stride away is still one pass: the budget only ever
         // splits the catch-up, never the viewport.
         let (near, passes) = worker.passes(&source, Language::Python, (line - 200, line - 198), usize::MAX, "", "");
         assert_eq!(passes, 1);
-        assert_eq!(styles(&near, line - 200), vec![Style::String]);
+        assert!(all_are(&near, line - 200, "string"));
     }
 
     /// An edit invalidates what is below it and keeps what is above: the cost
@@ -1079,18 +1125,18 @@ mod tests {
             },
         ];
         let syntaxes = Syntaxes::load();
-        let mut styler = Styler::new();
+        let mut scopes = Scopes::default();
         let map = highlight_segments(
             &syntaxes,
-            &mut styler,
+            &mut scopes,
             &Rope::from_str(source),
             &segments,
         );
-        let signature = map.line(0).iter().map(|s| s.style).collect::<Vec<_>>();
-        for wanted in [Style::Keyword, Style::Function, Style::Type] {
+        for wanted in ["keyword", "entity.name.function", "support.type"] {
             assert!(
-                signature.contains(&wanted),
-                "the signature has no {wanted:?}: {signature:?}"
+                has(&map, 0, wanted),
+                "the signature has no {wanted}: {:?}",
+                runs(&map, 0)
             );
         }
     }
@@ -1102,10 +1148,10 @@ mod tests {
     fn markdown_colours_the_code_it_fences() {
         let source = "text\n\n```rust\nfn main() {}\n```\n";
         let map = map_of(source, Language::Markdown, (0, 6));
-        let fenced = styles(&map, 3);
         assert!(
-            fenced.contains(&Style::Keyword),
-            "fenced rust uncoloured: {fenced:?}"
+            has(&map, 3, "storage.type.function"),
+            "fenced rust uncoloured: {:?}",
+            runs(&map, 3)
         );
     }
 
@@ -1231,22 +1277,25 @@ mod tests {
     #[test]
     fn a_json_key_reads_as_a_key() {
         let map = map_of("{\n  \"name\": \"value\"\n}\n", Language::Json, (0, 3));
-        let line = map.line(1).iter().map(|s| s.style).collect::<Vec<_>>();
-        assert!(line.contains(&Style::Property), "no key: {line:?}");
-        assert!(line.contains(&Style::String), "no value: {line:?}");
+        assert!(has(&map, 1, "meta.mapping.key"), "no key: {:?}", runs(&map, 1));
+        assert!(has(&map, 1, "meta.mapping.value"), "no value: {:?}", runs(&map, 1));
     }
 
     /// Tabs and multi-byte characters are columns, not bytes.
     #[test]
     fn spans_are_character_columns() {
         let map = map_of("let s = \"héllo\";\n", Language::Rust, (0, 1));
-        let span = map
+        let inside: Vec<&Span> = map
             .line(0)
             .iter()
-            .find(|s| s.style == Style::String)
-            .expect("a string span");
-        assert_eq!(span.start, 8);
-        assert_eq!(span.end, 15);
+            .filter(|span| stack_of(&map, span).contains("string.quoted"))
+            .collect();
+        // The quotes are punctuation inside the string, so the string is
+        // several runs; what it covers is what the columns have to be right
+        // about.
+        let start = inside.iter().map(|s| s.start).min().expect("a string span");
+        let end = inside.iter().map(|s| s.end).max().expect("a string span");
+        assert_eq!((start, end), (8, 15), "{:?}", runs(&map, 0));
     }
 
     /// What the shipped `scopes` and `skip_scopes` actually pick out of a file.

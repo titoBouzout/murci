@@ -54,7 +54,7 @@ pub struct Window {
     /// they follow the file, so an edit to `settings.json` still reaches every
     /// window that never disagreed with it.
     pub settings: Settings,
-    /// The colours this window draws with — its `color_scheme`, over the
+    /// The colours this window draws with — its `syntax_colors`, over the
     /// geometry from `theme.json`, which is one set of numbers for the
     /// program. Here rather than on `AppState` because the scheme is a
     /// preference like any other, and a scheme picked in one window is not the

@@ -1,136 +1,94 @@
+// The colours of the editor — the sidebar, the tab strip, the caret, the band
+// under the line you are on. The colours of the *code* are a scheme in
+// `syntaxes-colors/`, picked with `syntax_colors` in `settings/editor.json`.
+//
+// Everything here is commented out, and everything commented out is taken
+// from that scheme instead: a light scheme gives a light window and a dark one
+// a dark window, with nothing to keep in step by hand. Uncomment a line to
+// pin that one colour whatever the scheme says. The values shown are the ones
+// in force.
 {
   // Behind the text of a document.
-  "bg": "#1e2024",
+  //"bg": "#282c34"
 
   // Behind the shell: menus, dialogs, the status line.
-  "chrome": "#25282d",
+  //"chrome": "#30343c"
 
   // The same, for the piece of chrome under the pointer or in force.
-  "chrome_active": "#2e3238",
+  //"chrome_active": "#393d46"
 
   // Behind the sidebar: darker than the document, so the panel beside the text reads as being behind it rather than as more of it.
-  "sidebar": "#1a1c20",
+  //"sidebar": "#252830"
 
   // Behind the tab strip, and behind the strip in the sidebar that holds the window's buttons: darker than the document, so the tab in force reads as sitting on the bar rather than in it.
-  "tabbar": "#181a1e",
+  //"tabbar": "#22262d"
 
   // Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.
-  "tooltip": "#363b42",
+  //"tooltip": "#454953"
 
   // The hairline between one section and the next.
-  "border": "#141619",
+  //"border": "#1d2025"
 
   // Ordinary text, in the document and in the chrome.
-  "text": "#c8ccd4",
+  //"text": "#abb2bf"
 
   // Text that is there for reference rather than to be read.
-  "text_dim": "#7d8490",
+  //"text_dim": "#707680"
 
   // What marks the thing in force: the active tab, the picked row.
-  "accent": "#569cd6",
+  //"accent": "#61afef"
 
   // Behind the line numbers.
-  "gutter": "#1e2024",
+  //"gutter": "#393939"
 
   // A line number.
-  "gutter_text": "#4b515b",
+  //"gutter_text": "#65655d"
 
   // The line number of a line a caret is on.
-  "gutter_text_active": "#a9b1bd",
+  //"gutter_text_active": "#abb2bf"
 
   // The band across the line a caret is on.
-  "current_line": "#26292f",
+  //"current_line": "#2b313a"
 
   // Behind selected text.
-  "selection": "#2f4c6d",
+  //"selection": "#3d4350"
 
   // The caret itself.
-  "cursor": "#d8dde4",
+  //"cursor": "#528bff"
 
   // Behind the bracket the caret is touching, and behind the one that closes it.
-  "bracket_match": "#405060",
+  //"bracket_match": "#595f6c"
 
   // An error, wherever one is shown.
-  "error": "#e06c75",
+  //"error": "#e06c75"
 
   // A warning.
-  "warning": "#e5c07b",
+  //"warning": "#e5c07b"
 
   // An informational diagnostic.
-  "info": "#61afef",
+  //"info": "#61afef"
 
   // A hint — the quietest of the four.
-  "hint": "#7d8490",
+  //"hint": "#707680"
 
   // The hairline down each level of indentation.
-  "indent_guide": "#33373e",
+  //"indent_guide": "#454953"
 
   // The dot standing in for a space and the arrow for a tab, while those are shown.
-  "whitespace": "#454a54",
+  //"whitespace": "#565b65"
 
   // The name a character with no glyph of its own is drawn under, like a zero-width space.
-  "invisible": "#b97d4a",
+  //"invisible": "#b97d4a"
 
   // The dotted mark under a word the prose checker cannot spell.
-  "spelling": "#b07cd8",
+  //"spelling": "#b07cd8"
 
   // The same, for a matter of grammar, style or punctuation rather than spelling.
-  "grammar": "#5ca89e",
+  //"grammar": "#5ca89e"
 
   // The line under the other places the name the caret is in is used.
-  "occurrence": "#a6e22e",
+  //"occurrence": "#a6e22e"
 
   // The line under the tag name the caret is in and under the name of the tag that answers it.
-  "tag_match": "#6fc3df",
-
-  // A syntax colour.
-  "syntax.default": "#c8ccd4",
-
-  // A syntax colour.
-  "syntax.keyword": "#c678dd",
-
-  // A syntax colour.
-  "syntax.function": "#61afef",
-
-  // A syntax colour.
-  "syntax.type": "#e5c07b",
-
-  // A syntax colour.
-  "syntax.string": "#98c379",
-
-  // A syntax colour.
-  "syntax.number": "#d19a66",
-
-  // A syntax colour.
-  "syntax.comment": "#5c6370",
-
-  // A syntax colour.
-  "syntax.constant": "#d19a66",
-
-  // A syntax colour.
-  "syntax.variable": "#c8ccd4",
-
-  // A syntax colour.
-  "syntax.property": "#e06c75",
-
-  // A syntax colour.
-  "syntax.operator": "#56b6c2",
-
-  // A syntax colour.
-  "syntax.punctuation": "#8b929e",
-
-  // A syntax colour.
-  "syntax.attribute": "#d19a66",
-
-  // A syntax colour.
-  "syntax.constructor": "#e5c07b",
-
-  // A syntax colour.
-  "syntax.namespace": "#56b6c2",
-
-  // A syntax colour.
-  "syntax.label": "#e06c75",
-
-  // A syntax colour.
-  "syntax.escape": "#56b6c2"
+  //"tag_match": "#6fc3df"
 }

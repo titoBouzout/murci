@@ -17,6 +17,7 @@ use crate::panels::PanelId;
 use crate::state::action::Side;
 
 pub const DEFAULT_SETTINGS: &str = include_str!("../../assets/settings/settings.json");
+pub const DEFAULT_EDITOR: &str = include_str!("../../assets/settings/editor.json");
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -82,11 +83,16 @@ pub struct Settings {
     /// without following the code across. Off for someone who wants the
     /// squiggle and nothing else.
     pub gutter_diagnostics: bool,
-    /// Which colour scheme the editor draws with: the name of a file in
-    /// `color-schemes/`, or of one of the schemes compiled in. A name nothing
-    /// answers to leaves the built-in default in force rather than being an
-    /// error — the editor still has to be readable enough to fix the typo.
-    pub color_scheme: String,
+    /// Which colours the *code* is drawn in: the name of a `.tmTheme` in
+    /// `syntaxes-colors/`, or of one of the schemes compiled in. A name
+    /// nothing answers to leaves the built-in default in force rather than
+    /// being an error — the editor still has to be readable enough to fix the
+    /// typo.
+    ///
+    /// Not the colours of the editor, which are `theme/colors.json` — though
+    /// they follow this one where that file says nothing, so a light scheme
+    /// brings a light window with it.
+    pub syntax_colors: String,
     /// The font to draw with: the name of a file in `fonts/`, or a path to one
     /// anywhere on disk. Empty — the default — is the font that ships with the
     /// editor, which is the answer that needs nothing installed.
@@ -349,7 +355,7 @@ impl Default for Settings {
             show_line_numbers: true,
             folding: true,
             gutter_diagnostics: true,
-            color_scheme: super::schemes::DEFAULT_SCHEME.to_string(),
+            syntax_colors: super::syntax_colors::DEFAULT.to_string(),
             font: String::new(),
             sidebar_side: Side::Right,
             sidebar_visible: true,
@@ -446,45 +452,63 @@ pub const DEFAULT_COLOR_SCOPES: &str =
 pub const DEFAULT_WORD_SEPARATORS: &str = "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?";
 
 impl Settings {
-    /// The template, then the user's file on top of it. A file that will not
-    /// parse loses only itself: the built-in defaults still stand.
+    /// The defaults, then the user's two files on top of them.
+    ///
+    /// Two files, one struct: `settings.json` is the application — the window,
+    /// the sidebar, the pointer, the desktop — and `editor.json` is the code,
+    /// which is the half a person tunes while they are working. Nothing in the
+    /// program cares which file a preference came from, and neither does the
+    /// struct; the only thing that knows is the pair of tables at the bottom
+    /// of this file, which is also what writes them back.
+    ///
+    /// A file that will not parse loses only itself: the defaults still stand,
+    /// and so does the other file.
     pub fn load() -> Settings {
-        let mut settings: Settings =
-            super::jsonc::from_str(DEFAULT_SETTINGS).unwrap_or_default();
-        if let Some(path) = super::settings_path() {
-            if let Ok(text) = std::fs::read_to_string(path) {
-                if let Ok(user) = super::jsonc::from_str(&text) {
-                    settings = user;
+        let Ok(serde_json::Value::Object(mut base)) = serde_json::to_value(Settings::default())
+        else {
+            return Settings::default();
+        };
+        for path in [super::settings_path(), super::editor_path()] {
+            let Some(text) = path.and_then(|path| std::fs::read_to_string(path).ok()) else {
+                continue;
+            };
+            let Ok(serde_json::Value::Object(user)) = super::jsonc::from_str(&text) else {
+                continue;
+            };
+            for (key, value) in user {
+                // A name this build does not know is dropped rather than kept:
+                // it would only be handed to a deserialiser that refuses it,
+                // taking the settings that *are* understood down with it.
+                if base.contains_key(&key) {
+                    base.insert(key, value);
                 }
             }
         }
-        settings.clamped()
+        serde_json::from_value::<Settings>(serde_json::Value::Object(base))
+            .map(Settings::clamped)
+            .unwrap_or_default()
     }
 
-    /// Hands back what it wrote, so the caller can record what the file now
-    /// holds: the watcher is about to report this write, and recognising it by
-    /// its contents is what keeps the editor from reading its own answer back.
-    pub fn save(&self) -> Result<String, String> {
-        let path = super::settings_path().ok_or("no config directory")?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    /// Write both files back. Hands back what it wrote, path by path, so the
+    /// caller can record what each file now holds: the watcher is about to
+    /// report these writes, and recognising them by their contents is what
+    /// keeps the editor from reading its own answer back.
+    pub fn save(&self) -> Result<Vec<(std::path::PathBuf, String)>, String> {
+        let mut wrote = Vec::new();
+        for (path, docs) in [
+            (super::settings_path(), APP_DOCS),
+            (super::editor_path(), EDITOR_DOCS),
+        ] {
+            let path = path.ok_or("no config directory")?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            let text = super::documented(self, docs)?;
+            std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+            wrote.push((path, text));
         }
-        let text = self.to_jsonc()?;
-        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(text)
-    }
-
-    /// The file as the user reads it: every setting under the line that says
-    /// what it does.
-    ///
-    /// Written by us rather than by `to_string_pretty` because this file is
-    /// rewritten on every exit — zoom and font size are changed with chords —
-    /// and a plain serialisation would delete the documentation the template
-    /// shipped with the first time the editor closed. Emitting the comments
-    /// from `DOCS` means they cannot be lost and cannot drift: the same
-    /// function produces the template and produces what is saved.
-    pub fn to_jsonc(&self) -> Result<String, String> {
-        super::documented(self, DOCS)
+        Ok(wrote)
     }
 
     /// Hand-edited numbers are not to be trusted with the layout.
@@ -578,10 +602,39 @@ pub fn rebase(mine: &Settings, was: &Settings, now: &Settings) -> Settings {
 /// preference that nobody described does not compile past `cargo test` — a
 /// setting the user cannot find out the meaning of is a setting they will not
 /// touch.
-pub const DOCS: &[(&str, &str)] = &[
+/// Every setting that is about the **application**, in the order
+/// `settings/settings.json` lists them, and the one line each gets above it.
+///
+/// The split from [`EDITOR_DOCS`] is what puts a preference in one file rather
+/// than the other, and it is the only thing that does: the struct is one
+/// struct, because a preference is a preference wherever it is written down.
+/// What decides is who is being asked — this is the window, the sidebar, the
+/// desktop, the pointer; the other is the text.
+///
+/// The list is checked against the struct by a test, so a new preference that
+/// nobody described does not compile past `cargo test` — a setting the user
+/// cannot find out the meaning of is a setting they will not touch.
+pub const APP_DOCS: &[(&str, &str)] = &[
+    ("zoom", "Scale of the whole interface — chrome, spacing and text together."),
+    ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
+    ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),
+    ("sidebar_visible", "Whether the sidebar is shown at all."),
+    ("panel", "Which sidebar panel a new window opens on: \"files\" or \"search\"."),
+    ("tree_animation", "Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch."),
+    ("tree_sticky_parents", "Whether the folders a row hangs under stay pinned to the top of the sidebar once they have scrolled off it. Off: a folder scrolls away like any other row, and what is on screen does not say what it is inside."),
+    ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
+    ("pointer_hide_ms", "How long the mouse pointer is hidden after a keystroke, in milliseconds. It goes as you start typing and comes back the moment the pointer is moved; this is only how long it stays away when nobody touches it. 0 leaves it visible always."),
+    ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
+    ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
+    ("window_decorations", "Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made."),
+    ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Say \"x11\" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Changing it restarts the editor."),
+];
+
+/// And every setting that is about the **code**: what the editor draws, how it
+/// draws it, and what typing in it does. `settings/editor.json`.
+pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("font_size", "Size of the text in the editor, in points."),
     ("tab_width", "How many columns wide a tab character is drawn."),
-    ("zoom", "Scale of the whole interface — chrome, spacing and text together."),
     ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways."),
     ("minimap", "Draw the miniature of the document instead of a plain scrollbar."),
     ("minimap_scrollbar", "Whether the plain scrollbar is drawn beside the minimap as well, at the window's edge. A view with no minimap always has the scrollbar: there it is the only thing that says the document is longer than the window."),
@@ -592,22 +645,13 @@ pub const DOCS: &[(&str, &str)] = &[
     ("show_line_numbers", "Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on."),
     ("folding", "Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded."),
     ("gutter_diagnostics", "Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says."),
-    ("color_scheme", "Which colour scheme to draw with: a name from color-schemes/, or a built-in one."),
-    ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
-    ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),
-    ("sidebar_visible", "Whether the sidebar is shown at all."),
-    ("panel", "Which sidebar panel a new window opens on: \"files\" or \"search\"."),
-    ("tree_animation", "Whether a row in the sidebar's tree slides to where it now belongs instead of simply being there. Off: expanding a folder puts the rows below it where they go, with no travel to watch."),
-    ("tree_sticky_parents", "Whether the folders a row hangs under stay pinned to the top of the sidebar once they have scrolled off it. Off: a folder scrolls away like any other row, and what is on screen does not say what it is inside."),
+    ("syntax_colors", "Which colours the code is drawn in: the name of a scheme in syntaxes-colors/, or one of the thirty-odd built in. The colours of the editor itself are theme/colors.json, and they follow this one unless that file says otherwise."),
     ("scroll_past_end","Let a view scroll past the last line, leaving the end of the file above the bottom."),
     ("scroll_off", "How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is."),
-    ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),
     ("caret_blink_smooth", "Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does."),
     ("caret_style", "What shape the caret is: \"thin\" — a hairline between two characters — \"line\", the same thing at the width most editors draw it, \"block\" over the character it is on, or \"underline\" under it."),
-    ("pointer_hide_ms", "How long the mouse pointer is hidden after a keystroke, in milliseconds. It goes as you start typing and comes back the moment the pointer is moved; this is only how long it stays away when nobody touches it. 0 leaves it visible always."),
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
-    ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
     ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),
     ("color_preview", "Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off."),
     ("color_scopes", "Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off."),
@@ -617,12 +661,10 @@ pub const DOCS: &[(&str, &str)] = &[
     ("match_scan_limit", "How many characters either side of the caret the hunt for a partner may read — the one limit for brackets and for tags. Measured in the document, not on the screen: a partner this far off is still marked when it scrolls into view. A partner further away than this is left unmarked rather than paid for."),
     ("match_tags", "Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by match_scan_limit."),
     ("trim_trailing_whitespace_on_save","Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of."),
-    ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),
-    ("window_decorations", "Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made."),
-    ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Say \"x11\" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Changing it restarts the editor."),
 ];
+
 
 /// The preferences that are answered before there is a window to ask them
 /// about, so changing one is not something the running process can do.
@@ -640,23 +682,31 @@ pub fn needs_restart(was: &Settings, now: &Settings) -> bool {
 mod doc_tests {
     use super::*;
 
-    /// Every setting is described, nothing is described twice, and nothing is
-    /// described that no longer exists.
+    /// Every setting is described exactly once, in exactly one of the two
+    /// files, and nothing is described that no longer exists. A preference
+    /// nobody filed lands in neither file and would be lost on the way out.
     #[test]
-    fn every_setting_is_documented() {
-        super::super::assert_documented(&Settings::default(), DOCS);
+    fn every_setting_is_documented_in_one_file_or_the_other() {
+        let both: Vec<(&str, &str)> =
+            APP_DOCS.iter().chain(EDITOR_DOCS).copied().collect();
+        super::super::assert_documented(&Settings::default(), &both);
     }
 
-    /// The template *is* the defaults, written by the same function that
-    /// writes the user's file — so the shipped file can never drift from what
+    /// The templates *are* the defaults, written by the same function that
+    /// writes the user's files — so a shipped file can never drift from what
     /// the editor would save.
     #[test]
-    fn the_template_is_what_we_would_write() {
-        super::super::expect_asset(
-            "assets/settings/settings.json",
-            DEFAULT_SETTINGS,
-            &Settings::default().to_jsonc().unwrap(),
-        );
+    fn the_templates_are_what_we_would_write() {
+        for (asset, shipped, docs) in [
+            ("assets/settings/settings.json", DEFAULT_SETTINGS, APP_DOCS),
+            ("assets/settings/editor.json", DEFAULT_EDITOR, EDITOR_DOCS),
+        ] {
+            super::super::expect_asset(
+                asset,
+                shipped,
+                &super::super::documented(&Settings::default(), docs).unwrap(),
+            );
+        }
     }
 }
 
@@ -668,7 +718,7 @@ mod tests {
     /// defaults the code would use anyway.
     #[test]
     fn the_template_matches_the_defaults() {
-        let from_template: Settings = crate::user::jsonc::from_str(DEFAULT_SETTINGS).unwrap();
+        let from_template: Settings = crate::user::jsonc::from_str(DEFAULT_EDITOR).unwrap();
         let defaults = Settings::default();
         assert_eq!(from_template.font_size, defaults.font_size);
         assert_eq!(from_template.tab_width, defaults.tab_width);

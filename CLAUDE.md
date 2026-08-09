@@ -168,8 +168,9 @@ because a task would be easier from a clean tree.
 
 ## The eighth hard rule: a preference belongs to a window
 
-`settings.json` is where a window *starts*, not what every window is. Zoom,
-word wrap, the minimap, the scheme, the side the sidebar is on — each is a
+`settings.json` and `editor.json` are where a window *starts*, not what every
+window is. Zoom, word wrap, the minimap, the syntax colours, the side the
+sidebar is on — each is a
 choice about the window you are looking at, and a second window is a second
 place you are working, not a second opinion about the program.
 
@@ -179,7 +180,9 @@ place you are working, not a second opinion about the program.
   two things: what a window with no parent starts from, and what says which of
   a window's answers are its own.
 - **`theme.json` is a window's too**, for the numbers in it that a drag can
-  change. `AppState::metrics()` is this window's geometry and
+  change, and so is `colors.json` — though nothing in the editor writes that
+  one, so a window's colours are exactly what its scheme and that file come
+  to and there is nothing to rebase. `AppState::metrics()` is this window's geometry and
   `AppState::theme_defaults` is the file, with `theme::overrides` and
   `theme::rebase` saying the same thing `settings::` does — so a sidebar
   dragged wider here is not the other window being asked anything, and a hand
@@ -350,9 +353,11 @@ src/
   syntax/         language registry, .sublime-syntax set, scope -> color
 assets/           laid out as the user folder is, so a template and the file it
                   becomes are at the same path under a different root
-  settings/       settings.json, language-tool.json (+ -ignore.json), lsp.json,
-                  git.json: how it behaves
-  theme/          theme.json, and color-schemes/ with the built-in schemes
+  settings/       settings.json (the app) and editor.json (the code),
+                  language-tool.json (+ -ignore.json), lsp.json, git.json
+  theme/          theme.json (the geometry) and colors.json (the interface's
+                  colours, which follow the syntax scheme unless pinned)
+  syntaxes-colors/  the README: where .tmTheme schemes are dropped in
   shortcuts/      keymap.json + mousemap.json: the default bindings
   menus/          tab.json, editor.json, tree.json: the context menus,
                   plus git.json, the submenu two of them include by `file`
@@ -375,8 +380,11 @@ The editor is **portable**: everything it keeps lives beside the binary, in
 directory only when the install folder cannot be written to). Nothing sits at
 its top level: it is one folder per question, `settings/` (`settings.json`,
 `language-tool.json` and the words it accepts in
-`language-tool-ignore.json`, `lsp.json`, `git.json`) for how the editor behaves, `theme/` (`theme.json` and
-`color-schemes/`) for how it looks, `shortcuts/` (`keymap.json`,
+`language-tool-ignore.json`, `lsp.json`, `git.json`) for how the editor
+behaves — `settings.json` being the *application* and `editor.json` the
+*code* — `theme/` (`theme.json` for the geometry and `colors.json` for the
+interface's colours) for how the editor looks and `syntaxes-colors/` for how
+the code looks, `shortcuts/` (`keymap.json`,
 `mousemap.json`) and `menus/` (`tab.json`, `editor.json`, `tree.json`, and
 `git.json`, which the last two pull in with `"file"`) for what
 an input means, `session/` (`session.json`, `folders.json`,
@@ -389,23 +397,37 @@ Ctrl+Z) for where you were, and `syntaxes/` and
 `fonts/` for files the user drops in. A scheme or a syntax of theirs is listed
 with a `user: ` prefix wherever it is named.
 
-Preferences (zoom, font size, word wrap, which side the sidebar is on, which
-scheme) live in `settings.json` — as the defaults a window starts from, per the
-eighth rule; geometry — every padding, margin and width, including the three
+**"Theme" and "syntax colours" are two different things, and the names are
+load-bearing.** The *theme* is the editor: `theme/theme.json` is every gap and
+size, `theme/colors.json` is every colour of the chrome. The *syntax colours*
+are the code: a `.tmTheme` in `syntaxes-colors/`, named by `syntax_colors` in
+`editor.json`, and around thirty are compiled in from `two-face`. A scheme is
+a list of scope selectors with a colour each — the editor has no table of its
+own mapping scopes to slots, which is why a scheme can colour something the
+editor has never heard of. The interface's colours are *derived* from the
+scheme (`Colors::from_syntax`) wherever `colors.json` says nothing, so a light
+scheme brings a light window with it.
+
+Preferences live in `settings.json` (zoom, the font, which side the sidebar is
+on, the pointer, the desktop) and `editor.json` (font size, word wrap, the
+minimap, the caret, which syntax colours) — one struct behind two files, as the
+defaults a window starts from, per the eighth rule; geometry — every padding, margin and width, including the three
 that are dragged rather than typed (the sidebar's width, the minimap's, the
 ceiling on a popup) — in `theme.json`, which is a window's the same way and
 written back the same way; how prose is checked in `language-tool.json`, and
 what the language server is asked — including how long the pointer rests on a
 word before it is asked at all — in `lsp.json`; the argv the Git menu runs, one
 list of words per operation, in `git.json`;
-colours in a scheme; `session.json` holds only what was open. It is created on
+the colours of the interface in `colors.json` and of the code in a scheme;
+`session.json` holds only what was open. It is created on
 demand from the compiled-in templates in `assets/`, and existing files are
 never rewritten. A folder laid out the way an older build wanted is not
 migrated — see the twelfth rule; what it holds that this build no longer reads
 simply sits there, and the templates it is missing are written beside it.
 
 **Every file here is JSON with comments**, read through `user::jsonc` — `//`,
-`/* … */` and a trailing comma. `settings.json` and `theme.json` are *written*
+`/* … */` and a trailing comma. `settings.json`, `editor.json` and
+`theme.json` are *written*
 by `user::documented` from a `DOCS` table, one line above each entry saying
 what it does, so the documentation survives the editor rewriting the file and a
 test fails if an entry is undescribed or the shipped template has drifted
@@ -456,6 +478,11 @@ even if it compiles.
   `src/panels/mod.rs`.
 - **A tab type:** implement `TabContent` in `src/tabs/`, register it in
   `src/tabs/mod.rs`.
+- **Syntax colours:** nothing to add. A scheme is a `.tmTheme` dropped into
+  `syntaxes-colors/`, and what a scope comes to is the scheme's answer, never
+  a table here. If the interface has to draw something in the colour of a kind
+  of code — an icon beside a completion — it names a *scope*, and the scope
+  goes in `user::syntax_colors::NAMED`.
 - **A language:** usually nothing — around 200 `.sublime-syntax` definitions
   ship with the editor and a file finds its own by extension or first line. Add
   a row to `Language` in `src/syntax/mod.rs` only when it also needs an LSP id,

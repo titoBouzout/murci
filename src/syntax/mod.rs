@@ -8,43 +8,21 @@ pub mod sublime;
 
 use std::path::Path;
 
-/// Semantic style slot. The theme maps these to colors; `sublime::Styler` maps
-/// a token's scope stack to these.
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
-pub enum Style {
-    #[default]
-    Default,
-    Keyword,
-    Function,
-    Type,
-    String,
-    Number,
-    Comment,
-    Constant,
-    Variable,
-    Property,
-    Operator,
-    Punctuation,
-    Attribute,
-    Constructor,
-    Namespace,
-    Label,
-    Escape,
-}
-
-impl Style {
-    /// How many there are. The theme keeps one colour per style in an array,
-    /// so the two have to agree, and this is the one place the number is
-    /// written down.
-    pub const COUNT: usize = Style::Escape as usize + 1;
-}
+use egui::Color32;
+use syntect::parsing::Scope;
 
 /// A styled run of characters within a single line, in *character* columns.
+///
+/// What it is, rather than what colour it is: `scope` indexes
+/// [`HighlightMap::stacks`], the distinct scope stacks this window of lines
+/// turned out to hold. The colour comes later, from the syntax colours the
+/// *window* is wearing — two windows may be wearing two of them, and there is
+/// one map per document.
 #[derive(Copy, Clone, Debug)]
 pub struct Span {
     pub start: u32,
     pub end: u32,
-    pub style: Style,
+    pub scope: u32,
 }
 
 /// A run of lines highlighted with a grammar of its own.
@@ -124,6 +102,29 @@ pub struct HighlightMap {
     /// Empty when no window is showing swatches. Sorted by line, then by
     /// column.
     pub colors: Vec<Colored>,
+    /// The distinct scope stacks the spans in this window index — what each
+    /// run of characters *is*, in the vocabulary the syntax definitions and
+    /// the colour schemes both speak.
+    ///
+    /// Interned per map rather than per program: a window of lines holds a few
+    /// dozen distinct stacks whatever the file, so a span is four bytes and
+    /// the table is small enough to carry beside it. Nothing here is shared
+    /// with a later map, which is the point — an index means one thing, in one
+    /// map, and there is no table on the far side that could have drifted.
+    pub stacks: Vec<Box<[Scope]>>,
+    /// What those stacks come to in colour, for each set of syntax colours
+    /// that has asked.
+    ///
+    /// A map belongs to a *document* and the colours belong to a *window*, so
+    /// this is where the two meet: one column per distinct palette among the
+    /// windows showing the document, which is one column in every ordinary
+    /// case. Filled when the map arrives and when a window's scheme changes —
+    /// never while painting, where it would be a few thousand selector matches
+    /// a frame.
+    /// Private, and empty when the worker hands the map over: what a map
+    /// *is* comes off the worker, and what it looks like is decided on the UI
+    /// thread, where the windows are.
+    pub(crate) palettes: Vec<(u64, Vec<Color32>)>,
 }
 
 /// A run of characters inside a single line that was written for a person to
@@ -159,6 +160,35 @@ pub struct Colored {
 }
 
 impl HighlightMap {
+    /// The colours this map's scopes come to under one palette, if that
+    /// palette has been worked out for it.
+    ///
+    /// `None` is a map that arrived on the frame a window changed its
+    /// scheme — the caller draws it in the plain foreground rather than in a
+    /// colour from the scheme before last, and the next frame has the column.
+    pub fn palette(&self, key: u64) -> Option<&[Color32]> {
+        self.palettes
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, colors)| &colors[..])
+    }
+
+    /// Work this palette's column out, unless it is already here. Bounded by
+    /// the distinct stacks in one window of lines.
+    pub fn resolve(&mut self, key: u64, colors: impl FnOnce(&[Box<[Scope]>]) -> Vec<Color32>) {
+        if self.palettes.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        self.palettes.push((key, colors(&self.stacks)));
+    }
+
+    /// Forget every column: a scheme was edited, so what is here is what the
+    /// file used to say. They are worked out again from the stacks, which is
+    /// the half that does not depend on the colours.
+    pub fn forget_palettes(&mut self) {
+        self.palettes.clear();
+    }
+
     /// The colour runs on one line, as a contiguous slice: they are sorted by
     /// line, so a row finds its own by binary search rather than by a walk of
     /// the window's.

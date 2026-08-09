@@ -1,5 +1,6 @@
 //! The Sublime Text syntax engine: the set of `.sublime-syntax` definitions,
-//! how a document is matched to one, and how a scope stack becomes a [`Style`].
+//! how a document is matched to one, and how a token's scope stack is interned
+//! so that a colour scheme can be asked about it later.
 //!
 //! Nothing here touches app state. The set is built once on the highlight
 //! worker and read from there — it is immutable after construction, so there is
@@ -17,9 +18,11 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use syntect::highlighting::ScopeSelector;
-use syntect::parsing::{Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{Scope, SyntaxReference, SyntaxSet};
+#[cfg(test)]
+use syntect::parsing::ScopeStack;
 
-use super::{Language, Style};
+use super::Language;
 
 /// Every syntax the editor can colour with: the definitions curated by the
 /// `bat` project, plus anything the user dropped in their own folder.
@@ -176,136 +179,58 @@ fn has_definitions(dir: &std::path::Path) -> bool {
     })
 }
 
-/// A scope selector and the style slot it claims.
+/// The distinct scope stacks a window of lines turned out to hold, and the
+/// index each one goes by.
 ///
-/// Read as TextMate reads them: the most specific selector that matches the
-/// token's scope stack wins, measured by [`ScopeStack::does_match`], so order
-/// in this table is documentation rather than precedence.
-const RULES: &[(&str, Style)] = &[
-    // Prose and literals.
-    ("comment", Style::Comment),
-    // The `//` and the `/*` belong to the comment they open, not to the pile
-    // of punctuation — a comment reads as one thing or it reads as noise.
-    ("comment punctuation", Style::Comment),
-    ("string", Style::String),
-    ("string punctuation", Style::String),
-    ("constant.character.escape", Style::Escape),
-    ("constant.other.placeholder", Style::Escape),
-    ("string.regexp", Style::Escape),
-    ("constant.numeric", Style::Number),
-    ("constant", Style::Constant),
-    ("support.constant", Style::Constant),
-    ("entity.name.constant", Style::Constant),
-    // `self`, `this`, `super`: spelled like a variable, meant like a keyword.
-    ("variable.language", Style::Constant),
-    // Keywords and operators.
-    ("keyword", Style::Keyword),
-    ("keyword.operator", Style::Operator),
-    // `function`, `var`, `class`, `const` are all `storage.type` in Sublime's
-    // vocabulary, so storage reads as a keyword — except where it names a
-    // primitive, which reads as a type.
-    ("storage", Style::Keyword),
-    ("storage.type.primitive", Style::Type),
-    // Types.
-    ("entity.name.type", Style::Type),
-    ("entity.name.class", Style::Type),
-    ("entity.name.struct", Style::Type),
-    ("entity.name.enum", Style::Type),
-    ("entity.name.interface", Style::Type),
-    ("entity.name.trait", Style::Type),
-    ("entity.name.union", Style::Type),
-    ("entity.other.inherited-class", Style::Type),
-    ("support.type", Style::Type),
-    ("support.class", Style::Type),
-    ("entity.name.tag", Style::Type),
-    // Callables.
-    ("entity.name.function", Style::Function),
-    ("entity.name.method", Style::Function),
-    ("support.function", Style::Function),
-    ("variable.function", Style::Function),
-    ("meta.function-call variable.function", Style::Function),
-    // Names.
-    ("entity.name.namespace", Style::Namespace),
-    ("support.module", Style::Namespace),
-    ("entity.name.label", Style::Label),
-    ("entity.name.impl", Style::Constructor),
-    ("entity.other.attribute-name", Style::Attribute),
-    ("variable.annotation", Style::Attribute),
-    ("meta.annotation", Style::Attribute),
-    ("variable.parameter", Style::Variable),
-    ("variable.other.member", Style::Property),
-    ("support.variable", Style::Variable),
-    ("variable", Style::Variable),
-    // A key is a key, even when the format spells it with quotes around it.
-    ("meta.mapping.key string", Style::Property),
-    ("meta.mapping.key", Style::Property),
-    // Structure.
-    ("punctuation", Style::Punctuation),
-];
-
-/// Turns a token's scope stack into a style slot.
+/// This is the whole of what the colourer decides about *appearance*: nothing
+/// here knows that a keyword is purple, or that there is such a thing as a
+/// keyword. A token is its scope stack — `source.rust keyword.control` — which
+/// is the vocabulary the syntax definitions write and the vocabulary a colour
+/// scheme reads. What colour that comes to is the scheme's answer, worked out
+/// per window, where a scheme can be swapped without re-reading a line of text.
 ///
-/// The same handful of stacks recur on every line of a file, so the answer is
-/// memoised: the cost of a line is its tokens, and the cost of a token is
-/// usually a hash lookup rather than a walk of the whole table.
-pub struct Styler {
-    rules: Vec<(ScopeStack, Style)>,
-    cache: HashMap<Box<[Scope]>, Style>,
+/// It used to be a table of selectors in this file mapping some fifty scopes
+/// onto twenty-odd named slots. Everything outside the table was one colour —
+/// which is why a diff was a grey page: nothing in it said `keyword`, and
+/// `markup.inserted` was not a slot anybody had thought to add. A scheme
+/// carries seventy-odd rules of its own and already knows what an inserted
+/// line is.
+///
+/// The same handful of stacks recur on every line, so this is a hash lookup
+/// per token and a push for the few that are new — the same cost the table's
+/// memo used to pay, minus the table.
+#[derive(Default)]
+pub struct Scopes {
+    stacks: Vec<Box<[Scope]>>,
+    index: HashMap<Box<[Scope]>, u32>,
 }
 
 /// Distinct scope stacks remembered before the cache is dropped and rebuilt.
 /// Far more than a file needs; a bound so a long session cannot grow one.
 const CACHE_MAX: usize = 4096;
 
-impl Styler {
-    pub fn new() -> Styler {
-        let rules = RULES
-            .iter()
-            .filter_map(|(selector, style)| {
-                match selector.parse::<ScopeStack>() {
-                    Ok(stack) => Some((stack, *style)),
-                    // A typo in the table above, caught by the test below.
-                    Err(e) => {
-                        eprintln!("scope selector {selector:?}: {e}");
-                        None
-                    }
-                }
-            })
-            .collect();
-        Styler {
-            rules,
-            cache: HashMap::new(),
+impl Scopes {
+    /// The index this stack goes by, minting one if it is new.
+    pub fn intern(&mut self, stack: &[Scope]) -> u32 {
+        if let Some(id) = self.index.get(stack) {
+            return *id;
         }
+        let id = self.stacks.len() as u32;
+        self.stacks.push(Box::from(stack));
+        self.index.insert(Box::from(stack), id);
+        id
     }
 
-    pub fn style(&mut self, stack: &[Scope]) -> Style {
-        if stack.is_empty() {
-            return Style::Default;
-        }
-        if let Some(style) = self.cache.get(stack) {
-            return *style;
-        }
-        let mut best = Style::Default;
-        let mut best_power = None;
-        for (selector, style) in &self.rules {
-            if let Some(power) = selector.does_match(stack) {
-                if best_power.is_none_or(|previous| power > previous) {
-                    best_power = Some(power);
-                    best = *style;
-                }
-            }
-        }
-        if self.cache.len() >= CACHE_MAX {
-            self.cache.clear();
-        }
-        self.cache.insert(Box::from(stack), best);
-        best
+    /// The table the spans index, in index order. Handed to the map that was
+    /// built with it, and never used again.
+    pub fn into_table(self) -> Vec<Box<[Scope]>> {
+        self.stacks
     }
 }
 
 /// Which scope stacks hold prose, as `language-tool.json` names them.
 ///
-/// The same shape as [`Styler`] and for the same reason: it is asked once per
+/// The same shape as [`Scopes`] and for the same reason: it is asked once per
 /// token, the stacks repeat on every line, and the answer is memoised.
 ///
 /// A yes or a no, and nothing else. It used to answer with the selector that
@@ -561,19 +486,6 @@ mod tests {
         }
     }
 
-    /// Every selector in the table has to parse, or it silently colours
-    /// nothing for the life of the binary.
-    #[test]
-    fn every_selector_parses() {
-        for (selector, _) in RULES {
-            assert!(
-                selector.parse::<ScopeStack>().is_ok(),
-                "selector {selector:?} does not parse"
-            );
-        }
-        assert_eq!(Styler::new().rules.len(), RULES.len());
-    }
-
     /// Every language the editor names has to exist in the set — a rename
     /// upstream would otherwise quietly downgrade that language to plain text.
     #[test]
@@ -681,3 +593,6 @@ mod list_tests {
         assert!(names.len() < syntaxes.set.syntaxes().len());
     }
 }
+
+
+

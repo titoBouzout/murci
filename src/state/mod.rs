@@ -26,6 +26,7 @@ use crate::ui::theme::Theme;
 use crate::user::menus::Menus;
 use crate::user::session::{self, Session};
 use crate::user::settings::Settings;
+use crate::user::syntax_colors::SyntaxColors;
 
 use action::ClipOp;
 
@@ -1016,7 +1017,7 @@ impl AppState {
                     dir.join("session"),
                     dir.join("shortcuts"),
                     dir.join("menus"),
-                    dir.join(crate::user::SCHEMES_DIR),
+                    dir.join(crate::user::syntax_colors::DIR),
                 ]
             })
             .collect();
@@ -1356,8 +1357,8 @@ impl AppState {
                     palette::Kind::Command => {
                         palette::Palette::commands(self.win().last_command.as_ref())
                     }
-                    palette::Kind::ColorScheme => {
-                        palette::Palette::color_schemes(&self.settings().color_scheme)
+                    palette::Kind::SyntaxColors => {
+                        palette::Palette::syntax_colors(&self.settings().syntax_colors)
                     }
                     palette::Kind::Folder => palette::Palette::folders(&self.folders),
                     palette::Kind::Line => palette::Palette::line(),
@@ -1384,45 +1385,16 @@ impl AppState {
                 };
                 self.win_mut().palette = Some(palette);
             }
-            Action::NewColorScheme => {
-                // Serialised here, where the theme is; written and named on a
-                // thread, because both touch disk and one of them blocks.
-                let text = crate::user::schemes::to_jsonc(&self.theme());
-                let suggested = format!("{}-copy.json", self.settings().color_scheme);
-                let tx = w.actions.clone();
-                std::thread::spawn(move || {
-                    let dir = match crate::user::ensure().map(|d| d.join(crate::user::SCHEMES_DIR)) {
-                        Ok(dir) => dir,
-                        Err(err) => {
-                            let _ = tx.send(Action::Error(err));
-                            return;
-                        }
-                    };
-                    let _ = std::fs::create_dir_all(&dir);
-                    let picked = rfd::FileDialog::new()
-                        .set_title("New Color Scheme")
-                        .set_directory(&dir)
-                        .set_file_name(&suggested)
-                        .save_file();
-                    let Some(path) = picked else { return };
-                    let _ = tx.send(match std::fs::write(&path, text) {
-                        // Opened straight away: a scheme you cannot see is a
-                        // file you have to go and find.
-                        Ok(()) => Action::OpenPath(path),
-                        Err(err) => Action::Error(format!("{}: {err}", path.display())),
-                    });
-                });
-            }
-            Action::SetColorScheme(name) => {
+            Action::SetSyntaxColors(name) => {
                 // Through the settings, not around them: the scheme in force
-                // *is* `settings.json`'s answer, and writing it anywhere else
+                // *is* `editor.json`'s answer, and writing it anywhere else
                 // would leave the file disagreeing with the window.
                 self.win_mut().palette = None;
-                self.settings_mut().color_scheme = name;
-                self.reload_window_theme();
+                self.settings_mut().syntax_colors = name;
+                self.reload_window_colors();
                 let message = match self.theme_errors.first() {
-                    Some(first) => format!("colour scheme: {first}"),
-                    None => format!("colour scheme: {}", self.settings().color_scheme),
+                    Some(first) => format!("syntax colours: {first}"),
+                    None => format!("syntax colours: {}", self.win().theme.syntax.name),
                 };
                 self.set_status(message);
             }
@@ -3510,6 +3482,11 @@ impl AppState {
                         redispatch = true;
                     }
                 }
+                // What the map says each run *is*, turned into what it looks
+                // like under the colours each window is wearing. Here rather
+                // than while painting: a frame is not the place to run a
+                // scheme's selectors over a scope stack.
+                self.paint_highlights(doc);
                 if redispatch {
                     self.request_highlight(doc, w);
                 } else {
@@ -3756,6 +3733,10 @@ impl AppState {
         match kind {
             UserFile::Settings => self.apply_settings(Settings::load()),
             UserFile::Theme => self.reload_theme(),
+            // Not the geometry: a scheme edited on disk is a statement about
+            // the code, and re-reading `theme.json` for it would be the
+            // sixth rule broken next door.
+            UserFile::SyntaxColors => self.reload_colors(Vec::new()),
             UserFile::Keymap => self.keymap = Keymap::load(),
             UserFile::Menus => self.menus = Menus::load(),
             UserFile::LanguageTool => {
@@ -3787,58 +3768,135 @@ impl AppState {
             .cloned()
     }
 
-    /// Colours and geometry: a scheme in `color-schemes/` and `theme.json`.
-    /// Both are watched, and both have to reach the screen without a restart.
+    /// The geometry and the colours: `theme.json`, `colors.json` and the
+    /// syntax scheme each window is wearing. All three are watched, and all
+    /// three have to reach the screen without a restart.
     ///
-    /// Every window, because the scheme is a preference and two windows may be
-    /// wearing two of them — but one read per *distinct* scheme, which in the
-    /// ordinary case is one read however many windows are open. The geometry
-    /// is read once, and then rebased per window: a sidebar somebody dragged
-    /// wider here is not the other window saying anything, so a re-read gives
-    /// each window the new file where it agreed with the old one and leaves
-    /// the numbers it dragged alone. The eighth rule, for the file next door.
+    /// The geometry is read once and then rebased per window: a sidebar
+    /// somebody dragged wider here is not the other window saying anything, so
+    /// a re-read gives each window the new file where it agreed with the old
+    /// one and leaves the numbers it dragged alone. The eighth rule, for the
+    /// file next door.
     fn reload_theme(&mut self) {
-        let (metrics, mut errors) = crate::user::theme::Metrics::load();
+        let (metrics, errors) = crate::user::theme::Metrics::load();
         let was = std::mem::replace(&mut self.theme_defaults, metrics.clone());
-        let mut built: Vec<(String, Theme)> = Vec::new();
         for i in 0..self.windows.len() {
-            let name = self.windows[i].settings.color_scheme.clone();
-            let mut theme = match built.iter().find(|(n, _)| *n == name) {
-                Some((_, theme)) => theme.clone(),
-                None => {
-                    let (theme, scheme_errors) = crate::user::schemes::theme(&name);
-                    errors.extend(scheme_errors);
-                    built.push((name, theme.clone()));
-                    theme
-                }
-            };
-            theme.metrics = match self.windows[i].id {
-                // Same for the geometry: a restore puts `theme.json` back, so
-                // a sidebar dragged wider in another window goes back too.
+            self.windows[i].theme.metrics = match self.windows[i].id {
+                // A restore puts `theme.json` back, so a sidebar dragged wider
+                // in another window goes back too.
                 _ if self.restoring_defaults => metrics.clone(),
                 FIRST_WINDOW => metrics.clone(),
                 _ => crate::user::theme::rebase(&self.windows[i].theme.metrics, &was, &metrics),
             };
-            self.windows[i].theme = theme;
         }
-        self.theme_errors = errors;
-        self.theme_rev += 1;
+        self.reload_colors(errors);
         // The file has just spoken, so a read must not come back round as a
         // write — the same reason `apply_settings` clears its own clock.
         self.metrics_touched = None;
     }
 
+    /// The colours, in both senses: the scheme each window is colouring code
+    /// with, and the interface colours derived from it.
+    ///
+    /// One read per *distinct* scheme, which in the ordinary case is one read
+    /// however many windows are open, and one read of `colors.json` for the
+    /// lot — it is the same file for every window, so a typo in it is one
+    /// complaint rather than one per window.
+    ///
+    /// Nothing is rebased here, because there is nothing to rebase: a window's
+    /// colours are exactly what its scheme and that file come to. Neither can
+    /// be changed from inside the editor, so there is no answer of a window's
+    /// own that a read could take back.
+    fn reload_colors(&mut self, mut errors: Vec<String>) {
+        self.theme_rev += 1;
+        let (rules, file_errors) = crate::user::colors::read();
+        errors.extend(file_errors);
+        let mut built: Vec<(String, SyntaxColors)> = Vec::new();
+        for i in 0..self.windows.len() {
+            let name = self.windows[i].settings.syntax_colors.clone();
+            let syntax = match built.iter().find(|(n, _)| *n == name) {
+                Some((_, syntax)) => syntax.clone(),
+                None => {
+                    let (syntax, scheme_errors) = SyntaxColors::load(&name, self.theme_rev);
+                    errors.extend(scheme_errors);
+                    built.push((name, syntax.clone()));
+                    syntax
+                }
+            };
+            let mut colors = crate::user::colors::Colors::from_syntax(&syntax);
+            colors.with(&rules);
+            self.windows[i].theme.colors = colors;
+            self.windows[i].theme.syntax = syntax;
+        }
+        self.theme_errors = errors;
+        self.repaint_highlights();
+    }
+
     /// Rebuild just this window's colours: a scheme picked in one window is
     /// not the other window being asked anything.
-    fn reload_window_theme(&mut self) {
-        let (mut theme, errors) = crate::user::schemes::theme(&self.settings().color_scheme);
-        // The geometry this window is already laid out with, not the file's:
-        // a different scheme is a different set of colours and nothing else,
-        // so a sidebar this window was dragged wider stays wide.
-        theme.metrics = self.metrics().clone();
-        self.win_mut().theme = theme;
-        self.theme_errors = errors;
+    fn reload_window_colors(&mut self) {
         self.theme_rev += 1;
+        let (syntax, mut errors) =
+            SyntaxColors::load(&self.settings().syntax_colors, self.theme_rev);
+        let (rules, file_errors) = crate::user::colors::read();
+        errors.extend(file_errors);
+        let mut colors = crate::user::colors::Colors::from_syntax(&syntax);
+        colors.with(&rules);
+        self.win_mut().theme.colors = colors;
+        self.win_mut().theme.syntax = syntax;
+        self.theme_errors = errors;
+        self.repaint_highlights();
+    }
+
+    /// Say what every window of highlights on screen comes to under the
+    /// colours in force.
+    ///
+    /// A map says what each run of text *is* — its scope stack — and the
+    /// scheme says what that comes to. The second half is worked out here,
+    /// once per map per distinct palette, rather than while painting: a frame
+    /// is not the place to run a scheme's seventy selectors over a scope
+    /// stack, sixty times a second.
+    ///
+    /// Bounded by what is on screen twice over: a map is a viewport's worth of
+    /// lines, and a viewport's worth of lines holds a few dozen distinct
+    /// stacks.
+    fn repaint_highlights(&mut self) {
+        let palettes = self.palettes();
+        for doc in self.docs.values_mut() {
+            let Some(map) = doc.highlights.get_mut() else {
+                continue;
+            };
+            // The columns that are here were worked out from the scheme as it
+            // was before this read, whatever it says now.
+            map.forget_palettes();
+            for (key, syntax) in &palettes {
+                map.resolve(*key, |stacks| syntax.palette(stacks));
+            }
+        }
+    }
+
+    /// The same for one document, on the frame its map arrives.
+    fn paint_highlights(&mut self, doc: DocId) {
+        let palettes = self.palettes();
+        let Some(map) = self.docs.get_mut(doc).and_then(|d| d.highlights.get_mut()) else {
+            return;
+        };
+        for (key, syntax) in &palettes {
+            map.resolve(*key, |stacks| syntax.palette(stacks));
+        }
+    }
+
+    /// The distinct sets of syntax colours in use, one per scheme rather than
+    /// one per window: two windows wearing Dracula share a column.
+    fn palettes(&self) -> Vec<(u64, SyntaxColors)> {
+        let mut out: Vec<(u64, SyntaxColors)> = Vec::new();
+        for window in &self.windows {
+            let key = window.theme.syntax.key;
+            if !out.iter().any(|(k, _)| *k == key) {
+                out.push((key, window.theme.syntax.clone()));
+            }
+        }
+        out
     }
 
     /// The file has been read (or read again): give it to every window that
@@ -3972,16 +4030,23 @@ impl AppState {
         }
     }
 
-    /// Write `settings.json` back, off the UI thread, saying afterwards what
+    /// Write the preferences back, off the UI thread, saying afterwards what
     /// was written so the watcher's report of it is recognised as ours.
+    ///
+    /// Two files — `settings.json` and `editor.json` — and each is marked as
+    /// ours by what it holds, so the pair of notifications they cause are both
+    /// dropped rather than read back over the answers that caused them.
     fn save_settings(&mut self, w: &Workers) {
         let settings = self.defaults.clone();
         let tx = w.actions.clone();
-        let path = crate::user::settings_path();
         std::thread::spawn(move || match settings.save() {
-            Ok(text) => wrote_user_file(&tx, path, &text),
+            Ok(written) => {
+                for (path, text) in written {
+                    wrote_user_file(&tx, Some(path), &text);
+                }
+            }
             Err(err) => {
-                let _ = tx.send(Action::Error(format!("settings.json: {err}")));
+                let _ = tx.send(Action::Error(format!("settings: {err}")));
             }
         });
     }
@@ -4462,7 +4527,7 @@ impl AppState {
                 crate::user::settings::with_overrides(&self.defaults, &window.settings);
             let metrics =
                 crate::user::theme::with_overrides(&self.theme_defaults, &window.metrics);
-            let scheme_moved = settings.color_scheme != self.win().settings.color_scheme;
+            let scheme_moved = settings.syntax_colors != self.win().settings.syntax_colors;
             if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
                 win.settings = settings;
                 win.theme.metrics = metrics;
@@ -4472,7 +4537,7 @@ impl AppState {
             // differs — the ordinary window inherited them already.
             if scheme_moved {
                 self.window = id;
-                self.reload_window_theme();
+                self.reload_window_colors();
             }
             restoring.push((id, window));
         }
@@ -11443,7 +11508,7 @@ mod tests {
                 Prose { line: 0, start: 11, end: 17 },
                 Prose { line: 1, start: 11, end: 17 },
             ],
-            colors: Vec::new(),
+            ..Default::default()
         };
         let pieces = prose_pieces(&text, &map, 10_000);
         let joined: String = pieces.iter().map(|p| p.text.as_str()).collect();
@@ -11469,7 +11534,7 @@ mod tests {
                 Prose { line: 0, start: 0, end: 8 },
                 Prose { line: 1, start: 0, end: 8 },
             ],
-            colors: Vec::new(),
+            ..Default::default()
         };
         let pieces = prose_pieces(&text, &map, 10);
         let prose: Vec<&str> = pieces
@@ -14825,10 +14890,10 @@ mod tests {
         let (workers, _rx) = Workers::new();
         // The shipped settings: long documented comments above short entries,
         // which is what makes wrapping move the text so far.
-        let text = std::fs::read_to_string("assets/settings/settings.json").unwrap();
+        let text = std::fs::read_to_string("assets/settings/editor.json").unwrap();
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/settings.json")),
+            Some(PathBuf::from("/tmp/editor.json")),
             Rope::from_str(&text),
         ));
         state.open_doc_tab(doc);
@@ -14973,6 +15038,7 @@ mod tests {
                     end: 15,
                     value: crate::syntax::color::parse("#f80").expect("a colour"),
                 }],
+                ..Default::default()
             },
         );
 

@@ -140,10 +140,9 @@ pub enum Action {
     RunCommand(crate::keymap::Command),
     /// Write the colours on screen out as a scheme of the user's own, ask
     /// where, and open it.
-    NewColorScheme,
     /// Draw with this colour scheme from now on: it becomes the theme, and
     /// `settings.json` remembers it.
-    SetColorScheme(String),
+    SetSyntaxColors(String),
     // ---- the modal dialog -------------------------------------------------
     /// Press one of its buttons, by index — the dialog goes away and whatever
     /// that button carries is applied. An index past the end simply dismisses.
