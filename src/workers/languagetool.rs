@@ -420,6 +420,23 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
         if matched.contains('_') {
             continue;
         }
+        // Neither is a word in backticks. `onClick`, `quack`, `id` — a
+        // backtick around a word means "this is code, read it as typed"
+        // wherever the writer put it, and a complaint about it is a complaint
+        // about a name.
+        //
+        // Textual rather than a scope, because in a comment there *is* no
+        // scope: `// a \`onClick\` word` parses as one flat
+        // `comment.line.double-slash.rust` and the syntax has nothing to say
+        // about what is inside it. (In markdown there is one —
+        // `markup.raw.inline` — and `skip_scopes` already keeps it out, so
+        // this never sees it.) The two characters either side of the match are
+        // what decides, which is one look each and needs nothing held.
+        if text[..from].chars().next_back() == Some('`')
+            && text[to..].chars().next() == Some('`')
+        {
+            continue;
+        }
         if check.config.disabled_rules.iter().any(|r| *r == rule_id) {
             continue;
         }
@@ -594,6 +611,24 @@ mod tests {
                                     "category": { "id": "TYPOS" } } }]
         });
         assert!(convert(&check, &text, &body).is_empty());
+    }
+
+    /// A word in backticks is code, and the server is never told so: the
+    /// comment it sits in is one scope from end to end. The word either side
+    /// of it is still prose, and still checked.
+    #[test]
+    fn a_word_in_backticks_is_code() {
+        let check = check(vec![prose("the `quack` methdo here")]);
+        let text: String = check.pieces.iter().map(|p| p.text.as_str()).collect();
+        let spelling = |offset: usize, length: usize| {
+            json!({ "offset": offset, "length": length,
+                    "rule": { "id": "M", "issueType": "misspelling",
+                              "category": { "id": "TYPOS" } } })
+        };
+        let body = json!({ "matches": [spelling(5, 5), spelling(12, 6)] });
+        let out = convert(&check, &text, &body);
+        assert_eq!(out.len(), 1, "only the word outside the backticks");
+        assert_eq!(out[0].text, "methdo");
     }
 
     /// Markup is invisible to the server, so what it hides has to be said:
