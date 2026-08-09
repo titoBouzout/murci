@@ -22,18 +22,32 @@ use crate::state::AppState;
 /// already on it and the value it is about is not covered by its own picker.
 const AIM_GAP: f32 = 14.0;
 
-/// What the wheel comes to, near enough to decide whether it fits below the
-/// value or has to go above it. egui lays the picker out at its own size and
-/// the real height is not known until it has; this is only ever used to choose
-/// a side, and the box is constrained to the screen either way.
-const GUESS_H: f32 = 280.0;
+/// How wide the edge you drag the picker by is, in points. The sidebar's and
+/// the minimap's number, so the three feel like one idea.
+const GRIP: f32 = 5.0;
 
 pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> Vec<Action> {
     let mut actions: Vec<Action> = Vec::new();
     let theme = state.theme();
     let metrics = &theme.metrics;
     let screen = ui.ctx().content_rect();
-    let width = metrics.report_width.min(screen.width() - 8.0);
+    let width = metrics.picker_width.min(screen.width() - 8.0);
+
+    // The four columns, worked out before the box is placed, because they are
+    // what says how tall it is: the square is what the swatch and the two bars
+    // leave of the width, and it is as tall as it is wide. So one number —
+    // `picker_width`, which is what the edge drags — is the whole size of the
+    // thing, and there is no second one to disagree with it.
+    let gap = metrics.report_gap;
+    // Wide enough to put a thumb on: the bars follow the chrome's text size
+    // like everything else here, half again as wide as a caption is tall, and
+    // the swatch beside them is wider still because it is the thing being read
+    // rather than dragged.
+    let bar = state.ui_font_size() * 1.4;
+    let swatch_w = bar * 1.5;
+    let pad = metrics.report_padding;
+    let square = (width - swatch_w - bar * 2.0 - gap * 3.0 - pad.horizontal()).max(bar * 4.0);
+    let height = square + pad.vertical();
 
     // Under the value, or above it when there is more room up there — the same
     // flip a popup does. A pointer-opened one is placed around the pointer
@@ -42,12 +56,12 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
         Some((x, y)) => Pos2::new(x - width * 0.5, y + AIM_GAP),
         None => anchor,
     };
-    if screen.bottom() - pos.y < GUESS_H && pos.y - screen.top() > screen.bottom() - pos.y {
+    if screen.bottom() - pos.y < height && pos.y - screen.top() > screen.bottom() - pos.y {
         let over = match pick.pointer {
             Some((_, y)) => y - AIM_GAP,
             None => anchor.y - state.ui_font_size(),
         };
-        pos.y = (over - GUESS_H).max(screen.top());
+        pos.y = (over - height).max(screen.top());
     }
     pos.x = pos
         .x
@@ -85,27 +99,14 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
                     color: egui::Color32::from_black_alpha(96),
                 })
                 .show(ui, |ui| {
-                    ui.set_width(width);
                     // Four columns, side by side: what it is now, the square
                     // that picks it, and the two bars. Stacked they were a
                     // tower of full-width strips with the colour at the top and
                     // the alpha a reach away at the bottom; beside each other
                     // the whole thing is one glance and one short drag between
                     // any two of its parts.
-                    //
-                    // The square takes whatever the other three leave, so the
-                    // box is as wide as `report_width` says and no calculation
-                    // is repeated anywhere else.
-                    let gap = metrics.report_gap;
-                    // Wide enough to put a thumb on: the bars follow the
-                    // chrome's text size like everything else here, half again
-                    // as wide as a caption is tall, and the swatch beside them
-                    // is wider still because it is the thing being read rather
-                    // than dragged.
-                    let bar = state.ui_font_size() * 1.4;
-                    let swatch_w = bar * 1.5;
-                    let square = (width - swatch_w - bar * 2.0 - gap * 3.0).max(bar * 4.0);
                     let mut changed = false;
+                    let mut ring = egui::Shape::Noop;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         // What the document says, at the height of everything
@@ -113,7 +114,9 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
                         // value is in the file, three lines away, spelled the
                         // way the file spells it.
                         swatch(ui, egui::Vec2::new(swatch_w, square), hsv);
-                        changed |= square_sv(ui, egui::Vec2::splat(square), &mut hsv);
+                        let (moved, mark) = square_sv(ui, egui::Vec2::splat(square), &mut hsv);
+                        changed |= moved;
+                        ring = mark;
                         changed |= bar_1d(ui, egui::Vec2::new(bar, square), &mut hsv.h, |t| {
                             egui::ecolor::HsvaGamma {
                                 h: t,
@@ -132,6 +135,12 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
                             egui::ecolor::HsvaGamma { a: t, ..opaque }.into()
                         });
                     });
+                    // The ring on the square, after the columns beside it: it
+                    // is drawn a little wider than the colour it marks, so at
+                    // the right-hand edge it laps over the hue bar — and what
+                    // is painted last is what is on top. Anywhere else this is
+                    // the same shape in the same place.
+                    ui.painter().add(ring);
                     if changed {
                         let color = egui::Color32::from(hsv);
                         let rgba = color.to_srgba_unmultiplied();
@@ -143,20 +152,50 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
                         actions.push(Action::ColorPicked { rgba });
                     }
                 });
+            actions.extend(grip(ui, width));
         })
         .response;
 
     // A click anywhere else is the user going back to what they were doing.
     // Not a press *inside* it — the wheel is in there — and not the click that
     // opened it, which egui reports on the frame the area first exists.
+    // Grown by the grip, which straddles the right edge: a drag that starts on
+    // the outer half of the handle is a resize, and closing the box out from
+    // under it would be the interface taking away the thing being dragged.
     let clicked_out = ui.ctx().input(|i| i.pointer.any_pressed())
-        && !response.rect.contains(
+        && !response.rect.expand(GRIP).contains(
             ui.ctx()
                 .pointer_interact_pos()
                 .unwrap_or(Pos2::new(f32::MIN, f32::MIN)),
         );
     if clicked_out {
         actions.push(Action::ClosePicker);
+    }
+    actions
+}
+
+/// The edge you drag to make the picker bigger.
+///
+/// The right edge, not the corner: the box is square by construction — one
+/// number decides all of it — so a corner grip and its diagonal cursor would
+/// offer a gesture half of which does nothing. The same handle the sidebar,
+/// the minimap and a popup have, at the same width.
+///
+/// What the drag leaves behind is `picker_width` in this window's `theme.json`
+/// numbers, so the next colour opens at the size the last one was left at.
+fn grip(ui: &egui::Ui, width: f32) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let frame = ui.min_rect();
+    let handle = egui::Rect::from_min_max(
+        Pos2::new(frame.right() - GRIP * 0.5, frame.top()),
+        Pos2::new(frame.right() + GRIP * 0.5, frame.bottom()),
+    );
+    let response = ui.interact(handle, ui.id().with("picker_grip"), egui::Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if response.dragged() {
+        actions.push(Action::SetPickerWidth(width + response.drag_delta().x));
     }
     actions
 }
@@ -198,12 +237,6 @@ fn swatch(ui: &mut egui::Ui, size: egui::Vec2, hsv: egui::ecolor::HsvaGamma) {
     }
     checkers(ui.painter(), rect);
     ui.painter().rect_filled(rect, 0.0, egui::Color32::from(hsv));
-    ui.painter().rect_stroke(
-        rect,
-        0.0,
-        ui.visuals().widgets.inactive.bg_stroke,
-        egui::StrokeKind::Inside,
-    );
 }
 
 /// Saturation across, value up: the square everything else is a modifier of.
@@ -211,7 +244,7 @@ fn square_sv(
     ui: &mut egui::Ui,
     size: egui::Vec2,
     hsv: &mut egui::ecolor::HsvaGamma,
-) -> bool {
+) -> (bool, egui::Shape) {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     let mut changed = false;
     if let Some(at) = response.interact_pointer_pos() {
@@ -220,7 +253,7 @@ fn square_sv(
         changed = true;
     }
     if !ui.is_rect_visible(rect) {
-        return changed;
+        return (changed, egui::Shape::Noop);
     }
     let opaque = egui::ecolor::HsvaGamma { a: 1.0, ..*hsv };
     let at = |s: f32, v: f32| egui::Color32::from(egui::ecolor::HsvaGamma { s, v, ..opaque });
@@ -239,11 +272,11 @@ fn square_sv(
         }
     }
     ui.painter().add(egui::Shape::mesh(mesh));
-    outline(ui, rect, &response);
     // Where it is: a ring rather than a dot, so the colour under it is the
-    // colour being chosen and not the mark on top of it.
+    // colour being chosen and not the mark on top of it. Handed back rather
+    // than painted, so it can go on last — see the call.
     let picked = at(hsv.s, hsv.v);
-    ui.painter().add(egui::epaint::CircleShape {
+    let ring = egui::Shape::Circle(egui::epaint::CircleShape {
         center: Pos2::new(
             lerp(rect.left(), rect.right(), hsv.s),
             lerp(rect.bottom(), rect.top(), hsv.v),
@@ -252,7 +285,7 @@ fn square_sv(
         fill: egui::Color32::TRANSPARENT,
         stroke: egui::Stroke::new(2.0, contrast(picked)),
     });
-    changed
+    (changed, ring)
 }
 
 /// One of the two bars beside the square, top to bottom.
@@ -291,7 +324,6 @@ fn bar_1d(
         }
     }
     ui.painter().add(egui::Shape::mesh(mesh));
-    outline(ui, rect, &response);
     // A line right across it, in whatever reads against the colour it is on:
     // a pointer at one edge would be a pointer half hidden by the box.
     let y = lerp(rect.bottom(), rect.top(), *value);
@@ -300,15 +332,6 @@ fn bar_1d(
         egui::Stroke::new(2.0, contrast(color_at(*value))),
     );
     changed
-}
-
-fn outline(ui: &egui::Ui, rect: egui::Rect, response: &egui::Response) {
-    ui.painter().rect_stroke(
-        rect,
-        0.0,
-        ui.style().interact(response).bg_stroke,
-        egui::StrokeKind::Inside,
-    );
 }
 
 /// Black or white, whichever can be seen on top of this colour.

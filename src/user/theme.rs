@@ -256,6 +256,14 @@ pub struct Metrics {
     pub report_width: f32,
     pub report_padding: Edges,
     pub report_gap: f32,
+    /// How wide the colour picker opens, in points. Dragged by its right
+    /// edge, like the sidebar and the minimap.
+    ///
+    /// Width only, because the picker is measured from it: the square is
+    /// whatever the swatch and the two bars leave, and it is as tall as it is
+    /// wide. So one number is the whole size of the box, and there is no
+    /// second one to disagree with it.
+    pub picker_width: f32,
     /// How tall the bar under a value that says a colour is, in points.
     ///
     /// Under the text and not beside it, because every column in the editor is
@@ -337,6 +345,7 @@ impl Default for Metrics {
             report_width: 320.0,
             report_padding: Edges::all(8.0),
             report_gap: 5.0,
+            picker_width: 320.0,
             color_swatch_height: 3.0,
         }
     }
@@ -484,6 +493,7 @@ impl Metrics {
         self.report_width = self.report_width.clamp(160.0, 900.0);
         self.report_padding = edges(self.report_padding);
         self.report_gap = self.report_gap.clamp(0.0, 40.0);
+        self.picker_width = self.picker_width.clamp(160.0, 900.0);
         self.color_swatch_height = self.color_swatch_height.clamp(1.0, 12.0);
         self
     }
@@ -599,6 +609,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("report_width", "How wide the spelling and grammar report may grow before the sentence in it wraps, in points. The box is otherwise as wide as what is in it."),
     ("report_padding", "Air inside the report's frame."),
     ("report_gap", "Gap between the report's rows: what it is, what it says, what you can do about it."),
+    ("picker_width", "How wide the colour picker opens, in points — which is its whole size, since the square in it is as tall as it is wide. Dragged by its right edge."),
     ("color_swatch_height", "How tall the bar of colour under a hex or rgb value is, in points. It is drawn under the text rather than beside it, so it costs no columns and moves nothing."),
 ];
 

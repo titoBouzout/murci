@@ -1185,6 +1185,7 @@ impl AppState {
             // The same range `Settings::clamped` uses, so a drag and a
             // hand-edited file cannot disagree about the limits.
             Action::SetMinimapWidth(width) => self.metrics_mut().minimap_width = width.clamp(30.0, 600.0),
+            Action::SetPickerWidth(width) => self.metrics_mut().picker_width = width.clamp(160.0, 900.0),
             Action::ActivatePanel(id) => {
                 if self.settings().panel == id && self.settings().sidebar_visible {
                     self.settings_mut().sidebar_visible = false;

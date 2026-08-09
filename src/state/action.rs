@@ -107,6 +107,9 @@ pub enum Action {
     SetCaretStyle(crate::user::settings::CaretStyle),
     /// The width the minimap strip was dragged to, in points.
     SetMinimapWidth(f32),
+    /// The width the colour picker was dragged to, in points — its whole size,
+    /// since everything in it is measured from that.
+    SetPickerWidth(f32),
     SetSidebarSide(Side),
     SetSidebarWidth(f32),
     ActivatePanel(PanelId),
