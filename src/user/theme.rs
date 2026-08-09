@@ -311,7 +311,12 @@ impl Default for Metrics {
             tab_spacing: 3.0,
             tab_min_width: 44.0,
             tab_max_width: 180.0,
-            tab_rounding: 3.0,
+            // Square. A tab is a panel the document continues out of, and the
+            // shape that says so is the straight edge it shares with the text —
+            // a radius at the top rounds the corner away from the bar and puts
+            // a nick of chrome between the two. Kept as a number rather than
+            // deleted: a taste for round tabs is one line of theme.json away.
+            tab_rounding: 0.0,
             tabbar_grip: 30.0,
 
             icon_button: 24.0,

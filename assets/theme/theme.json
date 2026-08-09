@@ -36,7 +36,7 @@
   "tab_max_width": 180.0,
 
   // Corner radius of a tab's two top corners.
-  "tab_rounding": 3.0,
+  "tab_rounding": 0.0,
 
   // Blank kept at the end of the tab bar, before the corner buttons, to drag the window by.
   "tabbar_grip": 30.0,
