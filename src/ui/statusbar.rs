@@ -197,39 +197,38 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             );
             if left.width() > 0.0 {
                 let full = state.win().status.clone();
-                let response = ui
-                    .scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(left)
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                        |ui| {
-                            divider(ui, pad);
-                            egui::Frame::new()
-                                .inner_margin(egui::Margin {
-                                    left: pad as i8,
-                                    right: pad as i8,
-                                    top: 0,
-                                    bottom: 0,
-                                })
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(one_line(&full))
-                                                .size(state.ui_font_size())
-                                                .color(theme.text_dim),
-                                        )
-                                        .truncate()
-                                        // So the pointer resting on it is
-                                        // something egui reports, which is what
-                                        // the tooltip hangs on.
-                                        .sense(egui::Sense::hover()),
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(left)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        divider(ui, pad);
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin {
+                                left: pad as i8,
+                                right: pad as i8,
+                                top: 0,
+                                bottom: 0,
+                            })
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(one_line(&full))
+                                            .size(state.ui_font_size())
+                                            .color(theme.text_dim),
                                     )
-                                })
-                                .inner
-                        },
-                    )
-                    .inner;
-                super::tooltip::on(state, &response, &full);
+                                    // And nothing else: a truncated `Label`
+                                    // puts the full text on hover itself, and
+                                    // only when it was actually cropped. A
+                                    // tooltip of ours on top of that is the
+                                    // same words twice — and would appear over
+                                    // a message that fits, saying nothing the
+                                    // user cannot already read.
+                                    .truncate(),
+                                );
+                            });
+                    },
+                );
             }
         }
     });
