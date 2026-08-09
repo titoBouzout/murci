@@ -346,9 +346,28 @@ fn user_schemes() -> Vec<(String, PathBuf)> {
 }
 
 /// The user's file for this name, if there is one.
+///
+/// The obvious spelling first, which is one stat and the answer almost always
+/// — and then the folder, because the switcher lists a `.tmtheme` as readily
+/// as a `.tmTheme` and a name that can be picked has to be a name that can be
+/// loaded. Two code paths that have to agree about what a scheme file is, so
+/// the second one asks the first.
 fn user_path(name: &str) -> Option<PathBuf> {
     let path = dir()?.join(format!("{name}.tmTheme"));
-    path.exists().then_some(path)
+    if path.exists() {
+        return Some(path);
+    }
+    pick(name, user_schemes())
+}
+
+/// The file out of a listing that goes by this name. Split out so that the
+/// half which has to agree with [`user_schemes`] can be asked without a
+/// folder to put files in — the user folder is the user's, tests included.
+fn pick(name: &str, listed: Vec<(String, PathBuf)>) -> Option<PathBuf> {
+    listed
+        .into_iter()
+        .find(|(stem, _)| stem == name)
+        .map(|(_, path)| path)
 }
 
 /// Who the syntax definitions and the colour schemes belong to.
@@ -504,6 +523,32 @@ mod tests {
         assert!(text.contains(two_face::acknowledgement::url()));
         // Not an empty list dressed as one: there really are licences in here.
         assert!(text.matches("```text").count() > 4, "{text}");
+    }
+
+    /// A scheme that can be picked has to be a scheme that can be loaded.
+    /// The switcher lists whatever spells its extension `.tmTheme` in any
+    /// case — that is what `user_schemes` accepts — while loading rebuilt the
+    /// file name in one case only, so a `solarized.tmtheme` was offered and
+    /// then answered "no such scheme". The two halves are asked the same
+    /// question here.
+    #[test]
+    fn a_scheme_the_switcher_offers_is_one_that_loads() {
+        let listed = vec![
+            ("solarized".to_string(), PathBuf::from("/x/solarized.tmtheme")),
+            ("Dracula".to_string(), PathBuf::from("/x/Dracula.tmTheme")),
+        ];
+        assert_eq!(
+            pick("solarized", listed.clone()),
+            Some(PathBuf::from("/x/solarized.tmtheme"))
+        );
+        assert_eq!(
+            pick("Dracula", listed.clone()),
+            Some(PathBuf::from("/x/Dracula.tmTheme"))
+        );
+        // A name is a name: the file's stem is what it is called, and nothing
+        // else in the folder answers to it.
+        assert_eq!(pick("SOLARIZED", listed.clone()), None);
+        assert_eq!(pick("nothing", listed), None);
     }
 
     /// The interface's own scopes have to be answered by every scheme, since
