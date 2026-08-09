@@ -167,7 +167,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
             egui::Frame::NONE
                 .fill(theme.bg)
                 .stroke(Stroke::new(theme.metrics.border, border))
-                .corner_radius(crate::user::theme::rounding(theme.metrics.popup_rounding))
+                .corner_radius(theme.metrics.rounding(theme.metrics.popup_rounding))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 2],
                     blur: 8,

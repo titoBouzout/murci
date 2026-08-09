@@ -125,7 +125,7 @@ pub fn show(
             egui::Frame::NONE
                 .fill(theme.chrome)
                 .stroke(egui::Stroke::new(metrics.border, theme.border))
-                .corner_radius(crate::user::theme::rounding(metrics.popup_rounding))
+                .corner_radius(metrics.rounding(metrics.popup_rounding))
                 .inner_margin(metrics.report_padding)
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 2],

@@ -619,7 +619,7 @@ fn paint_tab(
     };
     let title = tab.content.title(&cx);
     let dirty = tab.content.is_dirty(&cx);
-    let rounding = crate::user::theme::top_rounding(metrics.tab_rounding);
+    let rounding = metrics.top_rounding(metrics.tab_rounding);
 
     // The panel shape. Every tab has one: an inactive tab used to be a bare
     // name on the bar, separated from its neighbours by a hairline — and a tab
@@ -664,7 +664,7 @@ fn paint_tab(
         // rather than a mark on it.
         painter.rect_filled(
             Rect::from_min_size(rect.left_top(), Vec2::new(rect.width(), 2.0)),
-            crate::user::theme::top_rounding(metrics.tab_rounding),
+            metrics.top_rounding(metrics.tab_rounding),
             theme.bg.lerp_to_gamma(theme.text, 0.28),
         );
     } else {
@@ -749,7 +749,7 @@ fn paint_tab(
     if close_hovered {
         painter.rect_filled(
             close_hit,
-            crate::user::theme::rounding(metrics.row_rounding),
+            metrics.rounding(metrics.row_rounding),
             theme.chrome_active,
         );
         cross(painter, close_center, theme.text);

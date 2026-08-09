@@ -65,7 +65,7 @@ fn paint(
     if selected || hovered {
         ui.painter().rect_filled(
             rect,
-            crate::user::theme::rounding(metrics.row_rounding),
+            metrics.rounding(metrics.row_rounding),
             if selected { theme.chrome_active } else { theme.chrome_active.gamma_multiply(0.7) },
         );
     }

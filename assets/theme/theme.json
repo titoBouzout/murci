@@ -1,4 +1,7 @@
 {
+  // Whether anything is drawn with rounded corners at all. false squares off everything at once — tabs, rows, popups, dialogs, the palette, and egui's own buttons and menus — whatever the radii below say, and they are left alone so turning it back on restores them.
+  "rounded_corners": true,
+
   // Thickness of the hairline between one section of the shell and the next.
   "border": 1.0,
 

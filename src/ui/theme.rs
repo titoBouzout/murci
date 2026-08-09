@@ -206,7 +206,7 @@ impl Theme {
         // colours and the editor's corner radius, so `ui::tooltip` only has to
         // decide what goes *inside* one.
         visuals.window_stroke = egui::Stroke::new(m.border, self.border);
-        visuals.window_corner_radius = crate::user::theme::rounding(m.popup_rounding);
+        visuals.window_corner_radius = m.rounding(m.popup_rounding);
         visuals.window_shadow = egui::epaint::Shadow {
             offset: [0, 2],
             blur: 8,
@@ -222,6 +222,24 @@ impl Theme {
         visuals.widgets.inactive.weak_bg_fill = self.chrome_active;
         visuals.widgets.hovered.weak_bg_fill = self.chrome_active;
         visuals.widgets.active.weak_bg_fill = self.accent.gamma_multiply(0.5);
+
+        // `rounded_corners: false` means *nothing* is round, and the widgets we
+        // do not draw ourselves — a button, a checkbox, a scrollbar handle, the
+        // frame egui puts round a menu — carry radii of their own, which would
+        // otherwise be the only curves left on the screen.
+        if !m.rounded_corners {
+            let square = egui::CornerRadius::ZERO;
+            visuals.menu_corner_radius = square;
+            for widget in [
+                &mut visuals.widgets.noninteractive,
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+                &mut visuals.widgets.open,
+            ] {
+                widget.corner_radius = square;
+            }
+        }
 
         // A light scheme needs light widgets under it, or egui draws its own
         // dark frames around our colours.

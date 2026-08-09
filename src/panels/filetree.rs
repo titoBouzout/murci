@@ -592,7 +592,7 @@ impl Panel for FileTreePanel {
             // Carried, not covering: the row is drawn faintly enough to read
             // the list through it, so you can see the rows it is passing over
             // and the line waiting for it underneath.
-            let rounding = crate::user::theme::rounding(metrics.row_rounding);
+            let rounding = metrics.rounding(metrics.row_rounding);
             painter.rect_filled(ghost, rounding, theme.chrome_active.gamma_multiply(0.35));
             let row = &rows[root_rows[from]];
             let indent = metrics.row_padding.left;
@@ -669,7 +669,7 @@ fn paint_row(
     theme: &crate::ui::theme::Theme,
 ) {
     let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
-    let rounding = crate::user::theme::rounding(metrics.row_rounding);
+    let rounding = metrics.rounding(metrics.row_rounding);
     if selected {
         painter.rect_filled(rect, rounding, theme.chrome_active);
     } else if hovered {

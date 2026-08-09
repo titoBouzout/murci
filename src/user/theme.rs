@@ -66,21 +66,6 @@ impl From<Edges> for egui::Margin {
     }
 }
 
-/// A corner radius as the file gives it. egui counts these in whole points, so
-/// a fraction in the file is rounded rather than refused.
-pub fn rounding(points: f32) -> egui::CornerRadius {
-    egui::CornerRadius::same(points.round().clamp(0.0, 255.0) as u8)
-}
-
-/// The same radius on the top two corners only, and square along the bottom.
-///
-/// What a tab is: it sits *on* the thing below it, so a rounded bottom edge
-/// would draw a gap between the active tab and the document it belongs to.
-pub fn top_rounding(points: f32) -> egui::CornerRadius {
-    let r = points.round().clamp(0.0, 255.0) as u8;
-    egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
-}
-
 impl Serialize for Edges {
     /// Always the four-number form, so what is written back is the form the
     /// file documents rather than whichever shorthand it was read from.
@@ -117,6 +102,18 @@ impl<'de> Deserialize<'de> for Edges {
 #[serde(default)]
 pub struct Metrics {
     // ---- the shell -------------------------------------------------------
+    /// Whether anything is drawn with rounded corners at all.
+    ///
+    /// One answer above all the radii below, because "square corners" is a
+    /// taste about the whole program, not a tour of nine numbers that have to
+    /// be found and zeroed one at a time — and a tenth added later would be
+    /// round again in a window that had said it wanted none. Off means *none*:
+    /// every radius here reads as zero through `Metrics::rounding`, and egui's
+    /// own widgets are squared off with them in `Theme::apply`.
+    ///
+    /// The numbers themselves are left as they are, so turning it back on
+    /// restores the geometry that was tuned rather than a file full of zeroes.
+    pub rounded_corners: bool,
     /// Thickness of the hairline between one section of the shell and the next.
     pub border: f32,
     /// Space between two things laid out side by side anywhere in the chrome.
@@ -277,6 +274,7 @@ pub struct Metrics {
 impl Default for Metrics {
     fn default() -> Metrics {
         Metrics {
+            rounded_corners: true,
             border: 1.0,
             item_spacing: 6.0,
             button_padding: Edges::symmetric(3.0, 6.0),
@@ -352,6 +350,34 @@ impl Default for Metrics {
 }
 
 impl Metrics {
+    /// A corner radius as the file gives it. egui counts these in whole points,
+    /// so a fraction in the file is rounded rather than refused — and every one
+    /// of them is zero when `rounded_corners` is off.
+    ///
+    /// It is a method rather than a free function precisely so that no call
+    /// site can turn a number in this file into a corner without passing the
+    /// answer to whether this window has corners at all.
+    pub fn rounding(&self, points: f32) -> egui::CornerRadius {
+        egui::CornerRadius::same(self.radius(points))
+    }
+
+    /// The same radius on the top two corners only, and square along the
+    /// bottom.
+    ///
+    /// What a tab is: it sits *on* the thing below it, so a rounded bottom edge
+    /// would draw a gap between the active tab and the document it belongs to.
+    pub fn top_rounding(&self, points: f32) -> egui::CornerRadius {
+        let r = self.radius(points);
+        egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }
+    }
+
+    fn radius(&self, points: f32) -> u8 {
+        if !self.rounded_corners {
+            return 0;
+        }
+        points.round().clamp(0.0, 255.0) as u8
+    }
+
     /// The template, then the user's file on top of it. A file that will not
     /// parse loses only itself — the built-in geometry still stands, because
     /// an editor that will not lay itself out is an editor you cannot use to
@@ -554,6 +580,7 @@ pub fn rebase(mine: &Metrics, was: &Metrics, now: &Metrics) -> Metrics {
 /// Checked against the struct by a test: a gap nobody described is a gap
 /// nobody will dare change.
 pub const DOCS: &[(&str, &str)] = &[
+    ("rounded_corners", "Whether anything is drawn with rounded corners at all. false squares off everything at once — tabs, rows, popups, dialogs, the palette, and egui's own buttons and menus — whatever the radii below say, and they are left alone so turning it back on restores them."),
     ("border", "Thickness of the hairline between one section of the shell and the next."),
     ("item_spacing", "Space between two things laid out side by side anywhere in the chrome."),
     ("button_padding", "Air inside an ordinary button."),

@@ -42,7 +42,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
             egui::Frame::NONE
                 .fill(theme.chrome)
                 .stroke(egui::Stroke::new(metrics.border, theme.border))
-                .corner_radius(crate::user::theme::rounding(metrics.dialog_rounding))
+                .corner_radius(metrics.rounding(metrics.dialog_rounding))
                 .inner_margin(metrics.dialog_padding)
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 6],

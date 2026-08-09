@@ -76,7 +76,7 @@ fn raise(state: &AppState, mut tip: egui::Tooltip<'_>, text: String) {
     let frame = egui::Frame::NONE
         .fill(theme.tooltip)
         .stroke(egui::Stroke::new(metrics.border, theme.border))
-        .corner_radius(crate::user::theme::rounding(metrics.popup_rounding))
+        .corner_radius(metrics.rounding(metrics.popup_rounding))
         .inner_margin(metrics.tooltip_padding.margin())
         .shadow(egui::epaint::Shadow {
             offset: [0, 2],

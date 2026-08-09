@@ -178,7 +178,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                             egui::Sense::click(),
                         );
                         let picked = row == selected;
-                        let rounding = crate::user::theme::rounding(metrics.palette_row_rounding);
+                        let rounding = metrics.rounding(metrics.palette_row_rounding);
                         if picked {
                             ui.painter().rect_filled(rect, rounding, theme.selection);
                         } else if response.hovered() {
