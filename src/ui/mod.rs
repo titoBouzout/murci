@@ -222,6 +222,19 @@ fn edges(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     if state.settings().window_decorations {
         return Vec::new();
     }
+    // Nor when the window fills the screen. There is nothing to pull an edge
+    // out to, so the handles do nothing but take the first five points of
+    // whatever is against the edge — and along the top that is the row of tabs,
+    // which now reaches it: clicking a tab near its top edge started a resize
+    // the compositor refused instead of selecting the tab. The window manager
+    // is the one that knows, and it is asked each frame rather than remembered,
+    // because a window can be maximized by means that never pass through here.
+    let filled = ui.ctx().input(|i| {
+        i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+    });
+    if filled {
+        return Vec::new();
+    }
     let mut actions = Vec::new();
     let rect = ui.ctx().content_rect();
     let id = state.win().id;
