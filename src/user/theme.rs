@@ -1,7 +1,8 @@
 //! `theme.json`: every gap in the interface, as a number you can change.
 //!
-//! Colours are not here — they are a *scheme*, one file per set, in
-//! `color-schemes/`, because you swap those and you tune these. What is here
+//! Colours are not here — the interface's are `colors.json` beside this and
+//! the code's are a scheme in `syntaxes-colors/`, because you pick those and
+//! you tune these. What is here
 //! is the geometry: how much air is inside a tab, how far a folder's children
 //! are indented, how tall a row in the sidebar is, what a popup's corner
 //! radius is. Every one of them is a padding or a margin the code used to

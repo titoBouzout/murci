@@ -235,7 +235,8 @@ impl Palette {
         }
     }
 
-    /// Every colour scheme there is, opened at the one in force — so the chord
+    /// Every set of syntax colours there is, opened at the one in force — so
+    /// the chord
     /// and Escape leave you exactly where you were.
     pub fn syntax_colors(current: &str) -> Palette {
         let rows: Vec<Row> = crate::user::syntax_colors::list()

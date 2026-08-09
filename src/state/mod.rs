@@ -3940,9 +3940,9 @@ impl AppState {
                 _ => crate::user::settings::rebase(&self.windows[i].settings, &was, &settings),
             };
         }
-        // Colours and geometry come from two files of their own: a scheme in
-        // `color-schemes/` and `theme.json`. Which scheme is a preference, so
-        // reading this file is also the moment to read those.
+        // Colours and geometry come from files of their own: `theme.json`,
+        // `colors.json`, and a scheme in `syntaxes-colors/`. Which scheme is a
+        // preference, so reading this file is also the moment to read those.
         self.reload_theme();
         // Views normally answer for themselves, but the file having just been
         // read *is* the user saying what they want to see: a reload that left
