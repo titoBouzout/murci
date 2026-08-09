@@ -353,16 +353,22 @@ fn draw(
     } else {
         0.0
     };
+    // The numbers' own air, on each side — and only where there is nothing else
+    // on that side. A column with a mark in it is air already: the mark sits in
+    // the middle of it, so the gap between the mark and the digits is half the
+    // column plus whatever this adds, while the gap on the mark's other side is
+    // only half the column. Adding padding on top of that is what makes a
+    // centred mark read as pushed against the window's edge — or, on the fold
+    // side, pushed into the text. So the padding is what stands between the
+    // digits and something that is *not* a column of its own.
+    let pad_left = if diag_w > 0.0 { 0.0 } else { metrics.gutter_padding.left };
+    let pad_right = if fold_w > 0.0 { 0.0 } else { metrics.gutter_padding.right };
     let gutter_edge = match (has_gutter, numbers) {
         (false, _) => 0.0,
         (true, true) => {
-            diag_w
-                + digits(line_count) as f32 * char_w
-                + metrics.gutter_padding.horizontal()
-                + 2.0
-                + fold_w
+            diag_w + digits(line_count) as f32 * char_w + pad_left + pad_right + 2.0 + fold_w
         }
-        (true, false) => diag_w + metrics.gutter_padding.horizontal() + fold_w,
+        (true, false) => diag_w + pad_left + pad_right + fold_w,
     };
     let gutter_w = gutter_edge + metrics.editor_padding.left;
 
@@ -1261,7 +1267,7 @@ fn draw(
             };
             painter.text(
                 Pos2::new(
-                    rect.left() + gutter_edge - fold_w - metrics.gutter_padding.right,
+                    rect.left() + gutter_edge - fold_w - pad_right,
                     y + lead,
                 ),
                 Align2::RIGHT_TOP,
