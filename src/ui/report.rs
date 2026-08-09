@@ -244,15 +244,19 @@ fn rows(
         if button(ui, DISABLE[0], state).clicked() {
             actions.push(Action::IgnoreRule { view, at });
         }
-        // Named, because "scope" is the one of the three that does not say
-        // what it is about: the word and the rule are on screen above, the
-        // scope is not, and it is the widest of the three — a button that
-        // silences every comment in every file has to say so before the click.
+        // Said in words, because "scope" is the one of the three that does not
+        // say what it is about: the word and the rule are on screen above, the
+        // kind of text is not. Not *named* — the name is the innermost scope
+        // at this character, which is a question for the colourer and is asked
+        // on the click; the status line says what was written the moment it is
+        // written, and `language-tool.json` is where it comes back out. What
+        // the tooltip owes the user before the click is the width of it: this
+        // is text of this kind anywhere, not this word and not this file.
         let scope = button(ui, DISABLE[1], state);
         crate::ui::tooltip::on(
             state,
             &scope,
-            format!("stop checking text in {}", correction.scope),
+            "stop checking text of this kind, in this file and every other",
         );
         if scope.clicked() {
             actions.push(Action::SkipScope { view, at });

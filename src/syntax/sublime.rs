@@ -385,6 +385,47 @@ impl Proser {
     }
 }
 
+/// What "stop checking text like this" is about, out of the scope stack at the
+/// word — the term "Disable Scope" adds to `skip_scopes`.
+///
+/// [`Proser::prose`] answers with the term out of `scopes` that matched, which
+/// is the right thing to *name* the prose and much too wide to silence: a typo
+/// in a Rust comment matched `comment`, and a button that writes `comment`
+/// stops checking every comment of every language forever. The stack at that
+/// character says something far more useful — it is what the word actually is —
+/// so the term is taken from there:
+///
+/// - **The innermost scope**, which is the kind of text the word is: a link, an
+///   inline code span, a doc comment's directive.
+/// - **Never a `meta.` scope.** That prefix means "structure, not appearance"
+///   by convention — `meta.paragraph`, `meta.block` — and it describes where
+///   the text is, not what it is.
+/// - **Never the root**, which is the file's own scope: `text.html.markdown`
+///   is the whole file, and silencing it is the "Disable File" button next
+///   door.
+/// - **Without the language it was written in.** `comment.line.documentation`,
+///   not `comment.line.documentation.rust`: the kind of text is the same kind
+///   in C, and a file that grows one line per language is a file nobody keeps.
+///   The atoms of the root scope are what says which trailing atom that is, so
+///   an embedded syntax (`source.js.embedded.html`) trims by either of them.
+///
+/// `None` when the stack holds nothing narrower than the file itself — plain
+/// prose in a markdown paragraph is exactly that — and then the caller falls
+/// back to the term that matched, which is all there ever was to say about it.
+pub fn prose_skip_term(scopes: &[String]) -> Option<&str> {
+    let root = scopes.first()?;
+    let language: Vec<&str> = root.split('.').collect();
+    let scope = scopes
+        .iter()
+        .skip(1)
+        .rev()
+        .find(|scope| !scope.starts_with("meta.") && *scope != root)?;
+    match scope.rsplit_once('.') {
+        Some((head, last)) if language.contains(&last) => Some(head),
+        _ => Some(scope),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,6 +464,46 @@ mod tests {
         Syntaxes {
             set: two_face::syntax::extra_newlines(),
         }
+    }
+
+    /// What "Disable Scope" writes: the kind of text the word is, with the
+    /// language it happened to be written in taken off, and nothing at all
+    /// when the stack holds nothing narrower than the file.
+    #[test]
+    fn the_scope_to_silence_is_the_kind_of_text_not_the_language() {
+        let stack = |scopes: &[&str]| -> Vec<String> {
+            scopes.iter().map(|s| s.to_string()).collect()
+        };
+        // A doc comment in Rust is doc comments everywhere.
+        assert_eq!(
+            prose_skip_term(&stack(&["source.rust", "comment.line.documentation.rust"])),
+            Some("comment.line.documentation")
+        );
+        // An inline code span in markdown, past the paragraph that holds it.
+        assert_eq!(
+            prose_skip_term(&stack(&[
+                "text.html.markdown",
+                "meta.paragraph.markdown",
+                "markup.raw.inline.markdown",
+            ])),
+            Some("markup.raw.inline")
+        );
+        // An embedded syntax trims by the language of either root.
+        assert_eq!(
+            prose_skip_term(&stack(&[
+                "source.js.embedded.html",
+                "comment.line.double-slash.js"
+            ])),
+            Some("comment.line.double-slash")
+        );
+        // Plain prose in a markdown paragraph is the file, and the file has a
+        // button of its own.
+        assert_eq!(
+            prose_skip_term(&stack(&["text.html.markdown", "meta.paragraph.markdown"])),
+            None
+        );
+        assert_eq!(prose_skip_term(&stack(&["text.plain"])), None);
+        assert_eq!(prose_skip_term(&[]), None);
     }
 
     /// The names other parts of the editor ask for *by name*, because there is

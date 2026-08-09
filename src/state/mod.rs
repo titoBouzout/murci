@@ -3412,7 +3412,9 @@ impl AppState {
             }
             Action::SetTabWidth(width) => self.settings_mut().tab_width = width.clamp(1, 16),
             Action::SetLineEnding { view, ending } => self.set_line_ending(view, ending, w),
-            Action::ShowScope { view, at } => self.ask_scope(view, at, w),
+            Action::ShowScope { view, at } => {
+                self.ask_scope(view, at, crate::state::action::ScopeAsk::Show, w)
+            }
             Action::ScopeAt {
                 doc,
                 version,
@@ -3420,7 +3422,15 @@ impl AppState {
                 at,
                 syntax,
                 scopes,
-            } => self.show_scope(doc, version, view, at, syntax, scopes, w),
+                ask,
+            } => match ask {
+                crate::state::action::ScopeAsk::Show => {
+                    self.show_scope(doc, version, view, at, syntax, scopes, w)
+                }
+                crate::state::action::ScopeAsk::SkipProse => {
+                    self.skip_prose_scope(doc, version, view, at, &scopes, w)
+                }
+            },
             Action::Diagnostics { path, version, items } => {
                 if let Some(id) = self.doc_by_path(&path) {
                     if let Some(doc) = self.docs.get_mut(id) {
@@ -3527,16 +3537,16 @@ impl AppState {
                     self.set_status(format!("rule {rule} off"));
                 }
             }
+            // Which scope, exactly, is a question for the colourer: the
+            // correction knows the term out of `scopes` that called it prose —
+            // `comment`, the whole of every language's comments — and what the
+            // user is looking at is one kind of text inside it. So the stack at
+            // that character is asked for, and `skip_prose_scope` is the
+            // answer. A frame later, which is what it costs not to have held a
+            // stack for every mark on screen against the chance of a click.
             Action::SkipScope { view, at } => {
                 self.win_mut().report = None;
-                let scope = self.correction_for(view, at).map(|(_, c)| c.scope.to_string());
-                if let Some(scope) = scope {
-                    let mut config = (*self.language_tool).clone();
-                    config.skip_scope(&scope);
-                    self.set_language_tool(config, w);
-                    self.save_language_tool(w);
-                    self.set_status(format!("not checking {scope}"));
-                }
+                self.ask_scope(view, Some(at), crate::state::action::ScopeAsk::SkipProse, w);
             }
             Action::LspStatusChanged { language, status } => {
                 self.lsp.insert(language, status);
@@ -7620,7 +7630,13 @@ impl AppState {
     /// checkpoints, and it neither produces nor invalidates a highlight map.
     /// `dirty_from` is *read* rather than taken, so the colour request that
     /// still owes this document a pass keeps it.
-    fn ask_scope(&mut self, view: TabId, at: Option<usize>, w: &Workers) {
+    fn ask_scope(
+        &mut self,
+        view: TabId,
+        at: Option<usize>,
+        ask: crate::state::action::ScopeAsk,
+        w: &Workers,
+    ) {
         let Some(v) = self.views.get(&view) else {
             return;
         };
@@ -7644,7 +7660,48 @@ impl AppState {
             text: document.text.clone(),
             dirty_from: document.dirty_from,
             at: at.min(document.text.len_chars()),
+            ask,
         });
+    }
+
+    /// The other answer: what the word is, added to `skip_scopes`, so the
+    /// checker leaves text of that kind alone from here on.
+    ///
+    /// `prose_skip_term` picks it out of the stack — the kind of text rather
+    /// than the language it was written in, per the rules at that function —
+    /// and the term out of `scopes` that matched is the fallback for a stack
+    /// that holds nothing narrower than the file itself. The status line names
+    /// what was written, because `language-tool.json` is where it can be taken
+    /// back out.
+    fn skip_prose_scope(
+        &mut self,
+        doc: DocId,
+        version: u64,
+        view: TabId,
+        at: usize,
+        scopes: &[String],
+        w: &Workers,
+    ) {
+        // The stack describes the text as it was when the question was asked;
+        // typed over since, it describes nothing — and a term written into the
+        // user's settings from a stale answer is one they would have to find
+        // and delete.
+        if self.docs.get(doc).is_none_or(|d| d.version != version) {
+            return;
+        }
+        let matched = self.correction_for(view, at).map(|(_, c)| c.scope.clone());
+        let scope = match crate::syntax::sublime::prose_skip_term(scopes) {
+            Some(term) => term.to_string(),
+            None => match matched {
+                Some(term) => term.to_string(),
+                None => return,
+            },
+        };
+        let mut config = (*self.language_tool).clone();
+        config.skip_scope(&scope);
+        self.set_language_tool(config, w);
+        self.save_language_tool(w);
+        self.set_status(format!("not checking {scope}"));
     }
 
     /// The answer, in a popup at the character it was asked about — innermost

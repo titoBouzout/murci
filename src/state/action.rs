@@ -41,6 +41,23 @@ pub struct Landing {
     pub free: PathBuf,
 }
 
+/// Why the colourer is being asked what a character is standing inside of.
+///
+/// The question is the same one either way — resume from the nearest
+/// checkpoint, hand back the stack — and only the answer differs, so it
+/// travels with the request rather than forking it.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum ScopeAsk {
+    /// Show the stack in a popup at that character: the user asked what this
+    /// is.
+    Show,
+    /// Add what the word is to `skip_scopes`: the user asked to stop being
+    /// told about text like it. Asked on the click rather than held from when
+    /// the report opened — the stack describes the text as it was, and text
+    /// typed over since is text this answer says nothing about.
+    SkipProse,
+}
+
 /// A clipboard operation to ask the backend for.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum ClipOp {
@@ -634,6 +651,7 @@ pub enum Action {
         at: usize,
         syntax: Option<std::sync::Arc<str>>,
         scopes: Vec<String>,
+        ask: ScopeAsk,
     },
     /// What a server thinks is wrong with a file, and which version of it that
     /// was about — `None` from a server that does not say. Versioned like

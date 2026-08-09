@@ -115,6 +115,9 @@ pub struct ScopeRequest {
     pub dirty_from: usize,
     /// Character offset in the document — where the caret is.
     pub at: usize,
+    /// What the answer is for. The worker does the same work either way; it
+    /// carries it back so the reply knows which question it is answering.
+    pub ask: crate::state::action::ScopeAsk,
 }
 
 enum Message {
@@ -241,7 +244,8 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 let _ = actions.send(Action::SyntaxesListed(syntaxes.names()));
             }
             Message::Scope(req) => {
-                let (doc, version, view, at) = (req.doc, req.version, req.view, req.at);
+                let (doc, version, view, at, ask) =
+                    (req.doc, req.version, req.view, req.at, req.ask);
                 let (scopes, syntax) = scope_at(&syntaxes, &mut docs, *req);
                 if actions
                     .send(Action::ScopeAt {
@@ -251,6 +255,7 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                         at,
                         syntax,
                         scopes,
+                        ask,
                     })
                     .is_err()
                 {
@@ -787,6 +792,7 @@ mod tests {
                     text: Rope::from_str(source),
                     dirty_from: 0,
                     at,
+                    ask: crate::state::action::ScopeAsk::Show,
                 },
             )
             .0
