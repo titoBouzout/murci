@@ -1180,11 +1180,11 @@ fn draw(
                 // Two thirds of the column, not all of it: a mark that fills
                 // its column touches the window's edge on one side and the
                 // numbers on the other, and reads as something that ran out of
-                // room rather than something placed. The air is biased to the
-                // left — the window's edge is a hard line and wants more of a
-                // gap than the numbers do, which are air already.
+                // room rather than something placed. Centred in it, like the
+                // fold arrow in its own column — the marks are read as a line
+                // down the gutter, and a line is what a shared centre makes.
                 painter.text(
-                    Pos2::new(rect.left() + diag_w * 0.56, y + row_h * 0.5),
+                    Pos2::new(rect.left() + diag_w * 0.5, y + row_h * 0.5),
                     Align2::CENTER_CENTER,
                     glyph,
                     FontId::proportional((diag_w * 0.66).min(row_h * 0.8)),
@@ -1225,17 +1225,24 @@ fn draw(
                     };
                     // Pointing down at the block it would swallow, and to the
                     // right — at the line it left behind — once it has.
+                    //
+                    // Each one straddles `mid` evenly on the axis it does not
+                    // point along: a triangle whose base is further from the
+                    // middle than its tip sits in a column that looks wrong by
+                    // the amount of the difference, and a whole column of them
+                    // reads as a crooked line down the gutter.
+                    const NOSE: f32 = 0.7;
                     let points = if folded {
                         vec![
-                            Pos2::new(mid.x - r * 0.6, mid.y - r),
-                            Pos2::new(mid.x + r * 0.8, mid.y),
-                            Pos2::new(mid.x - r * 0.6, mid.y + r),
+                            Pos2::new(mid.x - r * NOSE, mid.y - r),
+                            Pos2::new(mid.x + r * NOSE, mid.y),
+                            Pos2::new(mid.x - r * NOSE, mid.y + r),
                         ]
                     } else {
                         vec![
-                            Pos2::new(mid.x - r, mid.y - r * 0.6),
-                            Pos2::new(mid.x + r, mid.y - r * 0.6),
-                            Pos2::new(mid.x, mid.y + r * 0.8),
+                            Pos2::new(mid.x - r, mid.y - r * NOSE),
+                            Pos2::new(mid.x + r, mid.y - r * NOSE),
+                            Pos2::new(mid.x, mid.y + r * NOSE),
                         ]
                     };
                     painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
