@@ -102,6 +102,10 @@ pub struct Window {
     /// time, like the dialog: it is opened by pointing at a mark, and pointing
     /// at another one is asking about that one instead.
     pub report: Option<Report>,
+    /// The colour wheel, while one is open over this window. One at a time,
+    /// like the report and for the same reason: it is opened by pointing at a
+    /// value, and pointing at another one is asking about that one.
+    pub picker: Option<crate::state::popup::ColorPick>,
     /// The symbol picked out of the list of what this file declares, marked in
     /// the text where it was found. One at a time, and per window rather than
     /// per view: it is the answer to a question this window asked, and asking
@@ -174,6 +178,7 @@ impl Window {
             palette: None,
             dialog: None,
             report: None,
+            picker: None,
             marked_symbol: None,
             pane: Pane::default(),
             last_dir: None,

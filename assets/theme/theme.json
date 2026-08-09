@@ -153,5 +153,8 @@
   "report_padding": [8.0,8.0,8.0,8.0],
 
   // Gap between the report's rows: what it is, what it says, what you can do about it.
-  "report_gap": 5.0
+  "report_gap": 5.0,
+
+  // How tall the bar of colour under a hex or rgb value is, in points. It is drawn under the text rather than beside it, so it costs no columns and moves nothing.
+  "color_swatch_height": 3.0
 }

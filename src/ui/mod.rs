@@ -1,4 +1,5 @@
 pub mod button;
+pub mod color;
 pub mod context_menu;
 pub mod dialog;
 pub mod icon;

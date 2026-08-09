@@ -27,8 +27,8 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
 use crate::state::action::Action;
 use crate::state::document::DocId;
-use crate::syntax::sublime::{Proser, Styler, Syntaxes};
-use crate::syntax::{HighlightMap, Language, Prose, Segment, Span, Style};
+use crate::syntax::sublime::{Colorer, Proser, Styler, Syntaxes};
+use crate::syntax::{Colored, HighlightMap, Language, Prose, Segment, Span, Style};
 
 /// Lines between saved parse states. Small enough that an edit re-runs a
 /// trivial amount of text, large enough that a long file's checkpoints stay a
@@ -81,6 +81,11 @@ pub struct HighlightRequest {
     /// extra work at all.
     pub prose_scopes: String,
     pub skip_scopes: String,
+    /// Which scopes hold a colour worth drawing a swatch under —
+    /// `color_scopes` from `settings.json`. Empty when no window in the
+    /// program is showing swatches, and then nothing here does any extra work
+    /// at all.
+    pub color_scopes: String,
     /// Line runs with a syntax of their own. Empty for a file, which is one
     /// language throughout; non-empty only for a composed document, where each
     /// run is parsed separately and the maps are stacked back up.
@@ -309,6 +314,7 @@ fn highlight(
     // Built per request rather than kept: the list is a handful of selectors
     // from a file the user edits, and a request is a viewport.
     let mut proser = Proser::new(&req.prose_scopes, &req.skip_scopes);
+    let mut colorer = Colorer::new(&req.color_scopes);
 
     let line_count = text.len_lines();
     let (first, last) = (
@@ -376,6 +382,7 @@ fn highlight(
     let mut stack = resume.stack.clone();
     let mut lines: Vec<Box<[Span]>> = Vec::with_capacity(last.saturating_sub(first));
     let mut prose: Vec<Prose> = Vec::new();
+    let mut colors: Vec<Colored> = Vec::new();
 
     for line in index * STRIDE..end {
         // Laid down on the way past, so the next request resumes here.
@@ -397,15 +404,25 @@ fn highlight(
         // Prose is collected only for the lines that end up in the map: the
         // stride below the window is walked to rebuild the parse state, not
         // to be looked at.
-        let mut sink = (line >= first && !proser.is_empty())
-            .then(|| ProseSink { proser: &mut proser, line, out: &mut prose });
+        let mut extras = Extras {
+            prose: (line >= first && !proser.is_empty()).then_some(ProseSink {
+                proser: &mut proser,
+                line,
+                out: &mut prose,
+            }),
+            color: (line >= first && !colorer.is_empty()).then_some(ColorSink {
+                colorer: &mut colorer,
+                line,
+                out: &mut colors,
+            }),
+        };
         let spans = parse_line(
             syntaxes.set(),
             styler,
             &mut state,
             &mut stack,
             slice,
-            sink.as_mut(),
+            &mut extras,
         );
         if line >= first {
             lines.push(spans);
@@ -424,7 +441,7 @@ fn highlight(
         return Pass::More(req);
     }
 
-    Pass::Done(HighlightMap { first, lines, prose }, Some(name))
+    Pass::Done(HighlightMap { first, lines, prose, colors }, Some(name))
 }
 
 /// The scope stack at one character: the same resume-from-a-checkpoint walk the
@@ -545,21 +562,70 @@ struct ProseSink<'a> {
     out: &'a mut Vec<Prose>,
 }
 
+/// The same, for the runs that say a colour. Handed in only when a window is
+/// showing swatches and only for a line in the map.
+struct ColorSink<'a> {
+    colorer: &'a mut Colorer,
+    line: usize,
+    out: &'a mut Vec<Colored>,
+}
+
+/// What the two of them come to for one line. One argument rather than two
+/// options: they are the same thing — an answer the walk can give while it is
+/// already here — and each is `None` whenever nobody is asking for it.
+#[derive(Default)]
+struct Extras<'a> {
+    prose: Option<ProseSink<'a>>,
+    color: Option<ColorSink<'a>>,
+}
+
+/// A colour run being built up: the columns it covers, and the bytes of the
+/// line it is made of. Both, because the columns are what gets painted and the
+/// bytes are what gets read.
+#[derive(Copy, Clone)]
+struct Pending {
+    start: usize,
+    end: usize,
+    start_byte: usize,
+    end_byte: usize,
+}
+
+/// Close off a candidate run, and keep it if it turns out to say a colour.
+///
+/// This is the only place the *text* is looked at. Everything up to here was
+/// scopes, which say where a value is and nothing about what it is.
+fn flush_color(pending: &mut Option<Pending>, line: &str, sink: &mut ColorSink<'_>) {
+    let Some(run) = pending.take() else { return };
+    let Some(text) = line.get(run.start_byte..run.end_byte) else {
+        return;
+    };
+    let Some(value) = crate::syntax::color::parse(text) else {
+        return;
+    };
+    sink.out.push(Colored {
+        line: sink.line,
+        start: run.start as u32,
+        end: run.end as u32,
+        value,
+    });
+}
+
 /// One line: advance the state machine, and turn the scope stack at each token
 /// into a run of colour. Returns the runs in character columns.
 ///
-/// The prose runs come out of the same walk: what a character is inside of is
-/// one question, and asking it twice — once for the colour, once for the
-/// spell checker — would be the same state machine run twice over the same
-/// line.
+/// The prose runs and the colour runs come out of the same walk: what a
+/// character is inside of is one question, and asking it three times — once
+/// for the colour, once for the spell checker, once for the swatches — would
+/// be the same state machine run three times over the same line.
 fn parse_line(
     set: &SyntaxSet,
     styler: &mut Styler,
     state: &mut ParseState,
     stack: &mut ScopeStack,
     line: &str,
-    mut prose: Option<&mut ProseSink<'_>>,
+    extras: &mut Extras<'_>,
 ) -> Box<[Span]> {
+    let Extras { prose, color } = extras;
     let Ok(ops) = state.parse_line(line, set) else {
         // A syntax that cannot make progress on this line: the state is no
         // longer trustworthy, but the text is still text. Uncoloured beats
@@ -593,6 +659,26 @@ fn parse_line(
     let mut run_start = 0usize;
     let mut style = styler.style(stack.as_slice());
     let mut is_prose = prose.as_mut().is_some_and(|p| p.proser.prose(stack.as_slice()));
+    let mut is_color = color
+        .as_mut()
+        .is_some_and(|c| c.colorer.candidate(stack.as_slice()));
+    // The run being built. Adjacent candidate runs are one run — which is what
+    // turns `rgb`, `(`, `1`, `,` … back into the one string that can be read
+    // as a colour — and anything else closes it.
+    let mut pending: Option<Pending> = None;
+    let push_color = |run: Pending, is_color: bool, pending: &mut Option<Pending>| {
+        if !is_color || run.end <= run.start {
+            return false;
+        }
+        match pending {
+            Some(last) if last.end == run.start => {
+                last.end = run.end;
+                last.end_byte = run.end_byte;
+            }
+            _ => *pending = Some(run),
+        }
+        true
+    };
     // Same merging as the spans: two adjacent runs of prose are one run, so a
     // comment broken into tokens by its own punctuation is one sentence to the
     // checker rather than five fragments.
@@ -638,6 +724,17 @@ fn parse_line(
             if let Some(sink) = prose.as_mut() {
                 push_prose(from, to, is_prose, sink);
             }
+            if let Some(sink) = color.as_mut() {
+                let run = Pending {
+                    start: from,
+                    end: to,
+                    start_byte: run_start,
+                    end_byte: offset,
+                };
+                if !push_color(run, is_color, &mut pending) {
+                    flush_color(&mut pending, line, sink);
+                }
+            }
             run_start = offset;
         }
         if stack.apply(&op).is_err() {
@@ -647,6 +744,9 @@ fn parse_line(
         if let Some(sink) = prose.as_mut() {
             is_prose = sink.proser.prose(stack.as_slice());
         }
+        if let Some(sink) = color.as_mut() {
+            is_color = sink.colorer.candidate(stack.as_slice());
+        }
     }
     if visible > run_start {
         let from = column_at(run_start);
@@ -655,6 +755,21 @@ fn parse_line(
         if let Some(sink) = prose.as_mut() {
             push_prose(from, to, is_prose, sink);
         }
+        if let Some(sink) = color.as_mut() {
+            let run = Pending {
+                start: from,
+                end: to,
+                start_byte: run_start,
+                end_byte: visible,
+            };
+            if !push_color(run, is_color, &mut pending) {
+                flush_color(&mut pending, line, sink);
+            }
+        }
+    }
+    // The line ends the last run, whatever it was inside of.
+    if let Some(sink) = color.as_mut() {
+        flush_color(&mut pending, line, sink);
     }
 
     spans.into_boxed_slice()
@@ -686,10 +801,19 @@ fn highlight_segments(
                     &owned
                 }
             };
-            lines[line] = parse_line(syntaxes.set(), styler, &mut state, &mut stack, slice, None);
+            // No swatches in a composed document: it is a hover reply or an
+            // offer, and the colours in one are not text anybody can edit.
+            lines[line] = parse_line(
+                syntaxes.set(),
+                styler,
+                &mut state,
+                &mut stack,
+                slice,
+                &mut Extras::default(),
+            );
         }
     }
-    HighlightMap { first: 0, lines, prose: Vec::new() }
+    HighlightMap { first: 0, lines, prose: Vec::new(), colors: Vec::new() }
 }
 
 #[cfg(test)]
@@ -703,6 +827,10 @@ mod tests {
         styler: Styler,
         docs: HashMap<DocId, DocCache>,
         doc: DocId,
+        /// Which scopes the colourer is to look for colours in. Off unless a
+        /// test says otherwise, exactly as it is off for a window that is not
+        /// showing swatches.
+        color_scopes: String,
     }
 
     impl Worker {
@@ -714,6 +842,7 @@ mod tests {
                 styler: Styler::new(),
                 docs: HashMap::new(),
                 doc,
+                color_scopes: String::new(),
             }
         }
 
@@ -764,6 +893,7 @@ mod tests {
                 segments: Vec::new(),
                 prose_scopes: prose_scopes.to_string(),
                 skip_scopes: skip_scopes.to_string(),
+                color_scopes: self.color_scopes.clone(),
             });
             for pass in 1.. {
                 match highlight(&self.syntaxes, &mut self.styler, &mut self.docs, req) {
@@ -1016,6 +1146,57 @@ mod tests {
         let source = "// a sentence here\n";
         let map = Worker::new().ask_prose(source, Language::Rust, (0, 1), 0, "", "");
         assert!(map.prose.is_empty());
+    }
+
+    /// A colour run is the *whole* value, however many tokens the grammar
+    /// broke it into. That is the whole reason the runs are merged: the
+    /// scope that says "a colour lives here" is on `rgb`, and the arguments
+    /// carry nothing but `meta.function-call` — so a run that stopped at the
+    /// token boundary would be three characters of function name and no
+    /// colour at all.
+    #[test]
+    fn a_colour_run_is_the_whole_value() {
+        let mut worker = Worker::new();
+        worker.color_scopes = crate::user::settings::DEFAULT_COLOR_SCOPES.to_string();
+        let source = "a {\n  color: rgb(255, 136, 0);\n  border: 1px solid red;\n  --x: #f80;\n}\n";
+        let map = worker.ask(source, Language::Css, (0, 5), 0);
+
+        let text = |c: &Colored| {
+            let line: String = source.lines().nth(c.line).unwrap().to_string();
+            line.chars()
+                .skip(c.start as usize)
+                .take((c.end - c.start) as usize)
+                .collect::<String>()
+        };
+        let found: Vec<String> = map.colors.iter().map(text).collect();
+        assert_eq!(found, ["rgb(255, 136, 0)", "red", "#f80"]);
+        // And each of them says what it says, whichever notation it is in.
+        assert!(map.colors.iter().all(|c| c.value.rgba[3] == 255));
+        assert_eq!(map.colors[0].value.rgba, [255, 136, 0, 255]);
+        assert_eq!(map.colors[1].value.rgba, [255, 0, 0, 255]);
+        assert_eq!(map.colors[2].value.rgba, [255, 136, 0, 255]);
+    }
+
+    /// `1px` sits in the same property value as the colour beside it, and
+    /// `url(…)` is the same kind of function call as `rgb(…)`. The selector
+    /// cannot tell them apart and is not asked to: what is not a colour is
+    /// thrown out when the text is read.
+    #[test]
+    fn what_the_selector_catches_and_is_not_a_colour_is_dropped() {
+        let mut worker = Worker::new();
+        worker.color_scopes = crate::user::settings::DEFAULT_COLOR_SCOPES.to_string();
+        let source = "a {\n  background: url(x.png) no-repeat;\n  width: calc(100% - 4px);\n}\n";
+        let map = worker.ask(source, Language::Css, (0, 4), 0);
+        assert!(map.colors.is_empty(), "{:?}", map.colors);
+    }
+
+    /// Nobody showing swatches means nothing is looked for — the selector is
+    /// empty, and the walk does not even ask the scope stack.
+    #[test]
+    fn no_scopes_means_no_colours() {
+        let source = "a { color: #f80; }\n";
+        let map = Worker::new().ask(source, Language::Css, (0, 1), 0);
+        assert!(map.colors.is_empty());
     }
 
     /// The scope stack is what every colour is decided from, so asking for it

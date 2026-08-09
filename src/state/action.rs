@@ -679,6 +679,20 @@ pub enum Action {
     },
     /// Put it away.
     CloseReport,
+    /// Open the colour wheel on the value at `at` — a hex code, an `rgb(…)`, a
+    /// keyword. Nothing happens where there is no colour, or where the
+    /// notation is one that cannot be written back (a relative colour).
+    PickColor {
+        view: TabId,
+        at: usize,
+        pointer: Option<(f32, f32)>,
+    },
+    /// The wheel moved: write this colour where the picker is pointing, in the
+    /// notation that was there. Live, so the value is seen in its place while
+    /// it is chosen, and one undo for the whole drag.
+    ColorPicked { rgba: [u8; 4] },
+    /// Put the wheel away.
+    ClosePicker,
     /// Turn the prose checker on or off. Writes `language-tool.json`, because a
     /// checker switched off in the middle of something has to still be off
     /// tomorrow.

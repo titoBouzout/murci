@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::state::action::Action;
 use crate::state::AppState;
@@ -591,6 +591,10 @@ fn draw(
     let cursor = view.cursor().min(doc.len_chars());
     let cursor_line = doc.text.char_to_line(cursor);
     let highlights = doc.highlights.get();
+    // Whether this window draws the colour a value says under it. The window's
+    // answer, not the document's: the same rope may be open in another window
+    // that has them off (see the eighth rule).
+    let swatches = state.settings().color_preview;
     let diagnostics = doc.diagnostics.get();
     // What the prose checker made of the text on screen. The same shape as a
     // diagnostic and drawn the same way — a squiggle under the run it is
@@ -927,6 +931,42 @@ fn draw(
                         MarkKind::Named => theme.invisible,
                         MarkKind::Blank => theme.whitespace,
                     },
+                );
+            }
+        }
+
+        // The swatch: the colour a value says, drawn along the bottom of the
+        // row for exactly the columns the value occupies.
+        //
+        // Nothing is computed here. The runs and their colours came off the
+        // colourer with the highlights — one walk of the line, which had
+        // already happened — and a row finds its own by binary search, so this
+        // is a rectangle per colour on screen and no more. Whether it is drawn
+        // at all is this window's answer (`color_preview`); the runs are the
+        // document's, and the other window may be showing them or not.
+        if swatches && let Some(colors) = highlights {
+            for run in colors.colors_on(line.line) {
+                let s = (run.start as usize).clamp(row_start, row_end);
+                let e = (run.end as usize).clamp(row_start, row_end);
+                if e <= s {
+                    continue;
+                }
+                let h = theme.metrics.color_swatch_height;
+                let bar = Rect::from_min_max(
+                    Pos2::new(x_of(s), y + row_h - h),
+                    Pos2::new(x_of(e), y + row_h),
+                );
+                let [r, g, b, a] = run.value.rgba;
+                painter.rect_filled(bar, 0.0, Color32::from_rgba_unmultiplied(r, g, b, a));
+                // A hairline around it, because the two colours a swatch most
+                // needs to show are the ones that vanish into a background:
+                // white on a light scheme, and anything transparent, which is
+                // the background itself.
+                painter.rect_stroke(
+                    bar,
+                    0.0,
+                    Stroke::new(1.0, theme.border),
+                    egui::StrokeKind::Inside,
                 );
             }
         }
@@ -1541,6 +1581,18 @@ fn draw(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
+    // A colour the pointer is on with the same modifier held, marked the same
+    // way and for the same reason: it is about to open the wheel instead of
+    // moving the caret, and the text has to say so before the click. The
+    // modifier is what keeps a click on a hex value in a file being a click on
+    // text — the swatch is a *preview*, and a preview that swallowed presses
+    // would make a stylesheet awkward to edit.
+    let swatch = swatch_under(state, ui, &response, doc, &layout, &m, gutter_w);
+    if let Some((start, end)) = swatch {
+        underline(&painter, &m, &layout, (start, end), theme.accent);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
     // The minimap's left edge resizes it, the way the sidebar's does. Before
     // the rail's own input, and it swallows the press: the edge is a handle
     // first and a piece of the diagram second.
@@ -1699,6 +1751,24 @@ fn draw(
                 }
             }
 
+            // And a press on a swatch is the swatch's, on the same terms. The
+            // wheel is placed around the pointer that opened it — the same two
+            // ways of asking the report has, and the same reason: the answer
+            // belongs under the hand that asked the question. A chord opens it
+            // through `Command::PickColor`, which hangs it under the value
+            // instead.
+            let picking = swatch.is_some()
+                && !opened
+                && (response.clicked_by(egui::PointerButton::Primary)
+                    || response.drag_started_by(egui::PointerButton::Primary));
+            if picking {
+                actions.push(Action::PickColor {
+                    view: tab,
+                    at: swatch.map(|(start, _)| start).unwrap_or(target),
+                    pointer: Some((pos.x, pos.y)),
+                });
+            }
+
             // What a click does is a binding, not a rule written here: the
             // chord resolves through the mousemap exactly like a keystroke,
             // carrying the character it landed on as its target.
@@ -1789,8 +1859,8 @@ fn draw(
                 (crate::keymap::Button::Middle, egui::PointerButton::Middle),
                 (crate::keymap::Button::Right, egui::PointerButton::Secondary),
             ] {
-                // The link took this press.
-                if opened && button == crate::keymap::Button::Left {
+                // The link, or the swatch, took this press.
+                if (opened || picking) && button == crate::keymap::Button::Left {
                     continue;
                 }
                 if button == crate::keymap::Button::Left {
@@ -2045,6 +2115,18 @@ fn draw(
     // way and is drawn from here for the same reason: this is where the
     // character's place on screen is known. It is only drawn while there is
     // still something to report — a word edited away takes its report with it.
+    // And the colour wheel, which hangs off the value it is editing in exactly
+    // the same way. It stays up while the buffer is edited under it — that is
+    // what it is doing — so it is placed against the range it holds rather
+    // than against anything looked up again.
+    if let Some(pick) = state.win().picker.filter(|p| p.view == tab) {
+        let caret = layout
+            .caret(&m, pick.start.min(doc.len_chars()))
+            .map(|(index, x)| (x, top + index as f32 * row_h - frac * row_h));
+        let anchor = crate::ui::popup::anchor_at(rect, gutter_w, caret, row_h);
+        actions.extend(crate::ui::color::show(state, ui, &pick, anchor));
+    }
+
     if let Some(report) = state.win().report.filter(|r| r.view == tab) {
         if let Some(correction) = doc.correction_at(report.at) {
             let caret = layout
@@ -2467,6 +2549,44 @@ fn link_under(
             None
         }
     }
+}
+
+/// The colour the pointer is over, while the modifier that opens the wheel is
+/// held. `None` the rest of the time, which is most of the time.
+///
+/// Nothing is computed: the colours came off the colourer with the highlights,
+/// for the lines on screen, and this is a binary search of the one line the
+/// pointer is on. A colour written in terms of another one answers `None` — the
+/// swatch is drawn under it, but there is nothing to open a wheel on, and a
+/// hand cursor over a value that will not respond to a click is the interface
+/// promising something it cannot do.
+fn swatch_under(
+    state: &AppState,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    doc: &Document,
+    layout: &Layout,
+    m: &Metrics,
+    gutter_w: f32,
+) -> Option<(usize, usize)> {
+    // A document that cannot be typed into cannot be picked in either, and a
+    // window with the swatches off is not offering them.
+    if doc.read_only || !state.settings().color_preview {
+        return None;
+    }
+    if !ui.input(|i| i.modifiers.command) {
+        return None;
+    }
+    let pos = response
+        .hover_pos()
+        .filter(|p| p.x >= m.rect.left() + gutter_w)?;
+    // `char_under`, not `char_at`: the caret rounds to the nearest boundary,
+    // so the half of the last character past its middle is a caret after the
+    // value and an index no run covers.
+    let at = layout.char_under(m, pos)?;
+    let (start, end, value) = doc.color_at(at, false)?;
+    crate::syntax::color::format(value.rgba, value.notation)?;
+    Some((start, end))
 }
 
 /// What the caret came to rest inside, and whether it has been asked about.

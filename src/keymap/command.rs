@@ -319,6 +319,11 @@ pub enum Command {
     /// Turn the prose checker on or off. A checkbox in the editor's menu:
     /// `checked` is what puts the tick there.
     ToggleLanguageTool,
+    /// Open the colour wheel on the value under the pointer — a hex code, an
+    /// `rgb(…)`, a colour keyword — or on the one under the caret from a
+    /// chord. Absent where there is no colour to pick, which is what keeps it
+    /// out of the menu everywhere but on one.
+    PickColor,
     /// Show what the checker said about the word under the pointer, or under
     /// the caret from a chord: the whole complaint, what kind it is, what it
     /// suggests instead, and the three ways to never be asked again.
@@ -609,6 +614,7 @@ impl Command {
             ),
             ("Show Scope Name".into(), Command::ShowScope),
             ("Language Tool".into(), Command::ToggleLanguageTool),
+            ("Pick Colour…".into(), Command::PickColor),
             ("Spelling and Grammar Report".into(), Command::ShowReport),
             (
                 "Fix Spelling".into(),
@@ -1039,6 +1045,7 @@ impl Command {
             "toggle_language_tool" | "language_tool" | "toggle_spellcheck" => {
                 Command::ToggleLanguageTool
             }
+            "pick_color" | "color_picker" => Command::PickColor,
             "show_report" | "correction_report" | "spelling_report" => Command::ShowReport,
             "apply_correction" | "apply_suggestion" | "fix_spelling" => Command::ApplyCorrection {
                 index: integer("index", 0)?.max(0) as usize,
@@ -1643,6 +1650,23 @@ impl Command {
                 at: at(),
             },
 
+            // The value pointed at, and only if it is one: a command that
+            // resolves to nothing here is a menu entry that is not drawn, so
+            // "Pick Colour…" appears on a colour and nowhere else.
+            Command::PickColor => {
+                let view = view?;
+                let at = at_or_caret(view)?;
+                let (_, _, value) = state.color(view, at, true)?;
+                crate::syntax::color::format(value.rgba, value.notation)?;
+                // No pointer: a chord asked, so the wheel hangs under the
+                // value the way a popup hangs under the word it is about.
+                Action::PickColor {
+                    view,
+                    at,
+                    pointer: None,
+                }
+            }
+
             // The prose commands all act on one complaint: the one under the
             // pointer when a right-click resolved them, and the one under the
             // caret when a chord did. A command that finds no complaint there
@@ -1716,8 +1740,12 @@ impl Command {
             // Nothing to close means nothing to do, which leaves Escape for
             // whoever else wants it — the extra carets, or a menu.
             Command::ClosePopup { all } => {
-                // The report is the innermost thing on screen when it is up,
-                // so Escape means it before it means a popup.
+                // The report and the colour wheel are the innermost things on
+                // screen when they are up, so Escape means them before it
+                // means a popup.
+                if state.win().picker.is_some() {
+                    return Some(Action::ClosePicker);
+                }
                 if state.win().report.is_some() {
                     return Some(Action::CloseReport);
                 }

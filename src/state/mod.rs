@@ -561,6 +561,20 @@ impl AppState {
         self.docs.get(doc)?.correction_at(at)
     }
 
+    /// The colour written at a character of a view, if any: what the swatch
+    /// under the pointer is, and what the picker would edit. `fresh` asks for
+    /// an answer good enough to *write* through — see
+    /// [`crate::state::document::Document::color_at`].
+    pub fn color(
+        &self,
+        view: TabId,
+        at: usize,
+        fresh: bool,
+    ) -> Option<(usize, usize, crate::syntax::color::Value)> {
+        let doc = self.views.get(&view)?.doc;
+        self.docs.get(doc)?.color_at(at, fresh)
+    }
+
     /// The window being rendered, or — between frames — the focused one.
     /// Everything that says "the tab bar", "the sidebar", "the status line"
     /// means this window's, and nothing reaches into another window's shell.
@@ -3466,6 +3480,9 @@ impl AppState {
                 }
             }
             Action::CloseReport => self.win_mut().report = None,
+            Action::PickColor { view, at, pointer } => self.pick_color(view, at, pointer),
+            Action::ColorPicked { rgba } => self.write_color(rgba, w),
+            Action::ClosePicker => self.win_mut().picker = None,
             Action::ToggleLanguageTool => {
                 let mut config = (*self.language_tool).clone();
                 config.enabled = !config.enabled;
@@ -6388,6 +6405,17 @@ impl AppState {
         let enabled = self.language_tool.enabled;
         let prose_scopes = self.language_tool.scopes.clone();
         let skip_scopes = self.language_tool.skip_scopes.clone();
+        // A document is one rope in as many windows as have it open, and the
+        // map is the document's — so the swatches are looked for when *any*
+        // window is showing them, and each window paints its own answer. The
+        // selector itself is the file's rather than this window's: it says
+        // what a colour is in a language, which is not a thing two windows can
+        // hold different opinions about (see `Settings::color_scopes`).
+        let colors = self.windows.iter().any(|w| w.settings.color_preview);
+        let color_scopes = match colors {
+            true => self.defaults.color_scopes.clone(),
+            false => String::new(),
+        };
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
@@ -6417,6 +6445,7 @@ impl AppState {
                 true => skip_scopes,
                 false => String::new(),
             },
+            color_scopes,
         });
     }
 
@@ -8779,6 +8808,123 @@ impl AppState {
         self.notify_lsp_change(doc_id, w);
     }
 
+    /// Open the wheel on the colour at a character.
+    ///
+    /// Two ways of asking, exactly as the report has: the pointer opened it and
+    /// the box is placed around the pointer, or a chord did and it hangs under
+    /// the value. Nothing opens on a character with no colour on it, so the
+    /// command is simply absent where it would have nothing to work on.
+    fn pick_color(&mut self, view: TabId, at: usize, pointer: Option<(f32, f32)>) {
+        let Some(doc_id) = self.views.get(&view).map(|v| v.doc) else {
+            return;
+        };
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+        // A composed document — a hover reply, a list of places — has nothing
+        // behind it to write to. The swatch is still drawn there; the wheel is
+        // a way of typing, and there is no typing in one.
+        if doc.read_only {
+            return;
+        }
+        let Some((start, end, value)) = doc.color_at(at, true) else {
+            return;
+        };
+        // A relative colour (`rgb(from …)`) reads as a colour and is not one
+        // thing: it is a *relationship* to another one, and writing a flat
+        // triple over it would delete the relationship silently. Said out
+        // loud, because the swatch is right there and doing nothing would look
+        // like a bug.
+        if crate::syntax::color::format(value.rgba, value.notation).is_none() {
+            self.set_status("that colour is written in terms of another one");
+            return;
+        }
+        if let Some(window) = self.window_of_view(view) {
+            self.window = window;
+        }
+        self.win_mut().picker = Some(crate::state::popup::ColorPick {
+            view,
+            doc: doc_id,
+            start,
+            end,
+            rgba: value.rgba,
+            notation: value.notation,
+            pointer,
+        });
+    }
+
+    /// Write the colour the wheel is on into the document.
+    ///
+    /// One splice, at the range the picker is holding — which it then moves to
+    /// what was written, because the two notations are not the same length and
+    /// the next drag has to land on the value that is there now, not on the one
+    /// that was. The highlight map is no help here: it is a frame behind by
+    /// design, and this happens sixty times a second.
+    fn write_color(&mut self, rgba: [u8; 4], w: &Workers) {
+        let Some(pick) = self.win().picker else { return };
+        if pick.rgba == rgba {
+            return;
+        }
+        let Some(text) = crate::syntax::color::format(rgba, pick.notation) else {
+            return;
+        };
+        let (tab, doc_id) = (pick.view, pick.doc);
+        let Some(doc) = self.docs.get(doc_id) else { return };
+        // The buffer moved out from under the picker — undone, reloaded,
+        // edited in another view. Nothing is written over text nobody has
+        // looked at.
+        if pick.end > doc.len_chars() {
+            self.win_mut().picker = None;
+            return;
+        }
+        let removed = doc.text.slice(pick.start..pick.end).to_string();
+        if removed == text {
+            self.win_mut().picker = Some(crate::state::popup::ColorPick { rgba, ..pick });
+            return;
+        }
+        let edit = Edit {
+            start: pick.start,
+            removed,
+            inserted: text.clone(),
+        };
+        let before: Vec<Caret> = match self.views.get(&tab) {
+            Some(view) => view.carets().to_vec(),
+            None => Vec::new(),
+        };
+        let Some(doc) = self.docs.get_mut(doc_id) else { return };
+        doc.apply_edit(&edit);
+        let edits = vec![edit];
+        let after: Vec<Caret> = before
+            .iter()
+            .map(|caret| Caret {
+                anchor: document::map_position(caret.anchor, &edits),
+                cursor: document::map_position(caret.cursor, &edits),
+                ..*caret
+            })
+            .collect();
+        if let Some(view) = self.views.get_mut(&tab) {
+            view.set_carets(after.clone());
+        }
+        self.follow_edits(tab, doc_id, &edits);
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            doc.record_as(
+                Transaction {
+                    edits,
+                    before,
+                    after,
+                },
+                document::Grouping::Picking,
+            );
+        }
+        self.win_mut().picker = Some(crate::state::popup::ColorPick {
+            rgba,
+            end: pick.start + text.chars().count(),
+            ..pick
+        });
+        self.request_highlight(doc_id, w);
+        self.notify_lsp_change(doc_id, w);
+    }
+
     /// Carry every *other* view of this document along with an edit.
     ///
     /// Two tabs can show one file, and the one that was not typed in still has
@@ -11124,6 +11270,7 @@ mod tests {
                 Prose { line: 0, start: 11, end: 17 },
                 Prose { line: 1, start: 11, end: 17 },
             ],
+            colors: Vec::new(),
         };
         let pieces = prose_pieces(&text, &map, 10_000);
         let joined: String = pieces.iter().map(|p| p.text.as_str()).collect();
@@ -11149,6 +11296,7 @@ mod tests {
                 Prose { line: 0, start: 0, end: 8 },
                 Prose { line: 1, start: 0, end: 8 },
             ],
+            colors: Vec::new(),
         };
         let pieces = prose_pieces(&text, &map, 10);
         let prose: Vec<&str> = pieces
@@ -14515,6 +14663,72 @@ mod tests {
         state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
         assert!(state.win().report.is_none());
         assert!(state.language_tool.ignores_word("main"));
+    }
+
+    /// The wheel writes in the notation that was there, and follows the value
+    /// as it changes length: `#f80` picked to a colour with no short form is
+    /// three characters longer, and the next turn of the wheel has to land on
+    /// the value that is there now.
+    #[test]
+    fn a_picked_colour_keeps_its_notation_and_takes_its_range_with_it() {
+        use crate::keymap::command::{Command, Target};
+        let (workers, _rx) = Workers::new();
+        let w = workers;
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/does-not-need-to-exist.css")),
+            Rope::from_str("a { color: #f80; }\n"),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+
+        // The colours are the colourer's answer, which is a worker away — so
+        // the map is handed over here the way a reply would hand it over.
+        let version = state.docs[doc].version;
+        state.docs[doc].highlights.accept(
+            version,
+            crate::syntax::HighlightMap {
+                first: 0,
+                lines: vec![Box::from(Vec::new())],
+                prose: Vec::new(),
+                colors: vec![crate::syntax::Colored {
+                    line: 0,
+                    start: 11,
+                    end: 15,
+                    value: crate::syntax::color::parse("#f80").expect("a colour"),
+                }],
+            },
+        );
+
+        state.apply(
+            Action::PickColor { view: tab, at: 12, pointer: None },
+            &w,
+        );
+        let pick = state.win().picker.expect("the wheel opened on the value");
+        assert_eq!((pick.start, pick.end), (11, 15));
+
+        // A colour the short form can still say stays short.
+        state.apply(Action::ColorPicked { rgba: [255, 255, 255, 255] }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a { color: #fff; }\n");
+
+        // And one it cannot grows — with the range moving to match, which is
+        // what the next turn of the wheel writes over.
+        state.apply(Action::ColorPicked { rgba: [1, 2, 3, 255] }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a { color: #010203; }\n");
+        let pick = state.win().picker.expect("still picking");
+        assert_eq!((pick.start, pick.end), (11, 18));
+
+        // The whole drag is one undo, not one per turn of the wheel.
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a { color: #f80; }\n");
+
+        // Escape answers the wheel before it answers anything else.
+        let close = Command::ClosePopup { all: false }
+            .to_action_for(&state, &Target::None)
+            .expect("escape resolves to closing the picker");
+        assert!(matches!(close, Action::ClosePicker));
+        state.apply(close, &w);
+        assert!(state.win().picker.is_none());
     }
 
     /// The scroll position is a whole row — a view parked on a fraction of one

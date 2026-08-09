@@ -207,6 +207,40 @@ pub struct Settings {
     /// Void elements (`<br>`, `<img>`, `<input>`…) are left alone, and so is a
     /// `>` inside a quoted attribute value.
     pub auto_close_tags: bool,
+    /// Whether a value that says a colour is drawn with that colour under it —
+    /// a bar the width of the text, at the bottom of the row.
+    ///
+    /// Under, not beside: every column in the editor is a character wide, so a
+    /// box *next to* `#ff8800` would be a column that is not a character and
+    /// every caret, click and selection past it would land one place off. A
+    /// bar takes no space at all and is still the colour, at the value, where
+    /// the eye already is.
+    ///
+    /// Which values those are is `color_scopes`, and the swatch is the whole of
+    /// what this setting costs: the runs are found by the colourer, on its own
+    /// thread, and only for the lines on screen.
+    pub color_preview: bool,
+    /// Which scopes hold a colour, as a scope selector — the same syntax
+    /// `language-tool.json` writes its lists in, and what a colour scheme
+    /// writes its rules in.
+    ///
+    /// The default is what CSS provides, in every grammar of that family: the
+    /// hex and keyword constants, and the function calls, which is the only way
+    /// to reach the arguments of `rgb(…)` — the grammar puts the colour scope
+    /// on the function's *name*, not on the value. That selector also catches
+    /// `url(…)` and `calc(…)`, and those are thrown out by the reader, which is
+    /// the half that knows what a colour is. So a selector aimed too wide costs
+    /// a failed parse of a short string and can never put a wrong swatch on
+    /// screen — which is what makes this safe to point at a syntax of your own.
+    ///
+    /// Every notation CSS provides is read, `lab` and `oklch` included. Empty
+    /// turns the whole thing off as surely as `color_preview` does.
+    ///
+    /// Not a window's answer, unlike the setting above it: this is about what a
+    /// colour *is* in a language, and the file it describes may be open in
+    /// another window. The editor reads it from the file, once, for every
+    /// window.
+    pub color_scopes: String,
     pub word_separators: String,
     /// Whether touching a bracket marks it and its partner at all.
     ///
@@ -332,6 +366,8 @@ impl Default for Settings {
             popup_current_line: false,
             binary_files: BinaryFiles::Desktop,
             auto_close_tags: true,
+            color_preview: true,
+            color_scopes: DEFAULT_COLOR_SCOPES.to_string(),
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
             bracket_match: true,
             bracket_pairs: "()[]{}".to_string(),
@@ -391,6 +427,19 @@ pub enum BinaryFiles {
     /// Say it is not text, and do nothing else.
     Refuse,
 }
+
+/// Where a colour is written, unless `settings.json` says otherwise.
+///
+/// Three clauses, which is every way the CSS family says a colour:
+/// `constant.other.color` is a hex value, `#` and all; `support.constant.color`
+/// is a keyword like `red`; and `meta.function-call.css` is the whole of
+/// `rgb(1, 2, 3)` — the only way to reach the arguments, since the grammar puts
+/// `support.function.color` on the name alone. The last one is suffixed `.css`
+/// rather than left bare because that suffix is what every grammar in the
+/// family — CSS, SCSS, LESS, Sass — writes on its function calls, and a bare
+/// `meta.function-call` would be every call in every language.
+pub const DEFAULT_COLOR_SCOPES: &str =
+    "constant.other.color, support.constant.color, meta.function-call.css";
 
 /// The punctuation a word stops at, unless `settings.json` says otherwise.
 /// Whitespace is not listed: it always separates.
@@ -560,6 +609,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
     ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),
+    ("color_preview", "Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off."),
+    ("color_scopes", "Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),
     ("bracket_match", "Whether touching a bracket marks it and its partner. The switch, where bracket_pairs is the vocabulary: turning it off here leaves the pairs written down for when it goes back on."),
     ("bracket_pairs", "Which characters are brackets, read two at a time: \"()[]{}\" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off."),

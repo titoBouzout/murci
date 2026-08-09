@@ -285,6 +285,11 @@ pub enum Grouping {
     Deleting,
     /// Delete, which eats forwards and so cannot be the same run as backspace.
     DeletingForward,
+    /// A colour being dragged around the wheel. A hundred writes of the same
+    /// four characters is one thing the user did, and one thing to undo — and
+    /// the wheel is not the keyboard, so nothing else can arrive in the middle
+    /// of the run to break it.
+    Picking,
 }
 
 /// How long a run of typing may pause before the next character starts a new
@@ -888,6 +893,33 @@ impl Document {
             });
         }
         self.path_at(at)
+    }
+
+    /// The colour written at a character, in document offsets: where the value
+    /// starts, where it ends, and what it says.
+    ///
+    /// Out of the highlight map, which is where the colours are — found by the
+    /// colourer while it was already walking the line, for the window on
+    /// screen. So this answers for a character that is visible and says
+    /// nothing about one that is not, which is exactly right for the two
+    /// questions it is asked: what the pointer is on, and what was clicked.
+    ///
+    /// `fresh` is for the second of those. Painting a swatch out of a map that
+    /// is a frame behind the rope is the staleness the derived layer is *for*;
+    /// writing a value back over a range that map named is not — the columns
+    /// would be the ones the text had before the last keystroke.
+    pub fn color_at(&self, at: usize, fresh: bool) -> Option<(usize, usize, crate::syntax::color::Value)> {
+        if fresh && self.highlights.is_stale(self.version) {
+            return None;
+        }
+        let map = self.highlights.get()?;
+        let at = at.min(self.len_chars());
+        let line = self.text.char_to_line(at);
+        let start = self.text.line_to_char(line);
+        map.colors_on(line)
+            .iter()
+            .map(|c| (start + c.start as usize, start + c.end as usize, c.value))
+            .find(|(from, to, _)| at >= *from && at < *to)
     }
 
     /// A file name under a character, with the place inside it the text named:

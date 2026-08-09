@@ -2,6 +2,7 @@
 //! Nothing here touches app state; it is pure data shared between the UI thread
 //! and the highlight worker.
 
+pub mod color;
 pub mod markdown;
 pub mod sublime;
 
@@ -110,6 +111,19 @@ pub struct HighlightMap {
     ///
     /// Sorted by line, then by column, and disjoint.
     pub prose: Vec<Prose>,
+    /// The runs in this window that are a colour, as the `color_scopes`
+    /// selector in `settings.json` names them, and the colour each comes to.
+    ///
+    /// Here for the same reason `prose` is: the scope stack exists exactly
+    /// once, during this walk, and asking a second parser where the colours
+    /// are would be the same state machine run twice over the same line. It
+    /// costs one selector test per token and a parse of the handful that
+    /// match, and the value is worked out *here* so that painting a swatch is
+    /// a filled rectangle and no arithmetic.
+    ///
+    /// Empty when no window is showing swatches. Sorted by line, then by
+    /// column.
+    pub colors: Vec<Colored>,
 }
 
 /// A run of characters inside a single line that was written for a person to
@@ -129,7 +143,31 @@ pub struct Prose {
     pub end: u32,
 }
 
+/// A run of characters that says a colour, and the colour it says.
+///
+/// The text is not kept: it is in the rope, at these columns, and a copy here
+/// would be one more thing that can disagree with it. What is kept is the
+/// [`color::Value`] — the colour itself, and the notation it was written in,
+/// which is what the picker writes back with.
+#[derive(Copy, Clone, Debug)]
+pub struct Colored {
+    pub line: usize,
+    /// Character columns within the line, end exclusive.
+    pub start: u32,
+    pub end: u32,
+    pub value: color::Value,
+}
+
 impl HighlightMap {
+    /// The colour runs on one line, as a contiguous slice: they are sorted by
+    /// line, so a row finds its own by binary search rather than by a walk of
+    /// the window's.
+    pub fn colors_on(&self, line: usize) -> &[Colored] {
+        let lo = self.colors.partition_point(|c| c.line < line);
+        let hi = self.colors[lo..].partition_point(|c| c.line == line);
+        &self.colors[lo..lo + hi]
+    }
+
     pub fn line(&self, line: usize) -> &[Span] {
         line.checked_sub(self.first)
             .and_then(|i| self.lines.get(i))

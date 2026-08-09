@@ -77,6 +77,34 @@ pub struct Report {
     pub pointer: Option<(f32, f32)>,
 }
 
+/// The colour being picked, while the wheel is open on it.
+///
+/// Not a [`Popup`] for the reason [`Report`] is not one: a popup is a *view*,
+/// with a rope and carets behind it, and this is a wheel and two sliders. The
+/// keyboard stays in the document, where the text being edited is.
+///
+/// It carries the range it is writing to rather than looking it up again,
+/// because every write moves it: `#abc` is four characters and the `rgb(…)`
+/// the same colour may need is fourteen, so the range after a write is a fact
+/// about the write and nothing else can know it. The document is named too —
+/// a picker is about one buffer, and the view it opened from may be closed or
+/// scrolled elsewhere by the time the wheel is let go of.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct ColorPick {
+    pub view: TabId,
+    pub doc: crate::state::document::DocId,
+    /// Character offsets of the value in the document, end exclusive.
+    pub start: usize,
+    pub end: usize,
+    /// What is written there now, straight sRGB.
+    pub rgba: [u8; 4],
+    /// How it was written, so it goes back the way it was found.
+    pub notation: crate::syntax::color::Notation,
+    /// Where the box hangs: the pointer that opened it, in screen points, or
+    /// `None` when a chord did and it hangs under the value like a popup.
+    pub pointer: Option<(f32, f32)>,
+}
+
 /// The symbol picked out of the list of what a file declares, marked where it
 /// was found.
 ///

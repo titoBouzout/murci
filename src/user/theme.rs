@@ -256,6 +256,14 @@ pub struct Metrics {
     pub report_width: f32,
     pub report_padding: Edges,
     pub report_gap: f32,
+    /// How tall the bar under a value that says a colour is, in points.
+    ///
+    /// Under the text and not beside it, because every column in the editor is
+    /// one character wide and a box in the middle of a line would put every
+    /// caret and click past it one place off. So the swatch takes no room: it
+    /// is drawn along the bottom of the row, the width of the value, and the
+    /// text sits on top of it unmoved.
+    pub color_swatch_height: f32,
 }
 
 impl Default for Metrics {
@@ -329,6 +337,7 @@ impl Default for Metrics {
             report_width: 320.0,
             report_padding: Edges::all(8.0),
             report_gap: 5.0,
+            color_swatch_height: 3.0,
         }
     }
 }
@@ -475,6 +484,7 @@ impl Metrics {
         self.report_width = self.report_width.clamp(160.0, 900.0);
         self.report_padding = edges(self.report_padding);
         self.report_gap = self.report_gap.clamp(0.0, 40.0);
+        self.color_swatch_height = self.color_swatch_height.clamp(1.0, 12.0);
         self
     }
 
@@ -589,6 +599,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("report_width", "How wide the spelling and grammar report may grow before the sentence in it wraps, in points. The box is otherwise as wide as what is in it."),
     ("report_padding", "Air inside the report's frame."),
     ("report_gap", "Gap between the report's rows: what it is, what it says, what you can do about it."),
+    ("color_swatch_height", "How tall the bar of colour under a hex or rgb value is, in points. It is drawn under the text rather than beside it, so it costs no columns and moves nothing."),
 ];
 
 #[cfg(test)]

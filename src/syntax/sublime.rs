@@ -374,6 +374,57 @@ impl Proser {
     }
 }
 
+/// Which scope stacks hold a colour, as `color_scopes` in `settings.json`
+/// names them.
+///
+/// [`Proser`] with one list rather than two, and for the same reasons: it is
+/// asked once per token, the stacks repeat on every line, and the answer is
+/// memoised.
+///
+/// A yes here is a *candidate*, not a colour. The selector says where a value
+/// lives — `constant.other.color` is the whole of `#ff8800`, and
+/// `meta.function-call.css` is the whole of `rgb(1, 2, 3)`, name and closing
+/// bracket included, which is the only way to get at the arguments, since the
+/// grammar puts the colour scope on the function's *name*. That same selector
+/// matches `url(…)` and `calc(…)`, and those are thrown out by
+/// [`crate::syntax::color::parse`], which is the one that knows what a colour
+/// is. Aiming a selector too wide costs a failed parse of a short string; it
+/// cannot put a wrong swatch on the screen.
+pub struct Colorer {
+    check: Vec<ScopeSelector>,
+    cache: HashMap<Box<[Scope]>, bool>,
+}
+
+impl Colorer {
+    pub fn new(scopes: &str) -> Colorer {
+        Colorer {
+            check: selectors(scopes),
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Nothing to look for: no window is showing swatches, or the list is
+    /// empty. Then the colourer does not even ask.
+    pub fn is_empty(&self) -> bool {
+        self.check.is_empty()
+    }
+
+    pub fn candidate(&mut self, stack: &[Scope]) -> bool {
+        if stack.is_empty() {
+            return false;
+        }
+        if let Some(hit) = self.cache.get(stack) {
+            return *hit;
+        }
+        let hit = self.check.iter().any(|s| s.does_match(stack).is_some());
+        if self.cache.len() >= CACHE_MAX {
+            self.cache.clear();
+        }
+        self.cache.insert(Box::from(stack), hit);
+        hit
+    }
+}
+
 /// What "stop checking text like this" is about, out of the scope stack at the
 /// word — the term "Disable Scope" adds to `skip_scopes`.
 ///
