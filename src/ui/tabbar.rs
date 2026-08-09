@@ -87,8 +87,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // drawn on. The box wins: a mark inside a box is aligned to the box, and
     // the buttons beside it follow the same line so the whole bar reads as one
     // row. Whatever `tabbar_padding` asks for above the tabs is blank chrome
-    // over the whole strip, buttons included — none of it by default, since a
-    // tab reaches the top edge of the window.
+    // over the whole strip, buttons included — and it is nothing at all while
+    // the window is against the edge of the screen, which `ui::render` decides.
     let buttons_y = full.center().y;
     // The corner controls: the folder list, then the window's own buttons. They
     // belong in the window's top-right corner — and that corner is only this
@@ -575,6 +575,27 @@ fn cross(painter: &egui::Painter, center: Pos2, color: Color32) {
     painter.galley(center - ink, galley, color);
 }
 
+/// How far a caption has to move down to be centred on its letters rather than
+/// on the line box they are laid out in.
+///
+/// The box carries the font's descent under every name, and most file names
+/// have nothing in it: centring the box leaves the letters sitting high in the
+/// tab, with a band of air below them that reads as padding somebody typed in.
+///
+/// Measured off a fixed letter and never off the title itself — the same reason
+/// `cross` centres on ink but a *name* may not: two tabs, one called `page.tsx`
+/// and one called `main.rs`, would otherwise put their names on two different
+/// lines because one has a descender in it and the other has not.
+fn cap_drop(painter: &egui::Painter, font: &FontId) -> f32 {
+    let galley = painter.layout_no_wrap("H".to_owned(), font.clone(), Color32::WHITE);
+    // A font that has not loaded has no ink to measure; the line box is then
+    // the only answer there is.
+    match galley.mesh_bounds.is_positive() {
+        true => galley.rect.center().y - galley.mesh_bounds.center().y,
+        false => 0.0,
+    }
+}
+
 /// One tab: its shape, its name, and the affordance that closes it.
 ///
 /// Split out so the tab under the pointer can be painted after its neighbours
@@ -713,8 +734,9 @@ fn paint_tab(
             .text(
                 // The same middle the cross beside it is on, so a tab's name,
                 // its close cross and the buttons at the end of the bar all sit
-                // on one line.
-                Pos2::new(label_rect.left(), close_center.y),
+                // on one line — plus the drop that centres the letters rather
+                // than the box they are laid out in.
+                Pos2::new(label_rect.left(), close_center.y + cap_drop(painter, font)),
                 Align2::LEFT_CENTER,
                 &title,
                 font.clone(),

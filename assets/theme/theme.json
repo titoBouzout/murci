@@ -17,8 +17,8 @@
   // Height of the tab strip.
   "tabbar_height": 30.0,
 
-  // Air around the tabs inside that strip. Left only by default: a tab reaches the top edge of the window, and the bottom is where it meets the document.
-  "tabbar_padding": [0.0,0.0,0.0,3.0],
+  // Air around the tabs inside that strip. Nothing below them, which is where a tab meets the document — and the top one is not paid while the window is maximized or fullscreen, so a tab reaches the edge of the screen there.
+  "tabbar_padding": [3.0,0.0,0.0,3.0],
 
   // Air inside one tab, around its name. Wider on the left than on the right on purpose: the right is measured to the close square, which is a box larger than the dot or the cross drawn inside it, so an equal number leaves the name looking flush against the edge while the mark looks spaced.
   "tab_padding": [2.0,4.0,2.0,8.0],

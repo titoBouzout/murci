@@ -16,6 +16,7 @@ pub mod tooltip;
 use crate::state::action::Action;
 use crate::state::tab::TabId;
 use crate::state::AppState;
+use crate::user;
 
 /// What a panel or tab is allowed to see while rendering: the whole state, by
 /// shared reference. There is no `&mut` anywhere in the render pass.
@@ -116,6 +117,17 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // than over the whole window: panels claim their edge in the order they are
     // shown, so the sidebar takes the full height and the tabs begin where the
     // text under them does. The tabs belong to the document, not to the window.
+    //
+    // Air above the tabs — except when the window is against the edge of the
+    // screen, where the tabs take it. Flush with that edge a tab can be hit by
+    // throwing the pointer at the top of the screen, which is the whole reason
+    // a maximised browser's tabs sit there; a floating window has nothing to
+    // slam against, and the band of bar is what keeps it from looking like the
+    // tabs were cut off by the frame around them.
+    let tabbar_padding = match fills_screen(ui) {
+        true => user::theme::Edges { top: 0.0, ..metrics.tabbar_padding },
+        false => metrics.tabbar_padding,
+    };
     egui::Panel::top(egui::Id::new(("tabbar", win)))
         .exact_size(metrics.tabbar_height)
         // egui draws a hairline of its own at a panel's edge, with the *parent*
@@ -130,7 +142,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // active tab is the document's own background, and it only
                 // reads as sitting *on* the bar if the bar is darker than it.
                 .fill(theme.tabbar)
-                .inner_margin(metrics.tabbar_padding.margin()),
+                .inner_margin(tabbar_padding.margin()),
         )
         .show(ui, |ui| {
             actions.extend(tabbar::ui(state, ui));
@@ -202,6 +214,19 @@ pub fn handed_over_drag(ctx: &egui::Context) {
     ctx.stop_dragging();
 }
 
+/// Is this window against the edges of the screen — maximized, or fullscreen?
+///
+/// The window manager is the one that knows, so it is asked of the viewport
+/// being drawn each frame rather than remembered here: a window can be
+/// maximized, restored or tiled by means that never pass through the editor,
+/// and a copy of the answer would be wrong from that moment until something
+/// happened to correct it.
+fn fills_screen(ui: &egui::Ui) -> bool {
+    ui.ctx().input(|i| {
+        i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+    })
+}
+
 /// How far in from the window's own edge the resize handles reach.
 const EDGE: f32 = 5.0;
 
@@ -225,14 +250,9 @@ fn edges(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     // Nor when the window fills the screen. There is nothing to pull an edge
     // out to, so the handles do nothing but take the first five points of
     // whatever is against the edge — and along the top that is the row of tabs,
-    // which now reaches it: clicking a tab near its top edge started a resize
-    // the compositor refused instead of selecting the tab. The window manager
-    // is the one that knows, and it is asked each frame rather than remembered,
-    // because a window can be maximized by means that never pass through here.
-    let filled = ui.ctx().input(|i| {
-        i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
-    });
-    if filled {
+    // which reaches it there: clicking a tab near its top edge started a resize
+    // the compositor refused instead of selecting the tab.
+    if fills_screen(ui) {
         return Vec::new();
     }
     let mut actions = Vec::new();
