@@ -8189,6 +8189,27 @@ impl AppState {
             .filter(|(_, v)| !v.folds.is_empty())
             .map(|(id, _)| *id)
             .collect();
+        // A window that does not fold has nothing folded — which `ToggleFolding`
+        // makes true when it is turned off, and which has to *stay* true. A view
+        // can arrive folded afterwards: restored from a session whose window had
+        // said no, or a tab torn off into a window that has. Left alone it would
+        // be a fold in force with no arrow to open it and no command that would.
+        //
+        // Enforced here rather than at each of those doors, because a door
+        // nobody thought of is the whole failure. Only views that have folds are
+        // asked, so a window with folding off costs nothing once it is empty.
+        let off: Vec<TabId> = stale
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.locate_view(*id)
+                    .and_then(|(window, _)| self.win_by(window))
+                    .is_some_and(|win| !win.settings.folding)
+            })
+            .collect();
+        for id in off {
+            self.refold(id, |folds, _, _, _| folds.clear());
+        }
         for id in stale {
             let Some(doc_id) = self.views.get(&id).map(|v| v.doc) else {
                 continue;
@@ -13773,6 +13794,44 @@ mod tests {
             folded_anywhere,
             "the sweep never hit an arrow: text starts at {text_x0}"
         );
+    }
+
+    /// A window that does not fold has nothing folded, and stays that way. A
+    /// view can arrive folded after the preference was turned off — restored
+    /// from a session that remembered folds, or a tab torn off into a window
+    /// that folds nothing — and a fold in force with no arrow to open it and no
+    /// command that would is the preference and the screen disagreeing.
+    #[test]
+    fn a_window_that_does_not_fold_unfolds_what_arrives_folded() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        state.apply(Action::ToggleFolding, &workers);
+        assert!(!state.settings().folding);
+
+        // A session that remembered a fold, restored into it.
+        let session = crate::user::session::ViewSession {
+            folds: vec![0],
+            ..Default::default()
+        };
+        let tab_width = state.settings().tab_width;
+        let document = state.docs.get(doc).unwrap();
+        let view = state.views.get_mut(&tab).unwrap();
+        view.restore(&session, document, tab_width);
+        assert!(!view.folds.is_empty(), "the session really did carry one");
+
+        state.sync_folds();
+        assert!(
+            state.views[&tab].folds.is_empty(),
+            "a fold nothing in this window could have opened"
+        );
+
+        // And with folding back on, a restore keeps what it was given.
+        state.apply(Action::ToggleFolding, &workers);
+        let document = state.docs.get(doc).unwrap();
+        let view = state.views.get_mut(&tab).unwrap();
+        view.restore(&session, document, tab_width);
+        state.sync_folds();
+        assert_eq!(state.views[&tab].folds.heads(), vec![0]);
     }
 
     /// Typing above a fold moves every offset it holds, including the one a
