@@ -32,19 +32,54 @@ fn selector<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
     Ok(value.as_str().unwrap_or_default().to_string())
 }
 
-/// Where prose lives, as one selector. Comments in every language, the string
-/// literals that are sentences rather than keys, and the file formats that are
-/// prose from end to end.
-const SCOPES: &str = "comment, string.quoted, text.html.markdown, text.plain, \
-                      text.restructuredtext, text.asciidoc, text.tex, text.git, \
-                      markup.heading, markup.quote, markup.list";
+/// Where prose lives, as one selector — three clauses, because a
+/// `.sublime-syntax` already draws the line this needs.
+///
+/// `text` is the whole of it for a file that is prose: the convention every
+/// definition follows is that a *document* is rooted at `text.` and a *program*
+/// at `source.`, so `text` is markdown, plain text, HTML, LaTeX, reStructured‐
+/// Text, AsciiDoc, a commit message, an org file, a wiki page — including the
+/// hundred the editor has a definition for and no `Language` row, and including
+/// one the user drops in tomorrow. Listing them was a list that could only ever
+/// be missing something, and it was: an HTML page's own words were never
+/// checked, and a `.php` file was checked nowhere at all.
+///
+/// Inside a program, prose is in two places and they are named as being inside
+/// one: `source comment` and `source string.quoted`. Written as descendants
+/// rather than bare, so the clause says which half of the world it is about —
+/// what a comment inside a *document* is worth checking is the document's
+/// business, and it is already covered by `text`.
+const SCOPES: &str = "text, source comment, source string.quoted";
 
-/// And what is not prose however the above covers it: a fenced code block, a
-/// URL, a tag, an embedded language. This selector wins over that one.
-const SKIP_SCOPES: &str = "markup.raw, markup.underline.link, meta.embedded, \
-                           constant.other.reference, entity.name.tag, \
-                           punctuation.definition.tag, string.quoted.other, \
-                           comment.block.documentation.directive";
+/// And what is not prose however the above covers it. This selector wins over
+/// that one, so every term here is "not prose, wherever it turns up".
+///
+/// The shape of it is Sublime's own `spelling_selector`, which arrives at the
+/// same place from the other side: it spell-checks everything that is *not*
+/// `source, constant, keyword, storage, support, variable, markup.underline
+/// .link, meta.tag`, plus comments and quoted strings inside code. We cannot
+/// write that as a negation — the positive clause has to name the prose so a
+/// report can say what it found — so the negation is this list instead, and it
+/// buys the same things: a tag is not a sentence, an escape or an entity is not
+/// a word, a syntax's own punctuation is not text, and a name a language knows
+/// (`keyword`, `storage`, `support`, `variable`) is a name.
+///
+/// Two of them are about text that holds code, and are the reason this is a
+/// selector and not a list of names:
+///
+/// - `text source - comment - string.quoted` — the `<script>` in a page, the
+///   `<?php` in a template, a fenced block in markdown: code embedded in a
+///   document is code, but a comment or a string *inside* that code is prose
+///   again, exactly as it would be in a file of its own.
+/// - `string source` — the other direction: SQL, HTML or a regex embedded in a
+///   string literal is not the sentence the string clause was looking for.
+const SKIP_SCOPES: &str = "text source - comment - string.quoted, string source, \
+                           markup.raw, markup.underline.link, meta.tag, \
+                           meta.mapping.key, meta.preprocessor.include, \
+                           comment.block.preprocessor, \
+                           comment.block.documentation.directive, \
+                           string.quoted.other, punctuation, constant, \
+                           entity.name.tag, keyword, storage, support, variable";
 
 /// The rules that are about *prose on a page* and are wrong about a file of
 /// code, off from the start rather than switched off one report at a time.
@@ -437,8 +472,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("preferred_variants", "Which variant \"auto\" settles on for a language that has several. Only read when language is \"auto\", and it is an error to name two variants of one language. Add or remove freely: \"en-US\", \"en-GB\", \"en-AU\", \"en-CA\", \"en-NZ\", \"en-ZA\", \"de-DE\", \"de-AT\", \"de-CH\", \"pt-BR\", \"pt-PT\", \"pt-AO\", \"pt-MZ\", \"ca-ES\", \"ca-ES-valencia\", \"nl-NL\", \"nl-BE\"."),
     ("mother_tongue", "Your first language, so the server can look for the mistakes its speakers make in the language you are writing: \"es\", \"de\", \"fr\", \"pt\", \"it\", \"nl\", \"pl\", \"ru\", \"uk\", \"ca\", \"zh\", \"ja\"… Empty for nobody in particular."),
     ("picky", "Ask for the rules that are off by default because they are opinionated: style, typography, a comma on this side of a clause. More suggestions, more of them arguable."),
-    ("scopes", "Where prose lives, as one scope selector — the same thing a colour scheme writes, terms divided by commas and \" - \" to exclude: \"comment\" is every language's comments, \"string.quoted\" their string literals, \"text.html.markdown\" a markdown file. Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. Empty checks nothing, and then the colourer does not even look."),
-    ("skip_scopes", "What is not prose even when the selector above covers it, written the same way: a fenced code block is inside the markdown that says the file is prose, and a URL is not a sentence. This one wins, and \"Disable Scope\" in a report adds to it."),
+    ("scopes", "Where prose lives, as one scope selector — the same thing a colour scheme writes, terms divided by commas and \" - \" to exclude. A `.sublime-syntax` roots a document at \"text\" and a program at \"source\", so \"text\" is every prose format there is a definition for — markdown, plain text, HTML, LaTeX, a commit message, one you dropped in yourself — and inside a program the prose is \"source comment\" and \"source string.quoted\". Everything else in the file is sent as markup — it holds the offsets apart and the server does not read it — so a comment inside a function is checked and the function is not. Empty checks nothing, and then the colourer does not even look."),
+    ("skip_scopes", "What is not prose even when the selector above covers it, written the same way, and it wins: a tag is not a sentence, an escape or an entity is not a word, and a name a language knows is a name. Two of them are about text that holds code — \"text source - comment - string.quoted\" is the <script> in a page and the fenced block in markdown, whose own comments and strings are prose again, and \"string source\" is the SQL or HTML inside a string literal. \"Disable Scope\" in a report adds the kind of text it was pointed at."),
     ("skipped_extensions", "Kinds of file never checked, by extension without the dot (\"json\", \"lock\", \"svg\") or by whole name for the ones without an extension (\"CHANGELOG\"). Matched without regard to case. This is the whole kind, wherever it is; one file by name goes in session/language-tool.json, which \"Disable File\" writes."),
     ("disabled_rules", "Rules never to hear from again, by id. What ships here is the set that is about prose on a page and wrong about a file of code: a comment does not start with a capital or end with a full stop, \"->\" is an operator and not an arrow, \"3x4\" is a size, \"id\" is a field name, two spaces are a column somebody aligned, and an unpaired bracket in a comment is code being talked about. Delete a line to hear from that rule again; \"Disable Rule\" in a report adds one. Spelling is \"MORFOLOGIK_RULE_EN_US\", if you ever want it off."),
     ("enabled_rules", "Rules to switch on that the server leaves off, by the same ids."),

@@ -3428,7 +3428,7 @@ impl AppState {
                     self.show_scope(doc, version, view, at, syntax, scopes, w)
                 }
                 crate::state::action::ScopeAsk::SkipProse => {
-                    self.skip_prose_scope(doc, version, view, at, &scopes, w)
+                    self.skip_prose_scope(doc, version, &scopes, w)
                 }
             },
             Action::Diagnostics { path, version, items } => {
@@ -7669,19 +7669,18 @@ impl AppState {
     ///
     /// `prose_skip_term` picks it out of the stack — the kind of text rather
     /// than the language it was written in, per the rules at that function —
-    /// and the term out of `scopes` that matched is the fallback for a stack
-    /// that holds nothing narrower than the file itself. The status line names
-    /// what was written, because `language-tool.json` is where it can be taken
-    /// back out.
-    fn skip_prose_scope(
-        &mut self,
-        doc: DocId,
-        version: u64,
-        view: TabId,
-        at: usize,
-        scopes: &[String],
-        w: &Workers,
-    ) {
+    /// and a stack that holds nothing narrower than the file falls back to the
+    /// file's own scope: `text.html.markdown` for prose in a markdown
+    /// paragraph, which is "stop checking markdown" and is as narrow as that
+    /// stack can be read.
+    ///
+    /// Never the term out of `scopes` that matched, which is what the report
+    /// carries: that term is `text` — every prose file there is — and one
+    /// click may not turn the checker off for all of them.
+    ///
+    /// The status line names what was written, because `language-tool.json` is
+    /// where it can be taken back out.
+    fn skip_prose_scope(&mut self, doc: DocId, version: u64, scopes: &[String], w: &Workers) {
         // The stack describes the text as it was when the question was asked;
         // typed over since, it describes nothing — and a term written into the
         // user's settings from a stale answer is one they would have to find
@@ -7689,11 +7688,10 @@ impl AppState {
         if self.docs.get(doc).is_none_or(|d| d.version != version) {
             return;
         }
-        let matched = self.correction_for(view, at).map(|(_, c)| c.scope.clone());
         let scope = match crate::syntax::sublime::prose_skip_term(scopes) {
             Some(term) => term.to_string(),
-            None => match matched {
-                Some(term) => term.to_string(),
+            None => match scopes.first() {
+                Some(root) => root.clone(),
                 None => return,
             },
         };
@@ -14499,7 +14497,6 @@ mod tests {
                 rule: "MORFOLOGIK_RULE_EN_US".into(),
                 category: "TYPOS".into(),
                 misspelling: true,
-                scope: std::sync::Arc::from("comment"),
                 text: "main".into(),
                 language: "en-US".into(),
             }],
@@ -14579,7 +14576,6 @@ mod tests {
                 rule: "MORFOLOGIK_RULE_EN_US".into(),
                 category: "TYPOS".into(),
                 misspelling: true,
-                scope: std::sync::Arc::from("comment"),
                 text: "main".into(),
                 language: "en-US".into(),
             }],
@@ -14629,7 +14625,6 @@ mod tests {
                 rule: rule.into(),
                 category: "TYPOS".into(),
                 misspelling: true,
-                scope: std::sync::Arc::from("comment"),
                 text: text.into(),
                 language: "en-US".into(),
             }

@@ -418,9 +418,6 @@ pub struct Correction {
     /// Whether this is a spelling mistake as opposed to a matter of grammar or
     /// style, which is the difference between the two colours it is drawn in.
     pub misspelling: bool,
-    /// The scope the text was checked *as* — `comment`, `text.html.markdown`.
-    /// Carried so "stop checking this kind of text" has something to name.
-    pub scope: std::sync::Arc<str>,
     /// The text the complaint is about, kept because "ignore this word" has to
     /// name the word and the rope may have moved on by the time it is asked.
     pub text: String,

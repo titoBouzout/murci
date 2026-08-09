@@ -332,18 +332,19 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
     let index = Index::of(text);
     // Where each piece starts, in UTF-16, so a match can be told which scope
     // it was found in. Bounded by the pieces of one window.
-    let mut piece_starts: Vec<(usize, Option<std::sync::Arc<str>>)> = Vec::new();
+    let mut piece_starts: Vec<(usize, bool)> = Vec::new();
     let mut at = 0usize;
     for piece in &check.pieces {
-        piece_starts.push((at, piece.scope.clone()));
+        piece_starts.push((at, piece.scope.is_some()));
         at += piece.text.chars().map(char::len_utf16).sum::<usize>();
     }
-    let scope_at = |offset: usize| -> Option<std::sync::Arc<str>> {
+    let prose_at = |offset: usize| -> bool {
         let index = match piece_starts.binary_search_by_key(&offset, |(start, _)| *start) {
             Ok(index) => index,
-            Err(next) => next.checked_sub(1)?,
+            Err(0) => return false,
+            Err(next) => next - 1,
         };
-        piece_starts.get(index).and_then(|(_, scope)| scope.clone())
+        piece_starts.get(index).is_some_and(|(_, prose)| *prose)
     };
 
     // What the server made of the text: the language it detected when it was
@@ -369,10 +370,13 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
         let length = item.get("length").and_then(Value::as_u64).unwrap_or(0) as usize;
         // A match the server found inside the markup is a match about text
         // nobody wrote as prose: the code between two comments is not a
-        // sentence, however it reads.
-        let Some(scope) = scope_at(offset) else {
+        // sentence, however it reads. Which scope called it prose is not kept:
+        // "Disable Scope" asks the colourer what the text at that character
+        // actually is, and `scopes` is by then three clauses wide — `text` is
+        // every prose file there is, and is no answer to "text like this".
+        if !prose_at(offset) {
             continue;
-        };
+        }
         let (line, start_u16) = index.locate(offset);
         let (end_line, end_u16) = index.locate(offset + length);
         let from = index.byte_of(text, offset);
@@ -472,7 +476,6 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
             rule: rule_id,
             category,
             misspelling,
-            scope,
             text: matched,
             language: language.clone(),
         });
@@ -537,7 +540,6 @@ mod tests {
         assert_eq!(out[0].text, "teh");
         assert_eq!(out[0].replacements, vec!["the"]);
         assert!(out[0].misspelling);
-        assert_eq!(&*out[0].scope, "comment");
     }
 
     /// A second line of the window is a second line of the document, and the

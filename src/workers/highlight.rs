@@ -1072,4 +1072,81 @@ mod tests {
         assert_eq!(span.start, 8);
         assert_eq!(span.end, 15);
     }
+
+    /// What the shipped `scopes` and `skip_scopes` actually pick out of a file.
+    ///
+    /// The two selectors are a paragraph of prose in the settings file and
+    /// nothing anybody can check by reading: they are read against a scope
+    /// stack a syntax definition built, and the only way to know what they do
+    /// is to run one. So this asks with the defaults themselves — the file the
+    /// user gets, not a copy of it — and says what came back, which is the
+    /// difference between "an HTML page's words are checked" and "we listed
+    /// text.html.markdown and thought we had".
+    #[test]
+    fn the_default_selectors_pick_the_prose_out_of_a_file() {
+        let config = crate::user::language_tool::LanguageTool::default();
+        let prose = |source: &str, language: Language| -> Vec<String> {
+            let mut worker = Worker::new();
+            let text = Rope::from_str(source);
+            let map = worker.ask_prose(
+                source,
+                language,
+                (0, text.len_lines()),
+                0,
+                &config.scopes,
+                &config.skip_scopes,
+            );
+            map.prose
+                .iter()
+                .map(|run| {
+                    let start = text.line_to_char(run.line);
+                    text.slice(start + run.start as usize..start + run.end as usize).to_string()
+                })
+                .collect()
+        };
+
+        // A page: its own words, and the comments in the script it carries.
+        // Not the class on a tag, which is the sort of thing that filled the
+        // squiggles with noise.
+        let html = prose(
+            "<p class=\"box\">Some words here.</p>\n<script>var x = 1; // a note\n</script>\n",
+            Language::Html,
+        );
+        assert_eq!(html, vec!["Some words here.", " a note"]);
+
+        // Markdown: the heading and the sentence, without the markers, the
+        // link target, the inline code or the fenced block.
+        let markdown = prose(
+            "# A heading\n\nSome *text* with `onClick` and [a link](http://x/y) here.\n\n```rust\nlet x = 1; // code\n```\n",
+            Language::Markdown,
+        );
+        assert_eq!(
+            markdown,
+            vec![" A heading", "Some ", "text", " with ", " and ", "a link", " here."]
+        );
+
+        // A program: the comments and the strings, and neither the code around
+        // them nor the escape inside them.
+        let rust = prose(
+            "/// A doc comment.\nfn f() {\n    let s = \"a string with \\n an escape\";\n}\n",
+            Language::Rust,
+        );
+        assert_eq!(rust, vec![" A doc comment.", "a string with ", " an escape"]);
+
+        // A template is both at once, and used to be neither: everything after
+        // `<?php` was an embedded scope, and the whole file went unchecked.
+        let php = prose(
+            "<p>Some words</p>\n<?php\n// a note\n$s = \"a string\";\n?>\n",
+            Language::Php,
+        );
+        assert_eq!(php, vec!["Some words", " a note", "a string"]);
+
+        // A key is a name; the value it holds is text somebody wrote.
+        let json = prose("{ \"key\": \"a value here\" }\n", Language::Json);
+        assert_eq!(json, vec!["a value here"]);
+
+        // And a file that is prose from end to end is prose from end to end.
+        let plain = prose("Just a sentence.\n", Language::PlainText);
+        assert_eq!(plain, vec!["Just a sentence."]);
+    }
 }
