@@ -422,8 +422,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // Nothing is in the air any more, whichever way this ends: the
             // windows that were lit go dark on this frame rather than on the
             // one the drop happens to resolve on, which can be a few later.
-            if state.carrying_tab().is_some() {
-                actions.push(Action::CarryingTab(None));
+            if state.carrying().is_some() {
+                actions.push(Action::Carrying(None));
             }
             let outside = response
                 .interact_pointer_pos()
@@ -587,20 +587,20 @@ fn carrying(state: &AppState, ui: &egui::Ui, response: &egui::Response) -> Vec<A
     // its own bar is not on its way anywhere, and the other windows lighting up
     // for every reorder would be a flash of chrome for a gesture that never
     // leaves this one.
-    let now = (outside && can_leave).then(|| crate::state::CarriedTab {
+    let now = (outside && can_leave).then(|| crate::state::Carried {
         from: state.win().id,
         // Where the pointer is on the desktop: this window's own corner plus
         // where the pointer is inside it. `inner_rect` is what the display
-        // server told us, and is `None` on Wayland — see `CarriedTab`.
+        // server told us, and is `None` on Wayland — see `Carried`.
         at: ui
             .ctx()
             .input(|i| i.viewport().inner_rect)
             .map(|window| window.min + pos.to_vec2()),
     });
     // Only when it changed, so a pointer held still is not an action a frame.
-    match now == state.carrying_tab() {
+    match now == state.carrying() {
         true => Vec::new(),
-        false => vec![Action::CarryingTab(now)],
+        false => vec![Action::Carrying(now)],
     }
 }
 

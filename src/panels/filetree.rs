@@ -180,6 +180,15 @@ impl Panel for FileTreePanel {
         let drag_id = ui.id().with("root-drag");
         let scroll_id = ui.id().with("root-drag-scroll");
         let mut drag: Option<RootDrag> = ui.ctx().data(|d| d.get_temp(drag_id));
+        // And what any row's drag is carrying, for as long as it lasts. Kept
+        // beside the root drag rather than folded into it because the two are
+        // different gestures on one press: a root dragged up the list reorders
+        // it, and *anything* dragged out of the window goes to another window.
+        // Which of them it is is not known until the pointer says so, so both
+        // are alive at once and each answers for the half of the screen it is
+        // about.
+        let carry_id = ui.id().with("tree-carry");
+        let mut carry: Option<Carry> = ui.ctx().data(|d| d.get_temp(carry_id));
         // Dragging against an edge scrolls the list, and the scroll it asked
         // for last frame is what this frame's area starts at — the offset can
         // only be *given* to a scroll area before it is built.
@@ -190,7 +199,13 @@ impl Panel for FileTreePanel {
         }
         // Where a drag begins, filled in by the row it begins on.
         let mut started: Option<RootDrag> = None;
+        let mut took: Option<Carry> = None;
         let pointer = ui.ctx().pointer_interact_pos();
+        // Has the gesture left the window? That is the whole question that
+        // separates the two drags: inside, a root is being reordered and
+        // anything else is being held; outside, whatever it is has left for
+        // another window.
+        let outside = pointer.is_some_and(|at| !ui.ctx().viewport_rect().contains(at));
 
         // Where a row in the list actually lands, taken from the first one
         // drawn rather than worked out again. A scroll area rounds the origin
@@ -203,18 +218,13 @@ impl Panel for FileTreePanel {
             for index in range {
                 let row = &rows[index];
 
-                // A root can be dragged up and down the list; everything else
-                // is a click. Dragging a file is not a gesture this tree has,
-                // and a row that senses drags is a row that stops sensing
-                // clicks the moment the pointer twitches.
-                let sense = if row.depth == 0 {
-                    Sense::click_and_drag()
-                } else {
-                    Sense::click()
-                };
+                // Every row can be dragged. A root dragged up and down the list
+                // reorders it; any row dragged out of the window goes to
+                // another window, which is what a file tree is for — the folder
+                // you can see is the folder you want over there.
                 let (slot, response) = ui.allocate_exact_size(
                     Vec2::new(ui.available_width().max(120.0), row_h),
-                    sense,
+                    Sense::click_and_drag(),
                 );
                 lane = Some(slot.x_range());
                 // Rows slide to where they now belong rather than appearing
@@ -251,8 +261,11 @@ impl Panel for FileTreePanel {
                 // and remembers where on the row that was: the row rides under
                 // the pointer for as long as the gesture lasts instead of
                 // snapping its middle to it.
-                if row.depth == 0 && response.drag_started() {
-                    if let Some(at) = response.interact_pointer_pos() {
+                if response.drag_started() {
+                    took = Some(Carry { paths: carried_paths(state, row, selected) });
+                    if row.depth == 0
+                        && let Some(at) = response.interact_pointer_pos()
+                    {
                         started = Some(RootDrag {
                             path: row.entry.path.clone(),
                             grab: at.y - rect.top(),
@@ -284,6 +297,9 @@ impl Panel for FileTreePanel {
 
         if let Some(begun) = started {
             drag = Some(begun);
+        }
+        if let Some(begun) = took {
+            carry = Some(begun);
         }
 
         // The folders the row at the top is inside, pinned where they
@@ -443,24 +459,21 @@ impl Panel for FileTreePanel {
                     // and at rest a root is pinned exactly where its own row
                     // is — sensing clicks only there would be a root that
                     // cannot be dragged until it has been scrolled.
-                    let sense = if row.depth == 0 {
-                        Sense::click_and_drag()
-                    } else {
-                        Sense::click()
-                    };
                     let response = ui.interact(
                         rect,
                         ui.id().with(("tree-sticky", row.root, &row.entry.path)),
-                        sense,
+                        Sense::click_and_drag(),
                     );
-                    if row.depth == 0
-                        && response.drag_started()
-                        && let Some(at) = response.interact_pointer_pos()
-                    {
-                        drag = Some(RootDrag {
-                            path: row.entry.path.clone(),
-                            grab: at.y - rect.top(),
-                        });
+                    if response.drag_started() {
+                        carry = Some(Carry { paths: carried_paths(state, row, selected) });
+                        if row.depth == 0
+                            && let Some(at) = response.interact_pointer_pos()
+                        {
+                            drag = Some(RootDrag {
+                                path: row.entry.path.clone(),
+                                grab: at.y - rect.top(),
+                            });
+                        }
                     }
                     paint_row(
                         &painter,
@@ -519,6 +532,51 @@ impl Panel for FileTreePanel {
             ));
         }
 
+        // A row on its way out of the window. Nothing is drawn for it here —
+        // past the window's edge there is nothing of ours to draw on, and the
+        // window it is heading for lights up instead — so the cursor is what
+        // says the gesture is live, exactly as it does for a tab.
+        //
+        // The carry is remembered here rather than at the end of the function,
+        // because the reorder below returns early when the root it was moving
+        // goes away, and a gesture that outlives the row it started on is
+        // precisely the one still being carried.
+        if let Some(held) = carry {
+            let down = ui.input(|i| i.pointer.any_down());
+            // The pointer is gone from this process entirely (another program
+            // took it, the desktop did): there is nothing left to let go of.
+            let lost = pointer.is_none();
+            if down && !lost {
+                ui.ctx().set_cursor_icon(match outside {
+                    true => egui::CursorIcon::Move,
+                    false => egui::CursorIcon::Grabbing,
+                });
+            }
+            // Let go of outside: the rows go to whichever window was under the
+            // pointer, and `DropPaths` waits for one to say so — the same wait,
+            // and the same answer when nobody does, that a tab gets.
+            if !down && outside {
+                actions.push(Action::DropPaths(held.paths.clone()));
+            }
+            let now = (down && !lost && outside).then(|| crate::state::Carried {
+                from: state.win().id,
+                at: ui
+                    .ctx()
+                    .input(|i| i.viewport().inner_rect)
+                    .zip(pointer)
+                    .map(|(window, at)| window.min + at.to_vec2()),
+            });
+            if now != state.carrying() {
+                actions.push(Action::Carrying(now));
+            }
+            ui.ctx().data_mut(|d| match down && !lost {
+                true => {
+                    d.insert_temp(carry_id, held);
+                }
+                false => d.remove::<Carry>(carry_id),
+            });
+        }
+
         // Dragging a root does not reorder anything until it is dropped. The
         // list used to change places under the pointer as it crossed a row,
         // which moved the row that was crossed, which crossed again — a swap
@@ -534,6 +592,23 @@ impl Panel for FileTreePanel {
                 end_drag(ui.ctx(), drag_id, scroll_id);
                 return actions;
             };
+
+            // Out of the window, this stops being a reorder: the row is on its
+            // way to another window and the carry above is what answers for it.
+            // So no line, no ghost and no reorder — a drop line drawn at the
+            // pointer's height while the pointer is off the side of the window
+            // would be promising a place in the list that letting go there does
+            // not give it.
+            if outside {
+                if !ui.input(|i| i.pointer.any_down()) {
+                    drag = None;
+                    end_drag(ui.ctx(), drag_id, scroll_id);
+                }
+                if let Some(held) = drag {
+                    ui.ctx().data_mut(|d| d.insert_temp(drag_id, held));
+                }
+                return actions;
+            }
 
             // Where each root's own row sits in the flattened list, and so
             // where one root's block ends and the next begins. One pass over
@@ -736,16 +811,11 @@ fn row_input(
             mode: SelectMode::Replace,
         });
     }
-    let targets = if selected {
-        state.tree().targets()
-    } else {
-        vec![row.entry.path.clone()]
-    };
     crate::ui::context_menu::attach(
         state,
         response,
         MenuId::Tree,
-        Target::Paths(targets),
+        Target::Paths(carried_paths(state, row, selected)),
         actions,
     );
 
@@ -787,6 +857,36 @@ fn row_input(
             Action::OpenPath(row.entry.path.clone())
         });
     }
+}
+
+/// What a gesture on a row acts on: the whole selection when the row it started
+/// on is part of it, and that row alone when it is not — which is what a file
+/// manager does, and what a right-click has always done here. So dragging a row
+/// out of the tree takes what right-clicking it would act on, selection or no
+/// selection, and there is one rule rather than two that have to agree.
+///
+/// `targets` is the selection with what an already selected folder covers
+/// dropped: dragging `folder/` and `folder/a.rs` together hands over the folder,
+/// which is the thing that contains the other.
+fn carried_paths(
+    state: &crate::state::AppState,
+    row: &crate::state::filetree::Row<'_>,
+    selected: bool,
+) -> Vec<std::path::PathBuf> {
+    match selected {
+        true => state.tree().targets(),
+        false => vec![row.entry.path.clone()],
+    }
+}
+
+/// Rows part-way out of the window, on their way to another one. Paths, because
+/// that is all the window they land in needs: a folder joins its sidebar and a
+/// file opens in it, and neither is anything to do with the row that was
+/// grabbed — which may have been scrolled away, or closed, by the time the
+/// pointer lets go.
+#[derive(Clone, PartialEq)]
+struct Carry {
+    paths: Vec<std::path::PathBuf>,
 }
 
 /// A root part-way through being dragged somewhere else in the list: which one

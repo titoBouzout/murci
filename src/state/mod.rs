@@ -98,12 +98,30 @@ struct PendingAsk {
 /// (which the display server does not always tell a window at all), every
 /// window says when it has the pointer, and the first to say so takes the tab.
 struct PendingDrop {
-    view: TabId,
+    what: Dropped,
     from: WindowId,
     at: std::time::Instant,
 }
 
-/// A tab the pointer is carrying outside its window, while it is carrying it.
+/// What a pointer can carry out of a window and let go of over another one.
+///
+/// Two things, because there are two places a window holds something the user
+/// can take hold of: the tab strip and the file tree. They travel the same way
+/// and land the same way, so they are one gesture with two payloads rather than
+/// two gestures that resemble each other.
+#[derive(Clone, PartialEq, Debug)]
+enum Dropped {
+    /// A tab, by its view: the same carets, selection and scroll arrive with it.
+    Tab(TabId),
+    /// Rows out of the file tree. A folder becomes a root of the sidebar it
+    /// lands in and a file is opened there — which is what those two things
+    /// already mean in a window, so a drop is not a third meaning.
+    Paths(Vec<PathBuf>),
+}
+
+/// Something the pointer is carrying outside its window, while it is carrying
+/// it — a tab, or rows out of the file tree; what it is does not matter here,
+/// only that a window would take it.
 ///
 /// The drop above is what happens when the button goes up; this is what the
 /// user is shown before it, so that letting go over another window is a thing
@@ -118,7 +136,7 @@ struct PendingDrop {
 /// other window says it will take the tab — which is true of all of them, and
 /// is still the thing worth saying: let go over one of these.
 #[derive(Copy, Clone, PartialEq, Debug)]
-pub struct CarriedTab {
+pub struct Carried {
     /// The window it is leaving, which never lights up: the tab is drawn under
     /// the pointer there already.
     pub from: WindowId,
@@ -126,7 +144,7 @@ pub struct CarriedTab {
     pub at: Option<egui::Pos2>,
 }
 
-/// How long a dropped tab waits for a window to claim it.
+/// How long a drop waits for a window to claim it.
 ///
 /// Only ever reached when *no* window has the pointer — a drop onto the desktop
 /// or onto another program. A drop onto one of ours is settled on the frame that
@@ -294,13 +312,13 @@ pub struct AppState {
     pending_goto: Option<(PathBuf, usize, usize, bool)>,
     /// Version captured at the moment a save was dispatched.
     saving: HashMap<PathBuf, u64>,
-    /// A tab let go of outside its window, waiting to find out which window it
-    /// was let go over. At most one — a pointer drops one thing at a time.
+    /// Something let go of outside its window, waiting to find out which window
+    /// it was let go over. At most one — a pointer drops one thing at a time.
     pending_drop: Option<PendingDrop>,
     /// A tab currently being carried outside its window. At most one — a
     /// pointer carries one thing at a time — and it lasts exactly as long as
     /// the button is down.
-    carrying_tab: Option<CarriedTab>,
+    carrying: Option<Carried>,
     /// Unsaved text a session is bringing back, by the path it belongs to,
     /// waiting for that path to be claimed. Emptied by the claim either way:
     /// a file another window turned out to hold is a file we do not put text
@@ -546,7 +564,7 @@ impl Default for AppState {
             restoring: HashMap::new(),
             reopening: HashMap::new(),
             pending_drop: None,
-            carrying_tab: None,
+            carrying: None,
             close_after_save: HashMap::new(),
             asks: HashMap::new(),
             next_ask: 1,
@@ -1694,32 +1712,58 @@ impl AppState {
                     return;
                 }
                 self.pending_drop = Some(PendingDrop {
-                    view,
+                    what: Dropped::Tab(view),
                     from: self.win().id,
                     at: std::time::Instant::now(),
                 });
             }
-            Action::CarryingTab(carried) => self.carrying_tab = carried,
-            Action::TakeDroppedTab(to) => {
+            Action::DropPaths(paths) => {
+                if paths.is_empty() {
+                    return;
+                }
+                self.pending_drop = Some(PendingDrop {
+                    what: Dropped::Paths(paths),
+                    from: self.win().id,
+                    at: std::time::Instant::now(),
+                });
+            }
+            Action::Carrying(carried) => self.carrying = carried,
+            Action::TakeDropped(to) => {
                 let Some(drop) = self.pending_drop.take() else { return };
                 // Back over the window it came from: it never left.
                 if drop.from == to {
                     return;
                 }
-                self.move_view_to_window(drop.view, to, w);
-            }
-            Action::DropTabGaveUp => {
-                let Some(drop) = self.pending_drop.take() else { return };
-                let Some((window, index)) = self.locate_view(drop.view) else {
-                    return;
-                };
-                // A window whose only tab was dropped on the desktop would be
-                // an empty shell and a new window saying the same thing.
-                if self.win_by(window).map(|w| w.tabs.len()).unwrap_or(0) < 2 {
-                    return;
+                match drop.what {
+                    Dropped::Tab(view) => self.move_view_to_window(view, to, w),
+                    Dropped::Paths(paths) => self.take_paths(paths, to, w),
                 }
-                self.window = window;
-                self.tab_to_new_window(index, w);
+            }
+            Action::DropGaveUp => {
+                let Some(drop) = self.pending_drop.take() else { return };
+                match drop.what {
+                    Dropped::Tab(view) => {
+                        let Some((window, index)) = self.locate_view(view) else {
+                            return;
+                        };
+                        // A window whose only tab was dropped on the desktop
+                        // would be an empty shell and a new window saying the
+                        // same thing.
+                        if self.win_by(window).map(|w| w.tabs.len()).unwrap_or(0) < 2 {
+                            return;
+                        }
+                        self.window = window;
+                        self.tab_to_new_window(index, w);
+                    }
+                    // Rows dropped where no window is: a window is what they
+                    // were dropped *into*, so one is opened for them. The same
+                    // answer a tab gets, and the same one the desktop gives when
+                    // a folder is dropped on a program that is not running.
+                    Dropped::Paths(paths) => {
+                        let to = self.open_window();
+                        self.take_paths(paths, to, w);
+                    }
+                }
             }
             Action::NewWindow => {
                 let id = self.open_window();
@@ -5459,10 +5503,10 @@ impl AppState {
     ///
     /// `mine` is the asking window's own rectangle on the desktop, as the
     /// display server last gave it — `None` where that cannot be known, which
-    /// is the Wayland case `CarriedTab` describes: then no window can be picked
+    /// is the Wayland case `Carried` describes: then no window can be picked
     /// out and every window but the one it came from says it will take it.
-    pub fn carrying_tab_here(&self, mine: Option<egui::Rect>) -> bool {
-        let Some(carried) = self.carrying_tab else {
+    pub fn carrying_here(&self, mine: Option<egui::Rect>) -> bool {
+        let Some(carried) = self.carrying else {
             return false;
         };
         if carried.from == self.win().id {
@@ -5476,19 +5520,19 @@ impl AppState {
 
     /// A tab in the air, if there is one. The frame loop asks, because a window
     /// that is not being drawn cannot light up.
-    pub fn carrying_tab(&self) -> Option<CarriedTab> {
-        self.carrying_tab
+    pub fn carrying(&self) -> Option<Carried> {
+        self.carrying
     }
 
-    /// Is a dropped tab still looking for the window it was dropped on? The
+    /// Is a drop still looking for the window it was let go over? The
     /// frame loop asks, because only it can keep the windows repainting while
     /// the answer is on its way.
-    pub fn dropped_tab_waiting(&self) -> bool {
+    pub fn dropped_waiting(&self) -> bool {
         self.pending_drop.is_some()
     }
 
     /// Has it waited long enough to conclude that it was dropped on nothing?
-    pub fn dropped_tab_gave_up(&self) -> bool {
+    pub fn dropped_gave_up(&self) -> bool {
         self.pending_drop
             .as_ref()
             .is_some_and(|drop| drop.at.elapsed() > DROP_WAIT)
@@ -5500,6 +5544,36 @@ impl AppState {
     /// program, so the carets, the selection and the scroll arrive with it and
     /// nothing is read from disk. The same thing `tab_to_new_window` does, with
     /// the window already there.
+    /// Rows out of a file tree, let go of over another window.
+    ///
+    /// Each path means there what it already means anywhere: a folder joins
+    /// that window's sidebar as a root of its own, and a file is opened in it.
+    /// Nothing is moved on disk and nothing leaves the window they came from —
+    /// dragging a file somewhere is asking to *see* it there, and a tree that
+    /// emptied itself as rows were dragged out of it would be a file manager
+    /// moving files, which this is not.
+    ///
+    /// The window is named first because both of those act on "this window":
+    /// `add_tree_root` on its sidebar, and `open_path` on the window recorded
+    /// against the claim, which is answered later.
+    fn take_paths(&mut self, paths: Vec<PathBuf>, to: WindowId, w: &Workers) {
+        if self.win_by(to).is_none() {
+            return;
+        }
+        self.window = to;
+        for path in paths {
+            // The metadata call the desktop's own drop makes, on a path the
+            // user is pointing at — never a walk.
+            match path.is_dir() {
+                true => self.apply(Action::AddTreeRoot(path), w),
+                false => self.apply(Action::OpenPath(path), w),
+            }
+        }
+        // It was dropped there on purpose: that is the window to be looking at.
+        self.window = to;
+        self.should_raise = Some(to);
+    }
+
     fn move_view_to_window(&mut self, view: TabId, to: WindowId, w: &Workers) {
         let Some((from, index)) = self.locate_view(view) else {
             return;
@@ -16999,7 +17073,7 @@ mod tests {
             "a drop moves nothing until a window claims it"
         );
 
-        state.apply(Action::TakeDroppedTab(second), &w);
+        state.apply(Action::TakeDropped(second), &w);
         assert_eq!(state.win_by(first).unwrap().tabs.len(), 1);
         assert_eq!(state.win_by(second).unwrap().tabs.len(), 1);
         assert_eq!(state.win_by(second).unwrap().tabs[0].id, moving);
@@ -17018,7 +17092,7 @@ mod tests {
         state.apply(Action::NewFile, &w);
         let first = state.win().id;
         state.apply(Action::DropTab(1), &w);
-        state.apply(Action::TakeDroppedTab(first), &w);
+        state.apply(Action::TakeDropped(first), &w);
         assert_eq!(state.windows().len(), 1);
         assert_eq!(state.win().tabs.len(), 2);
     }
@@ -17032,7 +17106,7 @@ mod tests {
         state.apply(Action::NewFile, &w);
         let moving = state.win().tabs[1].id;
         state.apply(Action::DropTab(1), &w);
-        state.apply(Action::DropTabGaveUp, &w);
+        state.apply(Action::DropGaveUp, &w);
         assert_eq!(state.windows().len(), 2);
         assert_eq!(state.windows()[0].tabs.len(), 1);
         assert_eq!(state.windows()[1].tabs[0].id, moving);
@@ -17053,32 +17127,99 @@ mod tests {
         let second = state.win().id;
 
         let here = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
-        assert!(!state.carrying_tab_here(Some(here)), "nothing is being carried");
+        assert!(!state.carrying_here(Some(here)), "nothing is being carried");
 
         // Out of the first window, over a point inside the second.
         state.apply(
-            Action::CarryingTab(Some(CarriedTab { from: first, at: Some(egui::pos2(50.0, 50.0)) })),
+            Action::Carrying(Some(Carried { from: first, at: Some(egui::pos2(50.0, 50.0)) })),
             &w,
         );
-        assert!(state.carrying_tab_here(Some(here)));
+        assert!(state.carrying_here(Some(here)));
         assert!(
-            !state.carrying_tab_here(Some(here.translate(egui::vec2(200.0, 0.0)))),
+            !state.carrying_here(Some(here.translate(egui::vec2(200.0, 0.0)))),
             "a window the pointer is not over says nothing"
         );
         state.apply(Action::FocusWindow(first), &w);
         assert!(
-            !state.carrying_tab_here(Some(here)),
+            !state.carrying_here(Some(here)),
             "and never the window it is leaving"
         );
 
         // Wayland: nobody knows where any window is, so every window but that
         // one says it will take it.
         state.apply(Action::FocusWindow(second), &w);
-        state.apply(Action::CarryingTab(Some(CarriedTab { from: first, at: None })), &w);
-        assert!(state.carrying_tab_here(None));
+        state.apply(Action::Carrying(Some(Carried { from: first, at: None })), &w);
+        assert!(state.carrying_here(None));
 
-        state.apply(Action::CarryingTab(None), &w);
-        assert!(!state.carrying_tab_here(None), "and it goes out when let go of");
+        state.apply(Action::Carrying(None), &w);
+        assert!(!state.carrying_here(None), "and it goes out when let go of");
+    }
+
+    /// Rows dragged out of one window's tree and let go over another: the
+    /// folder joins that window's sidebar, the file is opened there, and the
+    /// window they came from is left exactly as it was — a drag is a way of
+    /// showing something somewhere else, not of moving it.
+    #[test]
+    fn dropped_rows_land_in_the_window_they_were_dropped_on() {
+        let dir = std::env::temp_dir().join(format!("te-droprows-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&dir);
+        std::fs::create_dir_all(dir.join("inside")).unwrap();
+        std::fs::write(dir.join("one.txt"), "one\n").unwrap();
+        let dir = dir.canonicalize().unwrap();
+
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let first = state.win().id;
+        state.win_mut().tree.reset(dir.clone());
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+        state.apply(Action::FocusWindow(first), &w);
+
+        state.apply(
+            Action::DropPaths(vec![dir.join("inside"), dir.join("one.txt")]),
+            &w,
+        );
+        assert!(state.dropped_waiting(), "nothing lands until a window claims it");
+        state.apply(Action::TakeDropped(second), &w);
+
+        assert_eq!(
+            state.win_by(second).unwrap().tree.roots.first(),
+            Some(&dir.join("inside")),
+            "the folder is a root of the window it was dropped on"
+        );
+        assert_eq!(
+            state.win_by(first).unwrap().tree.roots,
+            vec![dir.clone()],
+            "and the tree it came out of is untouched"
+        );
+        // The file is claimed before it is read, and the claim remembers the
+        // window that asked — which is the one it was dropped on.
+        assert_eq!(
+            state.opening.get(&dir.join("one.txt")).map(|w| w.as_slice()),
+            Some([second].as_slice())
+        );
+        assert_eq!(state.should_raise, Some(second));
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// Let go of where no window is, they open one — the same answer a tab
+    /// dropped on the desktop gets.
+    #[test]
+    fn dropped_rows_with_nowhere_to_land_open_a_window() {
+        let dir = std::env::temp_dir().join(format!("te-droprows-none-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::DropPaths(vec![dir.clone()]), &w);
+        state.apply(Action::DropGaveUp, &w);
+        assert_eq!(state.windows().len(), 2);
+        assert_eq!(state.windows()[1].tree.roots, vec![dir.clone()]);
+
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// The cursor's promise and the drop's answer are one question: the only
@@ -17090,7 +17231,7 @@ mod tests {
         state.apply(Action::NewFile, &w);
         assert!(!state.tab_can_leave());
         state.apply(Action::DropTab(0), &w);
-        assert!(!state.dropped_tab_waiting(), "and the drop is refused");
+        assert!(!state.dropped_waiting(), "and the drop is refused");
 
         state.apply(Action::NewFile, &w);
         assert!(state.tab_can_leave(), "a second tab has somewhere to be");

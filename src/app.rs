@@ -231,18 +231,18 @@ fn viewport_of(windows: &[WindowId], id: WindowId) -> egui::ViewportId {
     }
 }
 
-/// Say so when this window has the pointer and a dropped tab is looking for
-/// one. It is the window's own pointer position against its own rect — nothing
+/// Say so when this window has the pointer and a drop — a tab, or rows out of
+/// another window's tree — is looking for one. It is the window's own pointer position against its own rect — nothing
 /// here is in screen coordinates, which a window is not always told anyway.
-fn claim_dropped_tab(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: WindowId) {
-    if !state.dropped_tab_waiting() {
+fn claim_drop(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: WindowId) {
+    if !state.dropped_waiting() {
         return;
     }
     let over = ctx
         .input(|i| i.pointer.latest_pos())
         .is_some_and(|at| ctx.viewport_rect().contains(at));
     if over {
-        state.apply(Action::TakeDroppedTab(id), workers);
+        state.apply(Action::TakeDropped(id), workers);
     }
 }
 
@@ -470,7 +470,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().focused).unwrap_or(false) {
             focused = Some(windows[0]);
         }
-        claim_dropped_tab(&ctx, state, workers, windows[0]);
+        claim_drop(&ctx, state, workers, windows[0]);
         pointer(&ctx, state);
         title(&ctx, egui::ViewportId::ROOT, state, windows[0]);
 
@@ -512,7 +512,7 @@ impl eframe::App for App {
                 for action in actions {
                     state.apply(action, workers);
                 }
-                claim_dropped_tab(ctx, state, workers, id);
+                claim_drop(ctx, state, workers, id);
                 pointer(ctx, state);
                 title(ctx, viewport, state, id);
             });
@@ -522,9 +522,18 @@ impl eframe::App for App {
         // the windows painting until it finds one — the pointer arriving in
         // another window is an event that window has to be drawn to notice —
         // and when none of them has it, the drop was onto the desktop.
-        if state.dropped_tab_gave_up() {
-            state.apply(Action::DropTabGaveUp, workers);
-        } else if state.dropped_tab_waiting() {
+        // And a tab still in the air is a tab the other windows have to be
+        // drawn to light up for. They are drawn in one pass, in order, so the
+        // window carrying it may well be drawn *after* the one that has to
+        // react — which would otherwise be a frame behind, and no frame at all
+        // once the pointer stops moving.
+        if state.carrying().is_some() {
+            ctx.request_repaint();
+        }
+
+        if state.dropped_gave_up() {
+            state.apply(Action::DropGaveUp, workers);
+        } else if state.dropped_waiting() {
             ctx.request_repaint();
         }
 
