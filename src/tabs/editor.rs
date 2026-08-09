@@ -338,8 +338,11 @@ fn draw(
     // rows on screen for a block, and the press that would fold one. A window
     // that does not fold has no folds either — `ToggleFolding` unfolds — so
     // nothing else here needs to ask the preference.
+    // Sized off the code, not off a number of points: the gutter is read
+    // beside the line numbers, so a mark the size of a digit at one font size
+    // has to be the size of a digit at every other one.
     let fold_w = if has_gutter && state.settings().folding {
-        metrics.fold_width
+        metrics.fold_scale * state.settings().font_size
     } else {
         0.0
     };
@@ -349,7 +352,7 @@ fn draw(
     // and a mark that moved with the width of the line number would not be a
     // column at all. Zero takes it away with the preference.
     let diag_w = if has_gutter && state.settings().gutter_diagnostics {
-        metrics.diagnostic_width
+        metrics.diagnostic_scale * state.settings().font_size
     } else {
         0.0
     };
