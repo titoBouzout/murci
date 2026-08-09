@@ -118,6 +118,12 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // text under them does. The tabs belong to the document, not to the window.
     egui::Panel::top(egui::Id::new(("tabbar", win)))
         .exact_size(metrics.tabbar_height)
+        // egui draws a hairline of its own at a panel's edge, with the *parent*
+        // painter — outside the frame, so it lands past the bar's own bottom
+        // and reads as a line floating over the first lines of the document.
+        // The tab bar does not want one: the tab you are in is the document's
+        // own colour and is meant to be continuous with the text under it.
+        .show_separator_line(false)
         .frame(
             egui::Frame::NONE
                 // Its own colour, a shade under the rest of the chrome: the
