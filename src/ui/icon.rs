@@ -504,4 +504,24 @@ mod tests {
         // And the top line of "code" is the colour the file gives it.
         assert_eq!(at(60, 51)[..3], [166, 38, 164]);
     }
+
+    /// An icon's colour is named as a scope, and the scheme is asked about
+    /// those scopes *once*, from a list. A kind naming a scope that is not on
+    /// that list is an icon that quietly comes out in the plain foreground —
+    /// two lists that have to agree, which is the thing this codebase writes
+    /// tables to avoid.
+    #[test]
+    fn every_kind_names_a_scope_the_schemes_are_asked_about() {
+        use crate::user::syntax_colors::NAMED;
+        // Past the end of the protocol's kinds, so the fall-through arm is in
+        // here too.
+        for kind in 0..40u32 {
+            let (glyph, scope) = super::symbol(kind);
+            assert!(!glyph.is_empty(), "kind {kind} draws nothing");
+            assert!(
+                scope.is_empty() || NAMED.contains(&scope),
+                "kind {kind} wants `{scope}`, which no scheme is asked about"
+            );
+        }
+    }
 }

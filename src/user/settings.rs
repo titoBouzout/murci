@@ -462,7 +462,8 @@ impl Settings {
     /// of this file, which is also what writes them back.
     ///
     /// A file that will not parse loses only itself: the defaults still stand,
-    /// and so does the other file.
+    /// and so does the other file. A *value* that will not parse loses only
+    /// itself — see `salvage`.
     pub fn load() -> Settings {
         let Ok(serde_json::Value::Object(mut base)) = serde_json::to_value(Settings::default())
         else {
@@ -484,9 +485,14 @@ impl Settings {
                 }
             }
         }
-        serde_json::from_value::<Settings>(serde_json::Value::Object(base))
-            .map(Settings::clamped)
-            .unwrap_or_default()
+        match serde_json::from_value::<Settings>(serde_json::Value::Object(base.clone())) {
+            Ok(settings) => settings.clamped(),
+            // Something in there is not what it is supposed to be — a word
+            // where a number goes, a number where a name goes. Rather than
+            // hand back the defaults and quietly undo every preference the
+            // user has, work out which entries are at fault and keep the rest.
+            Err(_) => salvage(base),
+        }
     }
 
     /// Write both files back. Hands back what it wrote, path by path, so the
@@ -541,6 +547,33 @@ impl Settings {
         self.scroll_off = self.scroll_off.min(100);
         self
     }
+}
+
+/// One bad value costs that value, and nothing else.
+///
+/// These are hand-edited files, which are the only files with a right to be
+/// out of step — so a `"zoom": "big"` has to leave the sidebar where it is and
+/// the font size where it was. Serde answers about the whole object at once,
+/// so the entries are put back one at a time and whichever will not go is left
+/// out.
+///
+/// Only ever on the way out of an error, and bounded by the number of
+/// preferences there are, which is fixed.
+fn salvage(user: serde_json::Map<String, serde_json::Value>) -> Settings {
+    let Ok(serde_json::Value::Object(defaults)) = serde_json::to_value(Settings::default()) else {
+        return Settings::default();
+    };
+    let mut good = defaults;
+    for (key, value) in user {
+        let mut trial = good.clone();
+        trial.insert(key.clone(), value);
+        if serde_json::from_value::<Settings>(serde_json::Value::Object(trial.clone())).is_ok() {
+            good = trial;
+        }
+    }
+    serde_json::from_value::<Settings>(serde_json::Value::Object(good))
+        .map(Settings::clamped)
+        .unwrap_or_default()
 }
 
 /// What a window has said for itself: the preferences where it disagrees with
@@ -767,6 +800,28 @@ mod tests {
         }
         let read: Settings = serde_json::from_value(serde_json::Value::Object(merged)).unwrap();
         assert_eq!(read, mine);
+    }
+
+    /// A hand-edited file is the one file with a right to be out of step, so
+    /// a value of the wrong type costs that setting and nothing else. It used
+    /// to cost all of them: serde answers about the whole object, and the
+    /// answer was the defaults.
+    #[test]
+    fn one_bad_value_does_not_undo_every_other_setting() {
+        let mut base = match serde_json::to_value(Settings::default()) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => panic!("not an object"),
+        };
+        base.insert("zoom".into(), serde_json::json!("big"));
+        base.insert("font_size".into(), serde_json::json!(20.0));
+        base.insert("sidebar_side".into(), serde_json::json!("left"));
+        base.insert("caret_style".into(), serde_json::json!("sideways"));
+
+        let settings = salvage(base);
+        assert_eq!(settings.font_size, 20.0, "a good value beside a bad one");
+        assert_eq!(settings.sidebar_side, Side::Left);
+        assert_eq!(settings.zoom, Settings::default().zoom, "the bad one");
+        assert_eq!(settings.caret_style, Settings::default().caret_style);
     }
 
     #[test]
