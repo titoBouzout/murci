@@ -194,7 +194,19 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         // Right" are in the palette for the once it changes.
                     },
                 );
-                ui.separator();
+                // The band is already closed off by the hairline painted under
+                // it, the same one the tab bar draws — a separator here was a
+                // second line a few points below the first with a strip of
+                // blank between them, which is what made the sidebar on the
+                // right start lower than the one on the left. What follows the
+                // band is the panel's own top padding, so the first row stands
+                // off the hairline by exactly what it stands off the top edge
+                // with the sidebar on the other side.
+                //
+                // Less the spacing egui puts between two things anyway, or the
+                // padding would be paid twice and the gap would be the thing
+                // this is fixing, smaller.
+                ui.add_space((pad.top - ui.spacing().item_spacing.y).max(0.0));
             }
 
             // Claiming the width, still: a panel reports the width of what is
