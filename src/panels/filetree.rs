@@ -192,6 +192,13 @@ impl Panel for FileTreePanel {
         let mut started: Option<RootDrag> = None;
         let pointer = ui.ctx().pointer_interact_pos();
 
+        // Where a row in the list actually lands, taken from the first one
+        // drawn rather than worked out again. A scroll area rounds the origin
+        // it gives its content to whole pixels, and the rect it reports back
+        // is not rounded — so a pinned row placed from the reported rect sits
+        // up to a pixel to the side of the row it is standing in for, and the
+        // folder slides sideways at the moment it sticks.
+        let mut lane: Option<egui::Rangef> = None;
         let out = area.show_rows(ui, row_h, rows.len(), |ui, range| {
             for index in range {
                 let row = &rows[index];
@@ -209,6 +216,7 @@ impl Panel for FileTreePanel {
                     Vec2::new(ui.available_width().max(120.0), row_h),
                     sense,
                 );
+                lane = Some(slot.x_range());
                 // Rows slide to where they now belong rather than appearing
                 // there: the animated value is the row's *place in the list*,
                 // not its y, so scrolling moves nothing and a reorder moves
@@ -391,16 +399,20 @@ impl Panel for FileTreePanel {
                 // the one that holds it rather than across it. Each row brings
                 // its own background for the same reason, and because the rows
                 // going by underneath would otherwise read through it.
+                // Exactly where the row is in the list, so it is standing
+                // still when it sticks. There is always a row drawn when there
+                // is a stack, so the fallback is for a list that has none.
+                let lane = lane.unwrap_or(visible.x_range());
                 let draw = |index: usize, y: f32| {
                     let row = &rows[index];
                     let rect = egui::Rect::from_min_size(
-                        egui::pos2(visible.left(), y),
-                        Vec2::new(visible.width(), row_h),
+                        egui::pos2(lane.min, y),
+                        Vec2::new(lane.span(), row_h),
                     );
                     painter.rect_filled(
                         egui::Rect::from_min_size(
                             rect.left_top(),
-                            Vec2::new(visible.width(), pitch),
+                            Vec2::new(lane.span(), pitch),
                         ),
                         0.0,
                         theme.sidebar,
@@ -539,9 +551,12 @@ impl Panel for FileTreePanel {
             // The row as it is being drawn — held where it was grabbed — and
             // the middle of it, which is what decides where it goes: a row
             // reads as being between the two rows its middle is between.
+            // In the list's own lane, for the reason the pinned rows are: a
+            // row lifted out of the list must not step sideways as it goes.
+            let lane = lane.unwrap_or(visible.x_range());
             let ghost = egui::Rect::from_min_size(
-                egui::pos2(visible.left(), pointer.y - held.grab),
-                Vec2::new(visible.width(), row_h),
+                egui::pos2(lane.min, pointer.y - held.grab),
+                Vec2::new(lane.span(), row_h),
             );
             let at = (ghost.center().y - top_of(0.0)) / pitch;
 
