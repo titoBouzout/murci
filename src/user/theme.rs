@@ -288,9 +288,9 @@ impl Default for Metrics {
 
             tabbar_height: 30.0,
             tabbar_padding: Edges::new(3.0, 0.0, 0.0, 3.0),
-            tab_padding: Edges::symmetric(3.0, 9.0),
+            tab_padding: Edges::symmetric(2.0, 6.0),
             tab_spacing: 4.0,
-            tab_min_width: 54.0,
+            tab_min_width: 44.0,
             tab_max_width: 180.0,
             tab_rounding: 3.0,
             tabbar_grip: 30.0,

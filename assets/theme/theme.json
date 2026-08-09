@@ -18,13 +18,13 @@
   "tabbar_padding": [3.0,0.0,0.0,3.0],
 
   // Air inside one tab, around its name.
-  "tab_padding": [3.0,9.0,3.0,9.0],
+  "tab_padding": [2.0,6.0,2.0,6.0],
 
   // Gap between two tabs.
   "tab_spacing": 4.0,
 
   // How narrow a tab may be squeezed before the strip starts to scroll.
-  "tab_min_width": 54.0,
+  "tab_min_width": 44.0,
 
   // How wide a tab may grow when there is room.
   "tab_max_width": 180.0,
