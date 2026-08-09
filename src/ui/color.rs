@@ -22,8 +22,9 @@ use crate::state::AppState;
 /// already on it and the value it is about is not covered by its own picker.
 const AIM_GAP: f32 = 14.0;
 
-/// How wide the edge you drag the picker by is, in points. The sidebar's and
-/// the minimap's number, so the three feel like one idea.
+/// How wide the handles you drag the picker by are, in points. The sidebar's
+/// and the minimap's number, so the three feel like one idea; the corner is
+/// this square.
 const GRIP: f32 = 5.0;
 
 pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> Vec<Action> {
@@ -159,9 +160,10 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
     // A click anywhere else is the user going back to what they were doing.
     // Not a press *inside* it — the wheel is in there — and not the click that
     // opened it, which egui reports on the frame the area first exists.
-    // Grown by the grip, which straddles the right edge: a drag that starts on
-    // the outer half of the handle is a resize, and closing the box out from
-    // under it would be the interface taking away the thing being dragged.
+    // Grown by the grips, which straddle the right edge and the bottom-right
+    // corner: a drag that starts on the outer half of one is a resize, and
+    // closing the box out from under it would be the interface taking away the
+    // thing being dragged.
     let clicked_out = ui.ctx().input(|i| i.pointer.any_pressed())
         && !response.rect.expand(GRIP).contains(
             ui.ctx()
@@ -174,23 +176,54 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
     actions
 }
 
-/// The edge you drag to make the picker bigger.
+/// What you drag to make the picker bigger: the bottom-right corner, and the
+/// right edge above it.
 ///
-/// The right edge, not the corner: the box is square by construction — one
-/// number decides all of it — so a corner grip and its diagonal cursor would
-/// offer a gesture half of which does nothing. The same handle the sidebar,
-/// the minimap and a popup have, at the same width.
+/// The corner is the one to reach for, because this box grows in both
+/// directions at once — unlike a popup, which is only ever made wider, and
+/// unlike the sidebar, which is only ever an edge. Both handles are the same
+/// width the sidebar's and the minimap's are, so the gesture is the one the
+/// rest of the editor already teaches; the corner is simply square.
+///
+/// One number comes out of either. The box is square by construction — the
+/// swatch and the bars take their share of the width and the square is what is
+/// left, as tall as it is wide — so a diagonal drag is not two answers to
+/// reconcile: it is whichever hand moved further, which is what a diagonal
+/// drag means, and pulling the corner straight down grows it exactly as
+/// pulling it straight out does.
 ///
 /// What the drag leaves behind is `picker_width` in this window's `theme.json`
 /// numbers, so the next colour opens at the size the last one was left at.
 fn grip(ui: &egui::Ui, width: f32) -> Vec<Action> {
     let mut actions = Vec::new();
     let frame = ui.min_rect();
-    let handle = egui::Rect::from_min_max(
-        Pos2::new(frame.right() - GRIP * 0.5, frame.top()),
-        Pos2::new(frame.right() + GRIP * 0.5, frame.bottom()),
+    let corner = egui::Rect::from_min_max(
+        Pos2::new(frame.right() - GRIP * 2.0, frame.bottom() - GRIP * 2.0),
+        Pos2::new(frame.right() + GRIP * 0.5, frame.bottom() + GRIP * 0.5),
     );
-    let response = ui.interact(handle, ui.id().with("picker_grip"), egui::Sense::drag());
+    let response = ui.interact(corner, ui.id().with("picker_corner"), egui::Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+    }
+    if response.dragged() {
+        let drag = response.drag_delta();
+        // Whichever way the hand actually went. Taking the larger of the two
+        // rather than one axis means a drag straight down is a resize and not a
+        // gesture that quietly does nothing.
+        let delta = match drag.x.abs() > drag.y.abs() {
+            true => drag.x,
+            false => drag.y,
+        };
+        actions.push(Action::SetPickerWidth(width + delta));
+    }
+
+    // The edge above the corner. Stops where the corner starts, so the two
+    // never argue over a press.
+    let edge = egui::Rect::from_min_max(
+        Pos2::new(frame.right() - GRIP * 0.5, frame.top()),
+        Pos2::new(frame.right() + GRIP * 0.5, corner.top()),
+    );
+    let response = ui.interact(edge, ui.id().with("picker_grip"), egui::Sense::drag());
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
