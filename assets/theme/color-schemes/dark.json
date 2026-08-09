@@ -12,7 +12,7 @@
   "sidebar": "#1a1c20",
 
   // Behind the tab strip, and behind the strip in the sidebar that holds the window's buttons: darker than the document, so the tab in force reads as sitting on the bar rather than in it.
-  "tabbar": "#1c1e22",
+  "tabbar": "#181a1e",
 
   // Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.
   "tooltip": "#363b42",

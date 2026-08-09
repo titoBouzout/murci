@@ -624,11 +624,15 @@ fn paint_tab(
     // The panel shape. Every tab has one: an inactive tab used to be a bare
     // name on the bar, separated from its neighbours by a hairline — and a tab
     // with no name yet, or one squeezed past the width that fits a name, was
-    // then nothing at all until the pointer found it. So an inactive tab is the
-    // bar lifted a little, far enough that the box reads as a box and near
-    // enough that the tab in force is still plainly the brighter one. Towards
-    // white rather than towards the text, for the same reason the active tab
-    // is: "brighter" has to mean brighter in a light scheme too.
+    // then nothing at all until the pointer found it.
+    //
+    // Three shades, and they are one ladder from the bar to the document: the
+    // bar, then an inactive tab part of the way to the document, then the
+    // active tab, which *is* the document. Each step is small — what says which
+    // tab you are in is the shape and the highlight along its top, not how
+    // bright it is — and the ladder is stated as a walk towards `bg` rather
+    // than as a lift towards white, so it runs the same way in a light scheme,
+    // where the document is the brightest thing on the screen too.
     if active || carried {
         if carried {
             // Lifted: a shadow under it, so it reads as being above the row it
@@ -639,14 +643,14 @@ fn paint_tab(
                 Color32::from_black_alpha(60),
             );
         }
-        // The document's colour, lit a little: the tab you are in is the one
-        // thing on the bar that is *in force*, and at exactly `bg` it says so
-        // only by its shape. Towards white rather than towards the text,
-        // because "brighter" has to mean brighter in both directions — a lift
-        // towards the text colour would darken this tab in a light scheme,
-        // which is the opposite mark. It is a few percent, so the tab still
-        // reads as continuous with the document under it.
-        painter.rect_filled(rect, rounding, theme.bg.lerp_to_gamma(Color32::WHITE, 0.06));
+        // The document's colour, exactly. The tab you are in and the text under
+        // it are one surface — that is the whole of the shape, and the hairline
+        // along the bar is broken at this tab to say so. It used to be `bg`
+        // lifted six percent towards white, which is a real edge across the top
+        // of the document: the band above the first line is `bg`, so the tab
+        // sat a shade above the page it belongs to and the seam read as a strip
+        // of bar left showing between the two.
+        painter.rect_filled(rect, rounding, theme.bg);
         // The line along the top that says which tab you are in. Not the
         // accent: a bar of grey names with one sky-blue stripe in it reads as a
         // warning, and the stripe is not information — the panel shape under it
@@ -664,11 +668,11 @@ fn paint_tab(
             rounding,
             match response.hovered() {
                 true => theme.chrome_active,
-                // A lift of a few percent and no more: the bar came up a shade
-                // and the tabs on it came up with it, until an inactive tab was
-                // nearly as bright as the one in force. It only has to be
-                // enough to draw the edges of the box.
-                false => theme.tabbar.lerp_to_gamma(Color32::WHITE, 0.035),
+                // Most of the way from the bar to the document, which is where
+                // a tab not in force belongs: enough of a box to be plainly one
+                // and to be clicked at, and still short of the tab that *is*
+                // the document.
+                false => theme.tabbar.lerp_to_gamma(theme.bg, 0.6),
             },
         );
     }
