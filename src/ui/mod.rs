@@ -74,6 +74,35 @@ fn drop_hint(state: &AppState, ui: &egui::Ui) {
     );
 }
 
+/// Say that a tab let go of here would land here, while one is in the air over
+/// this window. The same thing `drop_hint` says about a file from the desktop,
+/// for the one kind of drop the desktop never tells us about: a tab dragged out
+/// of another of our own windows, which is drawn by that window and clipped to
+/// it, so nothing of it reaches this one. Without this, the only sign that a
+/// window would take the tab was the tab appearing in it after the fact.
+///
+/// The rectangle asked about is this window's own, on the desktop, and the
+/// window carrying the tab is the one that knows where the pointer is: see
+/// `CarriedTab` for why it is that way round, and for what happens where the
+/// display server keeps window positions to itself.
+fn carried_tab_hint(state: &AppState, ui: &egui::Ui) {
+    if !state.carrying_tab_here(ui.ctx().input(|i| i.viewport().inner_rect)) {
+        return;
+    }
+    let rect = ui.ctx().content_rect();
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new(("carried-tab-hint", state.win().id.0)),
+    ));
+    painter.rect_filled(rect, 0.0, state.theme().accent.gamma_multiply(0.08));
+    painter.rect_stroke(
+        rect.shrink(2.0),
+        0.0,
+        egui::Stroke::new(2.0, state.theme().accent),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// One window: a pure function of `AppState` returning intents.
 ///
 /// Which window is `state.win()` — the frame loop names it before calling, so
@@ -186,6 +215,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     actions.extend(dialog::ui(state, ui));
 
     drop_hint(state, ui);
+    carried_tab_hint(state, ui);
     actions.extend(edges(state, ui));
     // A tooltip is raised from too many places to hand each of them somewhere
     // to return an action from, so a right-click on one leaves its text where

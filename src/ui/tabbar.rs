@@ -382,6 +382,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
         if dragging {
             carried = Some((index, rect, response.clone()));
+            actions.extend(carrying(state, ui, &response));
         } else if visible {
             actions.extend(paint_tab(
                 state,
@@ -418,6 +419,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // other gesture here.
         if response.drag_stopped() {
             ui.data_mut(|d| d.remove::<f32>(grab_id));
+            // Nothing is in the air any more, whichever way this ends: the
+            // windows that were lit go dark on this frame rather than on the
+            // one the drop happens to resolve on, which can be a few later.
+            if state.carrying_tab().is_some() {
+                actions.push(Action::CarryingTab(None));
+            }
             let outside = response
                 .interact_pointer_pos()
                 .is_some_and(|p| !ui.ctx().viewport_rect().contains(p));
@@ -550,6 +557,51 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     }
 
     actions
+}
+
+/// A tab in the pointer's hand: what the pointer looks like while it holds one,
+/// and — once it has left the window — telling the other windows so.
+///
+/// The cursor is the only thing the user can see while the tab is over another
+/// window, because the tab itself is drawn by *this* window and is clipped to
+/// it: past the edge, the pointer is carrying something invisible. So the shape
+/// says what letting go here would do — take it somewhere else, or nothing at
+/// all, for the only tab of the only window, which has nowhere to go. It is set
+/// from the window the drag started in even while the pointer is over another
+/// one, which is right: for as long as the button is down that window has the
+/// pointer, and the cursor it asks for is the cursor on the screen.
+fn carrying(state: &AppState, ui: &egui::Ui, response: &egui::Response) -> Vec<Action> {
+    let Some(pos) = response.interact_pointer_pos() else {
+        return Vec::new();
+    };
+    let outside = !ui.ctx().viewport_rect().contains(pos);
+    let can_leave = state.tab_can_leave();
+    ui.ctx().set_cursor_icon(match (outside, can_leave) {
+        (true, true) => egui::CursorIcon::Move,
+        (true, false) => egui::CursorIcon::NotAllowed,
+        // Still in the row it came from, where the drag is a reorder.
+        (false, _) => egui::CursorIcon::Grabbing,
+    });
+
+    // Only once it is actually out of the window: a tab being shuffled along
+    // its own bar is not on its way anywhere, and the other windows lighting up
+    // for every reorder would be a flash of chrome for a gesture that never
+    // leaves this one.
+    let now = (outside && can_leave).then(|| crate::state::CarriedTab {
+        from: state.win().id,
+        // Where the pointer is on the desktop: this window's own corner plus
+        // where the pointer is inside it. `inner_rect` is what the display
+        // server told us, and is `None` on Wayland — see `CarriedTab`.
+        at: ui
+            .ctx()
+            .input(|i| i.viewport().inner_rect)
+            .map(|window| window.min + pos.to_vec2()),
+    });
+    // Only when it changed, so a pointer held still is not an action a frame.
+    match now == state.carrying_tab() {
+        true => Vec::new(),
+        false => vec![Action::CarryingTab(now)],
+    }
 }
 
 /// The close glyph, centred on the mark itself.

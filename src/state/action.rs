@@ -258,6 +258,12 @@ pub enum Action {
     /// two later. So the tab waits, every window says when it has the pointer,
     /// and a tab nobody claims becomes a window of its own.
     DropTab(usize),
+    /// A tab is being carried outside the window it belongs to, right now, with
+    /// the button still down — or `None` the moment it stops being. What the
+    /// other windows light up on: while the drag is on they cannot see the
+    /// pointer at all (the window it started in has it), so the window carrying
+    /// the tab is the one that says where it is.
+    CarryingTab(Option<crate::state::CarriedTab>),
     /// This window has the pointer and a dropped tab is looking for a home. The
     /// window it came from claiming it back means the drop is off.
     TakeDroppedTab(crate::state::window::WindowId),

@@ -103,6 +103,29 @@ struct PendingDrop {
     at: std::time::Instant,
 }
 
+/// A tab the pointer is carrying outside its window, while it is carrying it.
+///
+/// The drop above is what happens when the button goes up; this is what the
+/// user is shown before it, so that letting go over another window is a thing
+/// they can see coming. The same fact about pointers applies — the window the
+/// drag started in has the pointer and no other window is told anything — so
+/// the *carrying* window says where the pointer is, in screen coordinates, and
+/// every other window asks whether that is over itself.
+///
+/// `at` is `None` when the display server does not say where a window is
+/// (Wayland tells a client neither its own position nor anyone else's). Then
+/// which window is under the pointer cannot be worked out at all, and every
+/// other window says it will take the tab — which is true of all of them, and
+/// is still the thing worth saying: let go over one of these.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub struct CarriedTab {
+    /// The window it is leaving, which never lights up: the tab is drawn under
+    /// the pointer there already.
+    pub from: WindowId,
+    /// Where the pointer is, on the desktop, if that can be known.
+    pub at: Option<egui::Pos2>,
+}
+
 /// How long a dropped tab waits for a window to claim it.
 ///
 /// Only ever reached when *no* window has the pointer — a drop onto the desktop
@@ -274,6 +297,10 @@ pub struct AppState {
     /// A tab let go of outside its window, waiting to find out which window it
     /// was let go over. At most one — a pointer drops one thing at a time.
     pending_drop: Option<PendingDrop>,
+    /// A tab currently being carried outside its window. At most one — a
+    /// pointer carries one thing at a time — and it lasts exactly as long as
+    /// the button is down.
+    carrying_tab: Option<CarriedTab>,
     /// Unsaved text a session is bringing back, by the path it belongs to,
     /// waiting for that path to be claimed. Emptied by the claim either way:
     /// a file another window turned out to hold is a file we do not put text
@@ -519,6 +546,7 @@ impl Default for AppState {
             restoring: HashMap::new(),
             reopening: HashMap::new(),
             pending_drop: None,
+            carrying_tab: None,
             close_after_save: HashMap::new(),
             asks: HashMap::new(),
             next_ask: 1,
@@ -1662,9 +1690,7 @@ impl AppState {
                 let Some(view) = self.win().tabs.get(index).map(|t| t.id) else {
                     return;
                 };
-                // The only tab of the only window has nowhere to go that is not
-                // where it already is.
-                if self.win().tabs.len() < 2 && self.windows.len() < 2 {
+                if !self.tab_can_leave() {
                     return;
                 }
                 self.pending_drop = Some(PendingDrop {
@@ -1673,6 +1699,7 @@ impl AppState {
                     at: std::time::Instant::now(),
                 });
             }
+            Action::CarryingTab(carried) => self.carrying_tab = carried,
             Action::TakeDroppedTab(to) => {
                 let Some(drop) = self.pending_drop.take() else { return };
                 // Back over the window it came from: it never left.
@@ -5415,6 +5442,42 @@ impl AppState {
         self.window = to;
         self.win_mut().tabs.push(tab);
         self.win_mut().active_tab = Some(0);
+    }
+
+    /// Has this window's active tab anywhere to go if it is let go of outside?
+    ///
+    /// The only tab of the only window has not: wherever it lands it would be
+    /// the only tab of the only window again. Asked by `DropTab`, which refuses
+    /// the drop, and by the tab bar, which says so with the cursor while the
+    /// tab is still in the air — the two must not disagree, or the pointer
+    /// would promise something the drop then does not do.
+    pub fn tab_can_leave(&self) -> bool {
+        self.win().tabs.len() > 1 || self.windows.len() > 1
+    }
+
+    /// Is a tab being carried right now, and towards this window?
+    ///
+    /// `mine` is the asking window's own rectangle on the desktop, as the
+    /// display server last gave it — `None` where that cannot be known, which
+    /// is the Wayland case `CarriedTab` describes: then no window can be picked
+    /// out and every window but the one it came from says it will take it.
+    pub fn carrying_tab_here(&self, mine: Option<egui::Rect>) -> bool {
+        let Some(carried) = self.carrying_tab else {
+            return false;
+        };
+        if carried.from == self.win().id {
+            return false;
+        }
+        match (carried.at, mine) {
+            (Some(at), Some(mine)) => mine.contains(at),
+            _ => true,
+        }
+    }
+
+    /// A tab in the air, if there is one. The frame loop asks, because a window
+    /// that is not being drawn cannot light up.
+    pub fn carrying_tab(&self) -> Option<CarriedTab> {
+        self.carrying_tab
     }
 
     /// Is a dropped tab still looking for the window it was dropped on? The
@@ -16973,6 +17036,64 @@ mod tests {
         assert_eq!(state.windows().len(), 2);
         assert_eq!(state.windows()[0].tabs.len(), 1);
         assert_eq!(state.windows()[1].tabs[0].id, moving);
+    }
+
+    /// A tab in the air lights up the window it is over, and only that one:
+    /// never the window it came from, which is drawing it under the pointer
+    /// already, and — where the desktop does say where windows are — never a
+    /// window the pointer is not over.
+    #[test]
+    fn a_carried_tab_lights_up_the_window_it_is_over() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::NewFile, &w);
+        let first = state.win().id;
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+
+        let here = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        assert!(!state.carrying_tab_here(Some(here)), "nothing is being carried");
+
+        // Out of the first window, over a point inside the second.
+        state.apply(
+            Action::CarryingTab(Some(CarriedTab { from: first, at: Some(egui::pos2(50.0, 50.0)) })),
+            &w,
+        );
+        assert!(state.carrying_tab_here(Some(here)));
+        assert!(
+            !state.carrying_tab_here(Some(here.translate(egui::vec2(200.0, 0.0)))),
+            "a window the pointer is not over says nothing"
+        );
+        state.apply(Action::FocusWindow(first), &w);
+        assert!(
+            !state.carrying_tab_here(Some(here)),
+            "and never the window it is leaving"
+        );
+
+        // Wayland: nobody knows where any window is, so every window but that
+        // one says it will take it.
+        state.apply(Action::FocusWindow(second), &w);
+        state.apply(Action::CarryingTab(Some(CarriedTab { from: first, at: None })), &w);
+        assert!(state.carrying_tab_here(None));
+
+        state.apply(Action::CarryingTab(None), &w);
+        assert!(!state.carrying_tab_here(None), "and it goes out when let go of");
+    }
+
+    /// The cursor's promise and the drop's answer are one question: the only
+    /// tab of the only window has nowhere to go, and both say so.
+    #[test]
+    fn the_only_tab_of_the_only_window_cannot_leave() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        assert!(!state.tab_can_leave());
+        state.apply(Action::DropTab(0), &w);
+        assert!(!state.dropped_tab_waiting(), "and the drop is refused");
+
+        state.apply(Action::NewFile, &w);
+        assert!(state.tab_can_leave(), "a second tab has somewhere to be");
     }
 
     /// A buffer nobody saved is part of what was open: quitting with `asd`
