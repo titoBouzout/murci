@@ -1333,12 +1333,14 @@ fn draw(
                 color,
             );
         }
-        painter.line_segment(
-            [
-                Pos2::new(rect.left() + gutter_edge - 0.5, rect.top()),
-                Pos2::new(rect.left() + gutter_edge - 0.5, rect.bottom()),
-            ],
-            Stroke::new(1.0, theme.border),
+        // Not a rule down the edge: the text passes *under* the gutter, and a
+        // shadow is what says so. Drawn after the gutter's own fill, onto the
+        // text beside it.
+        crate::ui::shadow_x(
+            &painter,
+            rect.left() + gutter_edge,
+            theme.metrics.shadow_width,
+            egui::Rangef::new(rect.top(), rect.bottom()),
         );
     }
 
@@ -3620,14 +3622,16 @@ fn draw_minimap(
     current_line: bool,
 ) {
     painter.rect_filled(rail.rect, 0.0, theme.bg);
-    // A frame rather than a single edge: a file with no highlighting draws
-    // almost nothing, and without an outline the strip is indistinguishable
-    // from the margin beside it.
-    painter.rect_stroke(
-        rail.rect,
-        0.0,
-        Stroke::new(1.0, theme.border),
-        egui::StrokeKind::Inside,
+    // The strip is the same colour as the document, so something has to divide
+    // them, and it is the same thing that divides the gutter from the text: a
+    // shadow, falling the other way — leftwards, out of the map onto the text
+    // it is drawn over. Only that edge; the other three are the window's, and
+    // there is nothing on the far side of them to be told apart from.
+    crate::ui::shadow_x(
+        painter,
+        rail.rect.left(),
+        -theme.metrics.shadow_width,
+        rail.rect.y_range(),
     );
 
     let x0 = rail.rect.left() + 2.0;

@@ -116,6 +116,14 @@ pub struct Metrics {
     pub rounded_corners: bool,
     /// Thickness of the hairline between one section of the shell and the next.
     pub border: f32,
+    /// How far a surface drawn over the document casts a shadow onto it — the
+    /// gutter onto the text, the minimap onto the text — in place of a rule.
+    ///
+    /// A hairline says two surfaces are different; a shadow says which of them
+    /// is on top, which is the true thing here: the text scrolls *under* the
+    /// gutter and *under* the map. Zero turns it off, and then the two meet
+    /// with nothing between them.
+    pub shadow_width: f32,
     /// Space between two things laid out side by side anywhere in the chrome.
     pub item_spacing: f32,
     /// Air inside an ordinary button.
@@ -276,6 +284,9 @@ impl Default for Metrics {
         Metrics {
             rounded_corners: true,
             border: 1.0,
+            // Wide enough to read as depth rather than as a thick line, narrow
+            // enough that it never reaches the first column of code.
+            shadow_width: 6.0,
             item_spacing: 6.0,
             button_padding: Edges::symmetric(3.0, 6.0),
             // Three quarters: 10.5 points of chrome against the default
@@ -455,6 +466,7 @@ impl Metrics {
             )
         };
         self.border = self.border.clamp(0.0, 8.0);
+        self.shadow_width = self.shadow_width.clamp(0.0, 40.0);
         self.item_spacing = self.item_spacing.clamp(0.0, 40.0);
         self.button_padding = edges(self.button_padding);
         // Never larger than the code — chrome that shouts over the document is
@@ -592,6 +604,7 @@ pub fn rebase(mine: &Metrics, was: &Metrics, now: &Metrics) -> Metrics {
 pub const DOCS: &[(&str, &str)] = &[
     ("rounded_corners", "Whether anything is drawn with rounded corners at all. false squares off everything at once — tabs, rows, popups, dialogs, the palette, and egui's own buttons and menus — whatever the radii below say, and they are left alone so turning it back on restores them."),
     ("border", "Thickness of the hairline between one section of the shell and the next."),
+    ("shadow_width", "How far the gutter and the minimap shade the text they are drawn over, in place of a rule between them. 0 leaves them meeting with nothing between."),
     ("item_spacing", "Space between two things laid out side by side anywhere in the chrome."),
     ("button_padding", "Air inside an ordinary button."),
     ("ui_font_scale", "How big the text in the chrome is — tabs, sidebar, status line, menus, popups — as a fraction of the editor's font_size, so turning the code up turns the rest up with it."),

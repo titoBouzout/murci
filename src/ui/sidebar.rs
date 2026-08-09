@@ -80,6 +80,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     let response = panel
         .resizable(true)
+        // No rule down its edge. The sidebar has a colour of its own — that is
+        // what divides it from the document, and a hairline on top of a shade
+        // change is a second answer to a question already answered. Resizing is
+        // untouched: the handle is a strip of pointer, not the line, and egui
+        // still lights that line up under the pointer and while it is being
+        // dragged — so the edge says "grab me" exactly when that is true and is
+        // silent the rest of the time.
+        .show_separator_line(false)
         .default_size(state.metrics().sidebar_width)
         .size_range(egui::Rangef::new(WIDTH_RANGE.min, WIDTH_RANGE.max))
         .frame(

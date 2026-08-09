@@ -5,6 +5,9 @@
   // Thickness of the hairline between one section of the shell and the next.
   "border": 1.0,
 
+  // How far the gutter and the minimap shade the text they are drawn over, in place of a rule between them. 0 leaves them meeting with nothing between.
+  "shadow_width": 6.0,
+
   // Space between two things laid out side by side anywhere in the chrome.
   "item_spacing": 6.0,
 

@@ -104,6 +104,43 @@ fn carried_hint(state: &AppState, ui: &egui::Ui) {
     );
 }
 
+/// How dark a surface drawn over the document shades what it covers. Fixed
+/// rather than a colour in the scheme: a shadow is what light does, not a
+/// choice about the palette, and black at a low alpha darkens a light scheme
+/// and a dark one the same way — which a colour picked to sit against one of
+/// them would not.
+const SHADOW_ALPHA: u8 = 48;
+
+/// The shadow a vertical edge casts sideways, in place of a hairline.
+///
+/// A rule between two surfaces says they are different; it does not say which
+/// of them is on top. Under the gutter and under the minimap that is the whole
+/// point — the text scrolls *beneath* them — so the edge is drawn as depth: at
+/// its darkest against the edge, gone `width` away from it.
+///
+/// `edge` is the x the covering surface ends at, `width` how far the shadow
+/// reaches, signed: negative falls to the left, which is what a strip against
+/// the right of the window casts onto the text beside it. One mesh of two
+/// triangles, so a gradient costs what a line does.
+pub fn shadow_x(painter: &egui::Painter, edge: f32, width: f32, y: egui::Rangef) {
+    if width == 0.0 {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    let dark = egui::Color32::from_black_alpha(SHADOW_ALPHA);
+    // Premultiplied, so this is "black, fully faded" rather than "white with no
+    // alpha": interpolating towards it across the mesh keeps the shadow black
+    // all the way out instead of washing through grey.
+    let gone = egui::Color32::TRANSPARENT;
+    mesh.colored_vertex(egui::pos2(edge, y.min), dark);
+    mesh.colored_vertex(egui::pos2(edge, y.max), dark);
+    mesh.colored_vertex(egui::pos2(edge + width, y.min), gone);
+    mesh.colored_vertex(egui::pos2(edge + width, y.max), gone);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(2, 1, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// One window: a pure function of `AppState` returning intents.
 ///
 /// Which window is `state.win()` — the frame loop names it before calling, so
