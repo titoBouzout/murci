@@ -122,7 +122,6 @@ pub const MINIMIZE: &str = "\u{e931}"; // minimize
 /// in fails the build rather than the eye.
 pub const MAXIMIZE: &str = "\u{e835}"; // check_box_outline_blank
 pub const RESTORE: &str = "\u{e3e0}"; // filter_none
-pub const ADD: &str = "\u{e145}"; // add
 pub const FOLDER: &str = "\u{e2c7}"; // folder
 /// A folder standing open — a directory the tree has expanded.
 pub const FOLDER_OPEN: &str = "\u{e2c8}"; // folder_open
@@ -402,7 +401,6 @@ mod tests {
             (super::MINIMIZE, "MINIMIZE"),
             (super::MAXIMIZE, "MAXIMIZE"),
             (super::RESTORE, "RESTORE"),
-            (super::ADD, "ADD"),
             (super::FOLDER, "FOLDER"),
             (super::FOLDER_OPEN, "FOLDER_OPEN"),
             (super::FOLDER_LINK, "FOLDER_LINK"),
