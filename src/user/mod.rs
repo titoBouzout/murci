@@ -361,8 +361,8 @@ pub fn git_settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join(git::GIT))
 }
 
-/// The colours of the interface. Written back when one changes, the way
-/// `theme.json` is.
+/// The colours of the interface. Watched like the rest and never written: no
+/// chord, menu or drag changes a colour, so this file is only ever read.
 pub fn colors_path() -> Option<PathBuf> {
     dir().map(|d| d.join(COLORS))
 }
