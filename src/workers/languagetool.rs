@@ -31,8 +31,9 @@ use crate::user::language_tool::LanguageTool;
 #[derive(Clone, Debug)]
 pub struct Piece {
     pub text: String,
-    /// The scope that called this prose, or `None` for the code around it.
-    pub scope: Option<std::sync::Arc<str>>,
+    /// Whether the server is to read it, or it is only here to hold the
+    /// offsets apart: the code around the prose, and the markers inside it.
+    pub prose: bool,
 }
 
 pub struct Check {
@@ -226,9 +227,9 @@ fn ask(check: &Check) -> Result<Vec<Correction>, String> {
 fn annotation(pieces: &[Piece]) -> Vec<Value> {
     pieces
         .iter()
-        .map(|piece| match piece.scope {
-            Some(_) => json!({ "text": piece.text }),
-            None => match interpret_as(&piece.text) {
+        .map(|piece| match piece.prose {
+            true => json!({ "text": piece.text }),
+            false => match interpret_as(&piece.text) {
                 Some(as_text) => json!({ "markup": piece.text, "interpretAs": as_text }),
                 None => json!({ "markup": piece.text }),
             },
@@ -270,6 +271,51 @@ fn interpret_as(markup: &str) -> Option<&'static str> {
 }
 
 /// A connection error as one line a status bar can hold.
+/// Is this match a name rather than a word?
+///
+/// Two shapes, and both of them are how code spells things and no natural
+/// language spells anything:
+///
+/// - **An underscore.** `hello_there`, `MAX_CHARS`, `__init__` — it is how code
+///   spells a space.
+/// - **A capital inside a word.** `onClick`, `HashMap`, `JavaScript`, `GitHub`
+///   — a lower-case letter followed by an upper-case one. Prose does not do
+///   that, and the spell checker has no dictionary that does either, so every
+///   symbol a comment mentions came back as a misspelling. A capital after a
+///   space is a sentence starting or a name being used, and that is left alone:
+///   "A Sentence Like This" is prose, `SentenceLikeThis` is not.
+///
+/// A match wider than one word is judged the same way — if a name is anywhere
+/// inside it, the complaint is about the name. That is deliberate: the grammar
+/// rules that fire around an unknown word are firing *because* of it.
+fn is_identifier(matched: &str) -> bool {
+    matched.contains('_')
+        || matched
+            .chars()
+            .zip(matched.chars().skip(1))
+            .any(|(before, c)| before.is_lowercase() && c.is_uppercase())
+}
+
+/// Is this match inside a `code span`?
+///
+/// Two ways, because a span can be quoted around one word or around several:
+///
+/// - The characters either side of the match are backticks, which is the whole
+///   of `` `onClick` `` being complained about.
+/// - Or there is an odd number of backticks between the start of the line and
+///   the match, which puts it inside a span that has not closed yet — the
+///   `comit` in `` `git comit -m` ``. Counted from the line rather than from
+///   the window, so a stray backtick costs the rest of one line and no more,
+///   and two spans on a line ("use `a` and `b`") leave the prose between them
+///   alone: the count there is even.
+fn in_code_span(text: &str, from: usize, to: usize) -> bool {
+    if text[..from].chars().next_back() == Some('`') && text[to..].chars().next() == Some('`') {
+        return true;
+    }
+    let line = text[..from].rfind('\n').map_or(0, |at| at + 1);
+    text[line..from].bytes().filter(|b| *b == b'`').count() % 2 == 1
+}
+
 fn short_error(err: &str) -> String {
     match err.split_once(':') {
         Some((head, _)) if err.len() > 60 => head.to_string(),
@@ -335,7 +381,7 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
     let mut piece_starts: Vec<(usize, bool)> = Vec::new();
     let mut at = 0usize;
     for piece in &check.pieces {
-        piece_starts.push((at, piece.scope.is_some()));
+        piece_starts.push((at, piece.prose));
         at += piece.text.chars().map(char::len_utf16).sum::<usize>();
     }
     let prose_at = |offset: usize| -> bool {
@@ -414,31 +460,22 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
         if check.config.ignores_word(matched.trim()) {
             continue;
         }
-        // An identifier is not a word. `hello_there`, `MAX_CHARS`, `__init__`
-        // — an underscore is how code spells a space, and no natural language
-        // spells anything that way, so a complaint about a run of text with
-        // one in it is a complaint about a name the writer meant exactly as
-        // typed. The alternative is a squiggle under every symbol a comment
-        // mentions, and a dictionary that fills up with the project's own
-        // vocabulary one "ignore word" at a time.
-        if matched.contains('_') {
+        // An identifier is not a word. The alternative is a squiggle under
+        // every symbol a comment mentions, and a dictionary that fills up with
+        // the project's own vocabulary one "ignore word" at a time.
+        if is_identifier(&matched) {
             continue;
         }
-        // Neither is a word in backticks. `onClick`, `quack`, `id` — a
-        // backtick around a word means "this is code, read it as typed"
-        // wherever the writer put it, and a complaint about it is a complaint
-        // about a name.
+        // Neither is anything in backticks, whatever it is: a backtick means
+        // "read this as typed" wherever the writer put it.
         //
         // Textual rather than a scope, because in a comment there *is* no
         // scope: `// a \`onClick\` word` parses as one flat
         // `comment.line.double-slash.rust` and the syntax has nothing to say
         // about what is inside it. (In markdown there is one —
         // `markup.raw.inline` — and `skip_scopes` already keeps it out, so
-        // this never sees it.) The two characters either side of the match are
-        // what decides, which is one look each and needs nothing held.
-        if text[..from].chars().next_back() == Some('`')
-            && text[to..].chars().next() == Some('`')
-        {
+        // this never sees it.)
+        if in_code_span(text, from, to) {
             continue;
         }
         if check.config.disabled_rules.iter().any(|r| *r == rule_id) {
@@ -503,17 +540,11 @@ mod tests {
     }
 
     fn prose(text: &str) -> Piece {
-        Piece {
-            text: text.to_string(),
-            scope: Some(std::sync::Arc::from("comment")),
-        }
+        Piece { text: text.to_string(), prose: true }
     }
 
     fn markup(text: &str) -> Piece {
-        Piece {
-            text: text.to_string(),
-            scope: None,
-        }
+        Piece { text: text.to_string(), prose: false }
     }
 
     /// An offset the server reports is an offset into everything we sent,
@@ -600,6 +631,41 @@ mod tests {
                                     "category": { "id": "CASING" } } }]
         });
         assert!(convert(&check, &text, &body).is_empty());
+    }
+
+    /// A name is not a word: an underscore is how code spells a space, and a
+    /// capital inside a word is how it spells one too.
+    #[test]
+    fn a_name_is_read_as_a_name() {
+        assert!(is_identifier("hello_there"));
+        assert!(is_identifier("MAX_CHARS"));
+        assert!(is_identifier("onClick"));
+        assert!(is_identifier("HashMap"));
+        assert!(is_identifier("the onClick handler"));
+        // Prose, including prose with names and acronyms in it.
+        assert!(!is_identifier("A Sentence Like This"));
+        assert!(!is_identifier("teh"));
+        assert!(!is_identifier("HTML"));
+        assert!(!is_identifier("Rust"));
+    }
+
+    /// A backtick means \"read this as typed\" — around one word, or around
+    /// several. The prose between two spans on a line is still prose.
+    #[test]
+    fn a_code_span_is_read_as_typed() {
+        let text = "use `a` and `bb` here, and `git comit -m` too\n";
+        let at = |needle: &str| {
+            let from = text.find(needle).unwrap();
+            (from, from + needle.len())
+        };
+        let (from, _) = at("a`");
+        assert!(in_code_span(text, from, from + 1), "the word in the span");
+        let (from, to) = at("and");
+        assert!(!in_code_span(text, from, to), "prose between two spans");
+        let (from, to) = at("comit");
+        assert!(in_code_span(text, from, to), "a word inside a longer span");
+        let (from, to) = at("here");
+        assert!(!in_code_span(text, from, to), "prose after two spans");
     }
 
     /// A name is not a word, and an underscore is how code spells a space.

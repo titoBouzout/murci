@@ -113,16 +113,20 @@ pub struct HighlightMap {
 }
 
 /// A run of characters inside a single line that was written for a person to
-/// read, and the scope that said so — the scope travels with it because
-/// "stop checking this" is a thing the user says about a *kind* of text, and
-/// by then all that is left of the parse is this.
+/// read.
+///
+/// Which selector said so is not kept. It was, for a report to be able to name
+/// the kind of text it was pointed at — and the answer it gave was the term out
+/// of `scopes` that matched, which is now `text` or `source comment`: too wide
+/// to be an answer to anything. "Stop checking text like this" asks the
+/// colourer for the scope stack at that one character instead, which is what
+/// the text actually is.
 #[derive(Clone, Debug)]
 pub struct Prose {
     pub line: usize,
     /// Character columns, end exclusive.
     pub start: u32,
     pub end: u32,
-    pub scope: std::sync::Arc<str>,
 }
 
 impl HighlightMap {

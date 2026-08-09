@@ -592,26 +592,22 @@ fn parse_line(
     let mut spans: Vec<Span> = Vec::new();
     let mut run_start = 0usize;
     let mut style = styler.style(stack.as_slice());
-    let mut scope = prose.as_mut().and_then(|p| p.proser.prose(stack.as_slice()));
-    // Same merging as the spans: two adjacent runs the same selector claimed
-    // are one run, so a comment broken into tokens by its own punctuation is
-    // one sentence to the checker rather than five fragments.
-    let push_prose = |from: usize, to: usize, scope: &Option<std::sync::Arc<str>>, sink: &mut ProseSink<'_>| {
-        let Some(scope) = scope else { return };
-        if to <= from {
+    let mut is_prose = prose.as_mut().is_some_and(|p| p.proser.prose(stack.as_slice()));
+    // Same merging as the spans: two adjacent runs of prose are one run, so a
+    // comment broken into tokens by its own punctuation is one sentence to the
+    // checker rather than five fragments.
+    let push_prose = |from: usize, to: usize, is_prose: bool, sink: &mut ProseSink<'_>| {
+        if !is_prose || to <= from {
             return;
         }
         match sink.out.last_mut() {
-            Some(last)
-                if last.line == sink.line && last.end == from as u32 && last.scope == *scope =>
-            {
+            Some(last) if last.line == sink.line && last.end == from as u32 => {
                 last.end = to as u32;
             }
             _ => sink.out.push(Prose {
                 line: sink.line,
                 start: from as u32,
                 end: to as u32,
-                scope: scope.clone(),
             }),
         }
     };
@@ -640,7 +636,7 @@ fn parse_line(
             let to = column_at(offset);
             push(from, to, style, &mut spans);
             if let Some(sink) = prose.as_mut() {
-                push_prose(from, to, &scope, sink);
+                push_prose(from, to, is_prose, sink);
             }
             run_start = offset;
         }
@@ -649,7 +645,7 @@ fn parse_line(
         }
         style = styler.style(stack.as_slice());
         if let Some(sink) = prose.as_mut() {
-            scope = sink.proser.prose(stack.as_slice());
+            is_prose = sink.proser.prose(stack.as_slice());
         }
     }
     if visible > run_start {
@@ -657,7 +653,7 @@ fn parse_line(
         let to = column_at(visible);
         push(from, to, style, &mut spans);
         if let Some(sink) = prose.as_mut() {
-            push_prose(from, to, &scope, sink);
+            push_prose(from, to, is_prose, sink);
         }
     }
 
@@ -994,7 +990,6 @@ mod tests {
         assert_eq!(run.line, 0);
         let text: String = source.chars().skip(run.start as usize).take((run.end - run.start) as usize).collect();
         assert_eq!(text, "// a sentence here");
-        assert_eq!(&*run.scope, "comment");
     }
 
     /// `skip_scopes` wins over `scopes`, which is the whole of how a markdown

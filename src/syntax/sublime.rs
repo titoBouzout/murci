@@ -306,37 +306,36 @@ impl Styler {
 /// Which scope stacks hold prose, as `language-tool.json` names them.
 ///
 /// The same shape as [`Styler`] and for the same reason: it is asked once per
-/// token, the stacks repeat on every line, and the answer is memoised. It
-/// answers with the *selector that matched* rather than with a yes — the user
-/// says "stop checking this" about a kind of text, and by the time a squiggle
-/// is on screen this string is all that is left of the parse.
+/// token, the stacks repeat on every line, and the answer is memoised.
+///
+/// A yes or a no, and nothing else. It used to answer with the selector that
+/// matched, so that a report could name the kind of text it was pointed at —
+/// but `scopes` is now three clauses wide (`text`, `source comment`,
+/// `source string.quoted`) and the term that matched is no answer to "text
+/// like this". That question is asked of the stack itself, at the one
+/// character the user pointed at, by [`prose_skip_term`].
 ///
 /// The two lists arrive as one selector string each, in the syntax a colour
-/// scheme writes them in: `comment, string.quoted, text.html.markdown`, with
-/// ` - ` to exclude — `text.html.markdown - markup.raw` is a whole rule in one
-/// clause. Splitting it back into its terms is what keeps "stop checking this
-/// kind of text" able to name what matched.
+/// scheme writes them in: `text, source comment, source string.quoted`, with
+/// ` - ` to exclude — `text source - comment - string.quoted` is a whole rule
+/// in one clause.
 pub struct Proser {
-    check: Vec<(ScopeSelector, std::sync::Arc<str>)>,
+    check: Vec<ScopeSelector>,
     /// Beats `check` however specific the match: a fenced code block is inside
     /// the markdown that says the file is prose, and it is not prose.
     skip: Vec<ScopeSelector>,
-    cache: HashMap<Box<[Scope]>, Option<std::sync::Arc<str>>>,
+    cache: HashMap<Box<[Scope]>, bool>,
 }
 
-/// One selector string as its terms, each with the text it was written as.
-/// Commas and pipes both divide, exactly as they do in `ScopeSelectors`, and a
-/// term that will not parse is dropped rather than fatal: it came out of a file
-/// the user hand-edited, and the rest of the line still says something useful.
-pub fn selectors(list: &str) -> Vec<(ScopeSelector, std::sync::Arc<str>)> {
+/// One selector string as its terms. Commas and pipes both divide, exactly as
+/// they do in `ScopeSelectors`, and a term that will not parse is dropped
+/// rather than fatal: it came out of a file the user hand-edited, and the rest
+/// of the line still says something useful.
+pub fn selectors(list: &str) -> Vec<ScopeSelector> {
     list.split([',', '|'])
         .map(str::trim)
         .filter(|term| !term.is_empty())
-        .filter_map(|term| {
-            term.parse::<ScopeSelector>()
-                .ok()
-                .map(|selector| (selector, std::sync::Arc::from(term)))
-        })
+        .filter_map(|term| term.parse::<ScopeSelector>().ok())
         .collect()
 }
 
@@ -344,7 +343,7 @@ impl Proser {
     pub fn new(check: &str, skip: &str) -> Proser {
         Proser {
             check: selectors(check),
-            skip: selectors(skip).into_iter().map(|(s, _)| s).collect(),
+            skip: selectors(skip),
             cache: HashMap::new(),
         }
     }
@@ -354,34 +353,24 @@ impl Proser {
         self.check.is_empty()
     }
 
-    pub fn prose(&mut self, stack: &[Scope]) -> Option<std::sync::Arc<str>> {
+    pub fn prose(&mut self, stack: &[Scope]) -> bool {
         if stack.is_empty() {
-            return None;
+            return false;
         }
         if let Some(hit) = self.cache.get(stack) {
-            return hit.clone();
+            return *hit;
         }
         let hit = self.lookup(stack);
         if self.cache.len() >= CACHE_MAX {
             self.cache.clear();
         }
-        self.cache.insert(Box::from(stack), hit.clone());
+        self.cache.insert(Box::from(stack), hit);
         hit
     }
 
-    fn lookup(&self, stack: &[Scope]) -> Option<std::sync::Arc<str>> {
-        if self.skip.iter().any(|s| s.does_match(stack).is_some()) {
-            return None;
-        }
-        let mut best: Option<(syntect::parsing::MatchPower, &std::sync::Arc<str>)> = None;
-        for (selector, name) in &self.check {
-            if let Some(power) = selector.does_match(stack) {
-                if best.is_none_or(|(previous, _)| power > previous) {
-                    best = Some((power, name));
-                }
-            }
-        }
-        best.map(|(_, name)| name.clone())
+    fn lookup(&self, stack: &[Scope]) -> bool {
+        !self.skip.iter().any(|s| s.does_match(stack).is_some())
+            && self.check.iter().any(|s| s.does_match(stack).is_some())
     }
 }
 
@@ -431,8 +420,7 @@ mod tests {
     use super::*;
 
     /// The two lists are one selector each, in the syntax the rest of the
-    /// world writes them in: commas divide, ` - ` excludes, and the term that
-    /// matched comes back as it was written so a report can name it.
+    /// world writes them in: commas divide and ` - ` excludes.
     #[test]
     fn one_string_says_what_a_list_used_to() {
         let syntaxes = syntaxes();
@@ -455,9 +443,9 @@ mod tests {
             here
         };
         let comment = stack("// a sentence\n", Language::Rust, 5);
-        assert_eq!(proser.prose(&comment).as_deref(), Some("comment"));
+        assert!(proser.prose(&comment));
         let code = stack("let x = 1;\n", Language::Rust, 5);
-        assert_eq!(proser.prose(&code), None);
+        assert!(!proser.prose(&code));
     }
 
     fn syntaxes() -> Syntaxes {

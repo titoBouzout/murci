@@ -11094,12 +11094,12 @@ fn prose_pieces(
         if from > at {
             pieces.push(Piece {
                 text: text.slice(at..from).to_string(),
-                scope: None,
+                prose: false,
             });
         }
         pieces.push(Piece {
             text: text.slice(from..to).to_string(),
-            scope: Some(run.scope.clone()),
+            prose: true,
         });
         sent += to - from;
         at = to;
@@ -11117,13 +11117,12 @@ mod tests {
         use crate::syntax::{HighlightMap, Prose};
         let source = "let a = 1; // one\nlet b = 2; // two\n";
         let text = ropey::Rope::from_str(source);
-        let scope: std::sync::Arc<str> = std::sync::Arc::from("comment");
         let map = HighlightMap {
             first: 0,
             lines: vec![Box::from(Vec::new()); 2],
             prose: vec![
-                Prose { line: 0, start: 11, end: 17, scope: scope.clone() },
-                Prose { line: 1, start: 11, end: 17, scope: scope.clone() },
+                Prose { line: 0, start: 11, end: 17 },
+                Prose { line: 1, start: 11, end: 17 },
             ],
         };
         let pieces = prose_pieces(&text, &map, 10_000);
@@ -11131,7 +11130,7 @@ mod tests {
         assert_eq!(joined, "let a = 1; // one\nlet b = 2; // two");
         let prose: Vec<&str> = pieces
             .iter()
-            .filter(|p| p.scope.is_some())
+            .filter(|p| p.prose)
             .map(|p| p.text.as_str())
             .collect();
         assert_eq!(prose, vec!["// one", "// two"]);
@@ -11143,19 +11142,18 @@ mod tests {
     fn the_ceiling_cuts_on_a_boundary() {
         use crate::syntax::{HighlightMap, Prose};
         let text = ropey::Rope::from_str("// aaaaa\n// bbbbb\n");
-        let scope: std::sync::Arc<str> = std::sync::Arc::from("comment");
         let map = HighlightMap {
             first: 0,
             lines: vec![Box::from(Vec::new()); 2],
             prose: vec![
-                Prose { line: 0, start: 0, end: 8, scope: scope.clone() },
-                Prose { line: 1, start: 0, end: 8, scope: scope.clone() },
+                Prose { line: 0, start: 0, end: 8 },
+                Prose { line: 1, start: 0, end: 8 },
             ],
         };
         let pieces = prose_pieces(&text, &map, 10);
         let prose: Vec<&str> = pieces
             .iter()
-            .filter(|p| p.scope.is_some())
+            .filter(|p| p.prose)
             .map(|p| p.text.as_str())
             .collect();
         assert_eq!(prose, vec!["// aaaaa"]);
