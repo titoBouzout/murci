@@ -628,7 +628,7 @@ fn paint_tab(
     //
     // Three shades, and they are one ladder from the bar to the document: the
     // bar, then an inactive tab part of the way to the document, then the
-    // active tab, which *is* the document. Each step is small — what says which
+    // active tab, which is the document and a hair over. Each step is small — what says which
     // tab you are in is the shape and the highlight along its top, not how
     // bright it is — and the ladder is stated as a walk towards `bg` rather
     // than as a lift towards white, so it runs the same way in a light scheme,
@@ -643,14 +643,19 @@ fn paint_tab(
                 Color32::from_black_alpha(60),
             );
         }
-        // The document's colour, exactly. The tab you are in and the text under
-        // it are one surface — that is the whole of the shape, and the hairline
-        // along the bar is broken at this tab to say so. It used to be `bg`
-        // lifted six percent towards white, which is a real edge across the top
-        // of the document: the band above the first line is `bg`, so the tab
-        // sat a shade above the page it belongs to and the seam read as a strip
-        // of bar left showing between the two.
-        painter.rect_filled(rect, rounding, theme.bg);
+        // The document's colour, lit by a hair. The tab you are in and the text
+        // under it are one surface — that is the whole of the shape, and the
+        // hairline along the bar is broken at this tab to say so — but the tab
+        // is also the thing in force on a bar of things that are not, and at
+        // exactly `bg` it says so only by its outline.
+        //
+        // So: a lift small enough that the edge it puts across the top of the
+        // document is a highlight rather than a seam. At six percent it was a
+        // seam — a strip that read as bar left showing between the tab and the
+        // first line — and half of that is the most this can take. Towards
+        // white rather than towards the text, because "lit" has to mean lit in
+        // a light scheme too, where a step towards the text darkens.
+        painter.rect_filled(rect, rounding, theme.bg.lerp_to_gamma(Color32::WHITE, 0.03));
         // The line along the top that says which tab you are in. Not the
         // accent: a bar of grey names with one sky-blue stripe in it reads as a
         // warning, and the stripe is not information — the panel shape under it
