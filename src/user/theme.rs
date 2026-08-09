@@ -288,7 +288,7 @@ impl Default for Metrics {
 
             tabbar_height: 30.0,
             tabbar_padding: Edges::new(3.0, 0.0, 0.0, 3.0),
-            tab_padding: Edges::symmetric(2.0, 4.0),
+            tab_padding: Edges::new(2.0, 4.0, 2.0, 8.0),
             tab_spacing: 4.0,
             tab_min_width: 44.0,
             tab_max_width: 180.0,
@@ -560,7 +560,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("ui_font_scale", "How big the text in the chrome is — tabs, sidebar, status line, menus, popups — as a fraction of the editor's font_size, so turning the code up turns the rest up with it."),
     ("tabbar_height", "Height of the tab strip."),
     ("tabbar_padding", "Air around the tabs inside that strip."),
-    ("tab_padding", "Air inside one tab, around its name."),
+    ("tab_padding", "Air inside one tab, around its name. Wider on the left than on the right on purpose: the right is measured to the close square, which is a box larger than the dot or the cross drawn inside it, so an equal number leaves the name looking flush against the edge while the mark looks spaced."),
     ("tab_spacing", "Gap between two tabs."),
     ("tab_min_width", "How narrow a tab may be squeezed before the strip starts to scroll."),
     ("tab_max_width", "How wide a tab may grow when there is room."),

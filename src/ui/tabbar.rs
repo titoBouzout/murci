@@ -677,6 +677,13 @@ fn paint_tab(
     // name stops a padding short of it — the same number on both sides of it,
     // and no reserve wider than the thing reserved.
     //
+    // That number is measured to the *square*, which is a little larger than
+    // the dot or the cross drawn in the middle of it, so the mark ends up
+    // looking further from the edge than the number says. `tab_padding` is
+    // wider on the left than on the right to answer it: what the eye compares
+    // is the name's inset against the mark's, and those two are equal only when
+    // the numbers behind them are not.
+    //
     // Its middle is the tab's middle — the box it is drawn inside — which is
     // also the line the window's buttons are on, since those are centred on the
     // same padded rect. It used to be offset up by half
