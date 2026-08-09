@@ -278,22 +278,30 @@ fn interpret_as(markup: &str) -> Option<&'static str> {
 ///
 /// - **An underscore.** `hello_there`, `MAX_CHARS`, `__init__` — it is how code
 ///   spells a space.
-/// - **A capital inside a word.** `onClick`, `HashMap`, `JavaScript`, `GitHub`
-///   — a lower-case letter followed by an upper-case one. Prose does not do
-///   that, and the spell checker has no dictionary that does either, so every
-///   symbol a comment mentions came back as a misspelling. A capital after a
-///   space is a sentence starting or a name being used, and that is left alone:
-///   "A Sentence Like This" is prose, `SentenceLikeThis` is not.
+/// - **A word that starts small and then has a capital in it.** `onClick`,
+///   `readFile`, `isEmpty` — no natural language writes a word that way, so
+///   every symbol a comment mentions came back as a misspelling.
 ///
-/// A match wider than one word is judged the same way — if a name is anywhere
-/// inside it, the complaint is about the name. That is deliberate: the grammar
-/// rules that fire around an unknown word are firing *because* of it.
+/// Where it *starts* is the whole of the second one. A word that starts with a
+/// capital is a word a person might have meant: `JavaScript`, `GitHub` and
+/// `HashMap` are proper nouns as far as a checker is concerned, and it knows
+/// the ones that are real — which is exactly why `JavaScripttss` has to come
+/// back as the typo it is. Reading a capital anywhere as "this is code" would
+/// silence every misspelling of every name in the file, and those are the
+/// misspellings hardest to see by eye.
+///
+/// Word by word, so a match wider than one word is judged by what is in it: a
+/// grammar complaint about "the onClick handler" is a complaint about a name.
+/// The letters decide, so `(onClick)` and `onClick,` are the same word.
 fn is_identifier(matched: &str) -> bool {
-    matched.contains('_')
-        || matched
-            .chars()
-            .zip(matched.chars().skip(1))
-            .any(|(before, c)| before.is_lowercase() && c.is_uppercase())
+    matched.contains('_') || matched.split_whitespace().any(is_camel_case)
+}
+
+/// Starts with a small letter and has a capital after it, ignoring anything
+/// that is not a letter at all.
+fn is_camel_case(word: &str) -> bool {
+    let mut letters = word.chars().filter(|c| c.is_alphabetic());
+    letters.next().is_some_and(char::is_lowercase) && letters.any(char::is_uppercase)
 }
 
 /// Is this match inside a `code span`?
@@ -634,19 +642,25 @@ mod tests {
     }
 
     /// A name is not a word: an underscore is how code spells a space, and a
-    /// capital inside a word is how it spells one too.
+    /// word that starts small and then has a capital in it is how it spells
+    /// one too.
     #[test]
     fn a_name_is_read_as_a_name() {
         assert!(is_identifier("hello_there"));
         assert!(is_identifier("MAX_CHARS"));
         assert!(is_identifier("onClick"));
-        assert!(is_identifier("HashMap"));
         assert!(is_identifier("the onClick handler"));
-        // Prose, including prose with names and acronyms in it.
+        assert!(is_identifier("(onClick)"), "the letters decide, not the brackets");
+        // A word that starts with a capital is a word somebody may have meant,
+        // and the checker knows which of those names are real. Reading the
+        // capital as "this is code" would silence the typo in it, which is the
+        // typo hardest to see by eye.
+        assert!(!is_identifier("JavaScripttss"));
+        assert!(!is_identifier("JavaScript"));
+        assert!(!is_identifier("HashMap"));
         assert!(!is_identifier("A Sentence Like This"));
         assert!(!is_identifier("teh"));
         assert!(!is_identifier("HTML"));
-        assert!(!is_identifier("Rust"));
     }
 
     /// A backtick means \"read this as typed\" — around one word, or around
