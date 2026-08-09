@@ -77,14 +77,14 @@
   // Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code.
   "editor_padding": [3.0,0.0,0.0,5.0],
 
-  // Air on each side of the line numbers.
-  "gutter_padding": [0.0,8.0,0.0,8.0],
+  // Air between two columns of the gutter — the diagnostic marks, the line numbers, the fold arrows — and at each end of it. `left` is that gap; `right` is the last one, between the gutter and the rule down its edge.
+  "gutter_padding": [0.0,6.0,0.0,6.0],
 
-  // How wide the column of fold arrows beside the line numbers is, in points. Whether folding happens at all is `folding` in settings.json.
-  "fold_width": 12.0,
+  // How wide a fold arrow is drawn, in points — its column is exactly that, with the gutter's own air on each side of it. Whether folding happens at all is `folding` in settings.json.
+  "fold_width": 10.0,
 
-  // How wide the column at the gutter's left edge is, in points, where the mark for a line the language server complained about is drawn. Whether it is drawn at all is `gutter_diagnostics` in settings.json.
-  "diagnostic_width": 16.0,
+  // How big the mark for a line the language server complained about is drawn, in points, at the gutter's left edge — its column is exactly that, with the gutter's own air on each side of it. Whether it is drawn at all is `gutter_diagnostics` in settings.json.
+  "diagnostic_width": 11.0,
 
   // Extra height given to every line of text, on top of the font's own.
   "line_spacing": 0.0,

@@ -353,23 +353,33 @@ fn draw(
     } else {
         0.0
     };
-    // The numbers' own air, on each side — and only where there is nothing else
-    // on that side. A column with a mark in it is air already: the mark sits in
-    // the middle of it, so the gap between the mark and the digits is half the
-    // column plus whatever this adds, while the gap on the mark's other side is
-    // only half the column. Adding padding on top of that is what makes a
-    // centred mark read as pushed against the window's edge — or, on the fold
-    // side, pushed into the text. So the padding is what stands between the
-    // digits and something that is *not* a column of its own.
-    let pad_left = if diag_w > 0.0 { 0.0 } else { metrics.gutter_padding.left };
-    let pad_right = if fold_w > 0.0 { 0.0 } else { metrics.gutter_padding.right };
-    let gutter_edge = match (has_gutter, numbers) {
-        (false, _) => 0.0,
-        (true, true) => {
-            diag_w + digits(line_count) as f32 * char_w + pad_left + pad_right + 2.0 + fold_w
-        }
-        (true, false) => diag_w + pad_left + pad_right + fold_w,
+    // The gutter is a row of columns — the marks, the numbers, the arrows — and
+    // every column is exactly as wide as what is drawn in it. All the air is
+    // *between* the columns and at the two ends, one `gutter_padding` of it
+    // everywhere, so the gaps a reader sees are equal wherever they look.
+    //
+    // That evenness is the whole of why the strip reads as laid out rather than
+    // as three things that happened to end up near the edge, and it is what
+    // makes every combination of the three work without a case for each: a
+    // column that is off takes its width and its gap away together, and nothing
+    // that is left has to move to a different rule.
+    //
+    // The last gap is `gutter_padding.right` — the air before the rule — so the
+    // two ends can differ if a theme wants them to, and `editor_padding.left`
+    // adds to it on the way to the text.
+    let gap = metrics.gutter_padding.left;
+    let numbers_w = if numbers {
+        digits(line_count) as f32 * char_w
+    } else {
+        0.0
     };
+    let (starts, edge) = gutter_layout(
+        [diag_w, numbers_w, fold_w],
+        gap,
+        metrics.gutter_padding.right,
+    );
+    let [diag_x, numbers_x, fold_x] = starts;
+    let gutter_edge = if has_gutter { edge } else { 0.0 };
     let gutter_w = gutter_edge + metrics.editor_padding.left;
 
     let size = ui.available_size();
@@ -554,7 +564,7 @@ fn draw(
         .filter(|p| {
             fold_w > 0.0
                 && rect.contains(*p)
-                && p.x >= rect.left() + gutter_edge - fold_w
+                && p.x >= rect.left() + fold_x
                 && p.x < rect.left() + gutter_edge
         })
         .and_then(|p| {
@@ -1183,17 +1193,16 @@ fn draw(
                 // a shape down the edge, and a font-size icon beside a
                 // line-spaced row would sit in a puddle of air.
                 //
-                // Two thirds of the column, not all of it: a mark that fills
-                // its column touches the window's edge on one side and the
-                // numbers on the other, and reads as something that ran out of
-                // room rather than something placed. Centred in it, like the
-                // fold arrow in its own column — the marks are read as a line
-                // down the gutter, and a line is what a shared centre makes.
+                // The whole of its column: the column is the mark, and the air
+                // around it is the gutter's gaps, the same ones the numbers and
+                // the arrows keep. Capped by the row, so a theme asking for a
+                // wide one does not get marks that touch each other down the
+                // screen.
                 painter.text(
-                    Pos2::new(rect.left() + diag_w * 0.5, y + row_h * 0.5),
+                    Pos2::new(rect.left() + diag_x + diag_w * 0.5, y + row_h * 0.5),
                     Align2::CENTER_CENTER,
                     glyph,
-                    FontId::proportional((diag_w * 0.66).min(row_h * 0.8)),
+                    FontId::proportional(diag_w.min(row_h * 0.9)),
                     theme.severity(severity),
                 );
             }
@@ -1216,13 +1225,14 @@ fn draw(
                         entry.line,
                     );
                 if arrow {
-                    let mid = Pos2::new(rect.left() + gutter_edge - fold_w * 0.5, y + row_h * 0.5);
-                    // As big as the column and the row will take: the arrow is
-                    // a target for the pointer before it is a mark, so it grows
-                    // to the width set aside for it rather than sitting in the
-                    // middle of it. Half the column leaves no gap to the
-                    // numbers on one side or the text on the other.
-                    let r = (fold_w * 0.42).min(row_h * 0.34);
+                    let mid = Pos2::new(rect.left() + fold_x + fold_w * 0.5, y + row_h * 0.5);
+                    // The whole of its column, like the mark at the other end:
+                    // the column *is* the arrow, and what keeps it off the
+                    // numbers and off the rule is the gutter's gaps. It stays a
+                    // target wider than it is drawn all the same — the press
+                    // takes the gap after it too, which is the nearest thing to
+                    // it and belongs to nothing else.
+                    let r = (fold_w * 0.5).min(row_h * 0.34);
                     let on_it = fold_hover == Some(entry.line);
                     let color = if folded || on_it || active {
                         theme.gutter_text_active
@@ -1267,7 +1277,7 @@ fn draw(
             };
             painter.text(
                 Pos2::new(
-                    rect.left() + gutter_edge - fold_w - pad_right,
+                    rect.left() + numbers_x + numbers_w,
                     y + lead,
                 ),
                 Align2::RIGHT_TOP,
@@ -1603,7 +1613,7 @@ fn draw(
     let fold_press = response.id.with("fold_press");
     if let Some(pos) = response.interact_pointer_pos().filter(|_| !on_rail) {
         let arrow = (fold_w > 0.0
-            && pos.x >= rect.left() + gutter_edge - fold_w
+            && pos.x >= rect.left() + fold_x
             && pos.x < rect.left() + gutter_edge)
             .then(|| {
                 let rel = (pos.y - m.top) / m.row_h + m.frac;
@@ -2597,6 +2607,31 @@ fn word_bounds(doc: &Document, at: usize) -> (usize, usize) {
 /// `chars`/`cols` are the tab-expanded form and the display column of each
 /// character; `rows` are the character ranges of the visual rows it occupies —
 /// exactly one unless word wrap broke it up.
+/// Where each column of the gutter starts, and where the gutter ends: a `gap`
+/// before each column that is there, and `tail` after the last of them.
+///
+/// A column with nothing in it has no width and takes no gap — which is what
+/// makes turning the numbers, the marks or the arrows off a column and a gap
+/// removed rather than a case with its own spacing. The gutter that has none of
+/// the three is still the band saying which lines the carets are on, so it
+/// keeps both ends' air and nothing between them.
+fn gutter_layout(columns: [f32; 3], gap: f32, tail: f32) -> ([f32; 3], f32) {
+    let mut x = gap;
+    let mut starts = [0.0; 3];
+    for (index, width) in columns.iter().enumerate() {
+        starts[index] = x;
+        if *width > 0.0 {
+            x += width + gap;
+        }
+    }
+    // `x` is past the gap the last column left behind, which the tail replaces.
+    let edge = match columns.iter().any(|w| *w > 0.0) {
+        true => x - gap + tail,
+        false => gap + tail,
+    };
+    (starts, edge)
+}
+
 struct LineLayout {
     line: usize,
     start: usize,
@@ -3685,6 +3720,38 @@ fn hrail_input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One gap everywhere, whichever of the three columns are on: the air at
+    /// the window's edge, between any two of them, and before the rule is the
+    /// same number, and a column that is off takes its width and its gap away
+    /// together rather than leaving a hole or doubling a gap.
+    #[test]
+    fn the_gutter_keeps_the_same_air_between_whatever_it_has() {
+        let (gap, tail) = (6.0, 6.0);
+        // Marks, numbers, arrows.
+        let (starts, edge) = gutter_layout([11.0, 24.0, 10.0], gap, tail);
+        assert_eq!(starts, [6.0, 23.0, 53.0]);
+        assert_eq!(starts[1] - (starts[0] + 11.0), gap, "marks to numbers");
+        assert_eq!(starts[2] - (starts[1] + 24.0), gap, "numbers to arrows");
+        assert_eq!(edge - (starts[2] + 10.0), tail, "arrows to the rule");
+        assert_eq!(edge, 69.0);
+
+        // Each one off in turn: what is left keeps its gaps, and the gutter
+        // loses exactly the column and the gap that went with it.
+        let (starts, no_marks) = gutter_layout([0.0, 24.0, 10.0], gap, tail);
+        assert_eq!(starts[1], gap, "the numbers move to the edge's own air");
+        assert_eq!(no_marks, edge - 11.0 - gap);
+        let (starts, no_arrows) = gutter_layout([11.0, 24.0, 0.0], gap, tail);
+        assert_eq!(starts[1], 23.0, "nothing before them moved");
+        assert_eq!(no_arrows, edge - 10.0 - gap);
+        let (starts, no_numbers) = gutter_layout([11.0, 0.0, 10.0], gap, tail);
+        assert_eq!(starts[2] - (starts[0] + 11.0), gap, "marks to arrows");
+        assert_eq!(no_numbers, edge - 24.0 - gap);
+
+        // Nothing in it at all is still a strip: the band that says which lines
+        // the carets are on, with both ends' air and nothing between them.
+        assert_eq!(gutter_layout([0.0, 0.0, 0.0], gap, tail).1, gap + tail);
+    }
 
     /// Either side of the caret counts as touching one, nesting is counted, and
     /// a bracket of another kind in between does not move the answer.
