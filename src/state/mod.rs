@@ -12325,10 +12325,44 @@ mod tests {
         assert!(state.views[&first].folds.is_empty());
     }
 
-    /// And that it answered nothing at all, which is what a notification about
-    /// a file nobody changed is worth.
-    fn quiet(rx: &crossbeam_channel::Receiver<Action>) -> bool {
-        rx.recv_timeout(std::time::Duration::from_millis(250)).is_err()
+    /// And that nothing came back about *that file*, which is what a
+    /// notification about a file nobody changed is worth.
+    ///
+    /// Not that the channel stayed empty: it carries every worker's replies,
+    /// and `Workers::new` starts the highlighter, which announces the syntax
+    /// set as soon as it has parsed it. Whether those two hundred definitions
+    /// land inside the quarter second a test watches is a race with how busy
+    /// the machine is — which is why "nothing at all" failed on an idle one and
+    /// passed under a full test run. So the traffic that is not about this path
+    /// is drained and ignored, and only an answer about the file counts.
+    fn quiet(rx: &crossbeam_channel::Receiver<Action>, about: &std::path::Path) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            let Ok(action) = rx.recv_timeout(left) else {
+                return true;
+            };
+            let named = match &action {
+                Action::FileLoaded { path, .. }
+                | Action::FileReloaded { path, .. }
+                | Action::FileDiffers { path, .. }
+                | Action::FileFailed { path, .. }
+                | Action::FileIsBinary { path }
+                | Action::FileMark { path, .. }
+                | Action::FileSaved { path, .. }
+                | Action::SaveFailed { path, .. } => path == about,
+                // An error is nobody's background chatter: whichever file it is
+                // about, a test that expects silence did not expect it.
+                Action::Error(_) => true,
+                _ => false,
+            };
+            if named {
+                return false;
+            }
+        }
     }
 
     /// A save of ours in flight is not re-read, even when the watcher has just
@@ -12459,7 +12493,7 @@ mod tests {
         // this buffer last read.
         state.apply(Action::Edit { tab, op: EditOp::Paste("mine".into()) }, &w);
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
-        assert!(quiet(&rx), "a file that did not change asked the user a question");
+        assert!(quiet(&rx, &path), "a file that did not change asked the user a question");
         assert!(state.win().dialog.is_none());
 
         // Dirty and really changed: it asks, and the answer that loses nothing
@@ -12559,7 +12593,7 @@ mod tests {
 
         crate::workers::delete::file(&path).unwrap();
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
-        assert!(quiet(&rx), "a deleted file was answered");
+        assert!(quiet(&rx, &path), "a deleted file was answered");
         assert_eq!(state.docs[doc].text.to_string(), "here\n", "the buffer kept it");
 
         let _ = crate::workers::delete::dir_all(&dir);
@@ -12762,7 +12796,7 @@ mod tests {
         // us, and reading it now would answer about neither version.
         state.saving.insert(path.clone(), state.docs[doc].version);
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
-        assert!(quiet(&rx), "a write of ours still in flight was read back");
+        assert!(quiet(&rx, &path), "a write of ours still in flight was read back");
         assert!(state.win().dialog.is_none(), "our own save is not news");
         state.saving.remove(&path);
 

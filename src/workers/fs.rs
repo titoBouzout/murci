@@ -1404,6 +1404,47 @@ fn replace_in(
 mod tests {
     use super::*;
 
+    /// The next reply that is about a file, or nothing within the time given.
+    ///
+    /// `Workers::new` starts every worker, not just this one, and they all
+    /// answer on the one channel: the highlighter announces its syntax set as
+    /// soon as it has parsed the two hundred definitions it ships with, so
+    /// whether that arrives inside the window a test is watching is a race with
+    /// how busy the machine is — which is why these tests failed run alone and
+    /// passed under a full test run. A test about the fs worker waits for the
+    /// fs worker, and drains the rest.
+    fn about_a_file(
+        rx: &crossbeam_channel::Receiver<Action>,
+        within: std::time::Duration,
+    ) -> Option<Action> {
+        let deadline = std::time::Instant::now() + within;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            match rx.recv_timeout(left) {
+                Ok(action) => {
+                    if matches!(
+                        action,
+                        Action::Error(_)
+                            | Action::FileLoaded { .. }
+                            | Action::FileReloaded { .. }
+                            | Action::FileDiffers { .. }
+                            | Action::FileFailed { .. }
+                            | Action::FileIsBinary { .. }
+                            | Action::FileMark { .. }
+                            | Action::FileSaved { .. }
+                            | Action::SaveFailed { .. }
+                    ) {
+                        return Some(action);
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
     /// Twenty notifications about one file are not twenty reads answered.
     ///
     /// A build writing its output every second, an archive unpacking over a
@@ -1427,7 +1468,7 @@ mod tests {
         }
 
         let mut answers: Vec<String> = Vec::new();
-        while let Ok(action) = rx.recv_timeout(Duration::from_millis(400)) {
+        while let Some(action) = about_a_file(&rx, Duration::from_millis(400)) {
             if let Action::FileReloaded { text, .. } = action {
                 answers.push(text);
             }
@@ -1461,20 +1502,17 @@ mod tests {
         let (workers, rx) = crate::workers::Workers::new();
         workers.fs.reload_file(path.clone(), false, Some(1));
         assert!(
-            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            about_a_file(&rx, Duration::from_millis(250)).is_none(),
             "a file the user deleted was reported as an error"
         );
         // And with nothing known about it either: what makes it quiet is that
         // nobody was waiting, not what we happened to know.
         workers.fs.reload_file(path.clone(), false, None);
-        assert!(rx.recv_timeout(Duration::from_millis(250)).is_err());
+        assert!(about_a_file(&rx, Duration::from_millis(250)).is_none());
 
         workers.fs.revert_file(path, false);
         assert!(
-            matches!(
-                rx.recv_timeout(Duration::from_secs(5)),
-                Ok(Action::Error(_))
-            ),
+            matches!(about_a_file(&rx, Duration::from_secs(5)), Some(Action::Error(_))),
             "a revert of a file that is not there said nothing"
         );
 
@@ -1558,7 +1596,7 @@ mod tests {
 
         let (workers, rx) = crate::workers::Workers::new();
         let next = |rx: &crossbeam_channel::Receiver<Action>| -> Option<Action> {
-            rx.recv_timeout(Duration::from_secs(5)).ok()
+            about_a_file(rx, Duration::from_secs(5))
         };
 
         // Nothing known about it yet: whatever it holds is news.
@@ -1575,7 +1613,7 @@ mod tests {
         std::fs::write(&path, "hello\n").unwrap();
         workers.fs.reload_file(path.clone(), false, Some(known));
         assert!(
-            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            about_a_file(&rx, Duration::from_millis(250)).is_none(),
             "a file that did not change woke the editor up"
         );
 
