@@ -124,40 +124,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             }
         }
 
-        // Whatever the editor last had to say, in the room the two ends leave
-        // between them. It used to sit at the right, which is now where the
-        // file's identity lives — and a message that comes and goes must not
-        // push that around every time it does.
-        //
-        // One line, cropped to the room there is, with the whole of it in a
-        // tooltip: a compiler's complaint is a paragraph, and a paragraph laid
-        // out here is a status line three rows tall that shoves the editor up
-        // the window every time something is said. So the message never
-        // decides how tall the bar is — it takes what is left of the width and
-        // ends in an ellipsis when that is not enough.
-        if !state.win().status.is_empty() {
-            divider(ui, pad);
-            let full = state.win().status.clone();
-            let response = egui::Frame::new()
-                .inner_margin(egui::Margin {
-                    left: pad as i8,
-                    right: pad as i8,
-                    top: 0,
-                    bottom: 0,
-                })
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(small(one_line(&full)))
-                            .truncate()
-                            // So the pointer resting on it is something egui
-                            // reports, which is what the tooltip hangs on.
-                            .sense(egui::Sense::hover()),
-                    )
-                })
-                .inner;
-            super::tooltip::on(state, &response, &full);
-        }
-
         // What git is doing, and the way to stop it.
         //
         // A subprocess is the one thing the editor does that can take minutes
@@ -185,13 +151,87 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             }
         }
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            actions.extend(syntax_button(state, ui, doc));
-            divider(ui, pad);
-            actions.extend(indent_button(state, ui, doc));
-            divider(ui, pad);
-            actions.extend(lsp(state, ui, doc, pad, small));
-        });
+        // The right end, and then whatever the editor last had to say in the
+        // room the two ends leave between them.
+        //
+        // In that order, though it is drawn the other way round from how it is
+        // read, because only one of the two can be measured before the other.
+        // `Label::truncate` crops to the width the `Ui` it is in has, and in a
+        // plain row that width runs to the far edge of the bar — every pixel
+        // the syntax and the diagnostics have not been drawn on *yet*. So a
+        // long message cropped to "the room there is" was cropped to the whole
+        // bar and painted straight over them. The right end goes down first,
+        // into the room the left end left; the message gets what survives that,
+        // as an explicit rectangle, and crops to a width that is now a fact.
+        let room = ui.available_rect_before_wrap();
+        let right = ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(room)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| {
+                let mut actions = Vec::new();
+                actions.extend(syntax_button(state, ui, doc));
+                divider(ui, pad);
+                actions.extend(indent_button(state, ui, doc));
+                divider(ui, pad);
+                actions.extend(lsp(state, ui, doc, pad, small));
+                actions
+            },
+        );
+        actions.extend(right.inner);
+
+        // One line, cropped, with the whole of it in a tooltip: a compiler's
+        // complaint is a paragraph, and a paragraph laid out here is a status
+        // line three rows tall that shoves the editor up the window every time
+        // something is said. So the message never decides how tall the bar
+        // is — nor how wide: when the two ends have already met there is no
+        // room for it at all, and it is left out rather than drawn on top of
+        // the file's identity.
+        if !state.win().status.is_empty() {
+            let left = egui::Rect::from_min_max(
+                room.min,
+                egui::pos2(
+                    right.response.rect.left() - theme.metrics.statusbar_gap,
+                    room.max.y,
+                ),
+            );
+            if left.width() > 0.0 {
+                let full = state.win().status.clone();
+                let response = ui
+                    .scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(left)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        |ui| {
+                            divider(ui, pad);
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin {
+                                    left: pad as i8,
+                                    right: pad as i8,
+                                    top: 0,
+                                    bottom: 0,
+                                })
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(one_line(&full))
+                                                .size(state.ui_font_size())
+                                                .color(theme.text_dim),
+                                        )
+                                        .truncate()
+                                        // So the pointer resting on it is
+                                        // something egui reports, which is what
+                                        // the tooltip hangs on.
+                                        .sense(egui::Sense::hover()),
+                                    )
+                                })
+                                .inner
+                        },
+                    )
+                    .inner;
+                super::tooltip::on(state, &response, &full);
+            }
+        }
     });
 
     actions
