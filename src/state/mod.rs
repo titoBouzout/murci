@@ -1810,6 +1810,24 @@ impl AppState {
                 self.win_mut().tab_scroll = (at + dx).clamp(0.0, max.max(0.0));
             }
             Action::NewFile => self.open_blank(),
+            Action::Acknowledgements => {
+                let tx = w.actions.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Action::ShowText {
+                        label: "Acknowledgements".to_string(),
+                        text: crate::user::syntax_colors::acknowledgements(),
+                        syntax: Some(std::sync::Arc::from("Markdown")),
+                    });
+                });
+            }
+            Action::ShowText { label, text, syntax } => {
+                let mut document = Document::new(None, Rope::from_str(&text));
+                document.label = Some(label);
+                document.syntax_choice = syntax;
+                let id = self.docs.insert(document);
+                self.open_doc_tab(id);
+                self.request_highlight(id, w);
+            }
             Action::RestoreBuffer { path, text } => match path {
                 // Its file is the wrong text — the session file has the newer
                 // one — so the claim still happens and the read does not: the
@@ -15004,6 +15022,69 @@ mod tests {
         state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
         assert!(state.win().report.is_none());
         assert!(state.language_tool.ignores_word("main"));
+    }
+
+    /// A map arrives saying what each run of text *is*; the window says what
+    /// that comes to. The two meet when the map lands, never while painting —
+    /// so a map with no column for the colours in force is the bug this
+    /// guards: the text would be drawn in the plain foreground, and a whole
+    /// file would look uncoloured.
+    #[test]
+    fn a_map_is_coloured_for_the_window_the_moment_it_arrives() {
+        use crate::syntax::{HighlightMap, Span};
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Rope::from_str("fn main() {}\n"),
+        ));
+        state.open_doc_tab(doc);
+        let stack = |text: &str| -> Box<[syntect::parsing::Scope]> {
+            Box::from(text.parse::<syntect::parsing::ScopeStack>().unwrap().as_slice())
+        };
+        let version = state.docs[doc].version;
+        let map = HighlightMap {
+            first: 0,
+            lines: vec![Box::from(vec![Span { start: 0, end: 2, scope: 1 }])],
+            stacks: vec![stack("source.rust"), stack("source.rust keyword")],
+            ..Default::default()
+        };
+        state.apply(
+            Action::Highlights { doc, version, syntax: None, map },
+            &w,
+        );
+
+        let key = state.win().theme.syntax.key;
+        let colors = state.docs[doc]
+            .highlights
+            .get()
+            .and_then(|map| map.palette(key))
+            .expect("the window's colours reached the map")
+            .to_vec();
+        assert_eq!(colors.len(), 2);
+        assert_ne!(colors[0], colors[1], "a keyword is not plain text");
+
+        // And picking a different scheme is a different set of colours for
+        // the same map: the text did not change, so it is not read again.
+        state.apply(Action::SetSyntaxColors("Nord".to_string()), &w);
+        let nord = state.win().theme.syntax.key;
+        assert_ne!(nord, key, "a different scheme is a different palette");
+        let after = state.docs[doc]
+            .highlights
+            .get()
+            .and_then(|map| map.palette(nord))
+            .expect("the new colours reached the map")
+            .to_vec();
+        assert_ne!(after, colors, "Nord is not One Dark");
+        // The column for the scheme that is gone goes with it.
+        assert!(
+            state.docs[doc]
+                .highlights
+                .get()
+                .and_then(|map| map.palette(key))
+                .is_none(),
+            "the colours before last are still being held"
+        );
     }
 
     /// The wheel writes in the notation that was there, and follows the value

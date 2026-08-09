@@ -298,6 +298,22 @@ pub enum Action {
     /// the bar knows, so it comes with the request rather than being guessed.
     ScrollTabs { dx: f32, max: f32 },
     NewFile,
+    /// Text the editor made rather than read: an answer that is worth a whole
+    /// tab to look at, with a name in the strip and a syntax to colour it by.
+    ///
+    /// A document like any other, so it scrolls, searches, folds and copies
+    /// like any other — the alternative is a panel that can do a tenth of
+    /// that. It belongs to no file, and it is clean from the first frame:
+    /// nothing was lost when it is closed, because nothing was ever typed.
+    ShowText {
+        label: String,
+        text: String,
+        syntax: Option<std::sync::Arc<str>>,
+    },
+    /// Whose the compiled-in syntax definitions and colour schemes are. Built
+    /// off the UI thread — it is a few hundred kilobytes of licence text —
+    /// and it arrives as a [`Action::ShowText`].
+    Acknowledgements,
     /// A buffer back from the session with unsaved changes in it: the text is
     /// what it said when the editor was closed, not what the file says, and it
     /// opens still marked as unsaved. With a path it is that file's buffer —

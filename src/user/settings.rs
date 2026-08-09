@@ -736,6 +736,39 @@ mod tests {
         assert_eq!(from_template.syntax_source, defaults.syntax_source);
     }
 
+    /// Each file holds its own half and nothing of the other's, and the two
+    /// of them read back together are the settings they were written from.
+    /// A preference that landed in neither, or in both, is a preference that
+    /// would be lost or fought over on the way back in.
+    #[test]
+    fn the_two_files_hold_one_settings_between_them() {
+        let mut mine = Settings::default();
+        mine.zoom = 1.25;
+        mine.font_size = 17.0;
+        mine.syntax_colors = "Nord".to_string();
+        mine.sidebar_side = Side::Left;
+        let app = super::super::documented(&mine, APP_DOCS).unwrap();
+        let editor = super::super::documented(&mine, EDITOR_DOCS).unwrap();
+
+        // Written where it belongs and nowhere else.
+        assert!(app.contains("\"zoom\"") && !app.contains("\"font_size\""));
+        assert!(editor.contains("\"font_size\"") && !editor.contains("\"zoom\""));
+
+        // And the pair of them is the whole of it.
+        let mut merged = serde_json::Map::new();
+        for text in [&app, &editor] {
+            let serde_json::Value::Object(map) = crate::user::jsonc::from_str(text).unwrap()
+            else {
+                panic!("not an object");
+            };
+            for (key, value) in map {
+                assert!(merged.insert(key.clone(), value).is_none(), "{key} twice");
+            }
+        }
+        let read: Settings = serde_json::from_value(serde_json::Value::Object(merged)).unwrap();
+        assert_eq!(read, mine);
+    }
+
     #[test]
     fn missing_fields_fall_back_to_defaults() {
         let settings: Settings = serde_json::from_str(r#"{ "zoom": 1.5 }"#).unwrap();

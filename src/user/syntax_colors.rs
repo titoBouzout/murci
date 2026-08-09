@@ -68,18 +68,31 @@ pub struct SyntaxColors {
     pub name: String,
     theme: Theme,
     /// What a scope stack with no rule of its own comes to: the scheme's own
-    /// foreground.
+    /// foreground. Always answered — a scheme with no foreground is not a
+    /// scheme anybody could read.
     pub foreground: Color32,
-    /// The scheme's own background, caret and selection. Not used to paint
-    /// anything by themselves — that is `colors.json`'s job — but they are
-    /// what a window with no colours of its own is dressed from, so a light
-    /// scheme brings a light window with it.
     pub background: Color32,
-    pub caret: Color32,
-    pub selection: Color32,
-    pub line_highlight: Color32,
-    pub gutter: Color32,
-    pub gutter_foreground: Color32,
+    /// The rest of what a scheme says about the *view* rather than about the
+    /// text, and every one of them optional because that is how the files are:
+    /// of the thirty-two compiled in, thirty-one name a caret, nineteen name a
+    /// line-number colour, seven a misspelling and five an accent. What is not
+    /// named is worked out from the two above — see
+    /// [`crate::user::colors::Colors::from_syntax`] — and keeping the
+    /// `Option`s here rather than filling them in is what lets that decision
+    /// live in one place, next to the colour it is deciding.
+    pub caret: Option<Color32>,
+    pub selection: Option<Color32>,
+    pub line_highlight: Option<Color32>,
+    pub gutter_foreground: Option<Color32>,
+    /// What Sublime marks a misspelled word with, which is exactly what the
+    /// prose checker underlines here.
+    pub misspelling: Option<Color32>,
+    /// The scheme's own idea of what marks the thing in force.
+    pub accent: Option<Color32>,
+    /// The indentation guide.
+    pub guide: Option<Color32>,
+    /// What a matching pair of tags is tinted with.
+    pub tags: Option<Color32>,
     /// What the handful of scopes the *interface* names come to — an icon
     /// beside a completion, which has a kind and no text under it to read a
     /// scope stack off. Worked out once, here, because the alternative is
@@ -141,20 +154,22 @@ impl SyntaxColors {
     }
 
     fn from_theme(name: String, theme: Theme, rev: u64) -> SyntaxColors {
-        let color = |c: Option<syntect::highlighting::Color>, fallback: Color32| match c {
-            Some(c) => Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a),
-            None => fallback,
-        };
         let s = &theme.settings;
-        let foreground = color(s.foreground, Color32::from_rgb(0xc8, 0xcc, 0xd4));
-        let background = color(s.background, Color32::from_rgb(0x1e, 0x20, 0x24));
+        // A colour with no alpha is an ANSI palette *index* rather than a
+        // colour — the terminal schemes write them — so it is not one.
+        let color = |c: Option<syntect::highlighting::Color>| {
+            c.filter(|c| c.a == 255)
+                .map(|c| Color32::from_rgb(c.r, c.g, c.b))
+        };
+        let foreground = color(s.foreground).unwrap_or(Color32::from_rgb(0xc8, 0xcc, 0xd4));
+        let background = color(s.background).unwrap_or(Color32::from_rgb(0x1e, 0x20, 0x24));
         let highlighter = Highlighter::new(&theme);
         let named = NAMED
             .iter()
             .map(|scope| {
                 let stack: Vec<Scope> = scope
                     .parse::<ScopeStack>()
-                    .map(|s| s.as_slice().to_vec())
+                    .map(|stack| stack.as_slice().to_vec())
                     .unwrap_or_default();
                 (*scope, of_stack(&highlighter, &stack, foreground))
             })
@@ -165,11 +180,16 @@ impl SyntaxColors {
             name,
             foreground,
             background,
-            caret: color(s.caret, foreground),
-            selection: color(s.selection, Color32::from_rgb(0x2f, 0x4c, 0x6d)),
-            line_highlight: color(s.line_highlight, background),
-            gutter: color(s.gutter, background),
-            gutter_foreground: color(s.gutter_foreground, foreground),
+            caret: color(s.caret),
+            selection: color(s.selection),
+            line_highlight: color(s.line_highlight),
+            gutter_foreground: color(s.gutter_foreground),
+            misspelling: color(s.misspelling),
+            accent: color(s.accent),
+            guide: color(s.guide),
+            // The colour of the tag itself first, and the one Sublime tints
+            // the *contents* between a pair only if that is all there is.
+            tags: color(s.tags_foreground),
             named,
             theme,
         }
@@ -303,6 +323,40 @@ fn user_path(name: &str) -> Option<PathBuf> {
     path.exists().then_some(path)
 }
 
+/// Who the syntax definitions and the colour schemes belong to.
+///
+/// Around two hundred `.sublime-syntax` files and thirty-odd schemes are
+/// compiled into this binary, and several of their licences ask to be carried
+/// with them. `two-face` keeps the ones that *require* acknowledgement beside
+/// the data itself, so this cannot fall out of step with what is actually
+/// shipped the way a hand-written notice would.
+///
+/// Deserialised from an embedded blob, which is why it is not done on the UI
+/// thread: it is a few hundred kilobytes of licence text, wanted once, by
+/// somebody who asked to read it.
+pub fn acknowledgements() -> String {
+    let listing = two_face::acknowledgement::listing();
+    let mut out = String::from(
+        "# Acknowledgements\n\n         The syntax definitions and the colour schemes compiled into this editor \n         are other people's work, curated by the `bat` project and carried here \n         by the `two-face` crate. These are the licences that ask to travel with \n         them.\n\n         The full listing, including the licences that do not require this notice, \n         is at\n",
+    );
+    out.push_str(two_face::acknowledgement::url());
+    out.push_str("\n\n");
+    for (what, licenses) in [
+        ("Syntax definitions", listing.for_syntaxes()),
+        ("Colour schemes", listing.for_themes()),
+    ] {
+        out.push_str(&format!("## {what}\n\n"));
+        for license in licenses {
+            out.push_str(&format!(
+                "### {}\n\n```text\n{}\n```\n\n",
+                license.rel_path.display(),
+                license.text.trim_end()
+            ));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,6 +413,71 @@ mod tests {
         assert!(gone.r() > gone.g(), "a removed line is red: {gone:?}");
     }
 
+    /// Every scheme that is offered has to be one somebody can read: text
+    /// that is not the page it is on, and an opaque answer for each of the
+    /// scopes the interface names. This is what keeps the terminal palettes
+    /// out — their colours are ANSI *indices* with no alpha, which come out as
+    /// invisible text rather than as an error.
+    #[test]
+    fn every_scheme_offered_is_one_you_could_read() {
+        for entry in list() {
+            let (colors, errors) = SyntaxColors::load(&entry.name, 0);
+            assert!(errors.is_empty(), "{}: {errors:?}", entry.name);
+            assert_ne!(
+                colors.foreground, colors.background,
+                "{}: the text is the page",
+                entry.name
+            );
+            for scope in NAMED {
+                let color = colors.of_named(scope);
+                assert_eq!(color.a(), 255, "{}: {scope} is not opaque", entry.name);
+            }
+            // And what a scheme says about the view is either a colour or
+            // nothing — never a colour that cannot be painted.
+            for (what, color) in [
+                ("caret", colors.caret),
+                ("selection", colors.selection),
+                ("line_highlight", colors.line_highlight),
+                ("gutter_foreground", colors.gutter_foreground),
+                ("accent", colors.accent),
+                ("guide", colors.guide),
+                ("misspelling", colors.misspelling),
+                ("tags", colors.tags),
+            ] {
+                if let Some(color) = color {
+                    assert_eq!(color.a(), 255, "{}: {what} is not opaque", entry.name);
+                }
+            }
+        }
+    }
+
+    /// Two windows wearing one scheme share the colours a map was resolved
+    /// into, and a scheme read again does not: that is the whole of what the
+    /// key is for.
+    #[test]
+    fn the_key_says_which_scheme_and_when() {
+        let (first, _) = SyntaxColors::load(DEFAULT, 7);
+        let (again, _) = SyntaxColors::load(DEFAULT, 7);
+        assert_eq!(first.key, again.key, "one scheme, one column");
+        let (later, _) = SyntaxColors::load(DEFAULT, 8);
+        assert_ne!(first.key, later.key, "a re-read is not the same colours");
+        let (other, _) = SyntaxColors::load("Nord", 7);
+        assert_ne!(first.key, other.key, "two schemes are two columns");
+    }
+
+    /// The licences that ask to be carried with the data are carried with
+    /// it — and they come from beside the data, so a definition added
+    /// upstream brings its own.
+    #[test]
+    fn the_acknowledgements_name_what_is_shipped() {
+        let text = acknowledgements();
+        assert!(text.contains("## Syntax definitions"));
+        assert!(text.contains("## Colour schemes"));
+        assert!(text.contains(two_face::acknowledgement::url()));
+        // Not an empty list dressed as one: there really are licences in here.
+        assert!(text.matches("```text").count() > 4, "{text}");
+    }
+
     /// The interface's own scopes have to be answered by every scheme, since
     /// an icon has no text under it to read a stack off.
     #[test]
@@ -374,3 +493,5 @@ mod tests {
         assert_eq!(colors.of_named("nothing.at.all"), colors.foreground);
     }
 }
+
+

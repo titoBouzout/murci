@@ -55,6 +55,10 @@ macro_rules! colors {
                 }
             }
 
+            /// The inverse of `set`, and only the file writer needs it —
+            /// nothing at runtime asks for a colour by name, it asks for the
+            /// field.
+            #[cfg(test)]
             pub fn color(&self, name: &str) -> Option<Color32> {
                 match name {
                     $($name => Some(self.$field),)*
@@ -131,6 +135,13 @@ impl Colors {
     pub fn from_syntax(syntax: &SyntaxColors) -> Colors {
         let bg = syntax.background;
         let fg = syntax.foreground;
+        // What the scheme says about the view, where it says anything. Most
+        // schemes name a caret, a selection and a banded line; about half name
+        // a line-number colour; a handful name an accent, a misspelling or an
+        // indent guide. Everything unnamed is a shade of the two above, which
+        // is what makes thirty-odd schemes usable without thirty-odd interface
+        // palettes to go with them.
+        let gutter_text = syntax.gutter_foreground.unwrap_or(toward(bg, fg, 0.32));
         Colors {
             bg,
             chrome: toward(bg, fg, 0.06),
@@ -141,17 +152,25 @@ impl Colors {
             border: away(bg, 0.28),
             text: fg,
             text_dim: toward(bg, fg, 0.55),
-            // The colour functions are drawn in: every scheme has one, it is
-            // never the foreground, and it is the colour the eye already reads
-            // as "a name that matters" in that palette.
-            accent: syntax.of_named("entity.name.function"),
-            gutter: syntax.gutter,
-            gutter_text: mix(syntax.gutter_foreground, syntax.gutter, 0.25),
-            gutter_text_active: syntax.foreground,
-            current_line: syntax.line_highlight,
-            selection: syntax.selection,
-            cursor: syntax.caret,
-            bracket_match: mix(syntax.selection, fg, 0.25),
+            // The scheme's own, or the colour it draws function names in:
+            // every scheme has one, it is never the foreground, and it is what
+            // the eye already reads as "a name that matters" in that palette.
+            accent: syntax
+                .accent
+                .unwrap_or_else(|| syntax.of_named("entity.name.function")),
+            // The page, not the scheme's `gutter`. The strip of line numbers
+            // here is part of the document — it casts a shadow onto the text
+            // rather than being ruled off from it — so a second background
+            // colour behind it would be a grey column down the window. Half
+            // the schemes name one anyway, and several name a grey that has
+            // nothing to do with their own background.
+            gutter: bg,
+            gutter_text,
+            gutter_text_active: mix(gutter_text, fg, 0.75),
+            current_line: syntax.line_highlight.unwrap_or(toward(bg, fg, 0.05)),
+            selection: syntax.selection.unwrap_or(toward(bg, fg, 0.20)),
+            cursor: syntax.caret.unwrap_or(fg),
+            bracket_match: mix(syntax.selection.unwrap_or(toward(bg, fg, 0.20)), fg, 0.25),
             // The four severities are not the scheme's to say — a diagnostic
             // means the same thing in every palette, and the colours that say
             // it are the ones everything else on the desktop uses. They are
@@ -160,13 +179,19 @@ impl Colors {
             warning: settle(bg, Color32::from_rgb(0xe5, 0xc0, 0x7b)),
             info: settle(bg, Color32::from_rgb(0x61, 0xaf, 0xef)),
             hint: toward(bg, fg, 0.55),
-            indent_guide: toward(bg, fg, 0.22),
+            indent_guide: syntax.guide.unwrap_or(toward(bg, fg, 0.22)),
             whitespace: toward(bg, fg, 0.35),
             invisible: settle(bg, Color32::from_rgb(0xb9, 0x7d, 0x4a)),
-            spelling: settle(bg, Color32::from_rgb(0xb0, 0x7c, 0xd8)),
+            // What Sublime marks a misspelled word with is what the prose
+            // checker underlines here: the same mark, under the same word.
+            spelling: syntax
+                .misspelling
+                .unwrap_or_else(|| settle(bg, Color32::from_rgb(0xb0, 0x7c, 0xd8))),
             grammar: settle(bg, Color32::from_rgb(0x5c, 0xa8, 0x9e)),
             occurrence: settle(bg, Color32::from_rgb(0xa6, 0xe2, 0x2e)),
-            tag_match: settle(bg, Color32::from_rgb(0x6f, 0xc3, 0xdf)),
+            tag_match: syntax
+                .tags
+                .unwrap_or_else(|| settle(bg, Color32::from_rgb(0x6f, 0xc3, 0xdf))),
         }
     }
 
@@ -416,6 +441,53 @@ mod tests {
         assert!(luminance(dark.bg) < 0.5);
         assert!(luminance(dark.text) > luminance(dark.bg));
         assert!(luminance(dark.sidebar) < luminance(dark.bg));
+    }
+
+    /// What a scheme says about the view is used, not approximated: the caret
+    /// it names is the caret, the band it names is the band.
+    #[test]
+    fn what_the_scheme_says_about_the_view_is_what_is_drawn() {
+        let (two_dark, _) = SyntaxColors::load("TwoDark", 0);
+        let colors = Colors::from_syntax(&two_dark);
+        assert_eq!(colors.cursor, two_dark.caret.expect("a caret"));
+        assert_eq!(colors.selection, two_dark.selection.expect("a selection"));
+        assert_eq!(
+            colors.current_line,
+            two_dark.line_highlight.expect("a banded line")
+        );
+        assert_eq!(
+            colors.gutter_text,
+            two_dark.gutter_foreground.expect("a line-number colour")
+        );
+        // The one it does *not* say: the strip of line numbers is part of the
+        // page here, whatever a scheme's own `gutter` is.
+        assert_eq!(colors.gutter, colors.bg);
+    }
+
+    /// And where it says nothing, the answer is a shade of what it does say —
+    /// never a colour out of a palette of ours, which would belong to a
+    /// different scheme.
+    #[test]
+    fn what_a_scheme_leaves_out_is_shaded_from_what_it_says() {
+        // Around half the schemes name no line-number colour; the derived one
+        // has to be legible on that scheme's page and dimmer than its text.
+        let quiet = super::super::syntax_colors::list()
+            .into_iter()
+            .map(|entry| SyntaxColors::load(&entry.name, 0).0)
+            .find(|scheme| scheme.gutter_foreground.is_none())
+            .expect("a scheme that says nothing about line numbers");
+        let colors = Colors::from_syntax(&quiet);
+        let (bg, fg, gutter) = (
+            luminance(colors.bg),
+            luminance(colors.text),
+            luminance(colors.gutter_text),
+        );
+        let between = (gutter - bg).abs() > 0.02 && (gutter - fg).abs() > 0.02;
+        assert!(
+            between && (gutter - bg).abs() < (fg - bg).abs(),
+            "{}: a line number at {gutter} between page {bg} and text {fg}",
+            quiet.name
+        );
     }
 
     /// A hand-edited file says what it says, and a typo in it is reported

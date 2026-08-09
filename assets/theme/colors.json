@@ -39,13 +39,13 @@
   //"accent": "#61afef"
 
   // Behind the line numbers.
-  //"gutter": "#393939"
+  //"gutter": "#282c34"
 
   // A line number.
-  //"gutter_text": "#65655d"
+  //"gutter_text": "#747369"
 
   // The line number of a line a caret is on.
-  //"gutter_text_active": "#abb2bf"
+  //"gutter_text_active": "#9da2aa"
 
   // The band across the line a caret is on.
   //"current_line": "#2b313a"

@@ -436,3 +436,64 @@ impl Language {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stack(text: &str) -> Box<[Scope]> {
+        Box::from(text.parse::<syntect::parsing::ScopeStack>().unwrap().as_slice())
+    }
+
+    fn map_of(stacks: Vec<Box<[Scope]>>) -> HighlightMap {
+        HighlightMap {
+            first: 0,
+            lines: vec![Box::from(Vec::new())],
+            stacks,
+            ..Default::default()
+        }
+    }
+
+    /// A map is what the text *is*; a palette is what one set of syntax
+    /// colours makes of that. Two of them can be held at once, because one
+    /// document can be open in two windows wearing two schemes — and asking
+    /// for a third that has not been worked out answers nothing rather than
+    /// answering with somebody else's.
+    #[test]
+    fn a_map_holds_a_column_per_palette_and_invents_none() {
+        let mut map = map_of(vec![stack("source.rust"), stack("source.rust keyword")]);
+        assert!(map.palette(1).is_none(), "nothing has been worked out yet");
+
+        map.resolve(1, |stacks| vec![Color32::RED; stacks.len()]);
+        map.resolve(2, |stacks| vec![Color32::BLUE; stacks.len()]);
+        assert_eq!(map.palette(1), Some(&[Color32::RED, Color32::RED][..]));
+        assert_eq!(map.palette(2), Some(&[Color32::BLUE, Color32::BLUE][..]));
+        assert!(map.palette(3).is_none());
+    }
+
+    /// Working one out twice is the ordinary case — every window is asked
+    /// about every map — and it has to cost nothing the second time.
+    #[test]
+    fn a_column_already_worked_out_is_not_worked_out_again() {
+        let mut map = map_of(vec![stack("source.rust")]);
+        let mut ran = 0;
+        for _ in 0..5 {
+            map.resolve(1, |stacks| {
+                ran += 1;
+                vec![Color32::RED; stacks.len()]
+            });
+        }
+        assert_eq!(ran, 1);
+    }
+
+    /// And a scheme edited on disk drops the lot: what is there is what the
+    /// file used to say, whatever it says now.
+    #[test]
+    fn forgetting_the_palettes_leaves_the_scopes_alone() {
+        let mut map = map_of(vec![stack("source.rust")]);
+        map.resolve(1, |stacks| vec![Color32::RED; stacks.len()]);
+        map.forget_palettes();
+        assert!(map.palette(1).is_none());
+        assert_eq!(map.stacks.len(), 1, "what the text is has not changed");
+    }
+}

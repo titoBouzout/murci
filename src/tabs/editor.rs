@@ -892,24 +892,59 @@ fn draw(
                 );
             }
         };
+        // One draw call per run of *one colour*, not per span. A span is a run
+        // of one scope, and neighbouring scopes are usually the same colour —
+        // a string and the quotes round it, a comment and its `//`, every
+        // bracket in a line of punctuation. Merging here is what keeps a line
+        // costing a handful of galleys rather than one per token, which is
+        // what the colourer used to do by merging on the style slot instead.
         let mut col = row_start;
+        let mut run: Option<(usize, Color32)> = None;
+        let flush = |run: &mut Option<(usize, Color32)>, to: usize| {
+            if let Some((from, color)) = run.take() {
+                emit(from, to, color, &painter);
+            }
+        };
         for span in spans {
             let s = (span.start as usize).max(row_start);
             let e = (span.end as usize).min(row_end);
             if e <= row_start || (span.start as usize) >= row_end {
                 continue;
             }
+            // A gap between two spans is text no scope claimed: the plain
+            // foreground, which is a colour like any other and merges too.
+            let color = color_of(span.scope);
             if s > col {
-                emit(col, s, theme.syntax.foreground, &painter);
+                match run {
+                    Some((_, current)) if current == theme.syntax.foreground => {}
+                    _ => {
+                        flush(&mut run, col);
+                        run = Some((col, theme.syntax.foreground));
+                    }
+                }
             }
             if e > s {
-                emit(s, e, color_of(span.scope), &painter);
+                match run {
+                    Some((_, current)) if current == color => {}
+                    _ => {
+                        flush(&mut run, s);
+                        run = Some((s, color));
+                    }
+                }
             }
             col = e.max(col);
         }
         if col < row_end {
-            emit(col, row_end, theme.syntax.foreground, &painter);
+            match run {
+                Some((_, current)) if current == theme.syntax.foreground => {}
+                _ => {
+                    flush(&mut run, col);
+                    run = Some((col, theme.syntax.foreground));
+                }
+            }
+            col = row_end;
         }
+        flush(&mut run, col);
 
         // What the text pass left blank: the name of a character that draws
         // nothing, and the dots and arrows standing in for whitespace when

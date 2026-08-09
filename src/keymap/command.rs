@@ -369,18 +369,27 @@ pub enum Command {
     /// commands. Not a setting to type by hand — the point of a switcher is
     /// seeing the names you have.
     SyntaxColors,
-    /// Write what is on screen out as a scheme file of the user's own, and
-    /// open it. The way to start one: a complete file to edit down, rather
-    /// than an empty one to guess at.
+    /// Open `settings.json`: how the application behaves.
     OpenSettings,
+    /// Open `editor.json`: how the code is drawn and what typing in it does.
+    /// A file of its own because it is the half a person tunes while they are
+    /// working, and the other half is about the window around it.
+    OpenEditorSettings,
     /// Open `theme.json`: every padding and margin in the interface.
     OpenTheme,
+    /// Open `colors.json`: what the interface is drawn in. Every entry in it
+    /// is commented out to begin with, because what it does not pin comes
+    /// from the syntax colours instead.
+    OpenColors,
     OpenKeymap,
     OpenMousemap,
     /// Open one of the context menu files.
     OpenMenu(MenuId),
     /// Show the user folder in the file tree.
     OpenUserFolder,
+    /// Whose the syntax definitions and the colour schemes are: the licences
+    /// that ask to be carried with what is compiled in, in a tab.
+    Acknowledgements,
     ReloadSettings,
     /// Write every template back over the user folder's copy. The way out of a
     /// keymap that will not parse, and the one command here that discards what
@@ -722,9 +731,12 @@ impl Command {
             ("Smaller Editor Font".into(), Command::AdjustFontSize(-1.0)),
             ("Reset Editor Font".into(), Command::SetFontSize(14.0)),
             ("Open User Folder".into(), Command::OpenUserFolder),
+            ("Acknowledgements".into(), Command::Acknowledgements),
             ("Syntax Colours…".into(), Command::SyntaxColors),
             ("Edit Settings…".into(), Command::OpenSettings),
+            ("Edit Editor Settings…".into(), Command::OpenEditorSettings),
             ("Edit Theme…".into(), Command::OpenTheme),
+            ("Edit Interface Colours…".into(), Command::OpenColors),
             ("Edit Keymap…".into(), Command::OpenKeymap),
             ("Edit Mousemap…".into(), Command::OpenMousemap),
             ("Edit Tab Menu…".into(), Command::OpenMenu(MenuId::Tab)),
@@ -1134,8 +1146,11 @@ impl Command {
             "close_palette" | "close_command_palette" => Command::ClosePalette,
 
             "syntax_colors" | "syntax_colours" => Command::SyntaxColors,
+            "acknowledgements" => Command::Acknowledgements,
             "open_settings" => Command::OpenSettings,
+            "open_editor_settings" => Command::OpenEditorSettings,
             "open_theme" => Command::OpenTheme,
+            "open_colors" | "open_colours" => Command::OpenColors,
             "open_keymap" => Command::OpenKeymap,
             "open_mousemap" => Command::OpenMousemap,
             "open_menu" => Command::OpenMenu(match string("menu")?.as_str() {
@@ -1778,8 +1793,11 @@ impl Command {
                 Action::ClosePalette
             }
 
+            Command::Acknowledgements => Action::Acknowledgements,
             Command::OpenSettings => Action::OpenUserFile(crate::user::SETTINGS),
+            Command::OpenEditorSettings => Action::OpenUserFile(crate::user::EDITOR),
             Command::OpenTheme => Action::OpenUserFile(crate::user::THEME),
+            Command::OpenColors => Action::OpenUserFile(crate::user::COLORS),
             Command::OpenKeymap => Action::OpenUserFile(crate::user::KEYMAP),
             Command::OpenMousemap => Action::OpenUserFile(crate::user::MOUSEMAP),
             Command::OpenMenu(id) => Action::OpenUserFile(id.file_name()),
