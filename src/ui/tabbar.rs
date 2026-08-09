@@ -1,4 +1,4 @@
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Vec2};
 
 use crate::keymap::command::Target;
 use crate::state::action::Action;
@@ -447,27 +447,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         }
     }
 
-    // A hairline under the whole bar, broken by the active tab: the browsers'
-    // trick for saying the tab you are in and the text below it are one thing.
-    let base = full.top() + h - 0.5;
-    let mut cut = (0.0, 0.0);
-    if let Some(index) = active {
-        let x = ui.ctx().animate_value_with_time(
-            ui.id().with(("tab_slot", state.win().tabs[index].id)),
-            slots[index],
-            SLIDE,
-        ) - scroll
-            + strip.left();
-        cut = (x, x + widths[index]);
-    }
-    for (from, to) in [(full.left(), cut.0), (cut.1, full.right())] {
-        if to > from {
-            painter.line_segment(
-                [Pos2::new(from, base), Pos2::new(to, base)],
-                Stroke::new(1.0, theme.border),
-            );
-        }
-    }
+    // No hairline under the bar. The browsers draw one and break it at the
+    // active tab, but the three shades already say the same thing — bar,
+    // inactive tab, then the document's own colour under the tab you are in —
+    // and the line only put a seam across the top of the text.
 
     // Whatever is left of the strip past the tabs, out to the corner controls,
     // is this window's title bar: there is no other one, so dragging blank tab bar

@@ -133,15 +133,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 );
                 let painter = ui.painter().with_clip_rect(top);
                 painter.rect_filled(top, 0.0, state.theme().tabbar);
-                // The hairline the tab bar draws under itself, carried across
-                // the strip so the band is closed off along its whole width.
-                painter.line_segment(
-                    [
-                        egui::pos2(top.left(), top.bottom() - 0.5),
-                        egui::pos2(top.right(), top.bottom() - 0.5),
-                    ],
-                    egui::Stroke::new(1.0, state.theme().border),
-                );
+                // Nothing under it: the band is closed off by its own colour
+                // against the panel below, the same way the tab bar is against
+                // the document, and a hairline here would be the one the tab
+                // bar no longer draws, left running across half the window.
                 // The strip is what is left of the band once the sidebar's own
                 // top padding is paid — never less than a button — and it is
                 // said outright rather than left to `ui.horizontal`, which
@@ -149,7 +144,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 // icon button is 24. Claiming the whole band is also what
                 // keeps the tree below it: a row only as tall as a button
                 // leaves the last points of the band for the first file, which
-                // would then be painted over the hairline that closes it.
+                // would then be painted on the band's own colour rather than
+                // below it.
                 let height = (metrics.tabbar_height - pad.top).max(metrics.icon_button);
                 let grip = ui.interact(
                     egui::Rect::from_min_size(band.min, egui::vec2(band.width(), height)),
@@ -194,13 +190,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                         // Right" are in the palette for the once it changes.
                     },
                 );
-                // The band is already closed off by the hairline painted under
-                // it, the same one the tab bar draws — a separator here was a
-                // second line a few points below the first with a strip of
-                // blank between them, which is what made the sidebar on the
-                // right start lower than the one on the left. What follows the
-                // band is the panel's own top padding, so the first row stands
-                // off the hairline by exactly what it stands off the top edge
+                // No separator: the band ends where its colour ends, and a line
+                // here was a second edge a few points below that one with a
+                // strip of blank between them, which is what made the sidebar
+                // on the right start lower than the one on the left. What
+                // follows the band is the panel's own top padding, so the first
+                // row stands off it by exactly what it stands off the top edge
                 // with the sidebar on the other side.
                 //
                 // Less the spacing egui puts between two things anyway, or the
