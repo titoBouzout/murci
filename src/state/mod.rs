@@ -3880,15 +3880,21 @@ impl AppState {
     /// stacks.
     fn repaint_highlights(&mut self) {
         let palettes = self.palettes();
+        // The columns that are here were worked out from the scheme as it was
+        // before this read, whatever it says now.
         for doc in self.docs.values_mut() {
-            let Some(map) = doc.highlights.get_mut() else {
-                continue;
-            };
-            // The columns that are here were worked out from the scheme as it
-            // was before this read, whatever it says now.
-            map.forget_palettes();
-            for (key, syntax) in &palettes {
-                map.resolve(*key, |stacks| syntax.palette(stacks));
+            if let Some(map) = doc.highlights.get_mut() {
+                map.forget_palettes();
+            }
+        }
+        // A scheme at a time, and its rules prepared once for every document
+        // it has to re-colour rather than once per document.
+        for (key, syntax) in &palettes {
+            let highlighter = syntax.highlighter();
+            for doc in self.docs.values_mut() {
+                if let Some(map) = doc.highlights.get_mut() {
+                    map.resolve(*key, |stacks| syntax.colors_of(&highlighter, stacks));
+                }
             }
         }
     }

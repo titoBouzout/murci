@@ -905,6 +905,18 @@ fn draw(
                 emit(from, to, color, &painter);
             }
         };
+        // Carry on if this is the colour already being drawn; otherwise draw
+        // what there is and start again here.
+        let extend = |run: &mut Option<(usize, Color32)>, at: usize, color: Color32| {
+            match run {
+                Some((_, current)) if *current == color => {}
+                _ => {
+                    flush(run, at);
+                    *run = Some((at, color));
+                }
+            }
+        };
+        let plain = theme.syntax.foreground;
         for span in spans {
             let s = (span.start as usize).max(row_start);
             let e = (span.end as usize).min(row_end);
@@ -913,35 +925,16 @@ fn draw(
             }
             // A gap between two spans is text no scope claimed: the plain
             // foreground, which is a colour like any other and merges too.
-            let color = color_of(span.scope);
             if s > col {
-                match run {
-                    Some((_, current)) if current == theme.syntax.foreground => {}
-                    _ => {
-                        flush(&mut run, col);
-                        run = Some((col, theme.syntax.foreground));
-                    }
-                }
+                extend(&mut run, col, plain);
             }
             if e > s {
-                match run {
-                    Some((_, current)) if current == color => {}
-                    _ => {
-                        flush(&mut run, s);
-                        run = Some((s, color));
-                    }
-                }
+                extend(&mut run, s, color_of(span.scope));
             }
             col = e.max(col);
         }
         if col < row_end {
-            match run {
-                Some((_, current)) if current == theme.syntax.foreground => {}
-                _ => {
-                    flush(&mut run, col);
-                    run = Some((col, theme.syntax.foreground));
-                }
-            }
+            extend(&mut run, col, plain);
             col = row_end;
         }
         flush(&mut run, col);

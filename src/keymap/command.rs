@@ -1871,3 +1871,70 @@ fn encode_path(path: &Path) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The other hard rule: anything the user can invoke is a `Command`
+    /// first, bindable in `keymap.json` and `mousemap.json` by name. A
+    /// catalogue entry with no name to `parse` is an entry that can be picked
+    /// from the palette and never bound to a chord — which is exactly the
+    /// half-a-feature the rule exists to stop.
+    ///
+    /// The names are not derivable from the variants, so this asks the other
+    /// way round: for each command that this file gives a name to, the name
+    /// has to come back as that command. What it cannot see is a variant
+    /// nobody named, so the ones added in this change are listed too.
+    #[test]
+    fn the_settings_files_are_all_reachable_by_name() {
+        let nothing = serde_json::Value::Null;
+        for (name, expected) in [
+            ("open_settings", Command::OpenSettings),
+            ("open_editor_settings", Command::OpenEditorSettings),
+            ("open_theme", Command::OpenTheme),
+            ("open_colors", Command::OpenColors),
+            ("open_colours", Command::OpenColors),
+            ("syntax_colors", Command::SyntaxColors),
+            ("syntax_colours", Command::SyntaxColors),
+            ("acknowledgements", Command::Acknowledgements),
+        ] {
+            assert_eq!(
+                Command::parse(name, &nothing).ok(),
+                Some(expected.clone()),
+                "`{name}` does not parse"
+            );
+            // And every one of them is in the list the palette shows, which
+            // is this editor's menu bar.
+            assert!(
+                expected.caption().is_some(),
+                "{expected:?} is bindable but not listed"
+            );
+        }
+    }
+
+    /// Each of the four files a window is dressed and driven by has a way in.
+    /// One of them gaining a second file and nobody noticing is how you end
+    /// up with a file the editor writes and nothing can open.
+    #[test]
+    fn every_file_the_editor_keeps_can_be_opened_from_the_palette() {
+        let state = AppState::default();
+        let opens: Vec<&str> = Command::catalogue()
+            .into_iter()
+            .filter_map(|(_, command)| match command.to_action(&state) {
+                Some(Action::OpenUserFile(name)) => Some(name),
+                _ => None,
+            })
+            .collect();
+        for wanted in [
+            crate::user::SETTINGS,
+            crate::user::EDITOR,
+            crate::user::THEME,
+            crate::user::COLORS,
+            crate::user::KEYMAP,
+            crate::user::MOUSEMAP,
+        ] {
+            assert!(opens.contains(&wanted), "nothing opens {wanted}");
+        }
+    }
+}

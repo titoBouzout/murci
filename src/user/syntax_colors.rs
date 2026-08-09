@@ -64,7 +64,7 @@ pub struct Entry {
 /// of some seventy rules.
 #[derive(Clone)]
 pub struct SyntaxColors {
-    /// The name it goes by, which is what `settings.json` stores.
+    /// The name it goes by, which is what `editor.json` stores.
     pub name: String,
     theme: Theme,
     /// What a scope stack with no rule of its own comes to: the scheme's own
@@ -123,8 +123,23 @@ pub const NAMED: &[&str] = &[
 ];
 
 impl Default for SyntaxColors {
+    /// The default scheme, read once.
+    ///
+    /// `Theme::default()` asks for this, and so does everything that builds a
+    /// window before the settings have been read — twice over, since the
+    /// interface's colours are derived from it. Reading it is a decompression
+    /// and seventy selectors prepared, so it is answered once and cloned.
     fn default() -> SyntaxColors {
-        SyntaxColors::from_theme(DEFAULT.to_string(), built_in(DEFAULT).unwrap_or_default(), 0)
+        static DEFAULT_COLORS: std::sync::OnceLock<SyntaxColors> = std::sync::OnceLock::new();
+        DEFAULT_COLORS
+            .get_or_init(|| {
+                SyntaxColors::from_theme(
+                    DEFAULT.to_string(),
+                    built_in(DEFAULT).unwrap_or_default(),
+                    0,
+                )
+            })
+            .clone()
     }
 }
 
@@ -195,15 +210,28 @@ impl SyntaxColors {
         }
     }
 
-    /// What each of these stacks comes to. One `Highlighter` for the lot, so
-    /// the selectors are prepared once per window of lines rather than once
-    /// per run.
-    pub fn palette(&self, stacks: &[Box<[Scope]>]) -> Vec<Color32> {
-        let highlighter = Highlighter::new(&self.theme);
+    /// The scheme's rules, prepared for matching.
+    ///
+    /// Built once and handed to [`SyntaxColors::colors_of`] as many times as
+    /// there are documents to re-colour: it is a property of the scheme, not
+    /// of the text, and a scheme swapped with fifty files open would otherwise
+    /// prepare the same seventy selectors fifty times.
+    pub fn highlighter(&self) -> Highlighter<'_> {
+        Highlighter::new(&self.theme)
+    }
+
+    /// What each of these stacks comes to.
+    pub fn colors_of(&self, highlighter: &Highlighter, stacks: &[Box<[Scope]>]) -> Vec<Color32> {
         stacks
             .iter()
-            .map(|stack| of_stack(&highlighter, stack, self.foreground))
+            .map(|stack| of_stack(highlighter, stack, self.foreground))
             .collect()
+    }
+
+    /// The same, for a caller with one table to colour and no reason to hold
+    /// the rules afterwards.
+    pub fn palette(&self, stacks: &[Box<[Scope]>]) -> Vec<Color32> {
+        self.colors_of(&self.highlighter(), stacks)
     }
 
     /// The colour of a scope the interface named — see [`NAMED`]. A scope that

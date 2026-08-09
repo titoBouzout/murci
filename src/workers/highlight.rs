@@ -711,8 +711,10 @@ fn parse_line(
         if to <= from {
             return;
         }
-        // Adjacent runs of one scope are one run: the paint pass draws a span
-        // at a time, so merging here is a draw call saved per line.
+        // Adjacent runs of one scope are one run — which keeps both the span
+        // list and the table of stacks short. It is not what saves the draw
+        // calls: two scopes are often one colour, and the paint pass merges
+        // again on the colour they come to, which is the thing it draws.
         match spans.last_mut() {
             Some(last) if last.end == from as u32 && last.scope == scope => {
                 last.end = to as u32;

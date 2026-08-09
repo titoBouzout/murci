@@ -15,9 +15,13 @@
 //! own answer, and a read of a scheme can never take that back: the eighth
 //! rule, for the colours.
 //!
-//! It is a window's, like `theme.json` and for the same reason. It is written
-//! back when it changes, so a colour picked here and a colour in the file
-//! cannot disagree.
+//! It is a window's, like `theme.json` and for the same reason — but unlike
+//! `theme.json` and `settings.json`, nothing in the editor ever *writes* it.
+//! No chord, menu or drag changes a colour, so a window's colours are exactly
+//! what its scheme and this file come to, there is no answer of a window's own
+//! that a read could take back, and there is nothing to rebase. If a way to
+//! pick a colour from inside the editor is ever added, that stops being true
+//! and this file joins the two that are written back once a frame.
 
 use egui::Color32;
 use serde::Serialize;
