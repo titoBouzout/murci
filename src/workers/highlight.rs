@@ -329,7 +329,7 @@ fn highlight(
     if !req.segments.is_empty() {
         docs.remove(&doc);
         return Pass::Done(
-            highlight_segments(syntaxes, &mut scopes, &text, &req.segments),
+            highlight_segments(syntaxes, &text, &req.segments),
             None,
         );
     }
@@ -793,10 +793,10 @@ fn parse_line(
 /// place that reads all of a buffer — there is never much of it.
 fn highlight_segments(
     syntaxes: &Syntaxes,
-    scopes: &mut Scopes,
     text: &Rope,
     segments: &[Segment],
 ) -> HighlightMap {
+    let mut scopes = Scopes::default();
     let line_count = text.len_lines();
     let mut lines: Vec<Box<[Span]>> = vec![Box::from(Vec::new()); line_count];
     for segment in segments {
@@ -817,7 +817,7 @@ fn highlight_segments(
             // offer, and the colours in one are not text anybody can edit.
             lines[line] = parse_line(
                 syntaxes.set(),
-                scopes,
+                &mut scopes,
                 &mut state,
                 &mut stack,
                 slice,
@@ -828,7 +828,7 @@ fn highlight_segments(
     HighlightMap {
         first: 0,
         lines,
-        stacks: std::mem::take(scopes).into_table(),
+        stacks: scopes.into_table(),
         ..Default::default()
     }
 }
@@ -1128,12 +1128,7 @@ mod tests {
         ];
         let syntaxes = Syntaxes::load();
         let mut scopes = Scopes::default();
-        let map = highlight_segments(
-            &syntaxes,
-            &mut scopes,
-            &Rope::from_str(source),
-            &segments,
-        );
+        let map = highlight_segments(&syntaxes, &Rope::from_str(source), &segments);
         for wanted in ["keyword", "entity.name.function", "support.type"] {
             assert!(
                 has(&map, 0, wanted),

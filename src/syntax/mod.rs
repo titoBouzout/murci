@@ -1,6 +1,10 @@
-//! Language registry, highlight styles and the line-indexed highlight map.
-//! Nothing here touches app state; it is pure data shared between the UI thread
-//! and the highlight worker.
+//! Language registry and the line-indexed highlight map. Nothing here touches
+//! app state; it is pure data shared between the UI thread and the highlight
+//! worker.
+//!
+//! Nothing here knows a colour either, apart from the column a window's scheme
+//! leaves on a map: the colourer says what each run of text *is*, in scopes,
+//! and what that comes to is `user::syntax_colors`.
 
 pub mod color;
 pub mod markdown;
@@ -11,7 +15,8 @@ use std::path::Path;
 use egui::Color32;
 use syntect::parsing::Scope;
 
-/// A styled run of characters within a single line, in *character* columns.
+/// A run of characters within a single line that share a scope, in *character*
+/// columns.
 ///
 /// What it is, rather than what colour it is: `scope` indexes
 /// [`HighlightMap::stacks`], the distinct scope stacks this window of lines

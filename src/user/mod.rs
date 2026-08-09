@@ -435,8 +435,12 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     }
     // A scheme is only reread when it is picked, but the one in force is what
     // the editor is colouring with right now, so saving it has to reach the
-    // screen the way editing `theme.json` does.
-    if syntax_colors::dir().is_some_and(|d| path.parent() == Some(d.as_path())) {
+    // screen the way editing `theme.json` does. Only a scheme: the folder also
+    // holds the note saying what to put in it, and editing that is not a
+    // reason to re-colour every document on screen.
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tmTheme"))
+        && syntax_colors::dir().is_some_and(|d| path.parent() == Some(d.as_path()))
+    {
         return Some(UserFile::SyntaxColors);
     }
     if is(keymap_path()) || is(mousemap_path()) {
@@ -576,6 +580,43 @@ pub fn ensure_file(name: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Which file a path *is* decides what gets re-read when it is saved, and
+    /// re-reading the wrong one is the sixth rule broken: the settings coming
+    /// back over a preference changed with a chord, or every document on
+    /// screen re-coloured because a README moved.
+    #[test]
+    fn each_of_our_files_is_recognised_as_itself() {
+        let Some(dir) = dir() else {
+            return;
+        };
+        for (name, kind) in [
+            (SETTINGS, Some(UserFile::Settings)),
+            (EDITOR, Some(UserFile::Settings)),
+            (THEME, Some(UserFile::Theme)),
+            (COLORS, Some(UserFile::Theme)),
+            (KEYMAP, Some(UserFile::Keymap)),
+            (MOUSEMAP, Some(UserFile::Keymap)),
+            (lsp::LSP, Some(UserFile::Lsp)),
+            (git::GIT, Some(UserFile::Git)),
+            (language_tool::LANGUAGE_TOOL, Some(UserFile::LanguageTool)),
+            (language_tool::IGNORED_WORDS, Some(UserFile::LanguageTool)),
+            ("menus/tab.json", Some(UserFile::Menus)),
+            ("menus/anything-a-menu-included.json", Some(UserFile::Menus)),
+            ("syntaxes-colors/Dracula.tmTheme", Some(UserFile::SyntaxColors)),
+            // Not ours to reload: the note in that folder, a syntax
+            // definition (the worker rebuilds its set for those), and a file
+            // of the user's that merely lives nearby.
+            (syntax_colors::README, None),
+            ("syntaxes/mine.sublime-syntax", None),
+            ("theme/notes.txt", None),
+        ] {
+            assert_eq!(user_file(&dir.join(name)), kind, "{name}");
+        }
+        // And the session, which nothing derives from: it is read once at
+        // start and written once on the way out.
+        assert_eq!(user_file(&dir.join(SESSION)), None);
+    }
 
     /// A fresh folder comes up with working copies of the built-in maps, and a
     /// second call never touches what the user has edited.

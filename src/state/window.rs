@@ -54,11 +54,15 @@ pub struct Window {
     /// they follow the file, so an edit to `settings.json` still reaches every
     /// window that never disagreed with it.
     pub settings: Settings,
-    /// The colours this window draws with — its `syntax_colors`, over the
-    /// geometry from `theme.json`, which is one set of numbers for the
-    /// program. Here rather than on `AppState` because the scheme is a
-    /// preference like any other, and a scheme picked in one window is not the
-    /// other window being asked anything.
+    /// How this window is dressed: the geometry from `theme.json`, the
+    /// interface's colours from `colors.json`, and the syntax colours its
+    /// `syntax_colors` names.
+    ///
+    /// Here rather than on `AppState` because each of the three is a window's
+    /// answer: the scheme is a preference like any other, a sidebar dragged
+    /// wider here is not the other window saying anything, and the colours
+    /// follow from the scheme. A scheme picked in one window is not the other
+    /// window being asked anything.
     pub theme: Theme,
     /// Which folders this window shows, which of them are open, and what is
     /// picked. Per window like the tabs: two windows are two places you are
