@@ -527,14 +527,7 @@ fn draw(
     // rows are painted and read again by the press handling below. At most one
     // per row on screen.
     let mut fold_marks: Vec<(Rect, usize)> = Vec::new();
-    // The arrows appear when the gutter is pointed at — an editor is mostly
-    // read, and a column of arrows down the side of code nobody is folding is
-    // decoration. A fold that *is* closed keeps its arrow either way.
-    let over_gutter = has_gutter
-        && response
-            .hover_pos()
-            .is_some_and(|p| rect.contains(p) && p.x < rect.left() + gutter_edge);
-    // And the one the pointer is actually on, which lights up: the arrow has to
+    // The arrow the pointer is actually on, which lights up: the arrow has to
     // say it is a thing that can be pressed before it is pressed.
     let fold_hover = response
         .hover_pos()
@@ -1122,27 +1115,32 @@ fn draw(
                 painter.rect_filled(band, 0.0, theme.bg);
                 painter.rect_filled(band, 0.0, theme.current_line);
             }
-            // The arrow that folds this line's block, if it has one. A line
-            // already folded always wears it — that is state, and state has to
-            // be on the screen — and one that merely *could* be folded shows it
-            // while the pointer is somewhere in the gutter, the way a tab shows
-            // its cross. So the question "does a block start here" is asked of
-            // the rows on screen and only while somebody is pointing at them.
+            // The arrow that folds this line's block, if it has one. Always
+            // drawn, in the gutter's own dim colour until the pointer is on it:
+            // where a block can be folded is part of the shape of the file, and
+            // a column that only appears once you have already gone looking for
+            // it cannot tell you that. The question "does a block start here"
+            // is still asked only of the rows on screen, which is what bounds
+            // it — one indent probe per row, per frame.
             //
             // On the first row of a line, like the number: a wrapped line has
             // one block, not one per row it takes.
             if fold_w > 0.0 && row.range.0 == 0 {
                 let folded = entry.folded.is_some();
                 let arrow = folded
-                    || (over_gutter
-                        && crate::state::fold::foldable(
-                            &doc.text,
-                            state.settings().tab_width,
-                            entry.line,
-                        ));
+                    || crate::state::fold::foldable(
+                        &doc.text,
+                        state.settings().tab_width,
+                        entry.line,
+                    );
                 if arrow {
                     let mid = Pos2::new(rect.left() + gutter_edge - fold_w * 0.5, y + row_h * 0.5);
-                    let r = (fold_w * 0.3).min(row_h * 0.3);
+                    // As big as the column and the row will take: the arrow is
+                    // a target for the pointer before it is a mark, so it grows
+                    // to the width set aside for it rather than sitting in the
+                    // middle of it. Half the column leaves no gap to the
+                    // numbers on one side or the text on the other.
+                    let r = (fold_w * 0.42).min(row_h * 0.34);
                     let on_it = fold_hover == Some(entry.line);
                     let color = if folded || on_it || active {
                         theme.gutter_text_active

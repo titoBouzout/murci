@@ -66,7 +66,7 @@ use super::document::Edit;
 /// two; a longer gap than this is not a gap in a block, it is the end of one.
 ///
 /// Small on purpose. This is the question the gutter asks about *every row on
-/// screen* while the pointer is in it, so it is a per-frame cost multiplied by
+/// screen*, every frame, so it is a per-frame cost multiplied by
 /// the height of the window — and both the arrow and the fold behind it ask it
 /// through the same constant, so they cannot come to different answers about
 /// whether a block starts here.
