@@ -266,13 +266,12 @@ pub fn rules(text: &str) -> (Vec<(String, Color32)>, Vec<String>) {
             return (out, errors);
         }
     };
-    let known = Colors::default();
     for (key, value) in map {
         let Some(color) = parse(&value) else {
             errors.push(format!("colors.json: `{key}` is not a colour: {value}"));
             continue;
         };
-        if known.color(&key).is_none() {
+        if !Colors::DOCS.iter().any(|(name, _)| *name == key) {
             errors.push(format!("colors.json: nothing is called `{key}`"));
             continue;
         }
