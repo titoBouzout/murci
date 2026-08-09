@@ -2090,7 +2090,11 @@ impl AppState {
                     // The start of the line after, which is what takes the
                     // terminator with the line — or the end of the document,
                     // which is where the last line stops.
+                    // Through the fold a line heads, for the same reason
+                    // `SelectLine` goes through it: the gutter is a column of
+                    // rows, and a folded block is one row.
                     let after = |line: usize| {
+                        let line = view.folds.fold_at(line).unwrap_or(line);
                         if line + 1 <= last {
                             text.line_to_char(line + 1)
                         } else {
@@ -2235,6 +2239,12 @@ impl AppState {
                             let (start, end) = caret.range();
                             let first = doc.text.char_to_line(start.min(len));
                             let last = doc.text.char_to_line(end.min(len));
+                            // A folded block is one row, and a row is what the
+                            // user is selecting: taking its head line alone
+                            // would select a signature and leave the body
+                            // behind, which is the thing that goes wrong the
+                            // moment the selection is cut.
+                            let last = view.folds.fold_at(last).unwrap_or(last);
                             let from = doc.text.line_to_char(first);
                             // Ending at the next line's start is what makes
                             // a repeated chord take one more line each time.
@@ -8613,6 +8623,10 @@ impl AppState {
         };
         let doc_id = view.doc;
         let before: Vec<Caret> = view.carets().to_vec();
+        // What this view is hiding, so a whole-line operation acts on the
+        // *rows* the user is looking at: a folded block is one row, and taking
+        // its head line alone would move a signature away from its body.
+        let folds = view.folds.clone();
         let tab_width = self.settings().tab_width;
         let tags = TagEdits {
             close: self.settings().auto_close_tags,
@@ -8630,7 +8644,7 @@ impl AppState {
             return;
         }
         let Some((edits, after)) =
-            apply_at_carets(doc, &before, &op, tab_width, separators, tags)
+            apply_at_carets(doc, &folds, &before, &op, tab_width, separators, tags)
         else {
             return;
         };
@@ -10076,6 +10090,7 @@ struct TagEdits {
 
 fn apply_at_carets(
     doc: &mut Document,
+    folds: &fold::Folds,
     carets: &[Caret],
     op: &EditOp,
     tab_width: usize,
@@ -10087,7 +10102,7 @@ fn apply_at_carets(
     // it straight back in. They are fused into one first.
     // Moving lines is the one case where neighbouring blocks also fuse:
     // shifted independently, the first would land on top of the second.
-    let targets = line_blocks(doc, carets, op, matches!(op, EditOp::MoveLines { .. }));
+    let targets = line_blocks(doc, folds, carets, op, matches!(op, EditOp::MoveLines { .. }));
 
     // A paste of exactly one line per caret is a multi-caret copy coming home:
     // each caret takes its own line back. Anything else — one line, or a count
@@ -10227,7 +10242,13 @@ fn line_scoped(op: &EditOp, doc: &Document, caret: &Caret) -> bool {
 /// Carets the operation is *not* line-scoped for pass through untouched: two
 /// bare carets on one line each type their own tab, and fusing them would turn
 /// the text between them into a selection nobody made.
-fn line_blocks(doc: &Document, carets: &[Caret], op: &EditOp, adjacent: bool) -> Vec<Caret> {
+fn line_blocks(
+    doc: &Document,
+    folds: &fold::Folds,
+    carets: &[Caret],
+    op: &EditOp,
+    adjacent: bool,
+) -> Vec<Caret> {
     let len = doc.len_chars();
     let line_of = |pos: usize| doc.text.char_to_line(pos.min(len));
     let reach = usize::from(adjacent);
@@ -10240,6 +10261,17 @@ fn line_blocks(doc: &Document, carets: &[Caret], op: &EditOp, adjacent: bool) ->
             continue;
         }
         let (start, end) = caret.range();
+        // Through any fold the block ends in. A whole-line operation is about
+        // what is on the screen — one row for one folded block — so moving,
+        // duplicating or deleting a folded function takes the function, not the
+        // line its name is on with the body left orphaned behind it.
+        // To the *end of* the last hidden line, not the start of the one after
+        // it: a block here is the lines its caret's range touches, so a range
+        // ending where the next line begins would take that line too.
+        let end = match folds.fold_at(line_of(end)) {
+            Some(last) => doc.line_range(last).1,
+            None => end,
+        };
         match out.last_mut() {
             Some(prev) if fusable && line_of(prev.range().1) + reach >= line_of(start) => {
                 prev.anchor = prev.range().0;
@@ -11136,7 +11168,7 @@ mod tests {
                 primary: false,
             })
             .collect();
-        let (edits, after) = apply_at_carets(&mut doc, &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS, NO_TAGS).unwrap();
+        let (edits, after) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS, NO_TAGS).unwrap();
         let out = doc.text.to_string();
         // And it undoes as the one action it was.
         doc.record(Transaction { edits, before: carets, after: after.clone() });
@@ -11277,6 +11309,7 @@ mod tests {
         assert!(
             apply_at_carets(
                 &mut doc,
+                &fold::Folds::default(),
                 &carets,
                 &op,
                 4,
@@ -13794,6 +13827,92 @@ mod tests {
             folded_anywhere,
             "the sweep never hit an arrow: text starts at {text_x0}"
         );
+    }
+
+    /// A folded block is one row, and a whole-line operation is about rows.
+    ///
+    /// Taking the head line alone is the failure that matters: select a folded
+    /// function and cut it, and you get its signature with the body left
+    /// orphaned behind — which is the single most likely reason to have folded
+    /// it in the first place.
+    #[test]
+    fn a_line_operation_on_a_folded_block_takes_the_block() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let head = at_line(&state, doc, 0);
+        state.apply(
+            Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold },
+            &workers,
+        );
+
+        // Select Line on the folded head takes all three lines of the block,
+        // terminator and all — through to the start of the line after it.
+        state.views.get_mut(&tab).unwrap().set_cursor(head, false);
+        state.apply(Action::SelectLine { tab, pos: None, add: false }, &workers);
+        assert_eq!(
+            state.views[&tab].carets()[0].range(),
+            (head, at_line(&state, doc, 3)),
+            "the signature was selected and the body left behind"
+        );
+
+        // And what is selected is what a cut would take.
+        let text: String = state.docs[doc]
+            .text
+            .slice(head..at_line(&state, doc, 3))
+            .to_string();
+        assert_eq!(text, "fn a() {\n    one();\n    two();\n");
+    }
+
+    /// The same rule for the operations that move text: the block goes as one,
+    /// rather than the head line being torn away from the body it heads.
+    ///
+    /// Moving it *opens* it, and that is honest rather than a shortfall: a move
+    /// rewrites the whole run of lines, so the offsets the fold was pinned to
+    /// are gone with the text they described. Re-establishing it would mean the
+    /// fold layer knowing which operation this was, and a fold that survived by
+    /// guesswork is a fold that would one day cover the wrong lines. Deleting
+    /// it takes it away, which needs no explaining.
+    #[test]
+    fn moving_and_deleting_a_folded_block_takes_all_of_it() {
+        let (workers, _rx) = Workers::new();
+        let (mut state, tab, doc) = folded_state();
+        let head = at_line(&state, doc, 0);
+        state.apply(
+            Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        state.views.get_mut(&tab).unwrap().set_cursor(head, false);
+
+        // Down past the `}` that closed it.
+        state.apply(
+            Action::Edit { tab, op: EditOp::MoveLines { down: true } },
+            &workers,
+        );
+        state.sync_folds();
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "}\nfn a() {\n    one();\n    two();\n\nfn b() {\n    three();\n}\n",
+            "the head was moved out of its own block"
+        );
+        // Open, because the text it was pinned to was rewritten.
+        assert!(state.views[&tab].folds.is_empty());
+
+        // And deleting the row deletes the block it stands for. Folded again,
+        // where it landed.
+        let head = at_line(&state, doc, 1);
+        state.apply(
+            Action::Fold { tab, at: Some(head), how: tab::FoldOp::Fold },
+            &workers,
+        );
+        assert_eq!(state.views[&tab].folds.heads(), vec![1]);
+        state.views.get_mut(&tab).unwrap().set_cursor(head, false);
+        state.apply(Action::Edit { tab, op: EditOp::DeleteLines }, &workers);
+        state.sync_folds();
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "}\n\nfn b() {\n    three();\n}\n"
+        );
+        assert!(state.views[&tab].folds.is_empty(), "nothing left to fold");
     }
 
     /// A window that does not fold has nothing folded, and stays that way. A
