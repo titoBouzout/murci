@@ -2173,6 +2173,29 @@ fn draw(
     let row = here.map(|(index, _)| index as f32 - frac);
     let on_screen =
         |row: f32| row >= margin as f32 && row + 1.0 + margin as f32 <= rows as f32;
+    // The caret's column, from the same paint pass that gave its row: its x
+    // less the text's left edge, plus what is scrolled off. Wrapped text does
+    // not scroll sideways, so there the caret is always across.
+    let caret_col = |caret_x: f32| (caret_x - rect.left() - gutter_w) / char_w + view.scroll_x;
+    // And across, by asking the follow itself: the caret counts as visible
+    // exactly when following it would not move the view. Anything looser and
+    // dragging the horizontal bar away from the caret would re-arm the follow
+    // and be yanked straight back; anything stricter and a caret in the first
+    // two columns, which no scroll can clear, would never re-arm at all.
+    let across = |caret_x: f32| {
+        let col = caret_col(caret_x);
+        let x = if col < view.scroll_x + 2.0 {
+            (col - 2.0).max(0.0)
+        } else if col > view.scroll_x + view_cols - 3.0 {
+            col - view_cols + 3.0
+        } else {
+            view.scroll_x
+        };
+        x == view.scroll_x
+    };
+    let visible = |(index, caret_x): (usize, f32)| {
+        on_screen(index as f32 - frac) && (view.word_wrap || across(caret_x))
+    };
     if view.follow_cursor {
         let mut y = view.scroll_y;
         let mut x = view.scroll_x;
@@ -2221,7 +2244,7 @@ fn draw(
         if view.word_wrap {
             x = 0.0;
         } else if let Some((_, caret_x)) = here {
-            let col = (caret_x - rect.left() - gutter_w) / char_w + view.scroll_x;
+            let col = caret_col(caret_x);
             if col < view.scroll_x + 2.0 {
                 x = (col - 2.0).max(0.0);
             } else if col > view.scroll_x + view_cols - 3.0 {
@@ -2234,7 +2257,7 @@ fn draw(
         if view.center_cursor || y != view.scroll_y || x != view.scroll_x {
             actions.push(Action::ScrollTo { tab, y, x, follow: true });
         }
-    } else if row.is_some_and(on_screen) {
+    } else if here.is_some_and(visible) {
         // Not following, and the caret is back on screen with its margin clear:
         // this view follows it again. The margin is part of the test on
         // purpose — armed the moment the caret merely appeared, the follow

@@ -15404,6 +15404,42 @@ mod tests {
         assert!(state.views[&tab].follow_cursor, "the caret came back and was not picked up");
     }
 
+    /// And sideways, which is the same thing on the other axis: dragging the
+    /// horizontal bar away from the caret leaves it off screen across while its
+    /// row is still perfectly on screen down. A re-arm that only asked about
+    /// the row armed the follow on the very next frame and yanked the view
+    /// straight back to the caret's column.
+    #[test]
+    fn a_view_scrolled_sideways_off_its_caret_stays_where_it_was_put() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str(&"word ".repeat(200).repeat(20));
+        state.apply(Action::PlaceCursor { tab, pos: 20, extend: false }, &w);
+        let settle = |state: &mut AppState| {
+            let (actions, _) = render_with(state, Vec::new());
+            let scrolled = actions
+                .iter()
+                .any(|a| matches!(a, Action::ScrollTo { .. }));
+            for action in actions {
+                state.apply(action, &w);
+            }
+            scrolled
+        };
+        settle(&mut state);
+        assert!(state.views[&tab].follow_cursor);
+
+        // What dragging the bar asks for.
+        state.apply(Action::ScrollTo { tab, y: 0.0, x: 100.0, follow: false }, &w);
+        assert!(!settle(&mut state), "the view was dragged back to the caret");
+        assert_eq!(state.views[&tab].scroll_x, 100.0);
+        assert!(!state.views[&tab].follow_cursor);
+
+        // Back where the caret is: following again, and still no scroll.
+        state.apply(Action::ScrollTo { tab, y: 0.0, x: 0.0, follow: false }, &w);
+        assert!(!settle(&mut state));
+        assert!(state.views[&tab].follow_cursor, "the caret came back and was not picked up");
+    }
+
     /// The offer names what was looked for and shows the exact argv, as shell,
     /// and running it is a separate step the user has to take.
     #[test]
