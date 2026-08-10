@@ -3368,23 +3368,24 @@ impl AppState {
                 // was recorded against. Nothing below has to be remapped, and
                 // the user's work is reachable instead of gone.
                 //
-                // Two reasons not to:
+                // The one reason not to is that there is nothing to lose. A
+                // clean buffer with an empty stack has no way back worth
+                // keeping, and this is the ordinary case — a file changed by
+                // something else in a tab nobody has typed in. It also has to
+                // stay cheap: a build rewriting a file over and over must not
+                // put a copy of it in memory each time.
                 //
-                // - There is nothing to lose. A clean buffer with an empty
-                //   stack has no way back worth keeping, and this is the
-                //   ordinary case — a file changed by something else in a tab
-                //   nobody has typed in. It also has to stay cheap: a build
-                //   rewriting a file over and over must not put a copy of it
-                //   in memory each time.
-                // - The splice is enormous. A whole file replaced by a
-                //   different one is the change, and a transaction bigger than
-                //   the whole of one document's budget in `undo.bin` could not
-                //   survive a restart anyway — so holding a second copy of the
-                //   file buys one keystroke and costs the size of the file.
+                // Size is *not* a reason. Recording a whole-file revert costs
+                // one copy of the text that was here, and the history's own
+                // ceiling is what bounds that — it lets the older steps go and
+                // keeps the newest, which is this one. Refusing the big ones
+                // threw away more than it saved: the stacks were cleared
+                // wholesale in that arm, so the user lost the steps *and* the
+                // way back from the revert, to avoid holding a copy of a file
+                // that was in memory a moment ago anyway.
                 let splice = moved.edit(&doc.text, &new);
-                let worth_keeping = (doc.is_dirty() || !doc.undo.is_empty() || !doc.redo.is_empty())
-                    && splice.removed.len() + splice.inserted.len()
-                        <= crate::user::undo::MAX_DOC_BYTES;
+                let worth_keeping =
+                    doc.is_dirty() || !doc.undo.is_empty() || !doc.redo.is_empty();
                 // And whatever was kept for this file from last time is this
                 // buffer's business now, either way: it is claimed here so
                 // that nothing can offer the same absolute offsets twice.
@@ -14840,25 +14841,32 @@ mod tests {
         assert_eq!(state.docs[doc].text.to_string(), "fn main() { 2 }\n");
     }
 
-    /// The other reason not to record one: a splice bigger than the whole of
-    /// one document's budget in `undo.bin` could not survive a restart anyway,
-    /// so holding a second copy of the file in memory buys one keystroke and
-    /// costs the size of the file.
+    /// A revert of a whole file is the one most worth being able to take
+    /// back, and it is not refused for being large. What bounds the copy it
+    /// costs is the history's own ceiling, which lets the older steps go and
+    /// keeps the newest — and the newest is this one.
     #[test]
-    fn a_reload_too_big_to_keep_is_not_kept() {
+    fn a_reload_too_big_to_write_down_can_still_be_taken_back() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         let path = state.docs[doc].path.clone().unwrap();
         state.apply(Action::Edit { tab, op: EditOp::Paste("// a\n".into()) }, &w);
+        let mine = state.docs[doc].text.to_string();
 
-        let huge = "x".repeat(crate::user::undo::MAX_DOC_BYTES + 1);
+        let huge = "x".repeat(crate::user::undo::MAX_DOC_BYTES * 4);
         state.apply(
             Action::FileReloaded { path, text: huge.clone(), disk: Some(1) },
             &w,
         );
         assert_eq!(state.docs[doc].text.to_string(), huge);
-        assert!(state.docs[doc].undo.is_empty());
-        assert!(state.docs[doc].replaced);
+        assert!(!state.docs[doc].replaced, "nothing was thrown away");
+
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), mine, "the revert, taken back");
+        // The step behind it did not survive the ceiling — that is what the
+        // ceiling is — and the buffer says so rather than claiming to hold
+        // what the file holds.
+        assert!(state.docs[doc].is_dirty());
     }
 
     /// A notification is not a change. A file rewritten byte for byte — a
