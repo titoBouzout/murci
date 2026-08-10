@@ -1,0 +1,32 @@
+// The sidebar's own keyboard, in a file of its own so it can be read as one
+// thing: what these chords mean while the file tree has the keyboard. They are
+// tried before `keymap.json` and only then, so a bare Down is a row here and a
+// line in the editor, and neither had to know about the other.
+//
+// The tree has the keyboard when the sidebar is showing the files, you last
+// acted in it, and nothing is over the top of it. Clicking a row puts you
+// there; `focus_editor` — or clicking in the text — takes you back.
+[
+  { "keys": "down", "command": "tree_move", "args": { "by": 1 } },
+  { "keys": "up", "command": "tree_move", "args": { "by": -1 } },
+  { "keys": "shift+down", "command": "tree_move", "args": { "by": 1, "extend": true } },
+  { "keys": "shift+up", "command": "tree_move", "args": { "by": -1, "extend": true } },
+
+  { "keys": "right", "command": "tree_expand" },
+  { "keys": "left", "command": "tree_collapse" },
+  { "keys": "enter", "command": "tree_open" },
+  { "keys": "ctrl+a", "command": "tree_select_all" },
+  { "keys": "escape", "command": "focus_editor" },
+
+  // The verbs the context menu has, on the keys a file manager puts them on.
+  // The same commands as everywhere else: with the tree focused and nothing
+  // pointed at, they act on what is picked there.
+  { "keys": "f2", "command": "rename" },
+  { "keys": "delete", "command": "delete" },
+  { "keys": "ctrl+x", "command": "cut_files" },
+  { "keys": "ctrl+c", "command": "copy_files" },
+  { "keys": "ctrl+v", "command": "paste_files" },
+  { "keys": "ctrl+d", "command": "duplicate" },
+  { "keys": "ctrl+n", "command": "new_file_here" },
+  { "keys": "ctrl+shift+n", "command": "new_folder_here" }
+]

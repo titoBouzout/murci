@@ -38,6 +38,10 @@ use std::path::{Path, PathBuf};
 /// The built-in maps. Also what gets written into a fresh user folder.
 pub const DEFAULT_KEYMAP: &str = include_str!("../../assets/shortcuts/keymap.json");
 pub const DEFAULT_MOUSEMAP: &str = include_str!("../../assets/shortcuts/mousemap.json");
+/// And the sidebar's, which are a map of their own: the same grammar and the
+/// same commands, read only while the file tree has the keyboard.
+pub const DEFAULT_KEYMAP_TREE: &str = include_str!("../../assets/shortcuts/keymap-tree.json");
+pub const DEFAULT_MOUSEMAP_TREE: &str = include_str!("../../assets/shortcuts/mousemap-tree.json");
 
 /// What the editor does, as opposed to what it looks like: `settings/` holds
 /// the preferences and the prose checker's configuration, both of them answers
@@ -64,6 +68,12 @@ pub const COLORS: &str = "theme/colors.json";
 /// means — asked of two devices.
 pub const KEYMAP: &str = "shortcuts/keymap.json";
 pub const MOUSEMAP: &str = "shortcuts/mousemap.json";
+/// The sidebar's two, named for what they are the map *of*. A separate pair
+/// rather than a section inside the others, because a chord in them is not a
+/// chord anywhere else: Down is a row here and a line there, and a file you
+/// can read end to end is the only way to see which is which.
+pub const KEYMAP_TREE: &str = "shortcuts/keymap-tree.json";
+pub const MOUSEMAP_TREE: &str = "shortcuts/mousemap-tree.json";
 /// Where you were, rather than what you chose: `session/` holds what was open,
 /// where you were in files that no longer are, and the folders you work in.
 /// None of it is a default of ours — it is what the editor accumulated.
@@ -98,6 +108,8 @@ const TEMPLATES: &[(&str, &str)] = &[
     (git::GIT, git::DEFAULT_GIT),
     (KEYMAP, DEFAULT_KEYMAP),
     (MOUSEMAP, DEFAULT_MOUSEMAP),
+    (KEYMAP_TREE, DEFAULT_KEYMAP_TREE),
+    (MOUSEMAP_TREE, DEFAULT_MOUSEMAP_TREE),
     (
         menus::MenuId::Tab.file_name(),
         menus::MenuId::Tab.default_json(),
@@ -320,6 +332,14 @@ pub fn mousemap_path() -> Option<PathBuf> {
     dir().map(|d| d.join(MOUSEMAP))
 }
 
+pub fn keymap_tree_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(KEYMAP_TREE))
+}
+
+pub fn mousemap_tree_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(MOUSEMAP_TREE))
+}
+
 pub fn settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join(SETTINGS))
 }
@@ -443,7 +463,15 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     {
         return Some(UserFile::SyntaxColors);
     }
-    if is(keymap_path()) || is(mousemap_path()) {
+    // All four are one reload: `Keymap::load` reads its pair, and the sidebar's
+    // pair is read the same way — which of them moved is not worth telling
+    // apart, because re-reading a map costs two small files and throws nothing
+    // derived away.
+    if is(keymap_path())
+        || is(mousemap_path())
+        || is(keymap_tree_path())
+        || is(mousemap_tree_path())
+    {
         return Some(UserFile::Keymap);
     }
     // The checker's three files answer to one reload: the two lists are held
@@ -597,6 +625,8 @@ mod tests {
             (COLORS, Some(UserFile::Theme)),
             (KEYMAP, Some(UserFile::Keymap)),
             (MOUSEMAP, Some(UserFile::Keymap)),
+            (KEYMAP_TREE, Some(UserFile::Keymap)),
+            (MOUSEMAP_TREE, Some(UserFile::Keymap)),
             (lsp::LSP, Some(UserFile::Lsp)),
             (git::GIT, Some(UserFile::Git)),
             (language_tool::LANGUAGE_TOOL, Some(UserFile::LanguageTool)),
@@ -704,6 +734,8 @@ fn path_for(name: &str) -> Option<PathBuf> {
         folders::FOLDERS => folders::path(),
         KEYMAP => keymap_path(),
         MOUSEMAP => mousemap_path(),
+        KEYMAP_TREE => keymap_tree_path(),
+        MOUSEMAP_TREE => mousemap_tree_path(),
         SESSION => session_path(),
         other => dir().map(|d| d.join(other)),
     }

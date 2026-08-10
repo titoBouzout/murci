@@ -2,7 +2,6 @@ use egui::{Color32, Sense, Vec2};
 
 use crate::keymap::command::Target;
 use crate::state::action::Action;
-use crate::state::filetree::SelectMode;
 use crate::ui::Ctx;
 use crate::user::menus::MenuId;
 
@@ -171,6 +170,38 @@ impl Panel for FileTreePanel {
             }
         }
 
+        // The keyboard asks for less: bring the row it moved to into view, and
+        // no further. A locate centres because the user has lost the file and
+        // the middle of the list is where the eye goes; arrowing down a long
+        // list must not jump the list a row at a time under the hand, so this
+        // moves only when the cursor has reached an edge.
+        //
+        // The offset it measures against is the one this list ended last frame,
+        // kept in egui's scratch memory: a scroll area can only be *given* an
+        // offset before it is built, and the one it is at is a thing it says
+        // afterwards.
+        let offset_id = ui.id().with("tree-offset");
+        if let Some(wanted) = &state.tree().follow {
+            match rows.iter().position(|row| &row.entry.path == wanted) {
+                Some(index) => {
+                    let at: f32 = ui.ctx().data(|d| d.get_temp(offset_id)).unwrap_or(0.0);
+                    let top = index as f32 * pitch;
+                    let bottom = top + row_h;
+                    // Above the top edge: scroll up to it. Below the bottom:
+                    // scroll down to it. Between them: leave the list alone.
+                    let want = at.min(top).max(bottom - ui.available_height()).max(0.0);
+                    area = area.vertical_scroll_offset(want);
+                    actions.push(Action::TreeFollowed);
+                }
+                // The row is not there — a folder still listing, or a path the
+                // tree does not show. Stop looking rather than scan every frame.
+                None if state.tree_cache.loading.is_empty() => {
+                    actions.push(Action::TreeFollowed);
+                }
+                None => {}
+            }
+        }
+
         // And says which row it landed on, by tinting it — the hover colour, so
         // it reads as "here it is" and never as picked, and the selection the
         // user had is still theirs. It holds while the eye travels there and
@@ -224,6 +255,18 @@ impl Panel for FileTreePanel {
                 true => lit,
                 false => 0.0,
             },
+        };
+        // Where the keyboard is, drawn only while the keyboard is here: a ring
+        // on a sidebar nobody is typing into would be a second thing claiming
+        // to be focused, and the editor's caret is the first.
+        let cursor = state
+            .tree_has_keyboard()
+            .then(|| state.tree().cursor().cloned())
+            .flatten();
+        let is_cursor = |row: &crate::state::filetree::Row<'_>, root: Option<&std::path::Path>| {
+            cursor.as_ref().is_some_and(|at| {
+                at.path == row.entry.path && Some(at.root.as_path()) == root
+            })
         };
 
         let modifiers = ui.input(|i| i.modifiers);
@@ -333,6 +376,7 @@ impl Panel for FileTreePanel {
                     row,
                     selected,
                     lit_row(row, response.hovered()),
+                    is_cursor(row, root.as_deref()),
                     metrics,
                     theme,
                 );
@@ -349,6 +393,12 @@ impl Panel for FileTreePanel {
                 );
             }
         });
+
+        // Where the list ended up, for the next frame's follow to measure
+        // against. One float per sidebar, written where every other gesture in
+        // progress is kept.
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(offset_id, out.state.offset.y));
 
         if let Some(begun) = started {
             drag = Some(begun);
@@ -498,7 +548,16 @@ impl Panel for FileTreePanel {
                         .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
                     // No interaction: it is a row in the act of going, and half
                     // of it is behind the folder above it.
-                    paint_row(&painter, rect, row, selected, lit_row(row, false), metrics, theme);
+                    paint_row(
+                        &painter,
+                        rect,
+                        row,
+                        selected,
+                        lit_row(row, false),
+                        is_cursor(row, root.as_deref()),
+                        metrics,
+                        theme,
+                    );
                 }
                 for &(index, y) in stack.iter().rev() {
                     let (row, rect) = draw(index, y);
@@ -536,6 +595,7 @@ impl Panel for FileTreePanel {
                         row,
                         selected,
                         lit_row(row, response.hovered()),
+                        is_cursor(row, root.as_deref()),
                         metrics,
                         theme,
                     );
@@ -795,6 +855,7 @@ fn paint_row(
     row: &crate::state::filetree::Row<'_>,
     selected: bool,
     lit: f32,
+    cursor: bool,
     metrics: &crate::user::theme::Metrics,
     theme: &crate::ui::theme::Theme,
 ) {
@@ -807,6 +868,17 @@ fn paint_row(
         painter.rect_filled(rect, rounding, theme.chrome_active);
     } else if lit > 0.0 {
         painter.rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(0.6 * lit));
+    }
+    // And the ring, which is where the keyboard is. Drawn over whichever of
+    // those the row has, because it is a different fact about it: this is the
+    // row an arrow key moves from, picked or not.
+    if cursor {
+        painter.rect_stroke(
+            rect,
+            rounding,
+            egui::Stroke::new(metrics.border, theme.accent),
+            egui::StrokeKind::Inside,
+        );
     }
 
     // The icon column. A folder's icon *is* its disclosure control — open or
@@ -873,43 +945,47 @@ fn row_input(
         actions,
     );
 
-    // The icon column expands, the name selects — with the same three gestures
-    // a file manager has. Opening a file is still a double click, so walking
-    // the tree with the mouse does not litter the tab bar with files you were
-    // only looking at.
+    // The icon column expands: the icon *is* the folder's disclosure control,
+    // and which half of the row was hit is a position, not a chord — so it is
+    // decided here and nowhere else. Everything that *is* a chord comes out of
+    // `mousemap-tree.json` below, which is why walking the tree with the
+    // pointer can be rebound without touching this file.
     let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
-    if response.clicked() {
-        let on_icon = response
-            .interact_pointer_pos()
-            .is_some_and(|pos| pos.x < rect.left() + indent + name_offset(metrics));
-        if row.entry.is_dir && on_icon {
-            actions.push(Action::ToggleDir {
-                root: root.clone(),
-                path: row.entry.path.clone(),
-            });
-        } else {
-            actions.push(Action::SelectPath {
-                root: root.clone(),
-                path: row.entry.path.clone(),
-                mode: if modifiers.command {
-                    SelectMode::Toggle
-                } else if modifiers.shift {
-                    SelectMode::Range
-                } else {
-                    SelectMode::Replace
-                },
-            });
+    let on_icon = response
+        .interact_pointer_pos()
+        .is_some_and(|pos| pos.x < rect.left() + indent + name_offset(metrics));
+    if response.clicked() && row.entry.is_dir && on_icon {
+        actions.push(Action::ToggleDir {
+            root: root.clone(),
+            path: row.entry.path.clone(),
+        });
+        return;
+    }
+
+    // And the rest is the map's. The row is the target — the place, not just
+    // the path, because a folder shown under two roots is two rows — so the
+    // same command name works from a chord here, from the context menu and
+    // from the palette.
+    let Some(place) = state.tree().place_in(root.as_deref(), &row.entry.path) else {
+        return;
+    };
+    let clicked = Target::Row(place);
+    let mut resolve = |button: crate::keymap::Button, count: u8| {
+        if let Some(command) = state.tree_keymap.click(modifiers, button, count) {
+            actions.extend(command.to_action_for(state, &clicked));
         }
+    };
+    // A double click is a click first, and egui reports both: the click picks
+    // the row and the double opens it, which is the pair of gestures a file
+    // manager has and the reason opening never loses the selection.
+    if response.clicked() {
+        resolve(crate::keymap::Button::Left, 1);
     }
     if response.double_clicked() {
-        actions.push(if row.entry.is_dir {
-            Action::ToggleDir {
-                root,
-                path: row.entry.path.clone(),
-            }
-        } else {
-            Action::OpenPath(row.entry.path.clone())
-        });
+        resolve(crate::keymap::Button::Left, 2);
+    }
+    if response.middle_clicked() {
+        resolve(crate::keymap::Button::Middle, 1);
     }
 }
 

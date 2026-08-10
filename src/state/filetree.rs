@@ -105,6 +105,16 @@ pub struct FileTree {
     /// Where a shift-click measures its run from: the row the last plain or
     /// ctrl-click landed on — the row, so the place and not just the path.
     anchor: Option<Place>,
+    /// Where the keyboard is: the row an arrow key moves from, and the row the
+    /// ring is drawn around while the sidebar has the keyboard.
+    ///
+    /// Not the same question as the anchor, which is why it is not the same
+    /// field: shift+down has to move the cursor while leaving the end the run
+    /// is measured from where it was. Every gesture sets both — a plain click
+    /// puts the cursor and the anchor on the row it landed on — so the mouse
+    /// and the keyboard are always talking about the same list, and arrowing
+    /// after a click carries on from the row that was clicked.
+    cursor: Option<Place>,
     /// A path the panel should scroll into view. Set by a locate and cleared by
     /// the panel once the row exists — the ancestors are still being listed
     /// when the request is made, so there is nothing to scroll to yet.
@@ -118,6 +128,11 @@ pub struct FileTree {
     /// arrives and then faded out; the panel says when it has gone
     /// ([`crate::state::Action::TreeLocateFaded`]) and this goes with it.
     pub located: Option<PathBuf>,
+    /// A path the panel should bring into view with the *least* scroll, rather
+    /// than centre the way a locate does. Set by the keyboard: arrowing down a
+    /// long list must not jump the list under the user every row, it must move
+    /// the list only when the row it is on has reached the edge.
+    pub follow: Option<PathBuf>,
 }
 
 /// A row's identity: a path, and the root it was reached through.
@@ -308,10 +323,126 @@ impl FileTree {
         self.anchor = place;
     }
 
+    /// Where the keyboard is, if anywhere. `None` until something has been
+    /// pointed at — an arrow key then starts at the top of the list rather
+    /// than at a row nobody chose.
+    pub fn cursor(&self) -> Option<&Place> {
+        self.cursor.as_ref()
+    }
+
+    pub fn set_cursor(&mut self, place: Option<Place>) {
+        self.cursor = place;
+    }
+
+    /// The first row in the list: the first root's own row. What an arrow key
+    /// means when nothing has been pointed at yet.
+    pub fn first_row(&self) -> Option<Place> {
+        self.roots.first().map(|root| Place::root(root.clone()))
+    }
+
+    /// The row below this one, as the list reads on screen: into an open
+    /// folder, else the next thing beside it, else the next thing beside
+    /// whatever holds it — and off the end of a root into the root below it.
+    ///
+    /// Walking the list, not building it: one directory's entries and the
+    /// depth of one path, never the size of the tree. `rows()` would answer
+    /// the same question by flattening everything open, which is the loop the
+    /// first rule is about — a keypress is not a reason to walk a project.
+    pub fn next_row(&self, from: &Place, cache: &TreeCache) -> Option<Place> {
+        // Into it first: the row under an open folder is its first child.
+        if self.is_expanded(&from.root, &from.path)
+            && let Some(first) = cache.listings.get(&from.path).and_then(|l| l.entries.first())
+        {
+            return Some(Place::new(from.root.clone(), &first.path));
+        }
+        // Then along: the next sibling, at whatever level has one.
+        let mut path = from.path.clone();
+        while path != from.root {
+            let parent = path.parent()?.to_path_buf();
+            if let Some(next) = self.sibling(&parent, &path, 1, cache) {
+                return Some(Place::new(from.root.clone(), next));
+            }
+            path = parent;
+        }
+        // And off the bottom of this root into the one below it.
+        let index = self.roots.iter().position(|root| *root == from.root)?;
+        self.roots.get(index + 1).map(|root| Place::root(root.clone()))
+    }
+
+    /// The row above this one: the previous thing beside it with all of its
+    /// open folders walked down to the last of them, else whatever holds it.
+    /// Bounded the same way — siblings and depth.
+    pub fn prev_row(&self, from: &Place, cache: &TreeCache) -> Option<Place> {
+        if from.path == from.root {
+            // Off the top of a root into the bottom of the one above it.
+            let index = self.roots.iter().position(|root| *root == from.root)?;
+            let above = self.roots.get(index.checked_sub(1)?)?.clone();
+            return Some(self.last_under(Place::root(above), cache));
+        }
+        let parent = from.path.parent()?.to_path_buf();
+        match self.sibling(&parent, &from.path, -1, cache) {
+            Some(before) => {
+                let place = Place::new(from.root.clone(), before);
+                Some(self.last_under(place, cache))
+            }
+            // The first row inside a folder: the row above it is the folder.
+            None => Some(Place::new(from.root.clone(), parent)),
+        }
+    }
+
+    /// The row a folder holds this one in, or `None` at a root — what Left
+    /// means on a row that is not an open folder.
+    pub fn parent_row(&self, from: &Place) -> Option<Place> {
+        if from.path == from.root {
+            return None;
+        }
+        from.path
+            .parent()
+            .map(|parent| Place::new(from.root.clone(), parent))
+    }
+
+    /// The deepest last row this one covers: itself when it is shut or empty,
+    /// else the last row inside it, and so on down. Bounded by how deep the
+    /// open folders on that edge go.
+    fn last_under(&self, place: Place, cache: &TreeCache) -> Place {
+        let mut place = place;
+        while self.is_expanded(&place.root, &place.path) {
+            let Some(last) = cache
+                .listings
+                .get(&place.path)
+                .and_then(|listing| listing.entries.last())
+            else {
+                break;
+            };
+            place = Place::new(place.root, &last.path);
+        }
+        place
+    }
+
+    /// The entry `step` places from `path` in its parent's listing. One pass
+    /// over one directory, which is what a listing is.
+    fn sibling<'a>(
+        &self,
+        parent: &Path,
+        path: &Path,
+        step: isize,
+        cache: &'a TreeCache,
+    ) -> Option<&'a Path> {
+        let entries = &cache.listings.get(parent)?.entries;
+        let at = entries.iter().position(|entry| entry.path == path)?;
+        let next = at.checked_add_signed(step)?;
+        entries.get(next).map(|entry| entry.path.as_path())
+    }
+
     /// Apply a click to the selection. Everything a command later acts on comes
     /// out of here, so the three gestures live in one place rather than in the
     /// panel that happens to draw the rows.
     pub fn select(&mut self, place: Place, mode: SelectMode, cache: &TreeCache) {
+        // Every gesture leaves the keyboard on the row it acted on, whichever
+        // of the three it was — that is what makes arrowing on from a click
+        // carry on from where the pointer was, and what makes a shift+arrow
+        // and a shift+click the same sentence about the same list.
+        self.cursor = Some(place.clone());
         match mode {
             SelectMode::Replace => {
                 self.selected.clear();
@@ -437,12 +568,18 @@ impl FileTree {
         // root's rows, and its rows are gone.
         self.expanded.retain(|root, _| roots.contains(root));
         self.selected.retain(|root, _| roots.contains(root));
-        if self
-            .anchor
-            .as_ref()
-            .is_some_and(|place| !roots.contains(&place.root))
-        {
+        let gone = |place: &Option<Place>| {
+            place
+                .as_ref()
+                .is_some_and(|place| !roots.contains(&place.root))
+        };
+        if gone(&self.anchor) {
             self.anchor = None;
+        }
+        // The keyboard cannot be left standing on a row that is not there; the
+        // next arrow key starts at the top of the list instead.
+        if gone(&self.cursor) {
+            self.cursor = None;
         }
     }
 
@@ -492,12 +629,14 @@ impl FileTree {
         if let Some(path) = self.reveal.take() {
             self.reveal = Some(moved(&path).unwrap_or(path));
         }
-        if let Some(place) = self.anchor.take() {
-            self.anchor = Some(Place {
+        let rekey_place = |place: Option<Place>| {
+            place.map(|place| Place {
                 root: moved(&place.root).unwrap_or(place.root),
                 path: moved(&place.path).unwrap_or(place.path),
-            });
-        }
+            })
+        };
+        self.anchor = rekey_place(self.anchor.take());
+        self.cursor = rekey_place(self.cursor.take());
     }
 
     /// Put a root somewhere else in the list. The order is the user's — it is
@@ -855,6 +994,66 @@ mod tests {
                 PathBuf::from("/p/other.rs"),
             ]
         );
+    }
+
+    /// The keyboard walks the same list the screen shows — down into open
+    /// folders, along, out of them, and across from one root to the next —
+    /// without ever flattening it. So the arrows and the rows can never
+    /// disagree, and a keypress costs a directory and a depth rather than a
+    /// walk of everything the user has opened.
+    #[test]
+    fn the_keyboard_walks_the_list_the_screen_shows() {
+        let mut tree = FileTree::default();
+        let mut cache = TreeCache::default();
+        for (dir, entries) in [
+            ("/p", vec![("src", true), ("z.rs", false)]),
+            ("/p/src", vec![("deep", true), ("main.rs", false)]),
+            ("/p/src/deep", vec![("in.rs", false)]),
+            ("/other", vec![("only.rs", false)]),
+        ] {
+            let (dir, listing) = listing(dir, &entries);
+            cache.listings.insert(dir, listing);
+        }
+        tree.reset(PathBuf::from("/p"));
+        tree.add_root(PathBuf::from("/other"), false);
+        for dir in ["/p/src", "/p/src/deep"] {
+            tree.expand(&Place::new("/p", dir));
+        }
+        tree.expand(&Place::root(PathBuf::from("/other")));
+
+        let rows: Vec<Place> = tree
+            .rows(&cache)
+            .iter()
+            .map(|row| Place::new(tree.roots[row.root].clone(), &row.entry.path))
+            .collect();
+        // The list as drawn: two roots, one of them opened three levels down.
+        assert_eq!(
+            rows.iter().map(|place| place.path.clone()).collect::<Vec<_>>(),
+            [
+                PathBuf::from("/p"),
+                PathBuf::from("/p/src"),
+                PathBuf::from("/p/src/deep"),
+                PathBuf::from("/p/src/deep/in.rs"),
+                PathBuf::from("/p/src/main.rs"),
+                PathBuf::from("/p/z.rs"),
+                PathBuf::from("/other"),
+                PathBuf::from("/other/only.rs"),
+            ]
+        );
+        for (index, place) in rows.iter().enumerate() {
+            assert_eq!(
+                tree.next_row(place, &cache).as_ref(),
+                rows.get(index + 1),
+                "down from {}",
+                place.path.display()
+            );
+            assert_eq!(
+                tree.prev_row(place, &cache).as_ref(),
+                index.checked_sub(1).and_then(|i| rows.get(i)),
+                "up from {}",
+                place.path.display()
+            );
+        }
     }
 
     /// The three click gestures, against the rows actually on screen.

@@ -87,6 +87,10 @@
 
   { "keys": "f11", "command": "toggle_fullscreen" },
   { "keys": "ctrl+b", "command": "toggle_sidebar" },
+  // Ctrl+B shows the sidebar; Alt+B goes to it. From there the file tree has
+  // the keyboard and `keymap-tree.json` is what the arrows mean, until Escape
+  // — or a click in the text — hands it back.
+  { "keys": "alt+b", "command": "focus_sidebar" },
   { "keys": "ctrl+m", "command": "toggle_minimap" },
   { "keys": "alt+w", "command": "toggle_word_wrap" },
   { "keys": "ctrl+f", "command": "find_and_replace" },

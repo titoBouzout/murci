@@ -221,6 +221,12 @@ pub struct AppState {
     /// need dressing again, without comparing two themes to find out.
     pub theme_rev: u64,
     pub keymap: Keymap,
+    /// The sidebar's map: the same grammar over the same commands, read only
+    /// while the file tree has the keyboard. Kept apart rather than merged
+    /// because a chord in it is not the chord it is in the other one — Down is
+    /// a row here and a line in the editor — and dispatched first, so what it
+    /// does not claim carries on to `keymap`.
+    pub tree_keymap: Keymap,
     pub menus: Menus,
     /// What the prose checker asks and where — `language-tool.json`, whole. Shared
     /// with the worker as it stands rather than copied field by field: it is
@@ -543,6 +549,7 @@ impl Default for AppState {
             theme_errors: Vec::new(),
             theme_rev: 0,
             keymap: Keymap::default(),
+            tree_keymap: Keymap::tree(),
             menus: Menus::default(),
             language_tool: std::sync::Arc::new(crate::user::language_tool::LanguageTool::default()),
             lsp_settings: std::sync::Arc::new(crate::user::lsp::Lsp::default()),
@@ -767,6 +774,33 @@ impl AppState {
         self.windows[index]
             .tree
             .select(place, mode, &self.tree_cache);
+    }
+
+    /// Where a keyboard gesture in the tree starts from: the cursor, else the
+    /// row the last click left the anchor on, else the top of the list. So the
+    /// first arrow key after the sidebar is focused with nothing ever pointed
+    /// at lands on the first root rather than doing nothing.
+    fn tree_cursor(&self) -> Option<Place> {
+        self.tree_cursor_placed().or_else(|| self.tree().first_row())
+    }
+
+    /// The same without the fallback: where the keyboard *is*, as opposed to
+    /// where it would start. An arrow key with nothing pointed at yet lands on
+    /// the first row rather than on the second, and that is the difference.
+    fn tree_cursor_placed(&self) -> Option<Place> {
+        self.tree().cursor().or_else(|| self.tree().anchor()).cloned()
+    }
+
+    /// Move the keyboard to a row and click it, and ask the panel to keep it in
+    /// view. The scroll is a standing request rather than something worked out
+    /// here: where a row is on screen is the panel's to know.
+    fn select_place(&mut self, place: Place, mode: SelectMode) {
+        let id = self.window;
+        let index = self.windows.iter().position(|w| w.id == id).unwrap_or(0);
+        self.windows[index]
+            .tree
+            .select(place.clone(), mode, &self.tree_cache);
+        self.windows[index].tree.follow = Some(place.path);
     }
 
     pub fn win_by(&self, id: WindowId) -> Option<&Window> {
@@ -2572,6 +2606,126 @@ impl AppState {
             Action::SelectPath { root, path, mode } => self.select_path(root, path, mode),
             Action::TreeRevealed => self.tree_mut().reveal = None,
             Action::TreeLocateFaded => self.tree_mut().located = None,
+            Action::TreeFollowed => self.tree_mut().follow = None,
+            // The keyboard's three gestures, which are the pointer's three
+            // gestures: the cursor moves and then clicks where it landed, with
+            // shift making it a shift-click. So `select` stays the one place a
+            // selection changes, and a run picked with the keyboard is the same
+            // run the mouse would have picked.
+            Action::TreeMove { back, extend } => {
+                let Some(from) = self.tree_cursor_placed() else {
+                    // Nothing pointed at yet: the first key lands on the first
+                    // row rather than stepping off it.
+                    if let Some(first) = self.tree().first_row() {
+                        self.select_place(first, SelectMode::Replace);
+                    }
+                    return;
+                };
+                let to = match back {
+                    true => self.tree().prev_row(&from, &self.tree_cache),
+                    false => self.tree().next_row(&from, &self.tree_cache),
+                };
+                // At either end of the list there is nowhere to go, and the
+                // cursor stays where it is rather than wrapping round.
+                let Some(to) = to else { return };
+                let mode = match extend {
+                    true => SelectMode::Range,
+                    false => SelectMode::Replace,
+                };
+                self.select_place(to, mode);
+            }
+            Action::TreeExpand => {
+                let Some(at) = self.tree_cursor() else {
+                    return;
+                };
+                // A shut folder opens where it is; an open one is stepped into,
+                // which is the same key doing the same thing one level down.
+                if self.tree_cache.is_dir(&at.path) && !self.tree().is_expanded(&at.root, &at.path)
+                {
+                    self.apply(
+                        Action::ToggleDir {
+                            root: Some(at.root.clone()),
+                            path: at.path.clone(),
+                        },
+                        w,
+                    );
+                    // The cursor is on the folder that just opened: it has not
+                    // moved, but the list under it has.
+                    self.tree_mut().set_cursor(Some(at));
+                    return;
+                }
+                if let Some(into) = self.tree().next_row(&at, &self.tree_cache) {
+                    // Only downwards *into* it: a file has nothing to step into
+                    // and must not walk off to the next folder.
+                    if into.path.starts_with(&at.path) {
+                        self.select_place(into, SelectMode::Replace);
+                    }
+                }
+            }
+            Action::TreeCollapse => {
+                let Some(at) = self.tree_cursor() else {
+                    return;
+                };
+                if self.tree().is_expanded(&at.root, &at.path) {
+                    self.apply(
+                        Action::ToggleDir {
+                            root: Some(at.root.clone()),
+                            path: at.path.clone(),
+                        },
+                        w,
+                    );
+                    self.tree_mut().set_cursor(Some(at));
+                    return;
+                }
+                // Shut already, or a file: go up to what holds it, which is
+                // how you climb out of a folder you walked into.
+                if let Some(up) = self.tree().parent_row(&at) {
+                    self.select_place(up, SelectMode::Replace);
+                }
+            }
+            Action::TreeOpenSelection => {
+                // Every picked row, not just the one the cursor is on: the
+                // selection is what the tree acts on everywhere else, and
+                // opening four files is what picking four files was for.
+                let paths = self.tree().targets();
+                // Folders open and shut, files open: `OpenPaths` is that rule
+                // already, and it is the rule a double click has always taken.
+                let opened = paths.iter().any(|path| !self.tree_cache.is_dir(path));
+                self.apply(Action::OpenPaths(paths), w);
+                // A file opened is a file to work in, so the keyboard goes with
+                // it. It also has to: leaving the keyboard in the tree would
+                // leave Delete meaning "delete the file" while the user is
+                // looking at the text they just opened, which is the tenth
+                // rule's worry arriving by another door.
+                if opened {
+                    self.win_mut().pane = Pane::Editor;
+                }
+            }
+            Action::TreeSelectAll => {
+                let all: Vec<Place> = self
+                    .tree()
+                    .rows(&self.tree_cache)
+                    .iter()
+                    .filter_map(|row| {
+                        Some(Place::new(
+                            self.tree().roots.get(row.root)?.clone(),
+                            &row.entry.path,
+                        ))
+                    })
+                    .collect();
+                self.tree_mut().set_selection(all);
+            }
+            Action::FocusPane(pane) => {
+                if pane == Pane::Sidebar {
+                    // Asking for the sidebar is asking to see it. The panel is
+                    // not changed: the keyboard goes to the tree only when the
+                    // tree is the panel showing, and switching what the user
+                    // was looking at to make a chord work is worse than the
+                    // chord doing nothing.
+                    self.settings_mut().sidebar_visible = true;
+                }
+                self.win_mut().pane = pane;
+            }
             Action::RevealInTree(path) => {
                 self.settings_mut().panel = PanelId::Files;
                 self.settings_mut().sidebar_visible = true;
@@ -3762,6 +3916,7 @@ impl AppState {
     /// reloads that file alone — see `reload_user_file`.
     fn reload_settings(&mut self, w: &Workers) {
         self.keymap = Keymap::load();
+        self.tree_keymap = Keymap::load_tree();
         self.menus = Menus::load();
         self.set_language_tool(crate::user::language_tool::LanguageTool::load(), w);
         self.set_lsp_settings(crate::user::lsp::Lsp::load(), w);
@@ -3792,7 +3947,10 @@ impl AppState {
             // the code, and re-reading `theme.json` for it would be the
             // sixth rule broken next door.
             UserFile::SyntaxColors => self.reload_colors(Vec::new()),
-            UserFile::Keymap => self.keymap = Keymap::load(),
+            UserFile::Keymap => {
+                self.keymap = Keymap::load();
+                self.tree_keymap = Keymap::load_tree();
+            }
             UserFile::Menus => self.menus = Menus::load(),
             UserFile::LanguageTool => {
                 self.set_language_tool(crate::user::language_tool::LanguageTool::load(), w)
@@ -3818,6 +3976,7 @@ impl AppState {
         self.keymap
             .errors
             .first()
+            .or_else(|| self.tree_keymap.errors.first())
             .or_else(|| self.menus.errors.first())
             .or_else(|| self.theme_errors.first())
             .cloned()
@@ -4134,6 +4293,22 @@ impl AppState {
     /// the sidebar. So: what the sidebar is pointing at when that is the half
     /// being worked in, else the folder of the last file on disk the editor
     /// showed, and only then the workspace.
+    /// Whether a keystroke means the file tree.
+    ///
+    /// The one question the sidebar's map is dispatched on, and the one every
+    /// command about a row is gated on — the same answer in both places, so a
+    /// chord and the command it fires can never disagree about where the user
+    /// is. It takes a visible tree in the half the user is working in, with
+    /// nothing over the top of it: a palette and a dialog are their own
+    /// keyboards, and they are in front.
+    pub fn tree_has_keyboard(&self) -> bool {
+        self.win().pane == Pane::Sidebar
+            && self.settings().sidebar_visible
+            && self.settings().panel == crate::panels::PanelId::Files
+            && self.win().palette.is_none()
+            && self.win().dialog.is_none()
+    }
+
     pub fn cwd(&self) -> Option<PathBuf> {
         if self.win().pane == Pane::Sidebar {
             // The row last clicked, not the first of the selection: with
@@ -4657,6 +4832,10 @@ impl AppState {
                 // Where a shift-click would measure from: the last row picked
                 // is the closest thing left to the one that was clicked last.
                 self.tree_mut().set_anchor(picked.last().cloned());
+                // And where the keyboard would carry on from, which is the
+                // same row: a session comes back with the sidebar as it was
+                // left, arrows included.
+                self.tree_mut().set_cursor(picked.last().cloned());
                 self.tree_mut().set_selection(picked);
             }
             // Only meaningful once the strip has overflowed, which it cannot
@@ -5765,6 +5944,7 @@ impl AppState {
         window.tree = self.win().tree.clone();
         window.tree.set_selection(Vec::new());
         window.tree.set_anchor(None);
+        window.tree.set_cursor(None);
         window.tree.reveal = None;
         window.tree.located = None;
         self.windows.push(window);
@@ -9472,9 +9652,18 @@ fn wrote_user_file(
 
 fn pane_of(action: &Action) -> Option<Pane> {
     match action {
-        Action::SelectPath { .. } | Action::ToggleDir { .. } | Action::RevealInTree(_) => {
-            Some(Pane::Sidebar)
-        }
+        Action::SelectPath { .. }
+        | Action::ToggleDir { .. }
+        | Action::RevealInTree(_)
+        // The keyboard's own gestures say it too, so a chord that moves a row
+        // keeps the keyboard in the tree the way a click on one does. Not
+        // `FocusPane`, which says where it is going itself, and not
+        // `TreeOpenSelection`, which hands the keyboard on to the file it
+        // opened.
+        | Action::TreeMove { .. }
+        | Action::TreeExpand
+        | Action::TreeCollapse
+        | Action::TreeSelectAll => Some(Pane::Sidebar),
         Action::SelectTab(_)
         | Action::PlaceCursor { .. }
         | Action::ExtendCursor { .. }
@@ -17057,6 +17246,90 @@ mod tests {
         state.apply(Action::TreeLocateFaded, &w);
         assert!(state.win().tree.located.is_none());
         assert_eq!(state.win().tree.reveal.as_deref(), Some(wanted.as_path()));
+    }
+
+    /// The sidebar's chords mean the sidebar, and only while it has the
+    /// keyboard. Unresolved they are `None`, which is what leaves the key
+    /// unconsumed for the editor — a bare Down is a row here and a line there,
+    /// and neither file has to know about the other.
+    #[test]
+    fn the_trees_chords_are_the_trees_only_while_it_has_the_keyboard() {
+        use crate::keymap::Command;
+        use crate::state::filetree::{DirListing, FsEntry};
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let root = PathBuf::from("/p");
+        state.win_mut().tree.reset(root.clone());
+        state.tree_cache.listings.insert(
+            root.clone(),
+            DirListing {
+                entries: ["a.rs", "b.rs"]
+                    .into_iter()
+                    .map(|name| FsEntry {
+                        path: root.join(name),
+                        name: name.into(),
+                        is_dir: false,
+                        is_link: false,
+                    })
+                    .collect(),
+                error: None,
+            },
+        );
+
+        // Working in the editor: the tree's commands resolve to nothing, so
+        // the chords they are on are never eaten.
+        assert_eq!(state.win().pane, Pane::Editor);
+        assert!(!state.tree_has_keyboard());
+        let down = Command::TreeMove { back: false, extend: false };
+        assert!(down.to_action(&state).is_none());
+
+        // Going there is a command like any other, and the keyboard follows.
+        state.apply(
+            Action::RunCommand(Command::Focus(Pane::Sidebar)),
+            &w,
+        );
+        assert!(state.tree_has_keyboard());
+        assert!(down.to_action(&state).is_some());
+
+        // Down from nothing lands on the first row — the root — and picks it.
+        state.apply(Action::TreeMove { back: false, extend: false }, &w);
+        assert_eq!(
+            state.win().tree.cursor().map(|at| at.path.clone()),
+            Some(root.clone())
+        );
+        // Right steps into a folder that is already open, which is the same
+        // key doing the same thing one level down.
+        state.apply(Action::TreeExpand, &w);
+        assert_eq!(
+            state.win().tree.selection(),
+            [Place::new(root.clone(), root.join("a.rs"))]
+        );
+        state.apply(Action::TreeMove { back: false, extend: false }, &w);
+        assert_eq!(
+            state.win().tree.selection(),
+            [Place::new(root.clone(), root.join("b.rs"))]
+        );
+
+        // Shift extends from the anchor rather than moving it, exactly as a
+        // shift-click does: two rows picked, and the cursor on the far end.
+        state.apply(Action::TreeMove { back: true, extend: true }, &w);
+        assert_eq!(
+            state.win().tree.selection(),
+            [
+                Place::new(root.clone(), root.join("a.rs")),
+                Place::new(root.clone(), root.join("b.rs")),
+            ]
+        );
+        assert_eq!(
+            state.win().tree.cursor().map(|at| at.path.clone()),
+            Some(root.join("a.rs"))
+        );
+
+        // And the keyboard goes back to the editor when asked, which puts the
+        // tree's chords out of reach again.
+        state.apply(Action::FocusPane(Pane::Editor), &w);
+        assert!(!state.tree_has_keyboard());
+        assert!(down.to_action(&state).is_none());
     }
 
     /// A preference belongs to the window it was changed in. A second window

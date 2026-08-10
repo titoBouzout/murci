@@ -36,6 +36,11 @@ pub enum Target {
     /// selected folder stands for everything under it. Commands that can only
     /// mean one thing (rename, duplicate) take the first.
     Paths(Vec<PathBuf>),
+    /// One row of the file tree, as a row: the path and the root it hangs
+    /// under. What a click on the tree resolves against — a folder promoted out
+    /// of a root you are still showing is on screen twice, and picking one of
+    /// them is not picking the other, so a path alone cannot say which was hit.
+    Row(crate::state::filetree::Place),
     /// Where a click landed: the view that was clicked, and the character
     /// under the pointer. Only the widget that laid the text out can work
     /// either out, so it resolves the command itself rather than dispatch
@@ -145,6 +150,28 @@ pub enum Command {
     Select(SelectMode),
     /// Expand the target folder, or fold it back up.
     ToggleDir,
+
+    // ---- the sidebar's keyboard ------------------------------------------
+    //
+    // These mean something only while the file tree has the keyboard, and they
+    // say so by resolving to nothing when it does not — which is also what
+    // leaves the key for whatever else wants it, since a chord with nothing to
+    // do is not consumed. That is why a bare Down can move a row here and a
+    // caret in the editor without either knowing about the other, and why they
+    // are bound in a file of their own.
+    /// Move the tree's cursor a row, picking what it lands on. `extend` takes
+    /// the run from the anchor, as a shift-click does.
+    TreeMove { back: bool, extend: bool },
+    /// Open a shut folder, or step into an open one.
+    TreeExpand,
+    /// Shut an open folder, or go up to the folder holding it.
+    TreeCollapse,
+    /// Enter on the selection: files open, folders open and shut.
+    TreeOpen,
+    /// Pick every row the tree is showing.
+    TreeSelectAll,
+    /// Hand the keyboard to one half of the window.
+    Focus(crate::state::window::Pane),
     NewFileHere,
     NewFolderHere,
     Rename,
@@ -453,6 +480,18 @@ impl Command {
             ("Compare Two Files".into(), Command::Compare),
             ("Open File Under Cursor".into(), Command::OpenUnderCursor),
             ("Locate in Sidebar".into(), Command::Locate),
+            // The two halves, by name: the motions inside the tree are not
+            // here — nobody looks up "move down a row" — but "put the keyboard
+            // over there" is a thing to ask for, and it is how the sidebar is
+            // reached without the pointer.
+            (
+                "Focus Sidebar".into(),
+                Command::Focus(crate::state::window::Pane::Sidebar),
+            ),
+            (
+                "Focus Editor".into(),
+                Command::Focus(crate::state::window::Pane::Editor),
+            ),
             ("Next Tab".into(), Command::NextTab),
             ("Previous Tab".into(), Command::PrevTab),
             ("Move Tab Left".into(), Command::MoveTab(-1)),
@@ -914,6 +953,20 @@ impl Command {
             "toggle_path_selection" | "add_to_selection" => Command::Select(SelectMode::Toggle),
             "extend_path_selection" | "select_to" => Command::Select(SelectMode::Range),
             "toggle_dir" | "toggle_folder" => Command::ToggleDir,
+            // `by` is a direction, not a distance: a row is a row, and paging
+            // is a different question from stepping.
+            "tree_move" => Command::TreeMove {
+                back: integer("by", 1)? < 0,
+                extend: flag("extend")?,
+            },
+            "tree_expand" | "tree_in" => Command::TreeExpand,
+            "tree_collapse" | "tree_out" => Command::TreeCollapse,
+            "tree_open" => Command::TreeOpen,
+            "tree_select_all" => Command::TreeSelectAll,
+            "focus_sidebar" | "focus_tree" => {
+                Command::Focus(crate::state::window::Pane::Sidebar)
+            }
+            "focus_editor" => Command::Focus(crate::state::window::Pane::Editor),
             "new_file_here" => Command::NewFileHere,
             "new_folder_here" => Command::NewFolderHere,
             "rename" => Command::Rename,
@@ -1245,9 +1298,17 @@ impl Command {
         // thing pointed at is the view that was clicked — a popup showing
         // another file is that file, not the tab behind it. `tab` is the
         // fallback for a command resolved with nothing focused at all.
+        //
+        // And when nothing was pointed at but the *sidebar* has the keyboard,
+        // it is the tree's selection: Delete and F2 pressed in the tree are
+        // about the rows that are picked there, not about the file that
+        // happens to be open in the half the user is not in. Same commands,
+        // same names, same menu entries — the pane says which they mean.
         let paths = || -> Vec<PathBuf> {
             match target {
                 Target::Paths(paths) if !paths.is_empty() => paths.clone(),
+                Target::Row(place) => vec![place.path.clone()],
+                _ if state.tree_has_keyboard() => state.tree().targets(),
                 _ => view
                     .or(tab)
                     .and_then(|t| state.doc_of(t))
@@ -1258,6 +1319,14 @@ impl Command {
         };
         // The one file a command that cannot mean several acts on.
         let path = || -> Option<PathBuf> { paths().into_iter().next() };
+        // The row that was clicked, when a click on the tree is what resolved
+        // this command.
+        let row = || -> Option<crate::state::filetree::Place> {
+            match target {
+                Target::Row(place) => Some(place.clone()),
+                _ => None,
+            }
+        };
         // Same, as a non-empty list, or nothing to do.
         let some_paths = || -> Option<Vec<PathBuf>> {
             let paths = paths();
@@ -1398,14 +1467,54 @@ impl Command {
                 op: *op,
                 paths: some_paths()?,
             },
-            // A command names a path; it has not pointed at a row, so the
-            // row nearest to that path is the one it means.
+            // A command that pointed at a row means *that* row; one that only
+            // names a path has not, so the row nearest to the path is the one
+            // it means (`root: None`, which the tree resolves).
             Command::Select(mode) => Action::SelectPath {
-                root: None,
+                root: row().map(|place| place.root),
                 path: path()?,
                 mode: *mode,
             },
-            Command::ToggleDir => Action::ToggleDir { root: None, path: dir()? },
+            Command::ToggleDir => Action::ToggleDir {
+                root: row().map(|place| place.root),
+                path: dir()?,
+            },
+            // Nothing to do unless the tree has the keyboard — which is how a
+            // bare Down is a row here and a line in the editor: unresolved, the
+            // chord is never consumed, so it reaches whatever else wants it.
+            Command::TreeMove { back, extend } => {
+                state.tree_has_keyboard().then_some(())?;
+                Action::TreeMove { back: *back, extend: *extend }
+            }
+            Command::TreeExpand => {
+                state.tree_has_keyboard().then_some(())?;
+                Action::TreeExpand
+            }
+            Command::TreeCollapse => {
+                state.tree_has_keyboard().then_some(())?;
+                Action::TreeCollapse
+            }
+            Command::TreeOpen => {
+                state.tree_has_keyboard().then_some(())?;
+                Action::TreeOpenSelection
+            }
+            Command::TreeSelectAll => {
+                state.tree_has_keyboard().then_some(())?;
+                Action::TreeSelectAll
+            }
+            // Going to the sidebar also puts it on screen, so it is always
+            // something to do. Coming back is nothing to do when the editor
+            // already has the keyboard, which leaves Escape there for whatever
+            // owns it — a popup, a search bar, the extra carets.
+            Command::Focus(pane) => match pane {
+                crate::state::window::Pane::Sidebar => {
+                    Action::FocusPane(crate::state::window::Pane::Sidebar)
+                }
+                crate::state::window::Pane::Editor => {
+                    (state.win().pane != crate::state::window::Pane::Editor).then_some(())?;
+                    Action::FocusPane(crate::state::window::Pane::Editor)
+                }
+            },
             Command::SetLanguage(language) => Action::SetLanguage(*language),
             Command::SetSyntax(name) => {
                 Action::SetSyntax(name.as_deref().map(std::sync::Arc::from))

@@ -1,0 +1,20 @@
+// What a click on a row means. The sidebar's half of `mousemap.json`, kept
+// beside its keyboard for the same reason: these chords are about a row, and a
+// row is a thing only the tree has.
+//
+// The gestures every file manager has — click picks, ctrl+click adds or
+// removes one, shift+click takes the run from the last one — and a double
+// click opens: walking the tree with the pointer does not litter the tab bar
+// with files you were only looking at.
+//
+// Two gestures are not chords and so are not here: a click on a folder's icon
+// opens it, because the icon *is* the disclosure control, and dragging a row
+// carries it. Both are about where on the row the pointer landed, which a
+// chord cannot say.
+[
+  { "keys": "click", "command": "select_path" },
+  { "keys": "ctrl+click", "command": "toggle_path_selection" },
+  { "keys": "shift+click", "command": "extend_path_selection" },
+  { "keys": "doubleclick", "command": "open" },
+  { "keys": "middleclick", "command": "open" }
+]

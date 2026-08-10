@@ -25,11 +25,21 @@ use crate::user::settings::Settings;
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
 
-/// Which half of the window the user is working in.
+/// Which half of the window the user is working in — and so which half the
+/// keyboard belongs to.
 ///
-/// The only thing it answers is what "here" means to a dialog — where a new
-/// file is offered to be saved, where an open dialog starts. Not what has the
-/// keyboard: that is `Window::focus`, and it is about a view.
+/// It answers two questions, and they are the same question. What "here" means
+/// to a dialog: where a new file is offered to be saved, where an open dialog
+/// starts. And what a keystroke means: with the sidebar working in,
+/// `keymap-tree.json` is tried first and a bare Down is a row in the tree; in
+/// the editor it is a line. Nothing sets it directly — `pane_of` reads it off
+/// the actions the user causes, so clicking a row puts the keyboard in the
+/// tree and clicking in the text takes it back, without either widget saying
+/// so.
+///
+/// Still not the same as `Window::focus`, which is *which view* a keystroke
+/// aimed at the editor lands in — a popup is an editor too. This says which
+/// half; that says which of the things in it.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Pane {
     #[default]

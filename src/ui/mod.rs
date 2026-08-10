@@ -159,7 +159,16 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = if blocked {
         Vec::new()
     } else {
-        let mut actions = state.keymap.dispatch(state, ui.ctx());
+        // The sidebar's map first, and only while the file tree has the
+        // keyboard: what it claims is consumed there, and everything it does
+        // not — every chord in `keymap.json` that is not about a row — carries
+        // on to the map below it. So Ctrl+S saves from the sidebar and Down
+        // moves a row, without either file knowing what is in the other.
+        let mut actions = match state.tree_has_keyboard() {
+            true => state.tree_keymap.dispatch(state, ui.ctx()),
+            false => Vec::new(),
+        };
+        actions.extend(state.keymap.dispatch(state, ui.ctx()));
         actions.extend(dropped(ui.ctx()));
         actions
     };

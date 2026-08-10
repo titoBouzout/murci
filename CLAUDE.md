@@ -308,7 +308,10 @@ Concretely, adding behaviour means:
   `mousemap.json` without touching Rust;
 - a row in `Command::catalogue()` when a person would go looking for it by
   name — that list *is* the menu bar, since there is no menu bar;
-- a default binding in `assets/shortcuts/keymap.json` when it deserves a chord;
+- a default binding in `assets/shortcuts/keymap.json` when it deserves a chord —
+  or in `assets/shortcuts/keymap-tree.json` when it is about a row in the
+  sidebar, in which case it also resolves to `None` unless
+  `AppState::tree_has_keyboard`, which is what leaves the key for the editor;
 - a line in the relevant `assets/menus/*.json` when it deserves a menu entry.
 
 Never show a shortcut label in a menu, never call an `Action` constructor from a
@@ -358,7 +361,8 @@ assets/           laid out as the user folder is, so a template and the file it
   theme/          theme.json (the geometry) and colors.json (the interface's
                   colours, which follow the syntax scheme unless pinned)
   syntaxes-colors/  the README: where .tmTheme schemes are dropped in
-  shortcuts/      keymap.json + mousemap.json: the default bindings
+  shortcuts/      keymap.json + mousemap.json: the default bindings, and
+                  keymap-tree.json + mousemap-tree.json, the sidebar's own
   menus/          tab.json, editor.json, tree.json: the context menus,
                   plus git.json, the submenu two of them include by `file`
   session/        folders.json and language-tool.json, the empty lists a fresh
@@ -385,7 +389,9 @@ behaves — `settings.json` being the *application* and `editor.json` the
 *code* — `theme/` (`theme.json` for the geometry and `colors.json` for the
 interface's colours) for how the editor looks and `syntaxes-colors/` for how
 the code looks, `shortcuts/` (`keymap.json`,
-`mousemap.json`) and `menus/` (`tab.json`, `editor.json`, `tree.json`, and
+`mousemap.json`, and `keymap-tree.json` + `mousemap-tree.json`, which are the
+same grammar over the same commands but read *only while the file tree has the
+keyboard* — a bare Down is a row there and a line in the editor) and `menus/` (`tab.json`, `editor.json`, `tree.json`, and
 `git.json`, which the last two pull in with `"file"`) for what
 an input means, `session/` (`session.json`, `folders.json`,
 `language-tool.json` — the files on this machine the prose checker is to leave

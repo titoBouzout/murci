@@ -97,27 +97,53 @@ impl Default for Keymap {
     /// carried as an error rather than a panic — an editor that starts with no
     /// shortcuts still beats one that does not start.
     fn default() -> Self {
+        Keymap::built(&[
+            (user::DEFAULT_KEYMAP, "built-in keymap"),
+            (user::DEFAULT_MOUSEMAP, "built-in mousemap"),
+        ])
+    }
+}
+
+impl Keymap {
+    fn built(defaults: &[(&str, &str)]) -> Keymap {
         let mut keymap = Keymap {
             bindings: Vec::new(),
             has_wheel: false,
             sources: Vec::new(),
             errors: Vec::new(),
         };
-        keymap.extend_from_json(user::DEFAULT_KEYMAP, "built-in keymap");
-        keymap.extend_from_json(user::DEFAULT_MOUSEMAP, "built-in mousemap");
+        for (text, origin) in defaults {
+            keymap.extend_from_json(text, origin);
+        }
         keymap
     }
-}
 
-impl Keymap {
+    /// The sidebar's map: what a chord means while the file tree has the
+    /// keyboard. Its own map rather than a corner of the other one, because
+    /// the same chord means something else in each — it is dispatched first
+    /// and only when the tree has the keyboard, so what it does not claim
+    /// falls through to `keymap.json` and to the editor.
+    pub fn tree() -> Keymap {
+        Keymap::built(&[
+            (user::DEFAULT_KEYMAP_TREE, "built-in tree keymap"),
+            (user::DEFAULT_MOUSEMAP_TREE, "built-in tree mousemap"),
+        ])
+    }
+
     /// Built-ins, then the user folder's files layered on top. Two small reads
     /// of files the user wrote by hand; neither is proportional to anything.
     pub fn load() -> Keymap {
-        let mut keymap = Keymap::default();
-        for path in [user::keymap_path(), user::mousemap_path()]
-            .into_iter()
-            .flatten()
-        {
+        Keymap::default().layer([user::keymap_path(), user::mousemap_path()])
+    }
+
+    /// The same for the sidebar's pair.
+    pub fn load_tree() -> Keymap {
+        Keymap::tree().layer([user::keymap_tree_path(), user::mousemap_tree_path()])
+    }
+
+    fn layer(mut self, paths: [Option<PathBuf>; 2]) -> Keymap {
+        let keymap = &mut self;
+        for path in paths.into_iter().flatten() {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     keymap.extend_from_json(&text, &path.display().to_string());
@@ -128,7 +154,7 @@ impl Keymap {
                 Err(err) => keymap.errors.push(format!("{}: {err}", path.display())),
             }
         }
-        keymap
+        self
     }
 
     fn extend_from_json(&mut self, text: &str, origin: &str) {
@@ -461,6 +487,20 @@ mod tests {
         let keymap = Keymap::default();
         assert!(keymap.errors.is_empty(), "{:?}", keymap.errors);
         assert!(keymap.has_wheel);
+    }
+
+    /// The sidebar's pair the same way, and with the clicks it needs actually
+    /// bound: the tree resolves a click by asking this map what it is, so a
+    /// map with no `click` in it is a tree that cannot be selected in.
+    #[test]
+    fn the_trees_defaults_parse_cleanly() {
+        let keymap = Keymap::tree();
+        assert!(keymap.errors.is_empty(), "{:?}", keymap.errors);
+        assert!(keymap.click(Modifiers::NONE, Button::Left, 1).is_some());
+        assert!(keymap.click(Modifiers::NONE, Button::Left, 2).is_some());
+        // And nothing in it turns the wheel, which is what lets dispatch skip
+        // the event scan for this map every frame.
+        assert!(!keymap.has_wheel);
     }
 
     #[test]

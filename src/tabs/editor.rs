@@ -1389,7 +1389,14 @@ fn draw(
         // times over for a window nobody is looking at — the whole of what
         // this editor was doing while it sat idle behind something else. It
         // stays drawn, solid, so the window still shows where you were.
-        let has_keyboard = ui.ctx().input(|i| i.viewport().focused).unwrap_or(true);
+        // The sidebar having the keyboard is the same thing said inside one
+        // window: while the file tree is what the arrows move in, typing does
+        // not land here either, and two things drawn as though they had the
+        // keyboard — a ring on a row and a blinking caret — is the interface
+        // lying to whichever of them the user is not in. The caret stays,
+        // solid, saying where you were.
+        let has_keyboard = ui.ctx().input(|i| i.viewport().focused).unwrap_or(true)
+            && state.win().pane == crate::state::window::Pane::Editor;
         // Every caret blinks on the same beat: out of phase they read as
         // separate cursors rather than one multi-caret edit.
         //
@@ -2106,7 +2113,12 @@ fn draw(
         &mut actions,
     );
 
-    if cx.is_active_tab {
+    // And not while the *sidebar* has the keyboard: the tree's map claims the
+    // chords it wants, but a letter is not a chord — held on to here it would
+    // be typed into the document behind a user who is looking at the file
+    // tree. So the editor gives the keyboard up for as long as the other half
+    // has it, and takes it back the moment the pane does.
+    if cx.is_active_tab && state.win().pane == crate::state::window::Pane::Editor {
         // The text area is a focusable widget like any other, and while it is
         // the view being typed into it holds egui's keyboard focus: without
         // that, egui has nowhere to send Tab and hands it to its own focus

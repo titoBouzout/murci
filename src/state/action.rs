@@ -543,8 +543,28 @@ pub enum Action {
     RevealInTree(PathBuf),
     /// The panel has scrolled to what a reveal asked for; stop asking.
     TreeRevealed,
+    /// The same for a row the keyboard moved to, which is brought into view
+    /// with the least scroll rather than centred.
+    TreeFollowed,
     /// The tint on the located row has faded out; forget which row it was.
     TreeLocateFaded,
+    /// Move the tree's keyboard cursor one row, and pick what it lands on.
+    /// `extend` takes the run from the anchor instead, exactly as a shift-click
+    /// does — the keyboard and the pointer are the same three gestures.
+    TreeMove { back: bool, extend: bool },
+    /// Right on a row: open a shut folder, step into an open one, and do
+    /// nothing on a file.
+    TreeExpand,
+    /// Left on a row: shut an open folder, else go up to the folder holding it.
+    TreeCollapse,
+    /// Enter on the selection: files open, folders open and shut.
+    TreeOpenSelection,
+    /// Pick every row the tree is showing. Proportional to what is expanded,
+    /// which is what the answer is proportional to.
+    TreeSelectAll,
+    /// Give the keyboard to one half of the window. What arrows and Enter mean
+    /// depends on which half has it, so it is a thing the user can say.
+    FocusPane(crate::state::window::Pane),
     /// Ask for a name, then create. The dialog runs off the UI thread.
     NewFileIn(PathBuf),
     NewFolderIn(PathBuf),
