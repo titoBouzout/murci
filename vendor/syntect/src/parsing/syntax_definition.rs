@@ -33,9 +33,25 @@ pub struct ContextId {
 /// Some useful public fields are the `name` field which is a human readable name to display in
 /// syntax lists, and the `hidden` field which means hide this syntax from any lists because it is
 /// for internal use.
+/// TEXT-EDITOR FORK: what a definition that does not say is.
+pub(crate) fn version_one() -> u8 {
+    1
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SyntaxDefinition {
     pub name: String,
+    /// TEXT-EDITOR FORK: the `version:` the definition declares — 1 unless it
+    /// says otherwise, and 2 for 172 of the 198 Sublime ships.
+    ///
+    /// Sublime's version 2 corrects five things about how `embed_scope`, `set`
+    /// and `clear_scopes` stack: upstream `syntect` never read the key and
+    /// implements the version 1 reading of all five. Reading it is separate
+    /// from acting on it, and this is the reading — the parser has to be able
+    /// to ask which reading a *context* was written for, and a context knows
+    /// the syntax it came from.
+    #[serde(default = "version_one")]
+    pub version: u8,
     pub file_extensions: Vec<String>,
     pub scope: Scope,
     pub first_line_match: Option<String>,

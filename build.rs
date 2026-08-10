@@ -155,9 +155,20 @@ fn main() {
         .expect("writing the syntax dump");
     // Where Sublime's own definitions start in the set, so the editor can
     // prefer them by name without having to ask each one where it came from.
+    //
+    // And the `version:` each of them declared, in set order. It travels
+    // beside the dump rather than in it: a dump is `bincode`, so a field added
+    // to `SyntaxReference` cannot be read out of one written before it — and
+    // `two-face`'s dump, read a few lines above, is exactly such a dump. Both
+    // are written as source rather than as data because they are constants the
+    // editor should not have to parse anything to know.
     std::fs::write(
         out.join("boundary.rs"),
-        format!("pub const SUBLIME_FROM: usize = {sublime_from};\n"),
+        format!(
+            "pub const SUBLIME_FROM: usize = {sublime_from};\n\
+             pub const VERSIONS: &[u8] = &{:?};\n",
+            set.versions()
+        ),
     )
     .expect("writing the syntax boundary");
     std::fs::write(out.join("sublimehq.report"), report.join("\n") + "\n")

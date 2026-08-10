@@ -51,6 +51,18 @@ pub struct SyntaxSet {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SyntaxReference {
     pub name: String,
+    /// TEXT-EDITOR FORK: the `version:` the definition declared. See
+    /// [`SyntaxDefinition::version`].
+    ///
+    /// **Never serialized**, and that is not an oversight. A dump is `bincode`,
+    /// which writes a struct as its fields back to back with nothing naming
+    /// them, so a field added here cannot be read out of a dump written before
+    /// it — and one such dump is `two-face`'s, which this build reads at
+    /// compile time. The version travels beside the dump instead: `build.rs`
+    /// writes the table, and `syntax::sublime` puts it back with
+    /// [`SyntaxSet::set_versions`] after loading.
+    #[serde(skip, default = "crate::parsing::syntax_definition::version_one")]
+    pub version: u8,
     pub file_extensions: Vec<String>,
     pub scope: Scope,
     pub first_line_match: Option<String>,
@@ -157,6 +169,32 @@ impl SyntaxSet {
     /// The list of syntaxes in the set
     pub fn syntaxes(&self) -> &[SyntaxReference] {
         &self.syntaxes[..]
+    }
+
+    /// TEXT-EDITOR FORK: the `version:` each syntax declared, in set order.
+    ///
+    /// What [`SyntaxSet::set_versions`] takes back, and what has to be written
+    /// down beside a dump — see [`SyntaxReference::version`] for why it cannot
+    /// simply be in one.
+    pub fn versions(&self) -> Vec<u8> {
+        self.syntaxes.iter().map(|syntax| syntax.version).collect()
+    }
+
+    /// TEXT-EDITOR FORK: puts the versions back after reading a dump.
+    ///
+    /// In set order, and a set longer than the table keeps version 1 for the
+    /// rest — which is exactly what happens to a definition of the user's
+    /// merged in after the table was written, and it is the right answer for
+    /// one: a file with no `version:` in it is version 1.
+    ///
+    /// The alternative, `into_builder` and `build` again, unlinks and relinks
+    /// every context in the set to change one byte per syntax. That is the four
+    /// hundred milliseconds the merged-folder cache exists to avoid paying, and
+    /// it would then be paid by every start of every install.
+    pub fn set_versions(&mut self, versions: &[u8]) {
+        for (syntax, version) in self.syntaxes.iter_mut().zip(versions) {
+            syntax.version = *version;
+        }
     }
 
     #[cfg(feature = "metadata")]
@@ -342,6 +380,7 @@ impl SyntaxSet {
 
         for syntax in syntaxes {
             let SyntaxReference {
+                version,
                 name,
                 file_extensions,
                 scope,
@@ -361,6 +400,7 @@ impl SyntaxSet {
             }
 
             let syntax_definition = SyntaxDefinition {
+                version,
                 name,
                 file_extensions,
                 scope,
@@ -685,6 +725,7 @@ impl SyntaxSetBuilder {
 
         for (syntax_index, syntax_definition) in syntax_definitions.into_iter().enumerate() {
             let SyntaxDefinition {
+                version,
                 name,
                 file_extensions,
                 scope,
@@ -715,6 +756,7 @@ impl SyntaxSetBuilder {
             }
 
             let syntax = SyntaxReference {
+                version,
                 name,
                 file_extensions,
                 scope,

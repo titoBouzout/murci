@@ -1,6 +1,6 @@
 # vendor/syntect — our fork
 
-A copy of the `syntect` crate, version **5.3.0**, with **five changes**, all in
+A copy of the `syntect` crate, version **5.3.0**, with **six changes**, all in
 `src/parsing/` and one of them a four-line addition to `src/dumps.rs`.
 Everything else is upstream byte for byte, minus `examples/`, `tests/`,
 `benches/` and their `Cargo.toml` sections, which reference test data the
@@ -121,6 +121,31 @@ editor caches its merged set in one file with a fingerprint in front of the
 dump, so that the two cannot be found disagreeing, and that needs somewhere to
 write a dump that is not the start of a file.
 
+## 6. The version each definition declares — `syntax_definition.rs`, `yaml_load.rs`, `syntax_set.rs`
+
+`version: 2` in a `.sublime-syntax` says which reading of five scope-stacking
+behaviours the definition was written against. Upstream never reads the key.
+
+`SyntaxDefinition::version` is read from the YAML and carried across `build`
+and `into_builder` onto `SyntaxReference::version`, so the parser can ask which
+reading the syntax a *context* belongs to was written for.
+
+`SyntaxReference::version` is **`#[serde(skip)]`, and must stay that way.** A
+dump is `bincode`: fields are written back to back with nothing naming them, so
+a field added to a serialized struct cannot be read out of a dump written
+before it — and `two-face`'s dump, which this fork reads at build time, is such
+a dump. The version travels *beside* a dump instead: `SyntaxSet::versions`
+hands the table out, `SyntaxSet::set_versions` puts it back, `build.rs` writes
+it into `boundary.rs` next to `SUBLIME_FROM`, and the editor's merged-folder
+cache keeps it in its own header. `set_versions` exists so that this costs one
+byte written per syntax rather than `into_builder` + `build`, which unlinks and
+relinks every context in the set — four hundred milliseconds to change 387
+bytes.
+
+Nothing acts on the version yet: all five behaviours are still read the version
+1 way. This is the plumbing, landed on its own so that the five can be taken
+one at a time on top of something that is already known to work.
+
 ## Moving it to a new version
 
 1. Fetch the new `syntect` and copy it over `vendor/syntect`, then delete
@@ -130,7 +155,7 @@ write a dump that is not the start of a file.
    from its `Cargo.toml`. Keep `assets/`: `default-syntaxes` includes it.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the four changes **by hand**, reading them out of this file. By
+3. Re-apply the six changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. The version must be the one `two-face` resolves (`cargo tree -i syntect`),
@@ -152,6 +177,9 @@ five, and 172 of upstream's 198 definitions declare version 2. It is not
 academic: `embed_scope` is written 353 times across 49 of them, `clear_scopes`
 175 times across 48 — JavaScript, JSON, Go, C# among them.
 
+**The plumbing is now in — change 6 above.** What is left is the five
+behaviours themselves.
+
 **An earlier note here said this was blocked. It was wrong, and the reason it
 was wrong is worth keeping.** The claim was that the parser would have to know
 each syntax's version and there was nowhere to put it, because adding a field
@@ -170,8 +198,8 @@ so each needs a hand-built pair of definitions and a test that pins the
 difference. That is a piece of work in its own right, and stacking it on top of
 `branch`/`fail` in one go is how a subtle regression gets buried.
 
-If you do it: put `version: u8` on `SyntaxDefinition` (which is never
-serialized) and on `SyntaxReference` behind `#[serde(skip)]`, carry it across
-`build`/`into_builder`, and have `build.rs` emit the table beside the dump the
-way it already emits `SUBLIME_FROM`. Then take the five one at a time, each
-with its test. Do it with Sublime open beside you.
+The way in is `SyntaxReference::version`, which is already there and already
+right on every definition in the set. Take the five one at a time, each with a
+hand-built pair of definitions — one version 1, one version 2, otherwise
+identical — and a test that pins the difference in the scope stack a line comes
+out with. Do it with Sublime open beside you.

@@ -36,6 +36,11 @@ static COMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sublimehq.pac
 // `SUBLIME_FROM`: where Sublime's own definitions start in the set. Everything
 // before it is `two-face`'s, everything after it is the user's. Written by
 // `build.rs`, which is the only thing that knows the order it added them in.
+//
+// `VERSIONS`: the `version:` each of them declared, in the same order. It is
+// here rather than in the dump because a dump is `bincode` and one of the
+// dumps this build reads is `two-face`'s, written against a `SyntaxReference`
+// without the field.
 include!(concat!(env!("OUT_DIR"), "/boundary.rs"));
 
 /// What the build made of them: the commit, the counts, and every definition
@@ -157,7 +162,15 @@ impl Syntaxes {
     /// building a set beside it would read the temporary folder too.
     fn load_from(user: Option<&Path>) -> Syntaxes {
         let compiled = || -> SyntaxSet {
-            syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set")
+            let mut set: SyntaxSet =
+                syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set");
+            // What each definition declared `version:` to be. It cannot be in
+            // the dump — see `SyntaxReference::version` — so `build.rs` wrote
+            // the table beside it, in set order, and this is where the two are
+            // put back together. Cheap: one byte written per syntax, no
+            // relinking, and nothing else in the load path touches it.
+            set.set_versions(VERSIONS);
+            set
         };
         let set = compiled();
         let user_from = set.syntaxes().len();
@@ -373,6 +386,12 @@ impl Syntaxes {
 fn fingerprint(dir: &std::path::Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = rustc_hash::FxHasher::default();
+    // What the file's *layout* is, so that changing it is not a file this
+    // build has to be able to tell from one it wrote. There is one version of
+    // this editor and no migrations: a cache written before the versions table
+    // went into the header simply does not match, and the next start pays the
+    // four hundred milliseconds once and writes the new one.
+    "mark+versions+dump".hash(&mut hasher);
     COMPILED.len().hash(&mut hasher);
     let mut files = Vec::new();
     collect_definitions(dir, &mut files, 0);
@@ -428,11 +447,19 @@ fn collect_definitions(
 /// again.
 fn merged_cache(at: &std::path::Path, mark: u64) -> Option<SyntaxSet> {
     let bytes = std::fs::read(at).ok()?;
-    let (head, dump) = bytes.split_at_checked(8)?;
+    let (head, rest) = bytes.split_at_checked(8)?;
     if u64::from_le_bytes(head.try_into().ok()?) != mark {
         return None;
     }
-    syntect::dumps::from_uncompressed_data(dump).ok()
+    // Then the versions, which a dump cannot carry: how many, and then one
+    // byte each. The count is part of what the fingerprint above has already
+    // agreed to, so a file that gets this far is one this build wrote.
+    let (count, rest) = rest.split_at_checked(4)?;
+    let count = u32::from_le_bytes(count.try_into().ok()?) as usize;
+    let (versions, dump) = rest.split_at_checked(count)?;
+    let mut set: SyntaxSet = syntect::dumps::from_uncompressed_data(dump).ok()?;
+    set.set_versions(versions);
+    Some(set)
 }
 
 /// Kept in `session/`, with the other two files the editor writes for itself —
@@ -444,6 +471,9 @@ fn save_merged_cache(path: &std::path::Path, mark: u64, set: &SyntaxSet) {
         let _ = std::fs::create_dir_all(parent);
     }
     let mut bytes = mark.to_le_bytes().to_vec();
+    let versions = set.versions();
+    bytes.extend((versions.len() as u32).to_le_bytes());
+    bytes.extend(&versions);
     if syntect::dumps::dump_uncompressed_to_writer(set, &mut bytes).is_ok() {
         let _ = std::fs::write(path, bytes);
     }
@@ -453,7 +483,10 @@ fn save_merged_cache(path: &std::path::Path, mark: u64, set: &SyntaxSet) {
 /// layered on. For tests that need to ask what shipping looks like.
 #[cfg(test)]
 pub fn compiled_set() -> SyntaxSet {
-    syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set")
+    let mut set: SyntaxSet =
+        syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set");
+    set.set_versions(VERSIONS);
+    set
 }
 
 /// Where a user drops `.sublime-syntax` files of their own. A language the
@@ -1087,6 +1120,16 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
                 "fn append_linked",
             ),
+            (
+                "the version each definition declares",
+                include_str!("../../vendor/syntect/src/parsing/yaml_load.rs"),
+                "version: match get_key",
+            ),
+            (
+                "the version each definition declares",
+                include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
+                "fn set_versions",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1110,7 +1153,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 15,
+            marked >= 20,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -1175,6 +1218,83 @@ mod tests {
             merged_cache(&cache, fingerprint(&root.join("syntaxes"))).is_none(),
             "an edited folder was taken for the one that was cached"
         );
+
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// Each definition knows which reading of Sublime's rules it was written
+    /// against, and knows it wherever the set came from.
+    ///
+    /// Nothing acts on this yet — the parser still reads all five behaviours
+    /// the version 1 way — so what is asserted is the plumbing, which is the
+    /// part that can be silently wrong. The version cannot travel in a dump
+    /// (`SyntaxReference::version` says why), so it is written beside one and
+    /// put back on load, and there are two dumps: the one compiled in and the
+    /// merged-folder cache in the user's own folder. A table that reaches the
+    /// first and not the second would work perfectly on every install with an
+    /// empty `syntaxes/` folder, which is nearly all of them.
+    #[test]
+    fn a_definition_carries_the_version_it_was_written_against() {
+        if without_sublimes_definitions("a_definition_carries_the_version_it_was_written_against") {
+            return;
+        }
+        let syntaxes = syntaxes();
+        let two = syntaxes
+            .set()
+            .syntaxes()
+            .iter()
+            .filter(|syntax| syntax.version == 2)
+            .count();
+        // 172 of upstream's 198 declare it today. A floor, because upstream
+        // moves — but a high one, because "the table is all ones" is the way
+        // this breaks and it would sail past a floor of one.
+        assert!(two > 100, "only {two} definitions came out as version 2");
+        assert!(
+            syntaxes
+                .set()
+                .syntaxes()
+                .iter()
+                .all(|syntax| syntax.version == 1 || syntax.version == 2),
+            "a version nobody has defined got in"
+        );
+        // `two-face`'s are version 1: `bat` built that dump against the
+        // version 1 semantics, whatever the definitions said at the time.
+        let older = &syntaxes.set().syntaxes()[..SUBLIME_FROM];
+        assert!(
+            older.iter().all(|syntax| syntax.version == 1),
+            "a definition from two-face claims to be version 2"
+        );
+
+        // And through the user's folder, which is the other dump. The
+        // definition here declares version 2, so the table cannot come from
+        // the build: it has to have survived being merged, written to
+        // `session/syntaxes.bin` and read back out of it.
+        let root = std::env::temp_dir().join(format!(
+            "text-editor-syntax-versions-{}",
+            std::process::id()
+        ));
+        let _ = crate::workers::delete::dir_all(&root);
+        std::fs::create_dir_all(root.join("syntaxes")).unwrap();
+        std::fs::write(
+            root.join("syntaxes/Versioned.sublime-syntax"),
+            "%YAML 1.2\n---\nname: Versioned\nversion: 2\nscope: source.versioned\nfile_extensions: [versioned]\ncontexts:\n  main:\n    - match: 'v'\n      scope: keyword.versioned\n",
+        )
+        .unwrap();
+
+        for pass in ["merged", "out of the cache"] {
+            let syntaxes = Syntaxes::load_from(Some(&root));
+            let found =
+                syntaxes.resolve(None, Language::PlainText, Some(Path::new("a.versioned")), "");
+            assert_eq!(found.syntax.name, "Versioned");
+            assert_eq!(found.syntax.version, 2, "the user's definition, {pass}");
+            let ours = syntaxes
+                .set()
+                .syntaxes()
+                .iter()
+                .filter(|syntax| syntax.version == 2)
+                .count();
+            assert!(ours > two, "ours lost their versions {pass}: {ours} of {two}");
+        }
 
         let _ = crate::workers::delete::dir_all(&root);
     }

@@ -147,6 +147,15 @@ impl SyntaxDefinition {
         }
 
         let defn = SyntaxDefinition {
+            // TEXT-EDITOR FORK: `version: 2` says which reading of five
+            // scope-stacking behaviours the definition was written against.
+            // Anything else — absent, or a number nobody has defined — is
+            // version 1, which is what every definition meant before the key
+            // existed.
+            version: match get_key(h, "version", |x| x.as_i64()) {
+                Ok(2) => 2,
+                _ => 1,
+            },
             name: get_key(h, "name", |x| x.as_str())
                 .unwrap_or_else(|_| fallback_name.unwrap_or("Unnamed"))
                 .to_owned(),
