@@ -395,12 +395,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // only: this row runs across the window, so travel *along* it is the
         // reorder the bar is for, and only travel away from it says the tab is
         // going somewhere that is not this row.
-        let away = match dragging {
-            true => response.interact_pointer_pos().map_or(0.0, |p| {
-                (full.top() - p.y).max(p.y - full.bottom()).max(0.0)
-            }),
-            false => 0.0,
-        };
+        // Asked on the frame the button comes up as well as while it is down —
+        // that is the frame the gesture is answered on, and a tab let go of out
+        // there is a tab that leaves.
+        let away = response.interact_pointer_pos().map_or(0.0, |p| {
+            (full.top() - p.y).max(p.y - full.bottom()).max(0.0)
+        });
         let detached = away > detach;
         let rect = match (dragging, response.interact_pointer_pos()) {
             (true, Some(pos)) => {
@@ -446,7 +446,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 true => ghost = Some((index, rect, response.clone())),
                 false => carried = Some((index, rect, response.clone())),
             }
-            actions.extend(carrying(state, ui, &response));
+            actions.extend(carrying(state, ui, &response, detached));
         } else if visible {
             actions.extend(paint_tab(
                 state,
@@ -476,12 +476,23 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.push(Action::CloseTab(index));
         }
 
-        // Let go of outside the window: the tab leaves with everything it was —
-        // its carets, its selection, where it was scrolled to — for whichever
-        // window it was dropped on, or a window of its own when that was the
-        // desktop. Which of the two it is takes a moment to find out, so the
-        // gesture only says that it happened; `drop_tab` resolves it like every
-        // other gesture here.
+        // Let go of away from the bar: the tab leaves with everything it was —
+        // its carets, its selection, where it was scrolled to.
+        //
+        // Outside the window it goes to whichever window it was dropped on, or
+        // to one of its own when that was the desktop; which of the two it is
+        // takes a moment to find out, so the gesture only says that it happened
+        // and `DropTab` resolves it like every other gesture here.
+        //
+        // Detached but still over this window it goes to a window of its own,
+        // now: the pointer has taken it out of the row — that is what the ghost
+        // following it says — and the window it is over is the one it came out
+        // of, which is the one place a drop cannot mean "put it there". So
+        // pulling a tab into the middle of the screen tears it off, without
+        // having to carry it over the window's edge to say so. `TearOffTab`,
+        // the same command the menu has, which takes itself out for the only
+        // tab of a window: tearing that one off would leave an empty shell
+        // behind and a new window saying exactly what this one already said.
         if response.drag_stopped() {
             ui.data_mut(|d| d.remove::<f32>(grab_id));
             // Nothing is in the air any more, whichever way this ends: the
@@ -493,10 +504,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             let outside = response
                 .interact_pointer_pos()
                 .is_some_and(|p| !ui.ctx().viewport_rect().contains(p));
-            if outside {
-                let dropped =
-                    crate::keymap::Command::DropTab.to_action_for(state, &Target::Tab(index));
-                actions.extend(dropped);
+            let command = match (outside, detached) {
+                (true, _) => Some(crate::keymap::Command::DropTab),
+                (false, true) => Some(crate::keymap::Command::TearOffTab),
+                (false, false) => None,
+            };
+            if let Some(command) = command {
+                actions.extend(command.to_action_for(state, &Target::Tab(index)));
             }
         }
     }
@@ -648,20 +662,39 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 /// and — once it has left the window — telling the other windows so.
 ///
 /// The cursor is the only thing the user can see while the tab is over another
-/// window, because the tab itself is drawn by *this* window and is clipped to
-/// it: past the edge, the pointer is carrying something invisible. So the shape
-/// says what letting go here would do — take it somewhere else, or nothing at
+/// window, because the tab itself is drawn by *this* window and cannot reach
+/// past its edge: out there, the pointer is carrying something invisible. So
+/// the shape says what letting go here would do — take it somewhere else, or
+/// nothing at
 /// all, for the only tab of the only window, which has nowhere to go. It is set
 /// from the window the drag started in even while the pointer is over another
 /// one, which is right: for as long as the button is down that window has the
 /// pointer, and the cursor it asks for is the cursor on the screen.
-fn carrying(state: &AppState, ui: &egui::Ui, response: &egui::Response) -> Vec<Action> {
+///
+/// A detached tab still over this window is the same answer for the same
+/// reason: it is leaving the row either way, and only where it lands differs.
+fn carrying(
+    state: &AppState,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    detached: bool,
+) -> Vec<Action> {
     let Some(pos) = response.interact_pointer_pos() else {
         return Vec::new();
     };
     let outside = !ui.ctx().viewport_rect().contains(pos);
-    let can_leave = state.tab_can_leave();
-    ui.ctx().set_cursor_icon(match (outside, can_leave) {
+    // What letting go here would do, and whether it can: outside, the tab is
+    // looking for a window and the last tab of the last window would only find
+    // the one it is in; detached over this window it is asking for a window of
+    // its own, which the only tab of *this* window cannot be given without
+    // leaving an empty one behind. Worked out here and by `TearOffTab` from the
+    // same two counts, because the cursor must not promise what the drop then
+    // refuses.
+    let can_leave = match outside {
+        true => state.tab_can_leave(),
+        false => state.win().tabs.len() > 1,
+    };
+    ui.ctx().set_cursor_icon(match (outside || detached, can_leave) {
         (true, true) => egui::CursorIcon::Move,
         (true, false) => egui::CursorIcon::NotAllowed,
         // Still in the row it came from, where the drag is a reorder.
