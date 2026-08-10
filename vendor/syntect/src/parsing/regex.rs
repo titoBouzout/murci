@@ -121,29 +121,59 @@ impl Prefilter {
 /// ends at the wrong place — and a lookahead cut short is a *different*
 /// expression, which is the one way this could produce literals that are not
 /// required.
+///
+/// **And the lookahead has to govern the whole pattern.** `(?=X)|Y` is an
+/// alternation whose second branch never sees `X` at all, so `X`'s literals
+/// are required by one reading and by nothing else — this is the shape that
+/// caught it, out of OCaml:
+///
+/// ```text
+/// (?=\b(type|val|external|class|module|end)\b)|^\s*(?m:$)
+/// ```
+///
+/// A blank line matches the right-hand branch and holds none of those words,
+/// so filtering on them skips a search that would have matched. So a `|` left
+/// at depth zero after the group means no prefilter.
 fn lookahead_head(pattern: &str) -> Option<&str> {
     let rest = pattern.strip_prefix("(?=")?;
-    let (mut depth, mut escaped, mut in_class) = (1usize, false, false);
-    for (at, c) in rest.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match c {
-            '\\' => escaped = true,
-            '[' if !in_class => in_class = true,
-            ']' if in_class => in_class = false,
-            '(' if !in_class => depth += 1,
-            ')' if !in_class => {
-                depth -= 1;
-                if depth == 0 {
-                    return (at > 0).then(|| &rest[..at]);
-                }
+    // Where the lookahead group ends, and then whether what follows it is
+    // another way for the whole pattern to match. Two passes, because they are
+    // two questions: the first `)` at depth zero closes the group, and every
+    // later paren belongs to something else — reading them as if they could
+    // still close it is how this returned `\bfn\b)(?<!\.` for
+    // `(?=\bfn\b)(?<!\.)`, which is not an expression at all.
+    let scan = |from: usize, stop_at_depth_zero: bool| -> Option<usize> {
+        let (mut depth, mut escaped, mut in_class) = (1usize, false, false);
+        for (at, c) in rest[from..].char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
             }
-            _ => {}
+            match c {
+                '\\' => escaped = true,
+                '[' if !in_class => in_class = true,
+                ']' if in_class => in_class = false,
+                '(' if !in_class => depth += 1,
+                ')' if !in_class => {
+                    depth -= 1;
+                    if depth == 0 && stop_at_depth_zero {
+                        return Some(from + at);
+                    }
+                }
+                // Only asked for on the second pass, where `depth` starts at
+                // one for the pattern itself: a `|` here is a branch of the
+                // whole pattern, and it never sees the lookahead.
+                '|' if !in_class && depth == 1 && !stop_at_depth_zero => return Some(from + at),
+                _ => {}
+            }
         }
+        None
+    };
+    let end = scan(0, true)?;
+    if end == 0 || scan(end + 1, false).is_some() {
+        return None;
     }
-    None
+    Some(&rest[..end])
 }
 
 /// A region contains text positions for capture groups in a match result.

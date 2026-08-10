@@ -86,6 +86,12 @@ coverage goes from 56% to 67%. It is only ever a *necessary* condition, and
 only ever the leading group — a `(?!…)` says what is not there and rules
 nothing in.
 
+**And only when the lookahead governs the whole pattern.** `(?=X)|Y` matches
+through `Y`, which has never heard of `X`'s literals. That shipped broken for
+one commit and broke Ruby, OCaml and Groovy, all of which write
+`(?=…)|$`: every blank line stopped ending the context it should have ended.
+A `|` left at depth zero after the group now means no prefilter.
+
 `Regex::has_prefilter` is here for one reason and nothing in the parser calls
 it: this is the change that is invisible when it breaks. If `extract` began
 answering `None` for everything, every test would still pass, every file would
@@ -192,6 +198,9 @@ example both ways.
    has the assertion in it — the prefilter against the engine, on every line
    every test parses.
 6. `make bench`, and say in the commit what a line costs before and after.
+   `make conformance` as well: it parses upstream's whole test corpus with the
+   prefilter's `debug_assert` live, which is the only check wide enough to
+   catch a pattern this one crate reads differently from Oniguruma.
 7. Say in the commit which version it moved from and to.
 
 ## What is still not implemented

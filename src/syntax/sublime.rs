@@ -2125,6 +2125,136 @@ contexts:
         }
     }
 
+    /// Every line of upstream's own test corpus, through the parser, with the
+    /// prefilter checking itself against the engine on every search it skips.
+    ///
+    /// `.syntaxes/Tests/` is 8 MB of sample code in a couple of hundred
+    /// languages, written by the people who write the definitions — the widest
+    /// real input this editor has access to. Nothing here asserts what the
+    /// scopes should *be*: upstream's assertions are a language of their own
+    /// (`^^^` columns, `<-`, `@` labels, closing comment tokens) and reading
+    /// them is a piece of work in its own right. What this asserts is the one
+    /// thing that needs no oracle — that the parser gets through all of it, and
+    /// that the `debug_assert` in `Regex::search` never fires.
+    ///
+    /// That is not a small thing. It is exactly what caught
+    /// `a_lookahead_that_only_governs_one_branch_is_not_a_prefilter`: the bug
+    /// had shipped, every test passed, and one OCaml file found it in seconds.
+    /// A prefilter is a claim about every pattern in every definition, and the
+    /// only way to check a claim that wide is to run something that wide.
+    ///
+    /// `#[ignore]`d and named, like the bench and the clipboard tests: half a
+    /// minute is too long to spend on every `cargo test`. `make conformance`
+    /// runs it, and workflow rule 5 asks for it after touching
+    /// `vendor/syntect`.
+    #[test]
+    #[ignore = "half a minute over 8 MB of upstream's tests; make conformance"]
+    fn the_parser_agrees_with_the_engine_over_upstreams_own_tests() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".syntaxes/Tests");
+        if !root.is_dir() {
+            eprintln!(
+                "no corpus at {}: it arrives with the definitions, so this is a \
+                 build that has never had a network. `make syntaxes` fetches it.",
+                root.display()
+            );
+            return;
+        }
+        let mut files = Vec::new();
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("the corpus").flatten() {
+                let path = entry.path();
+                match path.is_dir() {
+                    true => dirs.push(path),
+                    false => files.push(path),
+                }
+            }
+        }
+        files.sort();
+
+        let syntaxes = super::Syntaxes::load();
+        let set = syntaxes.set();
+        let (mut parsed, mut lines, mut unknown) = (0usize, 0usize, 0usize);
+        for file in &files {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            // The first line says which definition the file is for:
+            // `// SYNTAX TEST "Packages/C#/C#.sublime-syntax"`.
+            let Some(named) = text
+                .lines()
+                .next()
+                .and_then(|first| first.split_once("SYNTAX TEST"))
+                .and_then(|(_, rest)| rest.split('"').nth(1))
+            else {
+                continue;
+            };
+            let stem = std::path::Path::new(named)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let Some(syntax) = set.find_syntax_by_name(&stem) else {
+                unknown += 1;
+                continue;
+            };
+            parsed += 1;
+            let mut state = syntect::parsing::ParseState::new(syntax);
+            let mut stack = ScopeStack::new();
+            for line in text.split_inclusive('\n') {
+                lines += 1;
+                let ops = state
+                    .parse_line(line, set)
+                    .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+                for (_, op) in ops {
+                    stack
+                        .apply(&op)
+                        .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+                }
+            }
+        }
+        eprintln!("{parsed} of upstream's test files parsed, {lines} lines, {unknown} for definitions not in the set");
+        // A floor, not a count: upstream adds and removes tests. What it
+        // catches is the corpus quietly not being there, which would make the
+        // whole thing pass by doing nothing.
+        assert!(parsed > 150, "only {parsed} test files were parsed");
+    }
+
+    /// A leading lookahead that governs only one branch of an alternation is
+    /// not a prefilter.
+    ///
+    /// The bug this is here for shipped, and lasted one commit. `(?=X)|Y` can
+    /// match through `Y`, which has never heard of `X`'s literals, so
+    /// filtering the whole pattern on them skips searches that would have
+    /// matched. These are the real patterns it broke — Ruby, OCaml and Groovy,
+    /// where the second branch is `$`: every blank line stopped ending the
+    /// context it should have ended, from there to the end of the file.
+    ///
+    /// It was caught by the `debug_assert` in `search`, which puts every
+    /// rejection to the engine it skipped — but only once a corpus wide enough
+    /// to contain an OCaml file went through it. That is the lesson worth
+    /// keeping more than the fix: the assertion was right and the corpus was
+    /// too small.
+    #[test]
+    fn a_lookahead_that_only_governs_one_branch_is_not_a_prefilter() {
+        use syntect::parsing::Regex;
+        for pattern in [
+            r"(?=(?:end|do)\b(?![?!]))|$",                    // Ruby
+            r"(?=\b(type|and|let|end|val)\b)|(?=^\s*$)",       // OCaml
+            r"(?=\b(type|val|external|class|module|end)\b)|^\s*$", // OCaml
+            r"(?={)|$\n?",                                    // Groovy
+        ] {
+            assert!(
+                !Regex::new(pattern.to_string()).has_prefilter(),
+                "the second branch of {pattern} was filtered on the first branch's literals"
+            );
+        }
+
+        // And the rule is about the *top level* only: an alternation inside
+        // the lookahead is still something every match has to start with.
+        assert!(
+            Regex::new(r"(?=\b(fn|impl|struct)\b)\h++".to_string()).has_prefilter(),
+            "an alternation inside the lookahead is not a reason to give up"
+        );
+    }
+
     /// What `append_linked` drops, and what it keeps back.
     ///
     /// The remap is covered by every definition in the shipped set parsing;
