@@ -7197,9 +7197,11 @@ impl AppState {
             view.set_carets(after.clone());
         }
         self.follow_edits(tab, doc_id, &edits);
-        if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.history.record(Transaction::new(Carets::Of(tab, before, after), edits));
-        }
+        self.record(
+            doc_id,
+            Transaction::new(Carets::Of(tab, before, after), edits),
+            history::Grouping::Alone,
+        );
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
     }
@@ -8234,9 +8236,11 @@ impl AppState {
             v.set_carets(after.clone());
         }
         self.follow_edits(view, doc_id, &edits);
-        if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.history.record(Transaction::new(Carets::Of(view, before, after), edits));
-        }
+        self.record(
+            doc_id,
+            Transaction::new(Carets::Of(view, before, after), edits),
+            history::Grouping::Alone,
+        );
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
         self.set_status(format!("line endings: {}", ending.label()));
@@ -9567,6 +9571,50 @@ impl AppState {
         self.notify_lsp_change(doc_id, w);
     }
 
+    /// Record an edit that has already been applied, and claim whatever
+    /// history was kept for this file first.
+    ///
+    /// The one door, so that "a step is recorded" is one thing and not four.
+    /// The claiming is why it has to be: a history kept for a file — from
+    /// `undo.bin`, or from a tab of it closed earlier — describes the text as
+    /// the buffer was opened with, and the *first* edit is the last moment
+    /// that is still what the buffer holds. Claimed by the keystroke that
+    /// asked for it and nothing else, a restored tab lost its past to the user
+    /// typing one character before pressing Ctrl+Z: the guard would refuse it
+    /// from then on, correctly, for a text it no longer described.
+    ///
+    /// Recorded *underneath* what is about to go on top, which is exactly
+    /// where it belongs — the steps that got the file into the shape it was
+    /// opened in come before the ones that changed it since.
+    ///
+    /// Once per document per session: after the first step the history is not
+    /// empty, and `wants_history` is a field read that says so. Nothing is
+    /// asked of the disk here — a read would answer a frame later, against
+    /// text that has moved on — so this claims what is already in hand and the
+    /// first Ctrl+Z is still what opens the file.
+    fn record(&mut self, doc: DocId, tx: crate::state::history::Transaction, group: history::Grouping) {
+        if self.wants_history(doc) {
+            // The edits are applied by the time a transaction is recorded — a
+            // multi-caret edit has to apply each splice before the next
+            // caret's offsets can be read — so the buffer is already one
+            // keystroke past what the kept history describes. The transaction
+            // says by how much, exactly, which is what the guard is asked
+            // about. Whether the buffer was ahead of its file needs no
+            // arithmetic: a state is what says so, and this transaction has
+            // not been given one yet.
+            let chars = self
+                .docs
+                .get(doc)
+                .map(|d| (d.len_chars() as isize - tx.chars_added()).max(0) as usize);
+            if let Some(chars) = chars {
+                self.claim_history(doc, chars);
+            }
+        }
+        if let Some(document) = self.docs.get_mut(doc) {
+            document.history.record_as(tx, group);
+        }
+    }
+
     /// Whether this document might have a history on disk worth asking for.
     ///
     /// Both stacks empty is almost the whole test, and it is exact: a
@@ -9598,11 +9646,22 @@ impl AppState {
     /// absolute offsets — including one that does not fit, which is a history
     /// of a file this is not and is worth no further questions.
     fn adopt_history(&mut self, doc: DocId) -> bool {
-        let Some(document) = self.docs.get_mut(doc) else { return false };
+        let chars = self.docs.get(doc).map(Document::len_chars);
+        match chars {
+            Some(chars) => self.claim_history(doc, chars),
+            None => false,
+        }
+    }
+
+    /// The same, for a buffer whose text has already moved on by a known
+    /// amount: the guard is about the text the history describes, and that is
+    /// how long it was.
+    fn claim_history(&mut self, doc: DocId, chars: usize) -> bool {
+        let Some(document) = self.docs.get(doc) else { return false };
         let Some(path) = document.path.clone() else { return false };
         let Some(entry) = self.undo_store.take(&path) else { return false };
         let Some(document) = self.docs.get_mut(doc) else { return false };
-        if !entry.stamp.fits(document.len_chars(), document.is_dirty(), document.disk) {
+        if !entry.stamp.fits(chars, document.is_dirty(), document.disk) {
             return false;
         }
         document.adopt(entry.undo, entry.redo);
@@ -9804,10 +9863,11 @@ impl AppState {
             }
         }
         self.follow_edits(tab, doc_id, &edits);
-        if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.history
-                .record_as(Transaction::new(Carets::Of(tab, before, after), edits), grouping(&op));
-        }
+        self.record(
+            doc_id,
+            Transaction::new(Carets::Of(tab, before, after), edits),
+            grouping(&op),
+        );
 
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
@@ -9911,12 +9971,11 @@ impl AppState {
             view.set_carets(after.clone());
         }
         self.follow_edits(tab, doc_id, &edits);
-        if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.history.record_as(
-                Transaction::new(Carets::Of(tab, before, after), edits),
-                history::Grouping::Picking,
-            );
-        }
+        self.record(
+            doc_id,
+            Transaction::new(Carets::Of(tab, before, after), edits),
+            history::Grouping::Picking,
+        );
         self.win_mut().picker = Some(crate::state::popup::ColorPick {
             rgba,
             end: pick.start + text.chars().count(),
@@ -12435,10 +12494,10 @@ mod tests {
         let (edits, after) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS, NO_TAGS).unwrap();
         let out = doc.text.to_string();
         // And it undoes as the one action it was.
-        doc.history.record(Transaction::new(
-            Carets::Of(TabId(0), carets, after.clone()),
-            edits,
-        ));
+        doc.history.record_as(
+            Transaction::new(Carets::Of(TabId(0), carets, after.clone()), edits),
+            history::Grouping::Alone,
+        );
         assert!(doc.undo().is_some());
         assert_eq!(doc.text.to_string(), text, "undo did not restore the text");
         (out, after.iter().map(|c| c.range()).collect())
@@ -14195,6 +14254,108 @@ mod tests {
             !state.docs[doc].is_dirty(),
             "and forward again is what the file holds"
         );
+    }
+
+    /// A history is claimed by the first edit as well as by the first Ctrl+Z.
+    /// Coming back to a file and typing one character before wondering what
+    /// you did yesterday used to cost you yesterday: the guard would refuse
+    /// the history from then on, correctly, for a text it no longer described.
+    /// The first edit is the last moment the buffer still holds what the
+    /// history was recorded against, so that is where it is taken.
+    #[test]
+    fn typing_before_undoing_does_not_cost_the_history() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-typed-first.rs");
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        // What last time left for this file, already read.
+        let mut store = crate::user::undo::Store::default();
+        store.insert(
+            path.clone(),
+            crate::user::undo::Entry {
+                stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
+                undo: vec![crate::state::history::Transaction::new(
+                    crate::state::history::Carets::Anyones(
+                        vec![Caret::at(0)],
+                        vec![Caret::at(5)],
+                    ),
+                    vec![crate::state::document::Edit {
+                        start: 0,
+                        removed: String::new(),
+                        inserted: "hello".into(),
+                    }],
+                )],
+                redo: Vec::new(),
+            },
+        );
+        state.undo_store = store;
+        state.undo_read = true;
+
+        // Typed in before anything was undone.
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "xhello\n");
+        assert!(state.docs[doc].is_dirty());
+
+        // One step back is the character, and the one under it is last
+        // night's — the file was never asked about again.
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "hello\n");
+        assert!(!state.docs[doc].is_dirty(), "back at what the file holds");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "\n", "and the step under it");
+        assert!(!state.undo_asked, "nothing was read to answer that");
+
+        // And forward through both again.
+        state.apply(Action::Redo { tab }, &w);
+        state.apply(Action::Redo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "xhello\n");
+    }
+
+    /// The same for a tab closed and opened again in one session, which needs
+    /// no file at all — the history is in hand, and typing must not throw it
+    /// away any more than pressing Ctrl+Z must.
+    #[test]
+    fn typing_in_a_reopened_tab_does_not_cost_its_history() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-typed-reopened.rs");
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        let doc = state.view(tab).unwrap().doc;
+        state.docs[doc].history.mark_saved();
+        state.docs[doc].disk = Some(12);
+        state.apply(Action::CloseTab(0), &w);
+
+        state.apply(
+            Action::FileLoaded { path, text: "xhello\n".into(), disk: Some(12) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        // Where the tab was left, which is where it comes back to.
+        state.apply(Action::Edit { tab, op: EditOp::Paste("y".into()) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "xyhello\n");
+
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "xhello\n");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "hello\n",
+            "what the tab that was closed had done"
+        );
+        assert!(!state.undo_asked, "and no disk was asked about any of it");
     }
 
     /// A tab closed with unsaved work in it is the user throwing that text

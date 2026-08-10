@@ -199,6 +199,16 @@ impl Transaction {
         }
     }
 
+    /// How many characters this added to the buffer, negative when it took
+    /// more out than it put in. What says how long the text was *before* it
+    /// ran, from a buffer that has already had it applied.
+    pub fn chars_added(&self) -> isize {
+        self.edits
+            .iter()
+            .map(|e| e.inserted.chars().count() as isize - e.removed.chars().count() as isize)
+            .sum()
+    }
+
     /// What this holds on the heap, near enough: the text it took out and the
     /// text it put in. Everything else about a transaction is a handful of
     /// integers, and the strings are what can be a megabyte.
@@ -301,14 +311,10 @@ impl History {
         self.saved = None;
     }
 
-    /// Record a transaction whose edits were already applied. A multi-caret
-    /// edit has to apply each caret's splice before the next caret's offsets
-    /// can be read, so it applies as it goes and records at the end.
-    pub fn record(&mut self, tx: Transaction) {
-        self.record_as(tx, Grouping::Alone);
-    }
-
-    /// The same, saying what kind of run this edit belongs to.
+    /// Record a transaction whose edits were already applied, saying what kind
+    /// of run it belongs to. A multi-caret edit has to apply each caret's
+    /// splice before the next caret's offsets can be read, so it applies as it
+    /// goes and records at the end.
     ///
     /// It joins the transaction already at the top of the history when all of
     /// these hold, and starts a new one otherwise:
@@ -515,7 +521,7 @@ mod tests {
         let mut h = History::default();
         let weighed = |h: &History| h.steps().iter().map(Transaction::weight).sum::<usize>();
 
-        h.record(typed(view, 0, "hello"));
+        h.record_as(typed(view, 0, "hello"), Grouping::Alone);
         assert_eq!(h.bytes, weighed(&h));
         // Joined into.
         h.record_as(typed(view, 5, "a"), Grouping::Typing);
@@ -543,7 +549,7 @@ mod tests {
     fn a_history_nothing_has_happened_in_is_saved() {
         let mut h = History::default();
         assert!(h.is_saved());
-        h.record(typed(TabId(1), 0, "x"));
+        h.record_as(typed(TabId(1), 0, "x"), Grouping::Alone);
         assert!(!h.is_saved());
         h.back();
         assert!(h.is_saved(), "back where the file is");
@@ -552,7 +558,7 @@ mod tests {
         let mut h = History::default();
         h.never_saved();
         assert!(!h.is_saved());
-        h.record(typed(TabId(1), 0, "x"));
+        h.record_as(typed(TabId(1), 0, "x"), Grouping::Alone);
         h.back();
         assert!(!h.is_saved(), "there is no state here the file holds");
     }
@@ -564,7 +570,7 @@ mod tests {
     fn a_history_taken_on_is_renumbered() {
         let view = TabId(1);
         let mut h = History::default();
-        h.record(typed(view, 0, "here"));
+        h.record_as(typed(view, 0, "here"), Grouping::Alone);
         let ours = h.state();
 
         let mut theirs = Transaction::new(Carets::Nobodys, vec![insert(0, "there")]);
@@ -644,10 +650,13 @@ mod tests {
         let mut h = History::default();
         let big = "x".repeat(MAX_HISTORY_BYTES / 8);
         for n in 0..40 {
-            h.record(Transaction::new(
-                Carets::Of(view, vec![caret(n)], vec![caret(n + 1)]),
-                vec![insert(0, &big)],
-            ));
+            h.record_as(
+                Transaction::new(
+                    Carets::Of(view, vec![caret(n)], vec![caret(n + 1)]),
+                    vec![insert(0, &big)],
+                ),
+                Grouping::Alone,
+            );
             assert!(
                 h.bytes <= MAX_HISTORY_BYTES,
                 "step {n}: {} bytes of history",
@@ -668,7 +677,10 @@ mod tests {
     fn the_newest_step_survives_a_ceiling_it_broke_on_its_own() {
         let mut h = History::default();
         let huge = "x".repeat(MAX_HISTORY_BYTES * 2);
-        h.record(Transaction::new(Carets::Nobodys, vec![insert(0, &huge)]));
+        h.record_as(
+            Transaction::new(Carets::Nobodys, vec![insert(0, &huge)]),
+            Grouping::Alone,
+        );
         assert_eq!(h.steps().len(), 1, "the step that broke the ceiling is kept");
         assert!(h.back().is_some(), "and can be taken back");
     }
@@ -717,7 +729,10 @@ mod tests {
         assert!(h.is_saved(), "as opened");
         let big = "x".repeat(MAX_HISTORY_BYTES / 4);
         for _ in 0..8 {
-            h.record(Transaction::new(Carets::Nobodys, vec![insert(0, &big)]));
+            h.record_as(
+                Transaction::new(Carets::Nobodys, vec![insert(0, &big)]),
+                Grouping::Alone,
+            );
         }
         assert!(h.steps().len() < 8, "the oldest steps went");
         while h.back().is_some() {}
