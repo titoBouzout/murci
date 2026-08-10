@@ -76,6 +76,13 @@ no prefilter at all — Oniguruma has lookaround, possessive quantifiers and
 `\h`, and `regex-syntax` parses none of them — and that is fine: no prefilter
 means the search happens, exactly as before.
 
+`Regex::has_prefilter` is here for one reason and nothing in the parser calls
+it: this is the change that is invisible when it breaks. If `extract` began
+answering `None` for everything, every test would still pass, every file would
+still be coloured correctly, and a line would quietly cost what it cost before
+the fork. `a_pattern_that_can_be_prefiltered_is`, in
+`src/syntax/sublime.rs`, is what would notice.
+
 ## 3. The region cloned once per token, not once per pattern — `parser.rs`
 
 `ParseState::search` returned a cloned `Region` — a `Vec` allocation — and it

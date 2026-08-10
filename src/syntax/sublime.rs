@@ -1179,6 +1179,66 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&root);
     }
 
+    /// A definition of the user's stands in for the one we ship.
+    ///
+    /// The first tier, and the one nothing checked. The other user-folder test
+    /// drops in `Mine Alone`, a format nothing else claims — which is the
+    /// common case and not the case the tier order exists for. This is the
+    /// other one: a `Rust.sublime-syntax` in the user's folder has to beat
+    /// ours, by extension, by the name the Language menu asks for, and by the
+    /// name the status bar's list offers. Whichever way it is asked, the answer
+    /// is the file the user put there.
+    ///
+    /// It holds with or without upstream: the set underneath is Sublime's Rust
+    /// or `two-face`'s, and the user's beats either.
+    #[test]
+    fn a_definition_of_the_users_stands_in_for_the_one_we_ship() {
+        let root = std::env::temp_dir().join(format!(
+            "text-editor-syntax-override-{}",
+            std::process::id()
+        ));
+        let _ = crate::workers::delete::dir_all(&root);
+        std::fs::create_dir_all(root.join("syntaxes")).unwrap();
+        std::fs::write(
+            root.join("syntaxes/Rust.sublime-syntax"),
+            "%YAML 1.2\n---\nname: Rust\nscope: source.rust\nfile_extensions: [rs]\n\
+             contexts:\n  main:\n    - match: 'fn'\n      scope: keyword.mine.rust\n",
+        )
+        .unwrap();
+
+        let syntaxes = Syntaxes::load_from(Some(&root));
+        for found in [
+            syntaxes.resolve(None, Language::PlainText, Some(Path::new("a.rs")), ""),
+            syntaxes.resolve(None, Language::Rust, None, ""),
+            syntaxes.resolve(Some("Rust"), Language::PlainText, None, ""),
+        ] {
+            assert_eq!(found.syntax.name, "Rust");
+            assert_eq!(
+                syntaxes.tier_of(&found),
+                "user",
+                "ours answered instead of the user's, at {}",
+                syntaxes.index_of(&found)
+            );
+        }
+
+        // And it is theirs that colours the file — the tier saying "user" is
+        // an index, and an index is not a scope on the screen.
+        let found = syntaxes.resolve(None, Language::PlainText, Some(Path::new("a.rs")), "");
+        let mut state = syntect::parsing::ParseState::new(found.syntax);
+        let mut stack = ScopeStack::new();
+        let mut seen = Vec::new();
+        for (_, op) in state.parse_line("fn\n", found.set).expect("parses") {
+            stack.apply(&op).expect("applies");
+            seen.extend(stack.as_slice().iter().map(|s| s.build_string()));
+        }
+        assert!(
+            seen.iter().any(|s| s.contains("keyword.mine.rust")),
+            "the user's definition answered and then did not colour: {seen:?}"
+        );
+
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
     /// The languages Sublime maintains itself are coloured by Sublime's own
     /// definitions, which is the whole point of fetching them: a definition
     /// that lost to `two-face`'s older copy would be a tier that does nothing.
@@ -1259,6 +1319,388 @@ mod tests {
             let syntax = syntaxes.resolve(None, Language::PlainText, Some(Path::new(file)), "");
             assert_eq!(syntax.syntax.name, expected, "{file}");
         }
+    }
+}
+
+/// What `vendor/syntect` does that upstream does not, on definitions written
+/// here for the purpose.
+///
+/// Its own module, and deliberately apart from the tests above: none of these
+/// is about the editor, the set the build compiled, or what upstream shipped
+/// this week. Each one takes a handful of lines of YAML, builds a set out of
+/// them, and asks the forked parser a question — so they answer in
+/// microseconds, they answer the same on a machine with no network, and when
+/// one fails it is the fork that is wrong and not the definitions.
+///
+/// The happy paths for `branch`/`fail` are elsewhere, in
+/// `workers::highlight`: `a_definition_may_read_the_same_text_two_ways` and
+/// `css_tells_a_property_from_a_selector` run real CSS and TypeScript through
+/// the real set, which is the other half of the claim. What is here is the
+/// edges — the readings running out, a `fail` for a branch point that was
+/// never opened, one opened on a line that is already gone, and more branch
+/// points on one line than the parser will hold.
+#[cfg(test)]
+mod fork_tests {
+    use syntect::parsing::{
+        ParseState, ScopeStack, SyntaxDefinition, SyntaxSet, SyntaxSetBuilder,
+    };
+
+    /// A set holding just these definitions, linked.
+    fn set_of(definitions: &[&str]) -> SyntaxSet {
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add_plain_text_syntax();
+        for yaml in definitions {
+            builder.add(
+                SyntaxDefinition::load_from_str(yaml, true, None).expect("the definition loads"),
+            );
+        }
+        builder.build()
+    }
+
+    /// Every scope stack the line passes through, as strings.
+    ///
+    /// Per operation rather than at the end: the stack at the end of a line is
+    /// back at the root and says nothing about what happened along the way.
+    fn scopes(set: &SyntaxSet, name: &str, line: &str) -> Vec<String> {
+        let syntax = set
+            .find_syntax_by_name(name)
+            .unwrap_or_else(|| panic!("no syntax {name}"));
+        let mut state = ParseState::new(syntax);
+        let mut stack = ScopeStack::new();
+        let mut seen = Vec::new();
+        for op in state.parse_line(line, set).expect("the line parses") {
+            stack.apply(&op.1).expect("the op applies");
+            seen.push(
+                stack
+                    .as_slice()
+                    .iter()
+                    .map(|scope| scope.build_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        seen
+    }
+
+    /// A definition that reads a word two ways, and abandons the first when it
+    /// turns out to be wrong. The shape CSS uses to tell a property from a
+    /// selector, in twenty lines.
+    const BRANCHY: &str = r#"%YAML 1.2
+---
+name: Branchy
+scope: source.branchy
+file_extensions: [branchy]
+contexts:
+  main:
+    - match: '(?=\w)'
+      branch_point: choice
+      branch: [as_first, as_second]
+    - match: '\s+'
+      scope: whitespace.branchy
+  as_first:
+    - match: 'yes'
+      scope: first.taken
+      pop: true
+    - match: '(?=\w)'
+      fail: choice
+  as_second:
+    - match: '\w+'
+      scope: second.taken
+      pop: true
+"#;
+
+    /// The two readings, for the definition above: the shape the edge cases
+    /// below are edges of.
+    #[test]
+    fn a_branch_takes_the_reading_that_does_not_fail() {
+        let set = set_of(&[BRANCHY]);
+        assert!(
+            scopes(&set, "Branchy", "yes\n").iter().any(|s| s.contains("first.taken")),
+            "the first reading was not taken for the word it is for"
+        );
+        assert!(
+            scopes(&set, "Branchy", "no\n").iter().any(|s| s.contains("second.taken")),
+            "the fail did not reach the second reading"
+        );
+    }
+
+    /// When every reading has been tried, the last one stands.
+    ///
+    /// `rewind_target` requires a reading left to go to, so the `fail` in the
+    /// last reading matches nothing to rewind to and is executed as the
+    /// ordinary rule it is: no scopes, no stack change. What must not happen is
+    /// a panic, an empty line, or the parser going round the branch forever —
+    /// and "forever" is the one this is really watching, since a rewind puts
+    /// the position back to where the branch matched.
+    #[test]
+    fn a_branch_whose_readings_run_out_still_finishes_the_line() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: Exhausted
+scope: source.exhausted
+file_extensions: [exhausted]
+contexts:
+  main:
+    - match: '(?=\w)'
+      branch_point: choice
+      branch: [first, second]
+    - match: '\s+'
+      scope: whitespace.exhausted
+  first:
+    - match: '(?=\w)'
+      fail: choice
+  second:
+    - match: '(?=\w)'
+      fail: choice
+    - match: '\w+'
+      scope: second.reached
+      pop: true
+"#]);
+        let seen = scopes(&set, "Exhausted", "word\n");
+        assert!(
+            seen.iter().any(|s| s.contains("second.reached")),
+            "the last reading did not stand: {seen:?}"
+        );
+    }
+
+    /// A `fail` naming a branch point that was never opened is not matched at
+    /// all — the text is left for whatever rule comes after it.
+    ///
+    /// Stronger than "it has no effect", and the stronger reading is the one
+    /// that is right: `find_best_match` will not offer a `fail` rule as a
+    /// candidate unless there is somewhere to rewind to. If it were matched
+    /// and then ignored it would *consume* its text — and CSS's
+    /// `- match: ';' fail: property-or-selector` outside a branch would eat a
+    /// semicolon that the rule below it exists to colour.
+    #[test]
+    fn a_fail_for_a_branch_point_nobody_opened_is_not_matched_at_all() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: Groundless
+scope: source.groundless
+file_extensions: [groundless]
+contexts:
+  main:
+    - match: 'give'
+      scope: keyword.give
+      fail: never-opened
+    - match: 'give'
+      scope: fallback.give
+    - match: 'up'
+      scope: keyword.up
+"#]);
+        let seen = scopes(&set, "Groundless", "give up\n");
+        assert!(
+            !seen.iter().any(|s| s.contains("keyword.give")),
+            "a fail with nowhere to rewind to was taken as a match: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|s| s.contains("fallback.give")),
+            "the text was eaten by the fail instead of left for the rule below: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|s| s.contains("keyword.up")),
+            "the line stopped at the fail: {seen:?}"
+        );
+    }
+
+    /// A branch point opened on an earlier line is gone, and a `fail` naming it
+    /// does nothing.
+    ///
+    /// This is the one place the fork knowingly differs from Sublime, which
+    /// rewinds as far as 128 lines. A parser handed one line at a time has
+    /// already given back the ops for the line before and cannot un-emit them,
+    /// so `branches` is cleared at the top of every `parse_line` and a
+    /// definition that branches across a line boundary degrades rather than
+    /// backtracks: the reading in force stays in force.
+    ///
+    /// Pinned here because it is a decision, not an accident — if the parser
+    /// ever does keep branch points across lines, this test is where the
+    /// argument for it has to be made.
+    #[test]
+    fn a_branch_point_from_the_line_before_is_not_rewound_to() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: Overnight
+scope: source.overnight
+file_extensions: [overnight]
+contexts:
+  main:
+    - match: '(?=\w)'
+      branch_point: choice
+      branch: [first, second]
+  first:
+    - match: 'give'
+      fail: choice
+    - match: 'open'
+      scope: first.open
+  second:
+    - match: '\w+'
+      scope: second.taken
+"#]);
+        let syntax = set.find_syntax_by_name("Overnight").expect("Overnight");
+        let mut state = ParseState::new(syntax);
+        let mut stack = ScopeStack::new();
+        let mut second_line = Vec::new();
+        for line in ["open\n", "give open\n"] {
+            second_line.clear();
+            for op in state.parse_line(line, &set).expect("parses") {
+                stack.apply(&op.1).expect("applies");
+                second_line.push(
+                    stack
+                        .as_slice()
+                        .iter()
+                        .map(|scope| scope.build_string())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
+        }
+        assert!(
+            second_line.iter().any(|s| s.contains("first.open")),
+            "the second line was not read by the reading that was in force: {second_line:?}"
+        );
+        assert!(
+            !second_line.iter().any(|s| s.contains("second.taken")),
+            "a branch point from the line before was rewound to: {second_line:?}"
+        );
+    }
+
+    /// More branch points on one line than the parser will hold.
+    ///
+    /// `MAX_BRANCH_POINTS` is 32 and the oldest is dropped to make room, so a
+    /// line cannot grow the list without bound. What has to keep working is the
+    /// *current* decision: every word here opens a point, fails, and is read
+    /// the second way, well past the point where the early ones have been
+    /// forgotten.
+    #[test]
+    fn a_line_may_open_more_branch_points_than_the_parser_keeps() {
+        let set = set_of(&[BRANCHY]);
+        let words = 40;
+        let line = format!("{}\n", vec!["no"; words].join(" "));
+        let taken = scopes(&set, "Branchy", &line)
+            .iter()
+            .filter(|s| s.contains("second.taken"))
+            .count();
+        assert!(
+            taken >= words,
+            "only {taken} of {words} words reached the second reading"
+        );
+    }
+
+    /// A pattern that can be prefiltered is.
+    ///
+    /// The prefilter is what took a quarter off the cost of a line, and it is
+    /// invisible when it stops working: if `Prefilter::extract` began answering
+    /// `None` for everything — a `regex-syntax` upgrade that reads one
+    /// construct differently, a guard clause grown too strict — every test here
+    /// would still pass, every file would still be coloured correctly, and
+    /// colouring would quietly cost what it cost before the fork.
+    ///
+    /// The patterns are real ones, in the shapes the definitions are full of.
+    /// The `None`s are the documented limit and are asserted too: the filter is
+    /// a *necessary condition*, so answering `None` is always safe and
+    /// answering `Some` wrongly is not.
+    #[test]
+    fn a_pattern_that_can_be_prefiltered_is() {
+        use syntect::parsing::Regex;
+        let filtered = |pattern: &str| Regex::new(pattern.to_string()).has_prefilter();
+
+        for pattern in [
+            r"\bfn\b",                         // a keyword
+            r"(?:pub|impl|struct)\b",          // an alternation of them
+            r"//",                             // punctuation
+            r"\bmatch\s+",                     // a literal and then a class
+            r"</script>",                      // what ends an embed
+        ] {
+            assert!(filtered(pattern), "no prefilter for {pattern}");
+        }
+
+        for pattern in [
+            r"^\s*",     // can match nothing: every prefix is the empty one
+            r"\w+",      // no literal anywhere in it
+            r".",        // nor here
+        ] {
+            assert!(!filtered(pattern), "a prefilter was built for {pattern}");
+        }
+    }
+
+    /// What `append_linked` drops, and what it keeps back.
+    ///
+    /// The remap is covered by every definition in the shipped set parsing;
+    /// this is the *decision*. A definition the caller objects to goes, by name
+    /// or by scope — that is how the ones Sublime also ships stop being carried
+    /// twice — but one that something still kept refers to stays, because a
+    /// reference to a syntax that is not in the set is a context the parser
+    /// cannot enter. In the real set that is `two-face`'s Vue reaching
+    /// `two-face`'s HTML through an index baked in long before we saw it.
+    #[test]
+    fn append_linked_drops_what_it_is_told_and_keeps_what_is_still_needed() {
+        let embedded = r#"%YAML 1.2
+---
+name: Embedded
+scope: source.embedded
+file_extensions: [embedded]
+contexts:
+  main:
+    - match: 'in'
+      scope: keyword.embedded
+"#;
+        let host = r#"%YAML 1.2
+---
+name: Host
+scope: source.host
+file_extensions: [host]
+contexts:
+  main:
+    - match: 'go'
+      scope: keyword.host
+      push: 'scope:source.embedded'
+"#;
+        let lonely = r#"%YAML 1.2
+---
+name: Lonely
+scope: source.lonely
+file_extensions: [lonely]
+contexts:
+  main:
+    - match: 'alone'
+      scope: keyword.lonely
+"#;
+        // The set being appended holds all three, already linked — which is
+        // the whole difficulty: its context references are indices into it.
+        let other = set_of(&[embedded, host, lonely]);
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add_plain_text_syntax();
+        // Objected to: the one nothing points at, and the one the host embeds.
+        // The first goes; the second is kept back.
+        let kept = builder.append_linked(other, |name, scope| {
+            matches!(name, "Lonely") || scope.build_string() == "source.embedded"
+        });
+        let set = builder.build();
+
+        assert_eq!(kept, 3, "plain text and the two that survived");
+        assert!(
+            set.find_syntax_by_name("Lonely").is_none(),
+            "a definition nothing needs was carried anyway"
+        );
+        assert!(
+            set.find_syntax_by_name("Embedded").is_some(),
+            "the definition the host embeds was dropped out from under it"
+        );
+
+        // And the reference still points at it after the renumbering, which is
+        // the thing a count of kept definitions cannot say.
+        let seen = scopes(&set, "Host", "go in\n");
+        assert!(
+            seen.iter().any(|s| s.contains("keyword.embedded")),
+            "the embed does not reach what was kept for it: {seen:?}"
+        );
+        assert!(
+            set.find_unlinked_contexts().is_empty(),
+            "unlinked: {:?}",
+            set.find_unlinked_contexts()
+        );
     }
 }
 

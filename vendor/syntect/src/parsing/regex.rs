@@ -173,6 +173,19 @@ impl Regex {
             .search(text, begin, end, region.map(|r| &mut r.region))
     }
 
+    /// TEXT-EDITOR FORK: whether this pattern got a prefilter at all.
+    ///
+    /// The prefilter is invisible when it stops working. If `extract` began
+    /// answering `None` for everything — a `regex-syntax` upgrade that parses
+    /// one construct differently, a guard clause that grew too strict — every
+    /// test would still pass, every file would still be coloured correctly,
+    /// and colouring a line would quietly cost twice what it costs now. So
+    /// there is a test that a pattern which *can* be filtered is, and this is
+    /// the only thing it needs to see. Nothing in the parser calls it.
+    pub fn has_prefilter(&self) -> bool {
+        self.prefilter().is_some()
+    }
+
     fn prefilter(&self) -> Option<&Prefilter> {
         self.prefilter
             .get_or_init(|| Prefilter::extract(&self.regex_str))
