@@ -416,15 +416,23 @@ fn highlight(
                 out: &mut colors,
             }),
         };
+        // The colours are wanted for the lines in the window and for no
+        // others: everything below it is walked to rebuild the parse state,
+        // and its runs are dropped the moment they are built. Interning them
+        // would put a few hundred scope stacks nothing is drawn under into a
+        // table every window's scheme then works out a colour for — a cost
+        // proportional to the document, on the one path that must only ever
+        // cost what is on screen.
+        let keep = line >= first;
         let spans = parse_line(
             syntaxes.set(),
-            &mut scopes,
+            keep.then_some(&mut scopes),
             &mut state,
             &mut stack,
             slice,
             &mut extras,
         );
-        if line >= first {
+        if keep {
             lines.push(spans);
         }
     }
@@ -629,7 +637,7 @@ fn flush_color(pending: &mut Option<Pending>, line: &str, sink: &mut ColorSink<'
 /// be the same state machine run three times over the same line.
 fn parse_line(
     set: &SyntaxSet,
-    scopes: &mut Scopes,
+    mut scopes: Option<&mut Scopes>,
     state: &mut ParseState,
     stack: &mut ScopeStack,
     line: &str,
@@ -737,8 +745,9 @@ fn parse_line(
             // same offset, and the stack between the two covers no characters
             // — an entry in the table for it would be a stack nothing points
             // at, and one more colour for every scheme to work out.
-            let scope = scopes.intern(stack.as_slice());
-            push(from, to, scope, &mut spans);
+            if let Some(scopes) = scopes.as_deref_mut() {
+                push(from, to, scopes.intern(stack.as_slice()), &mut spans);
+            }
             if let Some(sink) = prose.as_mut() {
                 push_prose(from, to, is_prose, sink);
             }
@@ -768,8 +777,9 @@ fn parse_line(
     if visible > run_start {
         let from = column_at(run_start);
         let to = column_at(visible);
-        let scope = scopes.intern(stack.as_slice());
-        push(from, to, scope, &mut spans);
+        if let Some(scopes) = scopes.as_deref_mut() {
+            push(from, to, scopes.intern(stack.as_slice()), &mut spans);
+        }
         if let Some(sink) = prose.as_mut() {
             push_prose(from, to, is_prose, sink);
         }
@@ -823,7 +833,7 @@ fn highlight_segments(
             // offer, and the colours in one are not text anybody can edit.
             lines[line] = parse_line(
                 syntaxes.set(),
-                &mut scopes,
+                Some(&mut scopes),
                 &mut state,
                 &mut stack,
                 slice,
@@ -1291,18 +1301,25 @@ mod tests {
     /// characters at all.
     #[test]
     fn the_table_holds_no_stack_that_nothing_is_drawn_under() {
-        let source = "fn main() { let s = \"x\"; } // and a comment\n";
-        let map = map_of(source, Language::Rust, (0, 1));
-        let used: std::collections::BTreeSet<u32> =
-            map.line(0).iter().map(|span| span.scope).collect();
+        // A window part way down, so the walk that rebuilds the parse state
+        // has crossed hundreds of lines whose runs are thrown away. Their
+        // stacks used to land in the table all the same, which made it
+        // proportional to the document rather than to the window.
+        let mut source = String::from("fn main() { let s = \"x\"; } // and a comment\n");
+        source.push_str(&"struct S { a: u32 }\nimpl S { fn f(&self) -> u32 { 1 } }\n".repeat(400));
+        let map = map_of(&source, Language::Rust, (700, 760));
+        let used: std::collections::BTreeSet<u32> = map
+            .lines
+            .iter()
+            .flat_map(|line| line.iter().map(|span| span.scope))
+            .collect();
         assert!(!used.is_empty());
         assert_eq!(
             used.len(),
             map.stacks.len(),
-            "{} of {} stacks are drawn: {:?}",
+            "{} of {} stacks are drawn",
             used.len(),
             map.stacks.len(),
-            runs(&map, 0)
         );
         // And the indices are the table's own, so nothing points off the end.
         assert!(used.iter().all(|scope| (*scope as usize) < map.stacks.len()));
@@ -1326,19 +1343,12 @@ mod tests {
                 .map(|span| colors[span.scope as usize])
                 .unwrap_or_else(|| panic!("no {term} on the line: {:?}", runs(&map, 0)))
         };
-        let keyword = color_of("storage.type");
-        let string = color_of("string.quoted");
-        let comment = color_of("comment.line");
-        let plain = SyntaxColors::default().foreground;
-        for (what, color) in [
-            ("a keyword", keyword),
-            ("a string", string),
-            ("a comment", comment),
-        ] {
-            assert_ne!(color, plain, "{what} is the plain foreground");
-        }
+        let keyword = color_of("storage.type").expect("a keyword is coloured");
+        let string = color_of("string.quoted").expect("a string is coloured");
+        let comment = color_of("comment.line").expect("a comment is coloured");
         assert_ne!(keyword, string);
         assert_ne!(string, comment);
+        assert_ne!(keyword, comment);
     }
 
     /// Tabs and multi-byte characters are columns, not bytes.
@@ -1434,4 +1444,55 @@ mod tests {
         let plain = prose("Just a sentence.\n", Language::PlainText);
         assert_eq!(plain, vec!["Just a sentence."]);
     }
+    use std::time::Instant;
+
+    /// How long from "the text is here" to "the window of lines is coloured".
+    ///
+    /// Not run with the rest — it colours a large file three times over and
+    /// says how long it took, which is a measurement rather than an assertion:
+    ///
+    /// ```text
+    /// cargo test --release how_long -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "a measurement, not an assertion"]
+    fn how_long_does_the_first_window_take() {
+        let source = std::fs::read_to_string("src/state/mod.rs").unwrap();
+        let lines = source.lines().count();
+
+        // Cold: the set of definitions, which is paid once per process.
+        let t = Instant::now();
+        let syntaxes = Syntaxes::load();
+        println!("TIMING syntaxes::load          {:>8.2}ms", t.elapsed().as_secs_f64() * 1000.0);
+        drop(syntaxes);
+
+        for (what, window) in [("top", (0usize, 60usize)), ("middle", (9000, 9060)), ("bottom", (lines - 60, lines))] {
+            let mut worker = Worker::new();
+            let t = Instant::now();
+            let map = worker.ask(&source, Language::Rust, window, 0);
+            let first = t.elapsed().as_secs_f64() * 1000.0;
+            let t = Instant::now();
+            let again = worker.ask(&source, Language::Rust, window, usize::MAX);
+            let second = t.elapsed().as_secs_f64() * 1000.0;
+            let colors = crate::user::syntax_colors::SyntaxColors::default();
+            let t = Instant::now();
+            let painted = colors.palette(&map.stacks);
+            let resolve = t.elapsed().as_secs_f64() * 1000.0;
+            let used: std::collections::BTreeSet<u32> = map
+                .lines
+                .iter()
+                .flat_map(|line| line.iter().map(|span| span.scope))
+                .collect();
+            println!(
+                "TIMING window {what:7} first {first:>8.2}ms  again {second:>8.2}ms  \
+                 resolve {resolve:>8.2}ms  stacks {} (drawn {}) lines {}",
+                map.stacks.len(),
+                used.len(),
+                map.lines.len(),
+            );
+            assert_eq!(painted.len(), map.stacks.len());
+            let _ = again;
+        }
+    }
+
 }

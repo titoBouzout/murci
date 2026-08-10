@@ -1,94 +1,85 @@
-// The colours of the editor — the sidebar, the tab strip, the caret, the band
-// under the line you are on. The colours of the *code* are a scheme in
-// `syntaxes-colors/`, picked with `syntax_colors` in `settings/editor.json`.
-//
-// Everything here is commented out, and everything commented out is taken
-// from that scheme instead: a light scheme gives a light window and a dark one
-// a dark window, with nothing to keep in step by hand. Uncomment a line to
-// pin that one colour whatever the scheme says. The values shown are the ones
-// in force.
 {
   // Behind the text of a document.
-  //"bg": "#282c34"
+  "bg": "#1e2024",
 
   // Behind the shell: menus, dialogs, the status line.
-  //"chrome": "#30343c"
+  "chrome": "#25282d",
 
   // The same, for the piece of chrome under the pointer or in force.
-  //"chrome_active": "#393d46"
+  "chrome_active": "#2e3238",
 
   // Behind the sidebar: darker than the document, so the panel beside the text reads as being behind it rather than as more of it.
-  //"sidebar": "#23272f"
+  "sidebar": "#1a1c20",
 
   // Behind the tab strip, and behind the strip in the sidebar that holds the window's buttons: darker than the document, so the tab in force reads as sitting on the bar rather than in it.
-  //"tabbar": "#1f232b"
+  "tabbar": "#181a1e",
 
   // Behind a tooltip: the chrome, a shade lighter, so it reads as being above the window.
-  //"tooltip": "#454953"
+  "tooltip": "#363b42",
 
   // The hairline between one section and the next.
-  //"border": "#161a22"
+  "border": "#141619",
 
   // Ordinary text, in the document and in the chrome.
-  //"text": "#abb2bf"
+  "text": "#c8ccd4",
 
   // Text that is there for reference rather than to be read.
-  //"text_dim": "#707680"
+  "text_dim": "#7d8490",
 
   // What marks the thing in force: the active tab, the picked row.
-  //"accent": "#61afef"
+  "accent": "#569cd6",
 
   // Behind the line numbers.
-  //"gutter": "#282c34"
+  "gutter": "#1e2024",
 
   // A line number.
-  //"gutter_text": "#747369"
+  "gutter_text": "#4b515b",
 
   // The line number of a line a caret is on.
-  //"gutter_text_active": "#9da2aa"
+  "gutter_text_active": "#a9b1bd",
 
   // The band across the line a caret is on.
-  //"current_line": "#2b313a"
+  "current_line": "#26292f",
 
   // Behind selected text.
-  //"selection": "#3d4350"
+  "selection": "#2f4c6d",
 
   // The caret itself.
-  //"cursor": "#528bff"
+  "cursor": "#d8dde4",
 
   // Behind the bracket the caret is touching, and behind the one that closes it.
-  //"bracket_match": "#595f6c"
+  "bracket_match": "#405060",
 
   // An error, wherever one is shown.
-  //"error": "#e06c75"
+  "error": "#e06c75",
 
   // A warning.
-  //"warning": "#e5c07b"
+  "warning": "#e5c07b",
 
   // An informational diagnostic.
-  //"info": "#61afef"
+  "info": "#61afef",
 
   // A hint — the quietest of the four.
-  //"hint": "#707680"
+  "hint": "#7d8490",
 
   // The hairline down each level of indentation.
-  //"indent_guide": "#454953"
+  "indent_guide": "#33373e",
 
   // The dot standing in for a space and the arrow for a tab, while those are shown.
-  //"whitespace": "#565b65"
+  "whitespace": "#454a54",
 
   // The name a character with no glyph of its own is drawn under, like a zero-width space.
-  //"invisible": "#b97d4a"
+  "invisible": "#b97d4a",
 
   // The dotted mark under a word the prose checker cannot spell.
-  //"spelling": "#b07cd8"
+  "spelling": "#b07cd8",
 
   // The same, for a matter of grammar, style or punctuation rather than spelling.
-  //"grammar": "#5ca89e"
+  "grammar": "#5ca89e",
 
   // The line under the other places the name the caret is in is used.
-  //"occurrence": "#a6e22e"
+  "occurrence": "#a6e22e",
 
   // The line under the tag name the caret is in and under the name of the tag that answers it.
-  //"tag_match": "#6fc3df"
+  "tag_match": "#6fc3df"
 }

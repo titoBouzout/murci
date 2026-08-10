@@ -3,9 +3,19 @@
 //! Not the colours of the editor — those are `theme/colors.json`, and the two
 //! are different questions asked by different people. A scheme here says what a
 //! keyword, a string and a deleted line look like; the file next door says what
-//! the sidebar, the tab strip and the caret look like. Calling both of them
-//! "the theme" is what made "switch colour scheme" sound like it would recolour
-//! the window, and this is where that stops.
+//! the sidebar, the tab strip, the gutter, the caret and the page itself look
+//! like. Calling both of them "the theme" is what made "switch colour scheme"
+//! sound like it would recolour the window.
+//!
+//! **It reaches the code and nothing else.** A scheme is asked one question —
+//! what colour is text under this scope stack — and it answers for the runs it
+//! recognises inside a document and inside a popup showing code. It has no say
+//! in the background behind them, the caret, the selection, the line numbers,
+//! the menus or anything else: those are the editor's, they are in
+//! `colors.json`, and picking a different scheme does not move one of them.
+//! Text a scheme says nothing about is drawn in `text`, the editor's own
+//! colour for ordinary text, which is why a scheme aimed at a light page is
+//! still readable here.
 //!
 //! A scheme is a **scope selector list**, which is what Sublime Text and
 //! TextMate have always meant by one: `keyword.control` is purple, `string` is
@@ -67,37 +77,11 @@ pub struct SyntaxColors {
     /// The name it goes by, which is what `editor.json` stores.
     pub name: String,
     theme: Theme,
-    /// What a scope stack with no rule of its own comes to: the scheme's own
-    /// foreground. Always answered — a scheme with no foreground is not a
-    /// scheme anybody could read.
-    pub foreground: Color32,
-    pub background: Color32,
-    /// The rest of what a scheme says about the *view* rather than about the
-    /// text, and every one of them optional because that is how the files are:
-    /// of the thirty-two compiled in, thirty-one name a caret, nineteen name a
-    /// line-number colour, seven a misspelling and five an accent. What is not
-    /// named is worked out from the two above — see
-    /// [`crate::user::colors::Colors::from_syntax`] — and keeping the
-    /// `Option`s here rather than filling them in is what lets that decision
-    /// live in one place, next to the colour it is deciding.
-    pub caret: Option<Color32>,
-    pub selection: Option<Color32>,
-    pub line_highlight: Option<Color32>,
-    pub gutter_foreground: Option<Color32>,
-    /// What Sublime marks a misspelled word with, which is exactly what the
-    /// prose checker underlines here.
-    pub misspelling: Option<Color32>,
-    /// The scheme's own idea of what marks the thing in force.
-    pub accent: Option<Color32>,
-    /// The indentation guide.
-    pub guide: Option<Color32>,
-    /// What a matching pair of tags is tinted with.
-    pub tags: Option<Color32>,
     /// What the handful of scopes the *interface* names come to — an icon
     /// beside a completion, which has a kind and no text under it to read a
     /// scope stack off. Worked out once, here, because the alternative is
     /// building a `Highlighter` per row of a list.
-    named: HashMap<&'static str, Color32>,
+    named: HashMap<&'static str, Option<Color32>>,
     /// Which palette this is, for the columns a [`crate::syntax::HighlightMap`]
     /// keeps: the name and the revision it was read at, so two windows wearing
     /// one scheme share a column and an edited file invalidates it.
@@ -169,15 +153,6 @@ impl SyntaxColors {
     }
 
     fn from_theme(name: String, theme: Theme, rev: u64) -> SyntaxColors {
-        let s = &theme.settings;
-        // A colour with no alpha is an ANSI palette *index* rather than a
-        // colour — the terminal schemes write them — so it is not one.
-        let color = |c: Option<syntect::highlighting::Color>| {
-            c.filter(|c| c.a == 255)
-                .map(|c| Color32::from_rgb(c.r, c.g, c.b))
-        };
-        let foreground = color(s.foreground).unwrap_or(Color32::from_rgb(0xc8, 0xcc, 0xd4));
-        let background = color(s.background).unwrap_or(Color32::from_rgb(0x1e, 0x20, 0x24));
         let highlighter = Highlighter::new(&theme);
         let named = NAMED
             .iter()
@@ -186,25 +161,13 @@ impl SyntaxColors {
                     .parse::<ScopeStack>()
                     .map(|stack| stack.as_slice().to_vec())
                     .unwrap_or_default();
-                (*scope, of_stack(&highlighter, &stack, foreground))
+                (*scope, of_stack(&highlighter, &stack))
             })
             .collect();
         drop(highlighter);
         SyntaxColors {
             key: key_of(&name, rev),
             name,
-            foreground,
-            background,
-            caret: color(s.caret),
-            selection: color(s.selection),
-            line_highlight: color(s.line_highlight),
-            gutter_foreground: color(s.gutter_foreground),
-            misspelling: color(s.misspelling),
-            accent: color(s.accent),
-            guide: color(s.guide),
-            // The colour of the tag itself first, and the one Sublime tints
-            // the *contents* between a pair only if that is all there is.
-            tags: color(s.tags_foreground),
             named,
             theme,
         }
@@ -220,36 +183,51 @@ impl SyntaxColors {
         Highlighter::new(&self.theme)
     }
 
-    /// What each of these stacks comes to.
-    pub fn colors_of(&self, highlighter: &Highlighter, stacks: &[Box<[Scope]>]) -> Vec<Color32> {
+    /// What each of these stacks comes to, and `None` for a stack this scheme
+    /// says nothing about.
+    ///
+    /// `None` rather than a colour of the scheme's own, because the colour of
+    /// text nothing has an opinion about is the *editor's* — `text` in
+    /// `colors.json`, which is the colour of ordinary text in the document and
+    /// in the chrome alike. A scheme colours the code it recognises and
+    /// nothing else; it is not a second opinion about what a window is.
+    pub fn colors_of(
+        &self,
+        highlighter: &Highlighter,
+        stacks: &[Box<[Scope]>],
+    ) -> Vec<Option<Color32>> {
         stacks
             .iter()
-            .map(|stack| of_stack(highlighter, stack, self.foreground))
+            .map(|stack| of_stack(highlighter, stack))
             .collect()
     }
 
     /// The same, for a caller with one table to colour and no reason to hold
     /// the rules afterwards.
-    pub fn palette(&self, stacks: &[Box<[Scope]>]) -> Vec<Color32> {
+    pub fn palette(&self, stacks: &[Box<[Scope]>]) -> Vec<Option<Color32>> {
         self.colors_of(&self.highlighter(), stacks)
     }
 
-    /// The colour of a scope the interface named — see [`NAMED`]. A scope that
-    /// is not in the list is the plain foreground, which is what an icon for a
-    /// kind nobody mapped should be.
-    pub fn of_named(&self, scope: &str) -> Color32 {
-        self.named.get(scope).copied().unwrap_or(self.foreground)
+    /// The colour of a scope the interface named — see [`NAMED`]. `None` for a
+    /// scope this scheme says nothing about, and for one that is not on the
+    /// list at all.
+    pub fn of_named(&self, scope: &str) -> Option<Color32> {
+        self.named.get(scope).copied().flatten()
     }
 }
 
-fn of_stack(highlighter: &Highlighter, stack: &[Scope], fallback: Color32) -> Color32 {
-    let c = highlighter.style_for_stack(stack).foreground;
+/// What a scheme says about this stack, and nothing if it says nothing.
+///
+/// `style_mod_for_stack` rather than `style_for_stack`: the second one fills
+/// the gaps with the scheme's own default foreground, which is exactly the
+/// answer that must not be given here — "no rule matched" and "a rule that
+/// happens to name the default" would come back as the same colour, and the
+/// editor's own `text` would never be used for the code it is the colour of.
+fn of_stack(highlighter: &Highlighter, stack: &[Scope]) -> Option<Color32> {
+    let c = highlighter.style_mod_for_stack(stack).foreground?;
     // A colour with no alpha is an ANSI palette *index* rather than a colour —
     // the terminal schemes write them, and drawing one would be invisible text.
-    match c.a {
-        0 => fallback,
-        _ => Color32::from_rgb(c.r, c.g, c.b),
-    }
+    (c.a == 255).then(|| Color32::from_rgb(c.r, c.g, c.b))
 }
 
 /// A scheme's identity as one number: which one, and when it was read. Two
@@ -453,46 +431,47 @@ mod tests {
             stack("source.diff markup.deleted.diff"),
         ];
         let painted = colors.palette(&stacks);
-        let (plain, added, gone) = (painted[0], painted[1], painted[2]);
-        assert_ne!(added, plain, "an added line is not the plain foreground");
-        assert_ne!(gone, plain, "a removed line is not the plain foreground");
+        let added = painted[1].expect("an added line is coloured");
+        let gone = painted[2].expect("a removed line is coloured");
+        // The line neither of them is on: this scheme says nothing about
+        // plain diff text, so the editor's own `text` draws it.
+        assert_eq!(painted[0], None, "the scheme claims plain text");
         assert!(added.g() > added.r(), "an added line is green: {added:?}");
         assert!(gone.r() > gone.g(), "a removed line is red: {gone:?}");
     }
 
-    /// Every scheme that is offered has to be one somebody can read: text
-    /// that is not the page it is on, and an opaque answer for each of the
-    /// scopes the interface names. This is what keeps the terminal palettes
-    /// out — their colours are ANSI *indices* with no alpha, which come out as
-    /// invisible text rather than as an error.
+    /// Every scheme that is offered has to be one somebody can read: an
+    /// opaque answer wherever it has one at all. This is what keeps the
+    /// terminal palettes out — their colours are ANSI *indices* with no
+    /// alpha, which come out as invisible text rather than as an error.
     #[test]
     fn every_scheme_offered_is_one_you_could_read() {
+        let stack = |text: &str| -> Box<[Scope]> {
+            Box::from(text.parse::<ScopeStack>().unwrap().as_slice())
+        };
+        let code = [
+            stack("source.rust"),
+            stack("source.rust keyword.control"),
+            stack("source.rust string.quoted.double"),
+            stack("source.rust comment.line"),
+        ];
         for entry in list() {
             let (colors, errors) = SyntaxColors::load(&entry.name, 0);
             assert!(errors.is_empty(), "{}: {errors:?}", entry.name);
-            assert_ne!(
-                colors.foreground, colors.background,
-                "{}: the text is the page",
+            let painted = colors.palette(&code);
+            // A scheme has to colour *something*, or picking it does nothing
+            // at all and the palette is offering an empty answer.
+            assert!(
+                painted.iter().filter(|c| c.is_some()).count() >= 2,
+                "{}: colours nothing",
                 entry.name
             );
-            for scope in NAMED {
-                let color = colors.of_named(scope);
-                assert_eq!(color.a(), 255, "{}: {scope} is not opaque", entry.name);
+            for color in painted.iter().flatten() {
+                assert_eq!(color.a(), 255, "{}: not opaque", entry.name);
             }
-            // And what a scheme says about the view is either a colour or
-            // nothing — never a colour that cannot be painted.
-            for (what, color) in [
-                ("caret", colors.caret),
-                ("selection", colors.selection),
-                ("line_highlight", colors.line_highlight),
-                ("gutter_foreground", colors.gutter_foreground),
-                ("accent", colors.accent),
-                ("guide", colors.guide),
-                ("misspelling", colors.misspelling),
-                ("tags", colors.tags),
-            ] {
-                if let Some(color) = color {
-                    assert_eq!(color.a(), 255, "{}: {what} is not opaque", entry.name);
+            for scope in NAMED {
+                if let Some(color) = colors.of_named(scope) {
+                    assert_eq!(color.a(), 255, "{}: {scope} is not opaque", entry.name);
                 }
             }
         }
@@ -551,19 +530,17 @@ mod tests {
         assert_eq!(pick("nothing", listed), None);
     }
 
-    /// The interface's own scopes have to be answered by every scheme, since
-    /// an icon has no text under it to read a stack off.
+    /// The interface's own scopes have to be answered by the scheme the
+    /// editor comes up in, since an icon has no text under it to read a stack
+    /// off — and a scope nobody listed is nothing, which the caller draws in
+    /// the editor's own colour for text.
     #[test]
     fn the_named_scopes_are_answered() {
         let (colors, _) = SyntaxColors::load(DEFAULT, 0);
         for scope in NAMED {
-            assert_ne!(
-                colors.of_named(scope),
-                Color32::TRANSPARENT,
-                "{scope} has no colour"
-            );
+            assert!(colors.of_named(scope).is_some(), "{scope} has no colour");
         }
-        assert_eq!(colors.of_named("nothing.at.all"), colors.foreground);
+        assert_eq!(colors.of_named("nothing.at.all"), None);
     }
 }
 

@@ -3827,16 +3827,18 @@ impl AppState {
         self.metrics_touched = None;
     }
 
-    /// The colours, in both senses: the scheme each window is colouring code
-    /// with, and the interface colours derived from it.
+    /// The colours, in both senses: what the editor is drawn in, from
+    /// `colors.json` over the table of defaults, and the scheme each window is
+    /// colouring code with.
     ///
-    /// One read per *distinct* scheme, which in the ordinary case is one read
-    /// however many windows are open, and one read of `colors.json` for the
-    /// lot — it is the same file for every window, so a typo in it is one
-    /// complaint rather than one per window.
+    /// Two files that do not talk to each other. One read per *distinct*
+    /// scheme, which in the ordinary case is one read however many windows are
+    /// open, and one read of `colors.json` for the lot — it is the same file
+    /// for every window, so a typo in it is one complaint rather than one per
+    /// window.
     ///
     /// Nothing is rebased here, because there is nothing to rebase: a window's
-    /// colours are exactly what its scheme and that file come to. Neither can
+    /// colours are exactly what the table and that file come to. Neither can
     /// be changed from inside the editor, so there is no answer of a window's
     /// own that a read could take back.
     fn reload_colors(&mut self, mut errors: Vec<String>) {
@@ -3855,7 +3857,7 @@ impl AppState {
                     syntax
                 }
             };
-            let mut colors = crate::user::colors::Colors::from_syntax(&syntax);
+            let mut colors = crate::user::colors::Colors::default();
             colors.with(&rules);
             self.windows[i].theme.colors = colors;
             self.windows[i].theme.syntax = syntax;
@@ -3864,17 +3866,13 @@ impl AppState {
         self.repaint_highlights();
     }
 
-    /// Rebuild just this window's colours: a scheme picked in one window is
-    /// not the other window being asked anything.
+    /// Give this window the scheme it just picked. Its own colours are not
+    /// touched: a scheme is a statement about code, and the window it is being
+    /// read in is not part of the question.
     fn reload_window_colors(&mut self) {
         self.theme_rev += 1;
-        let (syntax, mut errors) =
+        let (syntax, errors) =
             SyntaxColors::load(&self.settings().syntax_colors, self.theme_rev);
-        let (rules, file_errors) = crate::user::colors::read();
-        errors.extend(file_errors);
-        let mut colors = crate::user::colors::Colors::from_syntax(&syntax);
-        colors.with(&rules);
-        self.win_mut().theme.colors = colors;
         self.win_mut().theme.syntax = syntax;
         self.theme_errors = errors;
         self.repaint_highlights();

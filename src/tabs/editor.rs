@@ -838,10 +838,13 @@ fn draw(
         // scheme. Worked out when the map arrived, never here: a frame is not
         // the place to run a scheme's seventy selectors over a scope stack.
         let palette = highlights.and_then(|h| h.palette(theme.syntax.key));
+        // A scheme colours the code it recognises; everything else — text it
+        // says nothing about, and text on a frame where the column has not
+        // been worked out yet — is the editor's own colour for ordinary text.
         let color_of = |scope: u32| {
             palette
-                .and_then(|p| p.get(scope as usize).copied())
-                .unwrap_or(theme.syntax.foreground)
+                .and_then(|p| p.get(scope as usize).copied().flatten())
+                .unwrap_or(theme.text)
         };
         // The runs this line wants heavier — a hover's emphasis, and nothing
         // at all in a file. Found by binary search, so a row pays for its own.
@@ -916,7 +919,7 @@ fn draw(
                 }
             }
         };
-        let plain = theme.syntax.foreground;
+        let plain = theme.text;
         for span in spans {
             let s = (span.start as usize).max(row_start);
             let e = (span.end as usize).min(row_end);
@@ -3762,8 +3765,8 @@ fn draw_minimap(
                 _ => None,
             };
             let color = scope
-                .and_then(|scope| palette?.get(scope as usize).copied())
-                .unwrap_or(theme.syntax.foreground)
+                .and_then(|scope| palette?.get(scope as usize).copied().flatten())
+                .unwrap_or(theme.text)
                 .gamma_multiply(MAP_DIM);
             match run {
                 Some((_, current)) if current == color => {}

@@ -129,7 +129,7 @@ pub struct HighlightMap {
     /// Private, and empty when the worker hands the map over: what a map
     /// *is* comes off the worker, and what it looks like is decided on the UI
     /// thread, where the windows are.
-    pub(crate) palettes: Vec<(u64, Vec<Color32>)>,
+    pub(crate) palettes: Vec<(u64, Vec<Option<Color32>>)>,
 }
 
 /// A run of characters inside a single line that was written for a person to
@@ -168,10 +168,12 @@ impl HighlightMap {
     /// The colours this map's scopes come to under one palette, if that
     /// palette has been worked out for it.
     ///
-    /// `None` is a map that arrived on the frame a window changed its
-    /// scheme — the caller draws it in the plain foreground rather than in a
-    /// colour from the scheme before last, and the next frame has the column.
-    pub fn palette(&self, key: u64) -> Option<&[Color32]> {
+    /// `None` is a map that arrived on the frame a window changed its scheme —
+    /// the caller draws it in the editor's own `text` rather than in a colour
+    /// from the scheme before last, and the next frame has the column. A
+    /// `None` *inside* the column is a scope this scheme says nothing about,
+    /// which is the same answer for a different reason.
+    pub fn palette(&self, key: u64) -> Option<&[Option<Color32>]> {
         self.palettes
             .iter()
             .find(|(k, _)| *k == key)
@@ -180,7 +182,11 @@ impl HighlightMap {
 
     /// Work this palette's column out, unless it is already here. Bounded by
     /// the distinct stacks in one window of lines.
-    pub fn resolve(&mut self, key: u64, colors: impl FnOnce(&[Box<[Scope]>]) -> Vec<Color32>) {
+    pub fn resolve(
+        &mut self,
+        key: u64,
+        colors: impl FnOnce(&[Box<[Scope]>]) -> Vec<Option<Color32>>,
+    ) {
         if self.palettes.iter().any(|(k, _)| *k == key) {
             return;
         }
@@ -469,10 +475,10 @@ mod tests {
         let mut map = map_of(vec![stack("source.rust"), stack("source.rust keyword")]);
         assert!(map.palette(1).is_none(), "nothing has been worked out yet");
 
-        map.resolve(1, |stacks| vec![Color32::RED; stacks.len()]);
-        map.resolve(2, |stacks| vec![Color32::BLUE; stacks.len()]);
-        assert_eq!(map.palette(1), Some(&[Color32::RED, Color32::RED][..]));
-        assert_eq!(map.palette(2), Some(&[Color32::BLUE, Color32::BLUE][..]));
+        map.resolve(1, |stacks| vec![Some(Color32::RED); stacks.len()]);
+        map.resolve(2, |stacks| vec![Some(Color32::BLUE); stacks.len()]);
+        assert_eq!(map.palette(1), Some(&[Some(Color32::RED), Some(Color32::RED)][..]));
+        assert_eq!(map.palette(2), Some(&[Some(Color32::BLUE), Some(Color32::BLUE)][..]));
         assert!(map.palette(3).is_none());
     }
 
@@ -485,7 +491,7 @@ mod tests {
         for _ in 0..5 {
             map.resolve(1, |stacks| {
                 ran += 1;
-                vec![Color32::RED; stacks.len()]
+                vec![Some(Color32::RED); stacks.len()]
             });
         }
         assert_eq!(ran, 1);
@@ -496,7 +502,7 @@ mod tests {
     #[test]
     fn forgetting_the_palettes_leaves_the_scopes_alone() {
         let mut map = map_of(vec![stack("source.rust")]);
-        map.resolve(1, |stacks| vec![Color32::RED; stacks.len()]);
+        map.resolve(1, |stacks| vec![Some(Color32::RED); stacks.len()]);
         map.forget_palettes();
         assert!(map.palette(1).is_none());
         assert_eq!(map.stacks.len(), 1, "what the text is has not changed");

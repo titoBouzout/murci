@@ -204,7 +204,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                                 egui::Align2::CENTER_CENTER,
                                 glyph,
                                 egui::FontId::proportional(metrics.icon_size),
-                                theme.syntax.of_named(scope),
+                                theme.syntax.of_named(scope).unwrap_or(theme.text),
                             );
                             left.x += ICON_W + 4.0;
                         }
