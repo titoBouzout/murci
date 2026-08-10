@@ -542,7 +542,11 @@ fn has_definitions(dir: &std::path::Path) -> bool {
 /// input a stranger chose.
 #[derive(Default)]
 pub struct Scopes {
-    stacks: Vec<Box<[Scope]>>,
+    /// The stacks and their indices in one map, rather than a `Vec` of them
+    /// beside it: a new stack was being boxed twice, once for each, and a
+    /// boxed slice of scopes is an allocation. The table `into_table` hands
+    /// over is this map put back in index order, which costs a sort of the
+    /// distinct stacks — a few hundred — once per job, and nothing per token.
     index: FxHashMap<Box<[Scope]>, u32>,
 }
 
@@ -556,8 +560,7 @@ impl Scopes {
         if let Some(id) = self.index.get(stack) {
             return *id;
         }
-        let id = self.stacks.len() as u32;
-        self.stacks.push(Box::from(stack));
+        let id = self.index.len() as u32;
         self.index.insert(Box::from(stack), id);
         id
     }
@@ -565,7 +568,16 @@ impl Scopes {
     /// The table the spans index, in index order. Handed to the map that was
     /// built with it, and never used again.
     pub fn into_table(self) -> Vec<Box<[Scope]>> {
-        self.stacks
+        let mut table: Vec<(u32, Box<[Scope]>)> = self
+            .index
+            .into_iter()
+            .map(|(stack, id)| (id, stack))
+            .collect();
+        // The ids were handed out in order and are unique, so this is a sort
+        // of a permutation and `sort_unstable` has nothing to be unstable
+        // about.
+        table.sort_unstable_by_key(|(id, _)| *id);
+        table.into_iter().map(|(_, stack)| stack).collect()
     }
 }
 

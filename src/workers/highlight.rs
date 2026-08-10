@@ -383,6 +383,7 @@ fn highlight(
     let mut lines: Vec<Box<[Span]>> = Vec::with_capacity(last.saturating_sub(first));
     let mut prose: Vec<Prose> = Vec::new();
     let mut colors: Vec<Colored> = Vec::new();
+    let mut owned = String::new();
 
     for line in index * STRIDE..end {
         // Laid down on the way past, so the next request resumes here.
@@ -392,15 +393,7 @@ fn highlight(
                 stack: stack.clone(),
             });
         }
-        let text_line = text.line(line);
-        let owned;
-        let slice = match text_line.as_str() {
-            Some(s) => s,
-            None => {
-                owned = text_line.to_string();
-                &owned
-            }
-        };
+        let slice = line_str(text.line(line), &mut owned);
         // Prose is collected only for the lines that end up in the map: the
         // stride below the window is walked to rebuild the parse state, not
         // to be looked at.
@@ -514,6 +507,7 @@ fn scope_at(
     let resume = &cache.checkpoints[index];
     let mut state = resume.state.clone();
     let mut stack = resume.stack.clone();
+    let mut owned = String::new();
 
     for n in index * STRIDE..line {
         if n.is_multiple_of(STRIDE) && n / STRIDE == cache.checkpoints.len() {
@@ -522,15 +516,7 @@ fn scope_at(
                 stack: stack.clone(),
             });
         }
-        let text_line = text.line(n);
-        let owned;
-        let slice = match text_line.as_str() {
-            Some(s) => s,
-            None => {
-                owned = text_line.to_string();
-                &owned
-            }
-        };
+        let slice = line_str(text.line(n), &mut owned);
         if state.parse_line(slice, set).is_ok_and(|ops| {
             ops.iter().all(|(_, op)| stack.apply(op).is_ok())
         }) {
@@ -544,15 +530,7 @@ fn scope_at(
     // The caret's own line, walked only as far as the caret. Scope operations
     // come back at ascending byte offsets, so the stack after the last one at
     // or before the caret is the stack the caret is standing in.
-    let text_line = text.line(line);
-    let owned;
-    let slice = match text_line.as_str() {
-        Some(s) => s,
-        None => {
-            owned = text_line.to_string();
-            &owned
-        }
-    };
+    let slice = line_str(text.line(line), &mut owned);
     let byte: usize = slice.chars().take(column).map(|c| c.len_utf8()).sum();
     if let Ok(ops) = state.parse_line(slice, set) {
         for (offset, op) in ops {
@@ -804,6 +782,24 @@ fn parse_line(
     spans.into_boxed_slice()
 }
 
+/// The line as one `&str`, borrowing the rope where it can.
+///
+/// A rope keeps its text in chunks and a line is usually inside one of them,
+/// which is a borrow and nothing else. A line that straddles two has to be
+/// copied out, and this is where it is copied *to*: one buffer the caller
+/// keeps for the whole walk, emptied and refilled, rather than a fresh
+/// `String` for every line that happens to fall on a boundary.
+fn line_str<'a>(line: ropey::RopeSlice<'a>, buffer: &'a mut String) -> &'a str {
+    match line.as_str() {
+        Some(whole) => whole,
+        None => {
+            buffer.clear();
+            buffer.extend(line.chunks());
+            buffer
+        }
+    }
+}
+
 /// A document assembled out of several languages: each run is parsed from a
 /// fresh state with its own syntax, and the results are stacked back into one
 /// map. These documents are bounded when they are built, so this is the one
@@ -820,16 +816,9 @@ fn highlight_segments(
         let Resolved { set, syntax } = syntaxes.resolve(None, segment.language, None, "");
         let mut state = ParseState::new(syntax);
         let mut stack = ScopeStack::new();
+        let mut owned = String::new();
         for line in segment.start_line..segment.end_line.min(line_count) {
-            let text_line = text.line(line);
-            let owned;
-            let slice = match text_line.as_str() {
-                Some(s) => s,
-                None => {
-                    owned = text_line.to_string();
-                    &owned
-                }
-            };
+            let slice = line_str(text.line(line), &mut owned);
             // No swatches in a composed document: it is a hover reply or an
             // offer, and the colours in one are not text anybody can edit.
             lines[line] = parse_line(
