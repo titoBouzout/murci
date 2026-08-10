@@ -6297,6 +6297,20 @@ impl AppState {
     /// window can reach was settled by the walk that chose it — an entry it
     /// cannot is dropped there rather than stepped onto.
     fn go_to_place(&mut self, place: &jumps::Place, w: &Workers) {
+        // Going anywhere that is not inside the popup takes the popup down.
+        // A peek is a look at something without leaving, and this *is*
+        // leaving — and while one is up it holds the keyboard, so a caret
+        // moved into a tab underneath it would be a caret nobody is typing
+        // into: the next thing noted would be the popup's place again, in
+        // front of the place we had just walked to, taking the way forward
+        // with it.
+        let staying = match &place.at {
+            jumps::At::Open { view, .. } => self.win().popups.iter().any(|p| p.id == *view),
+            jumps::At::Closed { .. } => false,
+        };
+        if !staying && !self.win().popups.is_empty() {
+            self.close_popups_from(0, w);
+        }
         match &place.at {
             jumps::At::Open { view, pos } => {
                 // It is a *view*, so it may be a popup of this window rather
@@ -16164,6 +16178,45 @@ mod tests {
             "the line we were on, where it is now"
         );
         assert_eq!(state.views[&tab].cursor(), line(&state, 110));
+    }
+
+    /// Going back while a peek is up takes the peek down. A peek is a look at
+    /// something without leaving, and going back is leaving — and while one is
+    /// up it holds the keyboard, so a caret moved into the tab underneath it
+    /// would be a caret nobody is typing into.
+    #[test]
+    fn going_back_from_a_peek_takes_the_peek_down() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str(&"line\n".repeat(200));
+        let here = state.docs[doc].path.clone().unwrap();
+        let line = |state: &AppState, n: usize| state.docs[doc].line_range(n).0;
+
+        // Two places in the file, so there is somewhere to go back to.
+        state.apply(Action::GotoLine { tab, line: 10 }, &w);
+        state.apply(Action::GotoLine { tab, line: 150 }, &w);
+
+        // And a peek at a third, which takes the keyboard.
+        let one = ask(&mut state, tab, Ask::Definition, true);
+        state.apply(
+            Action::LspReply {
+                request: one,
+                reply: LspReply::Locations(vec![Loc { path: here, line: 80, character: 0 }]),
+            },
+            &w,
+        );
+        assert_eq!(state.win().popups.len(), 1, "peeking");
+
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: false },
+            &w,
+        );
+        assert!(state.win().popups.is_empty(), "and no longer peeking");
+        assert_eq!(
+            state.views[&tab].cursor(),
+            line(&state, 150),
+            "back in the file, where the keyboard now is"
+        );
     }
 
     /// The trail belongs to the window it was walked in. One list for the
