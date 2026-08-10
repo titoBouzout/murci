@@ -455,11 +455,11 @@ impl Panel for FileTreePanel {
                 // and remembers where on the row that was: the row rides under
                 // the pointer for as long as the gesture lasts instead of
                 // snapping its middle to it.
-                if response.drag_started() {
-                    took = Some(Carry { paths: carried_paths(state, row, selected) });
-                    if row.depth == 0
-                        && let Some(at) = response.interact_pointer_pos()
-                    {
+                if response.drag_started()
+                    && let Some(at) = response.interact_pointer_pos()
+                {
+                    took = Some(take(state, &rows, row, selected, at, rect));
+                    if row.depth == 0 {
                         started = Some(RootDrag {
                             path: row.entry.path.clone(),
                             grab: at.y - rect.top(),
@@ -674,11 +674,11 @@ impl Panel for FileTreePanel {
                         ui.id().with(("tree-sticky", row.root, &row.entry.path)),
                         Sense::click_and_drag(),
                     );
-                    if response.drag_started() {
-                        carry = Some(Carry { paths: carried_paths(state, row, selected) });
-                        if row.depth == 0
-                            && let Some(at) = response.interact_pointer_pos()
-                        {
+                    if response.drag_started()
+                        && let Some(at) = response.interact_pointer_pos()
+                    {
+                        carry = Some(take(state, &rows, row, selected, at, rect));
+                        if row.depth == 0 {
                             drag = Some(RootDrag {
                                 path: row.entry.path.clone(),
                                 grab: at.y - rect.top(),
@@ -743,10 +743,14 @@ impl Panel for FileTreePanel {
             ));
         }
 
-        // A row on its way out of the window. Nothing is drawn for it here —
-        // past the window's edge there is nothing of ours to draw on, and the
-        // window it is heading for lights up instead — so the cursor is what
-        // says the gesture is live, exactly as it does for a tab.
+        // A row on its way somewhere: out of the window, or up the list. The
+        // rows themselves are drawn under the pointer, faded, wherever it has
+        // taken them — over the list, over the document, over the tabs — which
+        // is the only thing that says *what* is being carried while it is
+        // anywhere but the row it came from. Past the window's edge there is
+        // nothing of ours to draw on and the window it is heading for lights up
+        // instead, so out there the cursor is all there is, exactly as for a
+        // tab.
         //
         // The carry is remembered here rather than at the end of the function,
         // because the reorder below returns early when the root it was moving
@@ -762,6 +766,31 @@ impl Panel for FileTreePanel {
                     true => egui::CursorIcon::Move,
                     false => egui::CursorIcon::Grabbing,
                 });
+            }
+            if let Some(at) = pointer.filter(|_| down && !lost && !outside) {
+                let visible = out.inner_rect;
+                let lane = lane.unwrap_or(visible.x_range());
+                // In the list's own lane while the pointer is still over the
+                // list: a row lifted out of a list must not step sideways as it
+                // goes, and over the list it is still a row of it — on its way
+                // to a place in it, or on its way out. Off the list it is not in
+                // any lane and follows the pointer in both axes, the way a tab
+                // does once it has left its bar.
+                let over_list = visible.contains(at);
+                let (x, width) = match over_list {
+                    true => (lane.min, lane.span()),
+                    false => (at.x - held.grab.x, held.width),
+                };
+                paint_carried(
+                    ui,
+                    state.win().id,
+                    egui::pos2(x, at.y - held.grab.y),
+                    width,
+                    row_h,
+                    &held,
+                    metrics,
+                    theme,
+                );
             }
             // Let go of outside: the rows go to whichever window was under the
             // pointer, and `DropPaths` waits for one to say so — the same wait,
@@ -834,17 +863,13 @@ impl Panel for FileTreePanel {
 
             let visible = out.inner_rect;
             let top_of = |index: f32| visible.top() - out.state.offset.y + index * pitch;
-            // The row as it is being drawn — held where it was grabbed — and
+            // Where the row is being carried — held where it was grabbed — and
             // the middle of it, which is what decides where it goes: a row
-            // reads as being between the two rows its middle is between.
-            // In the list's own lane, for the reason the pinned rows are: a
-            // row lifted out of the list must not step sideways as it goes.
-            let lane = lane.unwrap_or(visible.x_range());
-            let ghost = egui::Rect::from_min_size(
-                egui::pos2(lane.min, pointer.y - held.grab),
-                Vec2::new(lane.span(), row_h),
-            );
-            let at = (ghost.center().y - top_of(0.0)) / pitch;
+            // reads as being between the two rows its middle is between. The
+            // carry above is what draws it; this is the same first row, worked
+            // out the same way, because the line has to promise a place for the
+            // row the user can see.
+            let at = (pointer.y - held.grab + row_h * 0.5 - top_of(0.0)) / pitch;
 
             // The gap it would drop into: the first root whose block the
             // middle has not passed, counted in the list as it is now.
@@ -860,9 +885,13 @@ impl Panel for FileTreePanel {
             // root has been lifted out of the list.
             let to = if gap > from { gap - 1 } else { gap };
 
-            // Painted after the rows and clipped to them, so the line and the
-            // row being carried sit above the list without escaping it.
-            let painter = ui.painter().with_clip_rect(visible);
+            // On the layer the carried rows are drawn on, and after them, so the
+            // line is over the block rather than under it: the two meet exactly
+            // when the pointer is on the place it is asking about, which is the
+            // moment the line has something to say. Clipped to the list, which
+            // the block deliberately is not — a place in this list is the one
+            // thing that cannot be promised outside it.
+            let painter = crate::ui::carried_layer(ui.ctx(), state.win().id).with_clip_rect(visible);
             let boundary = root_rows.get(gap).copied().unwrap_or(rows.len());
             // In the gap itself, halfway between the row above and the row
             // below: a line drawn on either row's edge reads as belonging to
@@ -874,30 +903,6 @@ impl Panel for FileTreePanel {
                 line,
                 egui::Stroke::new(metrics.border * 2.0, theme.accent),
             );
-
-            // Carried, not covering: the row is drawn faintly enough to read
-            // the list through it, so you can see the rows it is passing over
-            // and the line waiting for it underneath.
-            let rounding = metrics.rounding(metrics.row_rounding);
-            painter.rect_filled(ghost, rounding, theme.chrome_active.gamma_multiply(0.35));
-            let row = &rows[root_rows[from]];
-            let indent = metrics.row_padding.left;
-            let offset = name_offset(metrics);
-            painter.text(
-                ghost.left_center() + Vec2::new(indent + offset * 0.5, 0.0),
-                egui::Align2::CENTER_CENTER,
-                glyph(&row.entry, row.expanded),
-                egui::FontId::proportional(metrics.icon_size),
-                theme.text_dim.gamma_multiply(0.6),
-            );
-            painter.text(
-                ghost.left_center() + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
-                egui::Align2::LEFT_CENTER,
-                &row.entry.name,
-                egui::FontId::proportional(13.0),
-                theme.text.gamma_multiply(0.6),
-            );
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
 
             // Held against the top or bottom edge, the list comes to the
             // pointer: a root can be taken past the end of what is on screen
@@ -1103,14 +1108,167 @@ fn carried_paths(
     }
 }
 
-/// Rows part-way out of the window, on their way to another one. Paths, because
-/// that is all the window they land in needs: a folder joins its sidebar and a
-/// file opens in it, and neither is anything to do with the row that was
-/// grabbed — which may have been scrolled away, or closed, by the time the
-/// pointer lets go.
+/// Rows in the pointer's hand: what would be dropped, and what is drawn while
+/// it is being carried.
+///
+/// The drop is paths, because that is all the window they land in needs: a
+/// folder joins its sidebar and a file opens in it, and neither is anything to
+/// do with the row that was grabbed — which may have been scrolled away, or
+/// closed, by the time the pointer lets go.
+///
+/// What is *drawn* is settled when the gesture starts and never asked again for
+/// the same reason: the rows it was taken from can scroll off, collapse or be
+/// renamed under it, and the thing in the hand does not change because the list
+/// behind it did.
 #[derive(Clone, PartialEq)]
 struct Carry {
     paths: Vec<std::path::PathBuf>,
+    /// The rows to draw, gathered — see `held_rows`.
+    held: Vec<Held>,
+    /// How many rows the gesture actually took, which is what the block says
+    /// when it is holding more than it can draw.
+    count: usize,
+    /// Where on the row the pointer took hold of it, so the block rides under
+    /// the hand rather than snapping its corner to the pointer.
+    grab: Vec2,
+    /// How wide that row was, for once the block has left the list and has no
+    /// lane to be as wide as.
+    width: f32,
+}
+
+/// What a drag starting on a row takes hold of. One function for both places a
+/// drag can begin — a row in the list, and the same row pinned above it — so
+/// the two cannot pick up different things.
+fn take(
+    state: &crate::state::AppState,
+    rows: &[crate::state::filetree::Row<'_>],
+    row: &crate::state::filetree::Row<'_>,
+    selected: bool,
+    at: egui::Pos2,
+    rect: egui::Rect,
+) -> Carry {
+    let paths = carried_paths(state, row, selected);
+    Carry {
+        held: held_rows(rows, &paths),
+        count: paths.len(),
+        paths,
+        grab: at - rect.min,
+        width: rect.width(),
+    }
+}
+
+/// One row of what is being carried, as much of it as drawing it needs. Owned:
+/// it outlives the frame it was picked up on, and the row it came from does
+/// not.
+#[derive(Clone, PartialEq)]
+struct Held {
+    glyph: &'static str,
+    name: String,
+}
+
+/// How many rows a carried block draws before it starts counting instead.
+/// Enough to see that it is several and which several; a selection of two
+/// hundred files is two hundred paths to drop and four rows to draw.
+const HELD_ROWS: usize = 3;
+
+/// The rows a drag has hold of, as the block drawn under the pointer.
+///
+/// *Gathered*: a selection is scattered down the list — three files in one
+/// folder, one in another, the tree they hang in between them — and what is in
+/// the hand is those four rows and nothing that was left behind. So they are
+/// taken in the order the list has them and drawn one under the next, flush and
+/// at no depth: a small stack of names, which is what was picked up.
+///
+/// Bounded by `HELD_ROWS` and by the list already built for this frame, so the
+/// cost is the same whether one row was taken or the whole project. A path the
+/// list does not have — inside a folder that has since closed — is simply not
+/// drawn; the count still knows it is there.
+fn held_rows(rows: &[crate::state::filetree::Row<'_>], paths: &[std::path::PathBuf]) -> Vec<Held> {
+    let mut wanted: std::collections::HashSet<&std::path::Path> =
+        paths.iter().map(|p| p.as_path()).collect();
+    let mut held = Vec::new();
+    for row in rows {
+        if held.len() == HELD_ROWS {
+            break;
+        }
+        // Taken out as it is found, so a folder that is in the list twice —
+        // promoted out of a root that is still open — is one thing in the hand.
+        if wanted.remove(row.entry.path.as_path()) {
+            held.push(Held {
+                glyph: glyph(&row.entry, row.expanded),
+                name: row.entry.name.clone(),
+            });
+        }
+    }
+    held
+}
+
+/// What the pointer is holding, drawn where the pointer is.
+///
+/// On a layer of its own above everything, and clipped to nothing: the list it
+/// came out of is a scroll area that clips, and the whole point of this is that
+/// the rows can be carried over the document, over the tabs, out to the edge of
+/// the window. Past that edge there is nothing of ours to draw on and the
+/// cursor shape carries it instead — the same as a tab.
+#[allow(clippy::too_many_arguments)]
+fn paint_carried(
+    ui: &egui::Ui,
+    window: crate::state::window::WindowId,
+    top_left: egui::Pos2,
+    width: f32,
+    row_h: f32,
+    carry: &Carry,
+    metrics: &crate::user::theme::Metrics,
+    theme: &crate::ui::theme::Theme,
+) {
+    let extra = carry.count.saturating_sub(carry.held.len());
+    let lines = carry.held.len() + usize::from(extra > 0);
+    if lines == 0 {
+        return;
+    }
+    let mut painter = crate::ui::carried_layer(ui.ctx(), window);
+    painter.set_opacity(crate::ui::CARRIED_OPACITY);
+    let block = egui::Rect::from_min_size(top_left, Vec2::new(width, row_h * lines as f32));
+    // One plate under the whole stack rather than one per row: they are being
+    // carried as a single thing, and a gap between them would say they are
+    // still in a list.
+    painter.rect_filled(
+        block,
+        metrics.rounding(metrics.row_rounding),
+        theme.chrome_active,
+    );
+    let indent = metrics.row_padding.left;
+    let offset = name_offset(metrics);
+    let line = |n: usize| {
+        top_left + Vec2::new(0.0, row_h * (n as f32 + 0.5))
+    };
+    for (n, one) in carry.held.iter().enumerate() {
+        painter.text(
+            line(n) + Vec2::new(indent + offset * 0.5, 0.0),
+            egui::Align2::CENTER_CENTER,
+            one.glyph,
+            egui::FontId::proportional(metrics.icon_size),
+            theme.text_dim,
+        );
+        painter.text(
+            line(n) + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
+            egui::Align2::LEFT_CENTER,
+            &one.name,
+            egui::FontId::proportional(13.0),
+            theme.text,
+        );
+    }
+    // The rest, as a number. On the name's own column, so it reads as one more
+    // line of the stack and not as a label stuck to it.
+    if extra > 0 {
+        painter.text(
+            line(lines - 1) + Vec2::new(indent + offset + metrics.row_icon_gap, 0.0),
+            egui::Align2::LEFT_CENTER,
+            format!("and {extra} more"),
+            egui::FontId::proportional(13.0),
+            theme.text_dim,
+        );
+    }
 }
 
 /// A root part-way through being dragged somewhere else in the list: which one

@@ -533,14 +533,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // can reach — there `carrying` sets the cursor shape, which is the only
     // mark another window's screen will show.
     if let Some((index, rect, response)) = ghost {
-        let mut painter = ui.ctx().layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new(("carried-tab", state.win().id.0)),
-        ));
-        // Enough of the tab to read its name and know which one is in the hand,
-        // little enough that what it is over is still legible — it is passing
-        // over the document, not landing on it.
-        painter.set_opacity(0.75);
+        let mut painter = super::carried_layer(ui.ctx(), state.win().id);
+        painter.set_opacity(super::CARRIED_OPACITY);
         actions.extend(paint_tab(
             state, ui, &painter, &font, index, rect, rect, border, true, true, &response,
         ));

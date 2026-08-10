@@ -285,6 +285,33 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     actions
 }
 
+/// How solid a thing carried by the pointer is drawn: a tab taken out of its
+/// bar, rows taken out of the file tree. Enough of it to read what is in the
+/// hand and know which thing it is, little enough that what it is passing over
+/// is still legible — it is on its way somewhere, not landing here.
+///
+/// One number for both, so the two gestures look like the same gesture. It is a
+/// shade rather than a colour, which is why it is here and not in `colors.json`
+/// — what is faded is whatever the thing is drawn in.
+pub const CARRIED_OPACITY: f32 = 0.75;
+
+/// The layer whatever the pointer is carrying is drawn on: above everything
+/// this window draws, and clipped to nothing, because the whole of the gesture
+/// is that the thing has left where it lives. One layer per window and one for
+/// all of them — a tab and a row of the file tree cannot be in the same hand at
+/// the same time — so what is painted into it later is simply on top, which is
+/// how the file tree keeps its drop line over the rows it is promising a place
+/// to.
+pub fn carried_layer(
+    ctx: &egui::Context,
+    window: crate::state::window::WindowId,
+) -> egui::Painter {
+    ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new(("carried", window.0)),
+    ))
+}
+
 /// Let go of a drag the window manager has just taken over.
 ///
 /// `StartDrag` and `BeginResize` hand the pointer to the display server, which
