@@ -670,7 +670,109 @@ fn read_clipboard() -> Option<(bool, Vec<PathBuf>)> {
             return Some((false, paths));
         }
     }
+    // Nothing put the selection up as files. Plain text still can be one — a
+    // path copied out of a terminal, a list of them out of a note — so it is
+    // read as files when every line of it is one.
+    if let Some(paths) = read_text_clipboard().as_deref().and_then(paths_from_text) {
+        // Text carries no operation word. If it is exactly what we put up, we
+        // know whether it was a cut; anything else is a copy, which is the
+        // answer that cannot move somebody's file on a guess.
+        let cut = FALLBACK
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .is_some_and(|(cut, ours)| cut && ours == paths);
+        return Some((cut, paths));
+    }
     FALLBACK.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// Text on the clipboard read as a file selection: one path per line, and only
+/// when *every* line of it is a path that is there on disk. One line that is
+/// not sinks the whole read — half a paste is worse than none, and text nobody
+/// meant as files is exactly what has a path in it by accident.
+///
+/// A line is taken literally, as the path it looks like, except when it is a
+/// `file://` URI; percent-decoding a plain path would turn a file honestly
+/// named `100%20` into one that does not exist. Relative paths are not paths
+/// here: what they would be relative to is this process's working directory,
+/// which is not anywhere the user is. Blank lines are skipped, so the trailing
+/// newline every copy of a line comes with is not a failure.
+fn paths_from_text(text: &str) -> Option<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let path = if line.starts_with("file://") {
+            uri_to_path(line)?
+        } else {
+            PathBuf::from(line)
+        };
+        if !path.is_absolute() {
+            return None;
+        }
+        // `symlink_metadata`, not `exists`: a symlink whose target is gone is
+        // still an entry a file manager copies or moves.
+        if std::fs::symlink_metadata(&path).is_err() {
+            return None;
+        }
+        paths.push(path);
+    }
+    (!paths.is_empty()).then_some(paths)
+}
+
+/// Whatever the clipboard holds as text, through the compositor first and a
+/// tool after — the same order, and the same tools, as the file formats.
+fn read_text_clipboard() -> Option<String> {
+    if let Some(text) = wayland_text() {
+        return Some(text);
+    }
+    let attempts: Vec<(&str, Vec<&str>)> = vec![
+        ("wl-paste", vec!["--no-newline"]),
+        ("xclip", vec!["-selection", "clipboard", "-o"]),
+        ("xsel", vec!["--clipboard", "--output"]),
+    ];
+    for (program, args) in attempts {
+        let Ok(output) = Command::new(program)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        if !text.trim().is_empty() {
+            return Some(text);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_text() -> Option<String> {
+    use std::io::Read;
+    use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
+
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return None;
+    }
+    let (mut pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text)
+        .ok()?;
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn wayland_text() -> Option<String> {
+    None
 }
 
 /// A `text/uri-list`: one URI per line, `#` comments, CRLF or LF.
@@ -900,6 +1002,39 @@ mod tests {
         // What we write is what we read.
         let path = PathBuf::from("/tmp/a b/#odd&name.txt");
         assert_eq!(uri_to_path(&path_to_uri(&path)), Some(path));
+    }
+
+    /// Text is a file selection only when all of it is: one bad line and the
+    /// paste does not happen, because the user copied something else.
+    #[test]
+    fn text_is_files_only_when_every_line_is_one() {
+        let dir = std::env::temp_dir().join(format!("te-clip-{}", std::process::id()));
+        let _ = crate::workers::delete::dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a b.txt"), "").unwrap();
+        let a = dir.join("a b.txt");
+        let sub = dir.join("sub");
+
+        // A file and a folder, one per line, with the trailing newline a copy
+        // of a line comes with.
+        let text = format!("{}\n{}\n", a.display(), sub.display());
+        assert_eq!(paths_from_text(&text), Some(vec![a.clone(), sub.clone()]));
+        // A URI among them is decoded; a plain path never is.
+        assert_eq!(
+            paths_from_text(&format!("{}\n{}", path_to_uri(&a), sub.display())),
+            Some(vec![a.clone(), sub.clone()])
+        );
+
+        // One line that is not a path we can see, and nothing is pasted.
+        assert!(paths_from_text(&format!("{}\nhello world", a.display())).is_none());
+        assert!(paths_from_text(&format!("{}\n{}/gone", a.display(), dir.display())).is_none());
+        // Relative is not a path here: it would mean our working directory.
+        assert!(paths_from_text("src/main.rs").is_none());
+        // Ordinary prose that happens to look like nothing at all.
+        assert!(paths_from_text("").is_none());
+        assert!(paths_from_text("\n \n").is_none());
+
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// Needs a running Wayland compositor, so it is asked for by name
