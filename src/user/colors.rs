@@ -135,7 +135,6 @@ impl Colors {
         }
     }
 
-    /// The defaults for these syntax colours, with the user's file on top.
     /// The rules of the file, over what is here. Split from reading it because
     /// every window is dressed from the same file, and a complaint about it is
     /// worth making once rather than once per window.
@@ -182,14 +181,16 @@ pub fn rules(text: &str) -> (Vec<(String, Color32)>, Vec<String>) {
         }
     };
     for (key, value) in map {
-        let Some(color) = parse(&value) else {
-            errors.push(format!("colors.json: `{key}` is not a colour: {value}"));
-            continue;
-        };
+        // The name first: a typo in it is the more useful complaint, and a
+        // line with two things wrong is worth one answer, not the second one.
         if !Colors::DOCS.iter().any(|(name, _)| *name == key) {
             errors.push(format!("colors.json: nothing is called `{key}`"));
             continue;
         }
+        let Some(color) = parse(&value) else {
+            errors.push(format!("colors.json: `{key}` is not a colour: {value}"));
+            continue;
+        };
         out.push((key, color));
     }
     (out, errors)

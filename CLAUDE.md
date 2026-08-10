@@ -181,8 +181,8 @@ place you are working, not a second opinion about the program.
   a window's answers are its own.
 - **`theme.json` is a window's too**, for the numbers in it that a drag can
   change, and so is `colors.json` — though nothing in the editor writes that
-  one, so a window's colours are exactly what its scheme and that file come
-  to and there is nothing to rebase. `AppState::metrics()` is this window's geometry and
+  one, so a window's colours are exactly what the table in `user::colors` and
+  that file come to, and there is nothing to rebase. `AppState::metrics()` is this window's geometry and
   `AppState::theme_defaults` is the file, with `theme::overrides` and
   `theme::rebase` saying the same thing `settings::` does — so a sidebar
   dragged wider here is not the other window being asked anything, and a hand
@@ -397,16 +397,32 @@ Ctrl+Z) for where you were, and `syntaxes/` and
 `fonts/` for files the user drops in. A scheme or a syntax of theirs is listed
 with a `user: ` prefix wherever it is named.
 
-**"Theme" and "syntax colours" are two different things, and the names are
-load-bearing.** The *theme* is the editor: `theme/theme.json` is every gap and
-size, `theme/colors.json` is every colour of the chrome. The *syntax colours*
-are the code: a `.tmTheme` in `syntaxes-colors/`, named by `syntax_colors` in
-`editor.json`, and around thirty are compiled in from `two-face`. A scheme is
-a list of scope selectors with a colour each — the editor has no table of its
-own mapping scopes to slots, which is why a scheme can colour something the
-editor has never heard of. The interface's colours are *derived* from the
-scheme (`Colors::from_syntax`) wherever `colors.json` says nothing, so a light
-scheme brings a light window with it.
+**"Theme" and "syntax colours" are two different things, the names are
+load-bearing, and the line between them runs one way only.**
+
+The *theme* is the **editor**: `theme/theme.json` is every gap, margin and
+size the interface is laid out with, and `theme/colors.json` is every colour it
+is drawn in — the sidebar, the tabs, the status line, the menus, the gutter,
+the caret, the page behind the text. Both are windows' (the eighth rule);
+neither has anything to do with what the code is coloured with.
+
+The *syntax colours* are the **code**: a `.tmTheme` in `syntaxes-colors/`,
+named by `syntax_colors` in `editor.json`, with around thirty compiled in from
+`two-face`. A scheme is a list of scope selectors with a colour each — there is
+no table here mapping scopes onto slots of ours, which is why a scheme can
+colour something this editor has never heard of, and why a diff is green and
+red without anything in the code saying so.
+
+**A scheme is asked exactly one question: what colour is text under this scope
+stack.** It answers for the runs it recognises, in a document and in a popup
+showing code, and for nothing else. Not the background behind them, not the
+caret, not the selection, not the line numbers, not one pixel of the window
+around them. `SyntaxColors::colors_of` answers `None` where the scheme has no
+rule — through `style_mod_for_stack`, because `style_for_stack` would fill the
+gap with the scheme's own foreground and there would be no way to tell "no
+rule" from "a rule" — and the caller draws that text in `text`, the editor's
+own colour for ordinary text. So a scheme written for a light page is still
+readable here, and picking one never moves the furniture.
 
 Preferences live in `settings.json` (zoom, the font, which side the sidebar is
 on, the pointer, the desktop) and `editor.json` (font size, word wrap, the
@@ -495,10 +511,15 @@ even if it compiles.
   `servers/` beside the binary, `$TEXTEDITOR_SERVERS_DIR` overrides —
   or a hint when the only way is a distro package. Never a global install,
   never root. Runtime override: `TEXTEDITOR_LSP_<LANG>` (empty disables).
-- **A preference:** a field on `Settings`, a line in `settings::DOCS`, then
-  `TEXTEDITOR_REGEN=1 cargo test` to rewrite `assets/settings.json`. A gap in
-  the interface is the same, on `Metrics` and `theme::DOCS`. Never a literal
-  padding in the middle of a widget.
+- **A preference:** a field on `Settings`, a line in `settings::APP_DOCS` or
+  `settings::EDITOR_DOCS` — whichever file it belongs in, the application or
+  the code — then `TEXTEDITOR_REGEN=1 cargo test` to rewrite the template. A
+  gap in the interface is the same, on `Metrics` and `theme::DOCS`, and a
+  colour on `Colors` and its table. **Never a literal padding, size or colour
+  in the middle of a widget**: every gap the interface leaves is in
+  `theme.json` and every colour it is drawn in is in `colors.json`. A shade of
+  one of those is fine — `theme.accent.gamma_multiply(0.08)` is the accent,
+  faintly — because it moves when the colour it is a shade of does.
 - **A list to pick from:** a `palette::Kind`, a way to build its `Row`s, and
   the `Action` a row resolves to — never a second widget that looks like the
   palette.
