@@ -79,17 +79,28 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     };
 
     let response = panel
-        .resizable(true)
-        // No rule down its edge. The sidebar has a colour of its own — that is
-        // what divides it from the document, and a hairline on top of a shade
-        // change is a second answer to a question already answered. Resizing is
-        // untouched: the handle is a strip of pointer, not the line, and egui
-        // still lights that line up under the pointer and while it is being
-        // dragged — so the edge says "grab me" exactly when that is true and is
-        // silent the rest of the time.
+        // No rule down its edge, ever. The sidebar has a colour of its own —
+        // that is what divides it from the document, and a hairline on top of a
+        // shade change is a second answer to a question already answered. Not
+        // on hover and not while dragging either: the pointer turning into a
+        // resize cursor is the whole hint, and a line lighting up under it says
+        // the same thing a second time, in the one place where a stray rule is
+        // most visible.
+        //
+        // Which is why the resize is ours (below) and not egui's: egui's handle
+        // is inseparable from that line — hovering or dragging it paints the
+        // edge in the widget stroke, and `show_separator_line` only silences the
+        // idle case. So the panel is `resizable(false)` and its width is stated
+        // exactly, which also means egui keeps no size of its own that could
+        // fall out of step with `sidebar_width`: state is the width, full stop.
+        .resizable(false)
         .show_separator_line(false)
-        .default_size(state.metrics().sidebar_width)
-        .size_range(egui::Rangef::new(WIDTH_RANGE.min, WIDTH_RANGE.max))
+        .exact_size(
+            state
+                .metrics()
+                .sidebar_width
+                .clamp(WIDTH_RANGE.min, WIDTH_RANGE.max),
+        )
         .frame(
             egui::Frame::NONE
                 // Its own colour, under the document's, for the reason the tab
@@ -227,18 +238,60 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             }
         });
 
+    // The resize handle: a strip of pointer straddling the sidebar's inner
+    // edge, drawing nothing. Interacted after the panel's contents so a scroll
+    // area ending at the edge cannot eat the drag — the same order egui puts its
+    // own in, and the same grab radius, so the edge is no harder to catch than
+    // any other panel's.
+    //
+    // Nothing writes the rendered width back: with `exact_size` the panel is
+    // whatever state says, and the only thing that can make the two differ is a
+    // window too narrow to fit it, where egui shows what it can. Taking that as
+    // a resize would have the sidebar quietly keep the narrower width once the
+    // window grew again — a size the user never dragged.
+    let outer = response.response.rect;
+    let (fixed, sign) = match state.settings().sidebar_side {
+        // The edge that does not move under a drag, and which way the width
+        // grows from it.
+        Side::Left => (outer.min.x, 1.0),
+        Side::Right => (outer.max.x, -1.0),
+    };
+    let edge = fixed + sign * outer.width();
+    let grab = ui.style().interaction.resize_grab_radius_side;
+    let handle = ui.interact(
+        egui::Rect::from_x_y_ranges(egui::Rangef::new(edge - grab, edge + grab), outer.y_range()),
+        id.with("__resize"),
+        egui::Sense::click_and_drag(),
+    );
+    if handle.hovered() || handle.dragged() {
+        // Which way it can still go, so the cursor is never an arrow pointing
+        // at a direction the width is already at the end of.
+        let width = state.metrics().sidebar_width;
+        let (grow, shrink) = match state.settings().sidebar_side {
+            Side::Left => (egui::CursorIcon::ResizeEast, egui::CursorIcon::ResizeWest),
+            Side::Right => (egui::CursorIcon::ResizeWest, egui::CursorIcon::ResizeEast),
+        };
+        ui.ctx().set_cursor_icon(match width {
+            w if w <= WIDTH_RANGE.min => grow,
+            w if w >= WIDTH_RANGE.max => shrink,
+            _ => egui::CursorIcon::ResizeHorizontal,
+        });
+    }
+
     // The user's drag is authoritative; write it back through an action so the
     // stored width and the rendered width can never disagree.
-    let width = response.response.rect.width();
-    if (width - state.metrics().sidebar_width).abs() > 0.5 {
-        actions.push(Action::SetSidebarWidth(width));
+    if handle.dragged()
+        && let Some(pointer) = handle.interact_pointer_pos()
+    {
+        let width = (sign * (pointer.x - fixed)).clamp(WIDTH_RANGE.min, WIDTH_RANGE.max);
+        if (width - state.metrics().sidebar_width).abs() > 0.5 {
+            actions.push(Action::SetSidebarWidth(width));
+        }
     }
 
     // Double-clicking the edge fits the sidebar to its content: the narrowest
-    // it can be with no name cropped. Pushed after the write-back above so the
-    // fit is what lands, not the width that was just rendered.
-    let resized = ui.ctx().read_response(id.with("__resize"));
-    if resized.is_some_and(|r| r.double_clicked()) {
+    // it can be with no name cropped.
+    if handle.double_clicked() {
         let cx = Ctx {
             state,
             tab: state.active_tab_id(),
@@ -251,18 +304,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             .and_then(|p| p.preferred_width(&cx, ui.ctx()))
             .map(|w| w.clamp(WIDTH_RANGE.min, WIDTH_RANGE.max));
         if let Some(fit) = fit {
-            // egui keeps its own copy of the panel's size and prefers it to
-            // anything we pass in, so a width nobody dragged has to be written
-            // there as well — otherwise the state would say one thing and the
-            // screen show another.
-            let mut outer = response.response.rect;
-            match state.settings().sidebar_side {
-                Side::Left => outer.max.x = outer.min.x + fit,
-                Side::Right => outer.min.x = outer.max.x - fit,
-            }
-            ui.ctx().data_mut(|data| {
-                data.insert_persisted(id, egui::PanelState { outer_rect: outer });
-            });
             actions.push(Action::SetSidebarWidth(fit));
         }
     }
