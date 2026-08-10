@@ -448,11 +448,9 @@ fn decode_tx(r: &mut Reader<'_>) -> Option<Transaction> {
             inserted: std::str::from_utf8(r.bytes_of()?).ok()?.to_string(),
         });
     }
-    Some(Transaction {
-        edits,
-        before: decode_carets(r)?,
-        after: decode_carets(r)?,
-    })
+    // No id: a state of a buffer belongs to the run it happened in, and this
+    // one is renumbered when a document adopts it.
+    Some(Transaction::new(edits, decode_carets(r)?, decode_carets(r)?))
 }
 
 fn decode_carets(r: &mut Reader<'_>) -> Option<Vec<Caret>> {
@@ -550,15 +548,15 @@ mod tests {
     }
 
     fn tx(start: usize, removed: &str, inserted: &str) -> Transaction {
-        Transaction {
-            edits: vec![Edit {
+        Transaction::new(
+            vec![Edit {
                 start,
                 removed: removed.to_string(),
                 inserted: inserted.to_string(),
             }],
-            before: vec![caret(start, start)],
-            after: vec![caret(start + inserted.chars().count(), start)],
-        }
+            vec![caret(start, start)],
+            vec![caret(start + inserted.chars().count(), start)],
+        )
     }
 
     fn entry(undo: Vec<Transaction>) -> Entry {

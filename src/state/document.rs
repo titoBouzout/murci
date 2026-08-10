@@ -41,6 +41,23 @@ pub struct Transaction {
     pub edits: Vec<Edit>,
     pub before: Vec<Caret>,
     pub after: Vec<Caret>,
+    /// Which state of the buffer this leaves behind, so one can be named
+    /// without comparing text. Minted by [`Document::mint`] and never reused,
+    /// which is the whole point: the state after undoing twice and typing
+    /// something else is *not* the state that was saved, even though the stack
+    /// is the same height, and a counter is the only thing that can say so.
+    ///
+    /// Belongs to this run and is never written down — a history read back
+    /// from `undo.bin` is renumbered as it is adopted.
+    pub id: u64,
+}
+
+impl Transaction {
+    /// A transaction of edits already applied. The id is minted when it is
+    /// recorded — until then it is not a state the buffer has been in.
+    pub fn new(edits: Vec<Edit>, before: Vec<Caret>, after: Vec<Caret>) -> Transaction {
+        Transaction { edits, before, after, id: 0 }
+    }
 }
 
 /// Where a character index ends up after a run of edits has been applied.
@@ -473,7 +490,19 @@ pub struct Document {
     pub text: Rope,
     /// Bumped on every edit. Worker replies carrying a different version are stale.
     pub version: u64,
-    pub saved_version: u64,
+    /// The state this buffer was in when it last agreed with its file — the
+    /// id of the transaction on top of the undo stack at that moment, or `0`
+    /// for "nothing had been done to it". `None` is a buffer that has never
+    /// agreed with a file at all: unsaved text a session put back, which is
+    /// dirty from the first frame and stays dirty until it is written.
+    ///
+    /// Not a version number. A version counts *changes*, so undoing back to
+    /// the text on disk left the tab claiming unsaved work it did not have —
+    /// and closing it asked to save a buffer identical to its file. A state
+    /// can be returned to; a version cannot.
+    pub saved: Option<u64>,
+    /// The last id handed out. See [`Transaction::id`].
+    next_id: u64,
     /// The mark of the text this buffer and its file last agreed on: what was
     /// read from that path, or written to it. `None` for a buffer that has
     /// never met a file — a scratch buffer, git output, a session's unsaved
@@ -653,7 +682,8 @@ impl Document {
             label: None,
             text,
             version: 1,
-            saved_version: 1,
+            saved: Some(0),
+            next_id: 0,
             // Whoever built this rope says what it and the file agree on: a
             // read knows, and a buffer made out of thin air has nothing to say.
             disk: None,
@@ -719,7 +749,54 @@ impl Document {
         if self.path.is_none() && self.text.len_chars() == 0 {
             return false;
         }
-        self.version != self.saved_version
+        self.saved != Some(self.state())
+    }
+
+    /// Which state the buffer is in: the id of the transaction on top of the
+    /// undo stack, or `0` when nothing has been done to it.
+    pub fn state(&self) -> u64 {
+        self.undo.last().map(|tx| tx.id).unwrap_or(0)
+    }
+
+    /// This is what the file holds now. Said after a save lands, after a
+    /// reload, and anywhere else the two are known to agree.
+    pub fn mark_saved(&mut self) {
+        self.saved = Some(self.state());
+    }
+
+    /// A state nobody has named yet.
+    pub fn mint(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// Take on a history that was kept for this file — from `undo.bin`, or
+    /// from a tab of this file that was closed earlier in this run.
+    ///
+    /// The states in it were named by the run that made them, and this run has
+    /// its own names, so they are renumbered as they arrive: one pass over a
+    /// stack that is already bounded by what may be stored. Two histories from
+    /// two runs could otherwise agree about an id and disagree about what text
+    /// it means.
+    ///
+    /// A buffer that agreed with its file before this still does — the text
+    /// has not moved, only the way back through it — so the state it is in now
+    /// is the saved one. A buffer that did *not*, unsaved text a session put
+    /// back, cannot say which state down the stack matched the file, and stays
+    /// dirty until it is written.
+    pub fn adopt(&mut self, undo: Vec<Transaction>, redo: Vec<Transaction>) {
+        let clean = !self.is_dirty();
+        self.undo = undo;
+        self.redo = redo;
+        let mut id = self.next_id;
+        for tx in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            id += 1;
+            tx.id = id;
+        }
+        self.next_id = id;
+        if clean {
+            self.mark_saved();
+        }
     }
 
     pub fn title(&self) -> String {
@@ -1168,8 +1245,9 @@ impl Document {
     /// The result is that a word typed is one undo, a word typed after a pause
     /// is two, and typing here and then over there is two wherever the pause
     /// fell.
-    pub fn record_as(&mut self, tx: Transaction, group: Grouping) {
+    pub fn record_as(&mut self, mut tx: Transaction, group: Grouping) {
         let now = std::time::Instant::now();
+        tx.id = self.mint();
         let joins = group != Grouping::Alone
             && self
                 .open_group
@@ -1178,9 +1256,15 @@ impl Document {
         self.open_group = Some((group, now));
         self.redo.clear();
         if joins {
+            let id = tx.id;
             let last = self.undo.last_mut().expect("checked by `joins`");
             last.edits.extend(tx.edits);
             last.after = tx.after;
+            // A joined transaction leaves the buffer somewhere it has not been
+            // before, so it is a new state even though the stack is the same
+            // height. Without this, typing a second character into a run that
+            // was saved after the first would read as saved.
+            last.id = id;
             return;
         }
         self.undo.push(tx);
