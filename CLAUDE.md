@@ -292,6 +292,34 @@ and two ways of saying the same thing are one more thing that can disagree.
   default. That is for a *hand-edited* file, which is the only file with a right
   to be out of step, and it is not a licence to keep a field for an old build.
 
+## The thirteenth hard rule: a change is worth as many commits as it takes
+
+Nothing here has to land in one commit. A change that turns out to be two
+changes is two commits, a bug found on the way is its own commit, and a thing
+that was done and then done better is both — the second explaining what the
+first got wrong. Splitting is free; the history is read one commit at a time,
+and each of them is a sentence that has to be true on its own.
+
+- **Never make a change worse to keep it in one commit.** Not a refactor left
+  half-applied, not a fix folded into a feature so the diff reads as one thing,
+  not a test skipped because it belongs to "the other" change. If the work says
+  it is two, it is two.
+- **Never make a commit larger to save a message.** Workflow rule 2 asks for
+  one logical change per commit, and this is the other half of it: the cost of
+  a second commit is a sentence, and the cost of a mixed one is every future
+  read of it and every revert that cannot be made.
+- **A prerequisite goes in first, on its own.** Extracting the thing you are
+  about to test, vendoring the dependency you are about to patch, renaming what
+  you are about to move — each is a commit that stands up without what comes
+  after it, and each one shortens the one that follows.
+- **Correcting yourself is a commit like any other.** Say what was wrong and
+  why the new one is right; do not amend it away. The first commit is a fact
+  about what was believed, and the second is what was learned — see the seventh
+  rule for why rewriting is not on offer.
+- **The work is done when it is done**, not when the commit count looks tidy.
+  Announcing a change in three commits and finishing it in one is the same
+  mistake as the reverse.
+
 ## The other hard rule: everything is a command
 
 Anything the user can invoke — from a menu, a button, a right-click, a
