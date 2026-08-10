@@ -3377,6 +3377,22 @@ impl AppState {
                     view.set_carets(carets);
                     view.clamp(len);
                 }
+                // And the places you were working in it, for the reason the
+                // carets have: a rewrite above one moves the text under it,
+                // and a place that kept its offset would send back to a line
+                // that is no longer the one you were on. Every window's, since
+                // any of them may have a tab on this file. Bounded by the
+                // capped trails, on a file being rewritten under us.
+                let of_doc: HashSet<TabId> = self
+                    .views
+                    .iter()
+                    .filter(|(_, v)| v.doc == id)
+                    .map(|(tab, _)| *tab)
+                    .collect();
+                for win in self.windows.iter_mut() {
+                    win.jumps
+                        .remap(|view, pos| of_doc.contains(&view).then(|| moved.map(pos).min(len)));
+                }
                 // And the line at the top of each view moves the same way, or a
                 // rewrite that added a line above it would push what the user
                 // is reading down the screen.
@@ -8349,6 +8365,20 @@ impl AppState {
             // all of it.
             view.folds.clear();
         }
+        // The places in those views are offsets into the rope that is going,
+        // so they are held inside the one that stays. Clamped rather than
+        // mapped: there is no diff between two documents that turned out to be
+        // one file, which is the same answer the carets get a line above.
+        let carried: HashSet<TabId> = self
+            .views
+            .iter()
+            .filter(|(_, v)| v.doc == keep)
+            .map(|(tab, _)| *tab)
+            .collect();
+        for win in self.windows.iter_mut() {
+            win.jumps
+                .remap(|view, pos| carried.contains(&view).then(|| pos.min(len)));
+        }
         if let Some(doc) = self.docs.remove(stale) {
             if let Some(path) = doc.path {
                 w.ipc.retract(path.clone());
@@ -8973,16 +9003,32 @@ impl AppState {
     /// next door. One pass over capped lists, on a keystroke that closes a tab
     /// rather than on every one that walks a trail.
     fn settle_trails(&mut self, view: TabId, doc: DocId) {
-        let other = self
-            .views
+        // Which view each *window* would use instead, which is a view of its
+        // own: another window's is no use to this one — it cannot show it, so
+        // the place would be dropped the first time back walked past it. With
+        // no view of its own, the file: opening it here is a second view onto
+        // the one rope, which is what the fourth rule asks for anyway.
+        let instead: Vec<(WindowId, Option<TabId>)> = self
+            .windows
             .iter()
-            .find(|(id, v)| **id != view && v.doc == doc)
-            .map(|(id, _)| *id);
+            .map(|win| {
+                let mine = win
+                    .tabs
+                    .iter()
+                    .map(|t| t.id)
+                    .chain(win.popups.iter().map(|p| p.id))
+                    .find(|id| *id != view && self.views.get(id).is_some_and(|v| v.doc == doc));
+                (win.id, mine)
+            })
+            .collect();
         let docs = &self.docs;
         let Some(document) = docs.get(doc) else { return };
         let path = document.path.as_deref();
-        for win in self.windows.iter_mut() {
-            win.jumps.settle(view, |pos| match other {
+        for (id, instead) in instead {
+            let Some(win) = self.windows.iter_mut().find(|win| win.id == id) else {
+                continue;
+            };
+            win.jumps.settle(view, |pos| match instead {
                 Some(view) => Some(jumps::At::Open { view, pos }),
                 None => path.map(|path| jumps::At::Closed {
                     path: path.to_path_buf(),
@@ -16084,6 +16130,40 @@ mod tests {
             Some(first),
             "the place we jumped from"
         );
+    }
+
+    /// A file rewritten under us — by a formatter, by git, by another
+    /// program — moves the places you were working in it, exactly as it moves
+    /// the carets. A place that kept its offset would send you back to a line
+    /// that is no longer the one you were on.
+    #[test]
+    fn a_reload_moves_the_places_in_that_file() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str(&"line\n".repeat(200));
+        let path = state.docs[doc].path.clone().unwrap();
+        let line = |state: &AppState, n: usize| state.docs[doc].line_range(n).0;
+
+        state.apply(Action::GotoLine { tab, line: 100 }, &w);
+        state.apply(Action::GotoLine { tab, line: 10 }, &w);
+
+        // Ten lines arrive above everything, from outside the editor.
+        let text = format!("{}{}", "new\n".repeat(10), "line\n".repeat(200));
+        state.apply(
+            Action::FileReloaded { path, text, disk: Some(1) },
+            &w,
+        );
+
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: false },
+            &w,
+        );
+        assert_eq!(
+            state.docs[doc].line_of(state.views[&tab].cursor()),
+            110,
+            "the line we were on, where it is now"
+        );
+        assert_eq!(state.views[&tab].cursor(), line(&state, 110));
     }
 
     /// The trail belongs to the window it was walked in. One list for the
