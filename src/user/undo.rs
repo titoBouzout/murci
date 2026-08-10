@@ -814,7 +814,6 @@ mod tests {
             "and what only the file had is kept"
         );
         // The file's entries are the older end, so they are the first to go.
-        let mut session = session;
         for n in 0..MAX_DOCS {
             session.insert(PathBuf::from(format!("/tmp/new{n}.rs")), entry(vec![]));
         }
