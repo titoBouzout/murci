@@ -244,7 +244,7 @@ impl Transaction {
     }
 
     fn weigh_carets(carets: &[Caret]) -> usize {
-        carets.len() * std::mem::size_of::<Caret>()
+        std::mem::size_of_val(carets)
     }
 
     /// The same, worked out from what is actually here rather than read off
