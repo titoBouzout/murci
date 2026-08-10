@@ -41,6 +41,14 @@ pub enum Target {
     /// of a root you are still showing is on screen twice, and picking one of
     /// them is not picking the other, so a path alone cannot say which was hit.
     Row(crate::state::filetree::Place),
+    /// What the file tree has picked. Not a list of paths but a *reference* to
+    /// the selection, because it is what the sidebar's map is dispatched with
+    /// and the map does not know what is picked — a keystroke points at
+    /// nothing, and in the sidebar "nothing in particular" means the rows that
+    /// are. So `delete` bound in `keymap-tree.json` is the selection there,
+    /// while the same command from the same name in `keymap.json` is still the
+    /// file in front of you.
+    Selection,
     /// Where a click landed: the view that was clicked, and the character
     /// under the pointer. Only the widget that laid the text out can work
     /// either out, so it resolves the command itself rather than dispatch
@@ -1298,17 +1306,11 @@ impl Command {
         // thing pointed at is the view that was clicked — a popup showing
         // another file is that file, not the tab behind it. `tab` is the
         // fallback for a command resolved with nothing focused at all.
-        //
-        // And when nothing was pointed at but the *sidebar* has the keyboard,
-        // it is the tree's selection: Delete and F2 pressed in the tree are
-        // about the rows that are picked there, not about the file that
-        // happens to be open in the half the user is not in. Same commands,
-        // same names, same menu entries — the pane says which they mean.
         let paths = || -> Vec<PathBuf> {
             match target {
                 Target::Paths(paths) if !paths.is_empty() => paths.clone(),
                 Target::Row(place) => vec![place.path.clone()],
-                _ if state.tree_has_keyboard() => state.tree().targets(),
+                Target::Selection => state.tree().targets(),
                 _ => view
                     .or(tab)
                     .and_then(|t| state.doc_of(t))

@@ -165,7 +165,15 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // on to the map below it. So Ctrl+S saves from the sidebar and Down
         // moves a row, without either file knowing what is in the other.
         let mut actions = match state.tree_has_keyboard() {
-            true => state.tree_keymap.dispatch(state, ui.ctx()),
+            // Dispatched *with* the tree's selection: a key points at nothing,
+            // and in the sidebar the thing nothing in particular means is the
+            // rows that are picked. So `delete` here is those rows, without
+            // every command having to ask which half of the window it is in.
+            true => state.tree_keymap.dispatch_for(
+                state,
+                ui.ctx(),
+                &crate::keymap::command::Target::Selection,
+            ),
             false => Vec::new(),
         };
         actions.extend(state.keymap.dispatch(state, ui.ctx()));

@@ -13,6 +13,17 @@
 //! Later bindings win, so a user file only needs the chords it disagrees with;
 //! binding a chord to `"none"` unbinds it.
 //!
+//! The sidebar has a second pair of its own — `keymap-tree.json` and
+//! `mousemap-tree.json`, [`Keymap::tree`] — dispatched over this one and only
+//! while the file tree has the keyboard, so the same chord can be a row there
+//! and a line in the editor. Layering is the keyboard's alone: a matched key is
+//! consumed and the map underneath never sees it, while the wheel and the side
+//! buttons are read from state that consuming cannot express, so those are
+//! refused in that map rather than fired twice. And it is dispatched with
+//! `Target::Selection`, which is how `delete` there means the rows that are
+//! picked while the same name in `keymap.json` still means the file in front of
+//! you.
+//!
 //! Chord grammar: `mod+mod+trigger`, case-insensitive.
 //!   modifiers  `ctrl` (= `cmd` on macOS), `alt`, `shift`
 //!   triggers   any key name (`a`, `f5`, `escape`, `pageup`, `=`, `+`, `-`),
@@ -78,6 +89,14 @@ pub struct Keymap {
     bindings: Vec<Binding>,
     /// Skips the event scan entirely when nothing binds the wheel.
     has_wheel: bool,
+    /// A map about *rows*: the sidebar's. It is dispatched over the top of the
+    /// other one, and only the keyboard can be layered that way — a key that
+    /// matches is consumed, so the map underneath never sees it, while a wheel
+    /// notch and a side button are read from state that consuming cannot
+    /// express. Bound in both maps they would fire twice. So they are not
+    /// bindable here at all: the chord is rejected when the map is read, with
+    /// the error saying where it belongs, and dispatch skips both scans.
+    rows_only: bool,
     /// User files that were actually read, in the order they were layered.
     pub sources: Vec<PathBuf>,
     /// Bindings that failed to parse, reported rather than silently dropped.
@@ -105,16 +124,21 @@ impl Default for Keymap {
 }
 
 impl Keymap {
+    fn extend_all(&mut self, defaults: &[(&str, &str)]) {
+        for (text, origin) in defaults {
+            self.extend_from_json(text, origin);
+        }
+    }
+
     fn built(defaults: &[(&str, &str)]) -> Keymap {
         let mut keymap = Keymap {
             bindings: Vec::new(),
             has_wheel: false,
+            rows_only: false,
             sources: Vec::new(),
             errors: Vec::new(),
         };
-        for (text, origin) in defaults {
-            keymap.extend_from_json(text, origin);
-        }
+        keymap.extend_all(defaults);
         keymap
     }
 
@@ -124,10 +148,13 @@ impl Keymap {
     /// and only when the tree has the keyboard, so what it does not claim
     /// falls through to `keymap.json` and to the editor.
     pub fn tree() -> Keymap {
-        Keymap::built(&[
+        let mut keymap = Keymap::built(&[]);
+        keymap.rows_only = true;
+        keymap.extend_all(&[
             (user::DEFAULT_KEYMAP_TREE, "built-in tree keymap"),
             (user::DEFAULT_MOUSEMAP_TREE, "built-in tree mousemap"),
-        ])
+        ]);
+        keymap
     }
 
     /// Built-ins, then the user folder's files layered on top. Two small reads
@@ -167,6 +194,32 @@ impl Keymap {
         };
         for entry in raw {
             match parse_binding(&entry) {
+                // A map about rows cannot claim the two triggers that are not
+                // read from consumable events, or a chord bound in both maps
+                // would fire in both. Rejected where it was written, so the
+                // status line says so rather than the wheel quietly doing two
+                // things at once.
+                Ok(binding)
+                    if self.rows_only
+                        && !matches!(binding.trigger, Trigger::Key(_) | Trigger::Click { .. }) =>
+                {
+                    self.errors.push(format!(
+                        "{origin}: `{}`: the sidebar's map is about rows — bind the wheel in mousemap.json",
+                        entry.keys
+                    ));
+                }
+                Ok(binding)
+                    if self.rows_only
+                        && matches!(
+                            binding.trigger,
+                            Trigger::Click { button: Button::Back | Button::Forward, .. }
+                        ) =>
+                {
+                    self.errors.push(format!(
+                        "{origin}: `{}`: the sidebar's map is about rows — bind the side buttons in mousemap.json",
+                        entry.keys
+                    ));
+                }
                 Ok(binding) => {
                     self.has_wheel |= matches!(
                         binding.trigger,
@@ -203,6 +256,22 @@ impl Keymap {
     /// a bound chord never also reaches the widget under the pointer — which is
     /// why this runs before anything is rendered.
     pub fn dispatch(&self, state: &AppState, ctx: &egui::Context) -> Vec<Action> {
+        self.dispatch_for(state, ctx, &command::Target::None)
+    }
+
+    /// The same, saying what a chord in *this* map is about when it does not
+    /// name something itself. A key press points at nothing, so a command
+    /// resolved from one falls back to what is active — and which "what is
+    /// active" it means is the map's, not the command's: the sidebar's map is
+    /// dispatched with the tree's selection, so `delete` there is the rows that
+    /// are picked, while the same command from the same name in `keymap.json`
+    /// is still the file in front of you.
+    pub fn dispatch_for(
+        &self,
+        state: &AppState,
+        ctx: &egui::Context,
+        target: &command::Target,
+    ) -> Vec<Action> {
         let mut fired: Vec<&Command> = Vec::new();
         // Commands built during the scan rather than borrowed from a binding:
         // a wheel notch is scaled, a side button is cloned.
@@ -233,7 +302,7 @@ impl Keymap {
                     .events
                     .iter()
                     .any(|e| key_chord_pressed(e, binding.modifiers, key));
-                if !pressed || binding.command.to_action(state).is_none() {
+                if !pressed || binding.command.to_action_for(state, target).is_none() {
                     continue;
                 }
                 // Key repeat can deliver the same chord more than once.
@@ -249,6 +318,14 @@ impl Keymap {
             // a `w` into the document.
             if also_text {
                 input.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+            }
+
+            // The side buttons and the wheel are not this map's when it is the
+            // sidebar's: see `rows_only`. Neither is read from an event a
+            // match can consume, so layering cannot keep them from firing
+            // twice — they are rejected at the file instead, and skipped here.
+            if self.rows_only {
+                return;
             }
 
             // The side buttons. They are clicks, so they are bound in
@@ -501,6 +578,27 @@ mod tests {
         // And nothing in it turns the wheel, which is what lets dispatch skip
         // the event scan for this map every frame.
         assert!(!keymap.has_wheel);
+    }
+
+    /// And the two triggers layering cannot keep from firing twice are refused
+    /// there, with the error saying where they belong. A key is consumed when
+    /// it matches, so the map underneath never sees it; a wheel notch and a
+    /// side button are not, and bound in both maps they would each do their
+    /// thing.
+    #[test]
+    fn the_trees_map_refuses_the_wheel_and_the_side_buttons() {
+        let mut keymap = Keymap::tree();
+        keymap.extend_from_json(
+            r#"[{ "keys": "ctrl+wheelup", "command": "adjust_zoom" },
+                { "keys": "back", "command": "navigate_back" },
+                { "keys": "ctrl+shift+delete", "command": "delete" }]"#,
+            "a user file",
+        );
+        assert_eq!(keymap.errors.len(), 2, "{:?}", keymap.errors);
+        assert!(keymap.errors.iter().all(|e| e.contains("mousemap.json")));
+        // The key beside them is bound: one bad line is one bad line.
+        assert!(!keymap.has_wheel);
+        assert!(keymap.bindings.iter().any(|b| b.command == Command::Delete));
     }
 
     #[test]

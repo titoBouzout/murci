@@ -17332,6 +17332,70 @@ mod tests {
         assert!(down.to_action(&state).is_none());
     }
 
+    /// A click on a row is data too: the tree looks up the chord in its own
+    /// mousemap and resolves what it finds against the row that was hit. The
+    /// row and not the path — a folder promoted out of a root you are still
+    /// showing is on screen twice, and picking one of them is not picking the
+    /// other.
+    #[test]
+    fn a_click_on_a_row_resolves_through_the_trees_mousemap() {
+        use crate::keymap::command::Target;
+        use crate::keymap::{Button, Command};
+        use egui::Modifiers;
+        let mut state = AppState::default();
+        let root = PathBuf::from("/p");
+        let inside = PathBuf::from("/p/nested");
+        state.win_mut().tree.reset(root.clone());
+        state.win_mut().tree.add_root(inside.clone(), false);
+        let deep = inside.join("a.rs");
+
+        // The three gestures, as the shipped map has them.
+        let chord = |modifiers: Modifiers, count: u8| {
+            state
+                .tree_keymap
+                .click(modifiers, Button::Left, count)
+                .cloned()
+                .expect("nothing bound")
+        };
+        assert_eq!(chord(Modifiers::NONE, 1), Command::Select(SelectMode::Replace));
+        assert_eq!(
+            chord(Modifiers::COMMAND, 1),
+            Command::Select(SelectMode::Toggle)
+        );
+        assert_eq!(
+            chord(Modifiers::SHIFT, 1),
+            Command::Select(SelectMode::Range)
+        );
+        assert_eq!(chord(Modifiers::NONE, 2), Command::Open);
+
+        // Resolved against the row: the root travels with the path, so the
+        // copy of the file that was clicked is the copy that is picked.
+        let target = Target::Row(Place::new(inside.clone(), &deep));
+        assert!(matches!(
+            chord(Modifiers::NONE, 1).to_action_for(&state, &target),
+            Some(Action::SelectPath { root: Some(root), path, mode: SelectMode::Replace })
+                if root == inside && path == deep
+        ));
+        // And a double click opens that one file — not the selection, which is
+        // what the same command means when a key fires it in the sidebar.
+        assert!(matches!(
+            chord(Modifiers::NONE, 2).to_action_for(&state, &target),
+            Some(Action::OpenPaths(paths)) if paths == [deep.clone()]
+        ));
+
+        // The same command with no row named still means the selection, which
+        // is how a chord in `keymap-tree.json` reaches the rows that are
+        // picked without naming any of them.
+        state
+            .win_mut()
+            .tree
+            .set_selection(vec![Place::new(root.clone(), root.join("b.rs"))]);
+        assert!(matches!(
+            Command::Open.to_action_for(&state, &Target::Selection),
+            Some(Action::OpenPaths(paths)) if paths == [root.join("b.rs")]
+        ));
+    }
+
     /// A preference belongs to the window it was changed in. A second window
     /// opens wearing the first one's, and from then on the two disagree
     /// freely — the sidebar on the right here and on the left there.

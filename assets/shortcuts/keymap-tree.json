@@ -26,7 +26,11 @@
   { "keys": "ctrl+x", "command": "cut_files" },
   { "keys": "ctrl+c", "command": "copy_files" },
   { "keys": "ctrl+v", "command": "paste_files" },
-  { "keys": "ctrl+d", "command": "duplicate" },
-  { "keys": "ctrl+n", "command": "new_file_here" },
-  { "keys": "ctrl+shift+n", "command": "new_folder_here" }
+  { "keys": "ctrl+d", "command": "duplicate" }
+
+  // Not `new_file_here` on Ctrl+N, nor `new_folder_here` on Ctrl+Shift+N: this
+  // map wins over `keymap.json` while the tree has the keyboard, and quietly
+  // redefining two chords that mean something everywhere else in the editor is
+  // worth more than the keystroke saves. Both are in the right-click menu, and
+  // in the palette by name.
 ]
