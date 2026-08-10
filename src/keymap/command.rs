@@ -319,11 +319,16 @@ pub enum Command {
     CollapseCarets,
     /// A caret at the end of every line the selection covers.
     SplitIntoLines,
-    /// Go back to where the caret was before it jumped, or forward again.
-    /// `global` walks the trail across every view rather than this view's own,
-    /// so the same pair of buttons means "back in this file" and "back to the
-    /// file I came from" depending on the modifier.
-    Navigate { back: bool, global: bool },
+    /// Go back to the place you were working before this one, or forward
+    /// again. One trail, whichever file the place is in; `across_files` reads
+    /// past the places in the file you are in, so the same pair of buttons
+    /// means "back" and "back to the file I came from" depending on the
+    /// modifier, and `edits` reads past the places you only looked at.
+    Navigate {
+        back: bool,
+        across_files: bool,
+        edits: bool,
+    },
     /// Put the caret at a line number, 1-based; negative counts from the end.
     GotoLine(isize),
     /// Ask for one. The palette with nothing to list: the number typed into it
@@ -638,19 +643,23 @@ impl Command {
             ("Split Selection into Lines".into(), Command::SplitIntoLines),
             (
                 "Go Back".into(),
-                Command::Navigate { back: true, global: false },
+                Command::Navigate { back: true, across_files: false, edits: false },
             ),
             (
                 "Go Forward".into(),
-                Command::Navigate { back: false, global: false },
+                Command::Navigate { back: false, across_files: false, edits: false },
             ),
             (
-                "Go Back Across Tabs".into(),
-                Command::Navigate { back: true, global: true },
+                "Go Back to Another File".into(),
+                Command::Navigate { back: true, across_files: true, edits: false },
             ),
             (
-                "Go Forward Across Tabs".into(),
-                Command::Navigate { back: false, global: true },
+                "Go Forward to Another File".into(),
+                Command::Navigate { back: false, across_files: true, edits: false },
+            ),
+            (
+                "Go to Last Edit".into(),
+                Command::Navigate { back: true, across_files: false, edits: true },
             ),
             ("Find and Replace…".into(), Command::Find { names: false }),
             ("Find Files Named…".into(), Command::Find { names: true }),
@@ -1098,11 +1107,18 @@ impl Command {
             "split_into_lines" | "split_selection_into_lines" => Command::SplitIntoLines,
             "navigate_back" | "go_back" | "jump_back" => Command::Navigate {
                 back: true,
-                global: flag("global")?,
+                across_files: flag("across_files")?,
+                edits: false,
             },
             "navigate_forward" | "go_forward" | "jump_forward" => Command::Navigate {
                 back: false,
-                global: flag("global")?,
+                across_files: flag("across_files")?,
+                edits: false,
+            },
+            "last_edit" | "goto_last_edit" | "go_to_last_edit" => Command::Navigate {
+                back: true,
+                across_files: false,
+                edits: true,
             },
             "goto_line" | "go_to_line" => Command::GotoLine(integer("line", 1)?),
             "goto_line_prompt" | "go_to_line_prompt" | "ask_line" => Command::GotoLinePrompt,
@@ -1710,11 +1726,16 @@ impl Command {
                 }
                 Action::SplitIntoLines { tab }
             }
-            // No view needed: the global trail names the view to go to, and
-            // the local one is the focused view's own, which `navigate` reads.
-            Command::Navigate { back, global } => Action::Navigate {
+            // No view needed: the trail names the place to go to, which may
+            // be in a file this window does not currently hold open.
+            Command::Navigate {
+                back,
+                across_files,
+                edits,
+            } => Action::Navigate {
                 back: *back,
-                global: *global,
+                across_files: *across_files,
+                edits: *edits,
             },
             Command::GotoLine(line) => Action::GotoLine {
                 tab: view?,

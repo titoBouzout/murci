@@ -5,7 +5,6 @@
 use crate::tabs::TabContent;
 
 use super::document::DocId;
-use super::jumps::History;
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct TabId(pub u64);
@@ -145,10 +144,6 @@ pub struct EditorView {
     pub word_wrap: bool,
     pub minimap: bool,
     pub current_line: bool,
-    /// Where the caret has been *in this view*: what plain back and forward
-    /// walk. Per view rather than per document, because two views of one file
-    /// are two things being read, each with its own trail.
-    pub jumps: History<usize>,
     /// The underlines the language server put under the name the caret is in.
     /// Per view, like the carets that decide it: two views of one file have
     /// their carets in two different names.
@@ -174,7 +169,6 @@ impl EditorView {
             word_wrap: false,
             minimap: true,
             current_line: true,
-            jumps: History::default(),
             occurrences: None,
             folds: super::fold::Folds::default(),
         }

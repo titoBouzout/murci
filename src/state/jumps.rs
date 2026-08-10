@@ -1,115 +1,298 @@
-//! Where the caret has been, so the mouse's back button can undo a jump.
+//! Where you have been working, so back and forward take you there.
 //!
-//! Two lists, because there are two questions. *Back* inside a file means the
-//! place in this file the caret came from — the definition you jumped from, the
-//! match you were reading before the search took you elsewhere. *Back* across
-//! files means the tab you were in. So a view keeps a list of positions of its
-//! own, and the program keeps one list of view-and-position across all of them;
-//! plain back/forward walks the first, the modified chord walks the second.
+//! One trail per window, and every entry on it is a *place you were working*
+//! rather than a position the caret passed through. That distinction is the
+//! whole feature: a list of positions fills up with the same line twenty times
+//! and going back walks it one nudge at a time, which is a history nobody uses.
 //!
-//! Both behave like a browser's: going back from the newest entry remembers
-//! where you were, so forward returns there, and recording a new place after
-//! going back drops the forward entries rather than branching.
+//! A place is a **region** — a screenful or so of one file. While the caret
+//! stays inside one, there is one entry, and it follows the caret: the entry
+//! always names the newest thing you did there, so going back returns to where
+//! you *left off* rather than to where you first landed. Coming back to a
+//! region you already have an entry for lifts that entry rather than adding a
+//! second one, so an afternoon spent between two files is two entries, not two
+//! hundred.
 //!
-//! Nothing here is proportional to the document. A position is recorded only
-//! when the caret *jumps* — moved far enough that the place it left is not on
-//! screen any more — never per keystroke, and the list is capped, so a session
-//! that runs all day holds the same number of entries as one that just started.
+//! **The head of the list is where you are.** Back and forward are a cursor
+//! walking the list, and the entry the cursor is on is the place the caret is
+//! in — which is what makes forward survive working at the destination: the
+//! work merges into the entry you are standing on instead of pushing a new one
+//! and dropping everything ahead.
+//!
+//! Passing through is free. When the caret leaves a region, that region stays
+//! on the list only if it was worth stopping at, which is three things and no
+//! table of actions:
+//!
+//! - **you edited there** — that is what working somewhere means;
+//! - **you left in one big move** ([`JUMP_LINES`]), which is what a goto, a
+//!   search hit, a click across the file or a tab switch *is*. Without this,
+//!   the definition you jumped away from after three seconds of reading would
+//!   not be somewhere back could reach, and that is the most important jump
+//!   there is;
+//! - **you were there longer than [`DWELL`]**, which catches creeping out of a
+//!   region with the arrow keys.
+//!
+//! Otherwise the region is dropped as we leave it, so bouncing off a file on
+//! the way somewhere else leaves nothing behind. Until it qualifies, the head
+//! is `provisional`: it is where you are, and it is not yet somewhere to come
+//! back to.
+//!
+//! Nothing here is proportional to the document or to the session. The list is
+//! capped, the tests are line arithmetic, and the work per action is a lookup
+//! of the head plus — only when the region changes, which is a jump — one pass
+//! over a capped list.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::state::tab::TabId;
 
-/// A place, across files: which view, and where in it.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub struct Jump {
-    pub view: TabId,
-    pub pos: usize,
-}
-
-/// How far the caret has to move within one view before the place it left is
-/// worth remembering. Roughly a screenful: less than this and the old position
-/// is still visible, so "go back" would look like nothing happened.
+/// How far the caret has to move in one action for the place it left to be
+/// worth keeping. Roughly a screenful: less than this and it was a step, not a
+/// jump.
 pub const JUMP_LINES: usize = 20;
 
-/// The oldest entries fall off the front. A history is a convenience, not a
-/// record — nothing may grow with how long the editor has been running.
-const LIMIT: usize = 128;
+/// How big a place is. Two positions this close together in one file are the
+/// same thing being worked on, and share one entry. Deliberately a fixed
+/// number of lines rather than the height of the window: how far back you can
+/// go should not change because you resized.
+pub const REGION_LINES: usize = 40;
 
+/// How long you have to stay somewhere for it to have been somewhere you were,
+/// when you did not edit and did not leave in one jump.
+pub const DWELL: Duration = Duration::from_millis(900);
+
+/// The oldest entries fall off the front. A trail is a convenience, not a
+/// record — nothing may grow with how long the editor has been running.
+pub const LIMIT: usize = 128;
+
+/// Where a place is. Two forms, because a place outlives the buffer it was in.
+///
+/// While the file is open the answer is an exact offset into that rope, moved
+/// with every edit like any caret. Once the last view of it closes there is no
+/// rope to be exact about, so the place becomes what a file on disk can be
+/// asked for — a path and a line — and stops being remapped, exactly as
+/// `places.bin` treats a file you are not looking at. One form at a time:
+/// there is never an offset and a line saying different things.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum At {
+    Open { view: TabId, pos: usize },
+    Closed { path: PathBuf, line: usize },
+}
+
+/// One place you were working.
 #[derive(Clone, Debug)]
-pub struct History<T> {
-    /// Oldest first. Everything before `cursor` is behind us, everything from
-    /// `cursor` on is ahead.
-    entries: Vec<T>,
+pub struct Place {
+    pub at: At,
+    /// When the caret entered this region — what [`DWELL`] is measured
+    /// against. Not touched while the entry follows the caret inside its own
+    /// region: the question is how long you have been *here*.
+    pub since: Instant,
+    /// Whether the text was changed here. What `Go to Last Edit` walks, and on
+    /// its own enough to keep the entry.
+    pub edited: bool,
+    /// The head, before it has earned its place. Dropped when the caret leaves
+    /// it without editing, jumping or staying.
+    pub provisional: bool,
+}
+
+impl Place {
+    fn new(at: At, edited: bool) -> Place {
+        Place {
+            at,
+            since: Instant::now(),
+            edited,
+            provisional: !edited,
+        }
+    }
+
+}
+
+/// The trail, and where on it we are.
+#[derive(Clone, Debug, Default)]
+pub struct Trail {
+    /// Oldest first. `cursor` indexes the entry the caret is in — the head,
+    /// unless back has been pressed.
+    entries: Vec<Place>,
     cursor: usize,
 }
 
-impl<T> Default for History<T> {
-    fn default() -> Self {
-        History {
-            entries: Vec::new(),
-            cursor: 0,
-        }
-    }
-}
+/// What a caller has to be able to answer about an entry for the trail to
+/// place the caret's region against it: is this entry that region?
+///
+/// A closure rather than data, because the answer needs the rope — the line an
+/// offset is on — and the trail has no business holding one.
+pub type Here<'a> = &'a dyn Fn(&Place) -> bool;
 
-impl<T: Copy + PartialEq> History<T> {
-    /// Remember a place that has just been left. Recording after going back
-    /// abandons what was ahead: you took the other branch.
-    pub fn record(&mut self, at: T) {
-        self.entries.truncate(self.cursor);
-        if self.entries.last() == Some(&at) {
-            return;
+impl Trail {
+    /// The caret is now at `at`, having moved `far` in one action, having
+    /// `edited` on the way. Called once per outermost action, and the only way
+    /// entries are made.
+    pub fn note(&mut self, at: At, here: Here, far: bool, edited: bool) {
+        if let Some(head) = self.entries.get_mut(self.cursor) {
+            if here(head) {
+                // Still working in the same place: the entry follows the
+                // caret, so what we come back to is where we left off. `since`
+                // stays put — it is when we arrived here, not when we last
+                // twitched.
+                head.at = at;
+                head.edited |= edited;
+                if edited {
+                    head.provisional = false;
+                }
+                return;
+            }
         }
-        self.entries.push(at);
+        // Leaving a region for another one. What was ahead was another branch
+        // of the trail and is not on it any more, exactly as a browser does.
+        self.entries.truncate(self.cursor + 1);
+        if let Some(head) = self.entries.last() {
+            let worth_keeping = head.edited || far || head.since.elapsed() >= DWELL;
+            if head.provisional && !worth_keeping {
+                self.entries.pop();
+            }
+        }
+        // Somewhere we have been before is lifted rather than repeated, so the
+        // trail is the distinct places, most recent last. One pass over a
+        // capped list, and only when the region changes.
+        let lifted = self.entries.iter().rposition(here);
+        let mut place = match lifted {
+            Some(index) => {
+                let mut place = self.entries.remove(index);
+                place.at = at;
+                place
+            }
+            None => Place::new(at, edited),
+        };
+        place.since = Instant::now();
+        place.edited |= edited;
+        // A place that was already on the trail keeps its footing: we are
+        // standing in it again, not passing through it for the first time.
+        place.provisional = lifted.is_none() && !edited;
+        self.entries.push(place);
         self.trim();
-        self.cursor = self.entries.len();
+        self.cursor = self.entries.len() - 1;
     }
 
-    /// The previous place, given where we are now — which is pushed on first
-    /// when there is nothing ahead, so *forward* comes back to it.
-    pub fn back(&mut self, now: T) -> Option<T> {
-        if self.cursor == 0 {
+    /// The place before this one. Going back is deliberate, so the place being
+    /// left stops being provisional: forward has to be able to return to it.
+    pub fn back(&mut self) -> Option<&Place> {
+        self.step(self.cursor.checked_sub(1)?)
+    }
+
+    pub fn forward(&mut self) -> Option<&Place> {
+        let next = self.cursor + 1;
+        if next >= self.entries.len() {
             return None;
         }
-        if self.cursor == self.entries.len() {
-            self.entries.push(now);
-            self.trim();
-        }
-        self.cursor -= 1;
-        self.entries.get(self.cursor).copied()
+        self.step(next)
     }
 
-    pub fn forward(&mut self) -> Option<T> {
-        if self.cursor + 1 >= self.entries.len() {
-            return None;
-        }
-        self.cursor += 1;
-        self.entries.get(self.cursor).copied()
+    /// The same, skipping the places in the file we are already in: what the
+    /// modified chord walks. `mine` says whether an entry is in that file.
+    pub fn back_across(&mut self, mine: Here) -> Option<&Place> {
+        let target = self.entries[..self.cursor]
+            .iter()
+            .rposition(|place| !mine(place))?;
+        self.step(target)
     }
 
-    /// Drop the entries that no longer mean anything — a view whose tab was
-    /// closed — keeping the cursor pointing at the same place in what is left.
-    /// Bounded by the length of the list, which is bounded by `LIMIT`.
-    pub fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+    pub fn forward_across(&mut self, mine: Here) -> Option<&Place> {
+        let target = self
+            .entries
+            .iter()
+            .enumerate()
+            .skip(self.cursor + 1)
+            .find(|(_, place)| !mine(place))
+            .map(|(index, _)| index)?;
+        self.step(target)
+    }
+
+    /// The last place text was changed, before this one: what `Go to Last
+    /// Edit` walks. Pressing it again steps to the one before that, because
+    /// the cursor is left where it landed.
+    pub fn back_edited(&mut self) -> Option<&Place> {
+        let target = self.entries[..self.cursor]
+            .iter()
+            .rposition(|place| place.edited)?;
+        self.step(target)
+    }
+
+    fn step(&mut self, to: usize) -> Option<&Place> {
+        if let Some(head) = self.entries.get_mut(self.cursor) {
+            head.provisional = false;
+        }
+        self.cursor = to;
+        self.entries.get(self.cursor)
+    }
+
+    /// Drop the entry the cursor is on — a file that is no longer there — and
+    /// leave the cursor on the one before it, so stepping on continues from
+    /// where it had got to.
+    pub fn drop_here(&mut self) {
+        if self.cursor < self.entries.len() {
+            self.entries.remove(self.cursor);
+        }
+        self.cursor = self.cursor.min(self.entries.len().saturating_sub(1));
+    }
+
+    /// Move every place in an open document along with an edit. A trail of
+    /// stale offsets is the "lazy became wrong" failure, so they are mapped
+    /// exactly the way the carets of every other view of that document are.
+    pub fn remap(&mut self, mut f: impl FnMut(TabId, usize) -> Option<usize>) {
+        for place in &mut self.entries {
+            if let At::Open { view, pos } = &mut place.at {
+                if let Some(moved) = f(*view, *pos) {
+                    *pos = moved;
+                }
+            }
+        }
+    }
+
+    /// A view is going. Every place in it either moves to another view of the
+    /// same document, or — when that was the last one — becomes the file and
+    /// the line it was on, so going back still reaches it and reopens it. A
+    /// place with neither is a place in a buffer that no longer exists, and it
+    /// goes with it.
+    ///
+    /// `settle` answers for one place, once, and returns `None` when there is
+    /// nothing left to point at. Bounded by the capped list, on a keystroke
+    /// that closes a tab.
+    pub fn settle(&mut self, view: TabId, settle: impl Fn(usize) -> Option<At>) {
         let mut index = 0;
         let was = self.cursor;
         let mut cursor = was;
-        self.entries.retain(|entry| {
-            let kept = keep(entry);
-            if !kept && index < was {
-                cursor -= 1;
+        self.entries.retain_mut(|place| {
+            let kept = match place.at {
+                At::Open { view: v, pos } if v == view => match settle(pos) {
+                    Some(at) => {
+                        place.at = at;
+                        true
+                    }
+                    None => false,
+                },
+                _ => true,
+            };
+            if !kept && index <= was {
+                cursor = cursor.saturating_sub(1);
             }
             index += 1;
             kept
         });
-        self.cursor = cursor.min(self.entries.len());
+        self.cursor = cursor.min(self.entries.len().saturating_sub(1));
     }
 
-    /// Move every entry along with an edit. A history of stale offsets is the
-    /// "lazy became wrong" failure, so the positions are mapped exactly the
-    /// way the carets of every other view of that document are.
-    pub fn remap(&mut self, mut f: impl FnMut(&mut T)) {
-        for entry in &mut self.entries {
-            f(entry);
+    /// A file moved. Every place filed under the old name is filed under the
+    /// new one — the fifth rule, for the trail.
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        for place in &mut self.entries {
+            if let At::Closed { path, .. } = &mut place.at {
+                if path == from {
+                    *path = to.to_path_buf();
+                } else if let Ok(rest) = path.strip_prefix(from) {
+                    *path = to.join(rest);
+                }
+            }
         }
     }
 
@@ -125,70 +308,150 @@ impl<T: Copy + PartialEq> History<T> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn back_then_forward_returns_where_you_were() {
-        let mut history: History<usize> = History::default();
-        history.record(10);
-        history.record(20);
-        // At 30, having come from 20, having come from 10.
-        assert_eq!(history.back(30), Some(20));
-        assert_eq!(history.back(20), Some(10));
-        assert_eq!(history.back(10), None);
-        assert_eq!(history.forward(), Some(20));
-        assert_eq!(history.forward(), Some(30));
-        assert_eq!(history.forward(), None);
-    }
-
-    /// Recording after going back is taking the other branch: what was ahead
-    /// is gone, rather than sitting there waiting to be walked into.
-    #[test]
-    fn recording_after_going_back_drops_what_was_ahead() {
-        let mut history: History<usize> = History::default();
-        history.record(10);
-        history.record(20);
-        assert_eq!(history.back(30), Some(20));
-        // Jumping again from there: 30 is not somewhere forward leads back to.
-        history.record(20);
-        assert_eq!(history.forward(), None);
-        assert_eq!(history.back(50), Some(20));
-        assert_eq!(history.back(20), Some(10));
-    }
-
-    #[test]
-    fn the_same_place_twice_is_one_entry() {
-        let mut history: History<usize> = History::default();
-        history.record(10);
-        history.record(10);
-        assert_eq!(history.back(20), Some(10));
-        assert_eq!(history.back(10), None);
-    }
-
-    /// A closed tab's entries go, and the cursor still points at the entry it
-    /// was pointing at — not at whatever slid into that index.
-    #[test]
-    fn dead_entries_are_dropped_without_moving_the_cursor() {
-        let mut history: History<usize> = History::default();
-        for pos in [1, 2, 3, 4] {
-            history.record(pos);
+    /// The tests work in a made-up world of one file, where a place is a line
+    /// number: `at(n)` is a place on line `n`, and two of them are the same
+    /// region when they are within `REGION_LINES`.
+    fn at(line: usize) -> At {
+        At::Closed {
+            path: PathBuf::from("/f"),
+            line,
         }
-        assert_eq!(history.back(5), Some(4));
-        assert_eq!(history.back(4), Some(3));
-        // Behind the cursor and ahead of it.
-        history.retain(|p| *p != 1 && *p != 5);
-        assert_eq!(history.back(3), Some(2));
-        assert_eq!(history.back(2), None);
-        assert_eq!(history.forward(), Some(3));
-        assert_eq!(history.forward(), Some(4));
-        assert_eq!(history.forward(), None);
+    }
+
+    fn line_of(place: &Place) -> usize {
+        match &place.at {
+            At::Closed { line, .. } => *line,
+            At::Open { pos, .. } => *pos,
+        }
+    }
+
+    fn near(line: usize) -> impl Fn(&Place) -> bool {
+        move |place: &Place| line_of(place).abs_diff(line) < REGION_LINES
+    }
+
+    /// A jump away, then back. The trail is the two places, and the cursor
+    /// walks between them.
+    #[test]
+    fn back_returns_to_the_place_you_jumped_from() {
+        let mut trail = Trail::default();
+        trail.note(at(10), &near(10), true, false);
+        trail.note(at(500), &near(500), true, false);
+        assert_eq!(trail.back().map(line_of), Some(10));
+        assert_eq!(trail.back().map(line_of), None);
+        assert_eq!(trail.forward().map(line_of), Some(500));
+        assert_eq!(trail.forward().map(line_of), None);
+    }
+
+    /// The thing this is for: a hundred little moves inside one function are
+    /// one place, and it names where the caret got to, not where it came in.
+    #[test]
+    fn moving_about_one_place_is_one_entry() {
+        let mut trail = Trail::default();
+        trail.note(at(10), &near(10), true, false);
+        trail.note(at(500), &near(500), true, false);
+        for line in 500..530 {
+            trail.note(at(line), &near(line), false, true);
+        }
+        assert_eq!(trail.entries.len(), 2);
+        assert_eq!(line_of(&trail.entries[trail.cursor]), 529);
+        assert_eq!(trail.back().map(line_of), Some(10));
+        assert_eq!(trail.forward().map(line_of), Some(529));
+    }
+
+    /// Bouncing between two places does not fill the trail with them: the one
+    /// you go back to is lifted, not repeated.
+    #[test]
+    fn returning_lifts_the_place_rather_than_repeating_it() {
+        let mut trail = Trail::default();
+        for _ in 0..5 {
+            trail.note(at(10), &near(10), true, true);
+            trail.note(at(500), &near(500), true, true);
+        }
+        assert_eq!(trail.entries.len(), 2);
+        assert_eq!(trail.back().map(line_of), Some(10));
+    }
+
+    /// Passing through costs nothing: somewhere you did not edit, did not stay
+    /// and did not leave in a jump is not somewhere you were.
+    #[test]
+    fn a_place_passed_through_is_not_kept() {
+        let mut trail = Trail::default();
+        trail.note(at(10), &near(10), true, true);
+        // Landed at 500 and crept off it a line at a time, having done
+        // nothing there: `far` is false and no time passed.
+        trail.note(at(500), &near(500), false, false);
+        trail.note(at(560), &near(560), false, false);
+        assert_eq!(trail.entries.len(), 2, "10, and where we are now");
+        assert_eq!(trail.back().map(line_of), Some(10));
+    }
+
+    /// But leaving in one move is a jump, and the place jumped from is exactly
+    /// what back is for — the definition you read for three seconds.
+    #[test]
+    fn a_place_left_in_one_jump_is_kept() {
+        let mut trail = Trail::default();
+        trail.note(at(10), &near(10), true, true);
+        trail.note(at(500), &near(500), true, false);
+        trail.note(at(900), &near(900), true, false);
+        assert_eq!(trail.back().map(line_of), Some(500));
+        assert_eq!(trail.back().map(line_of), Some(10));
+    }
+
+    /// And so is an edit, at once: the moment you change something, this is
+    /// somewhere you were working.
+    #[test]
+    fn a_place_edited_in_is_kept() {
+        let mut trail = Trail::default();
+        trail.note(at(10), &near(10), true, true);
+        trail.note(at(500), &near(500), false, true);
+        trail.note(at(900), &near(900), false, false);
+        assert_eq!(trail.back().map(line_of), Some(500));
+    }
+
+    /// Going back and then working where you landed must not throw away what
+    /// was ahead — the failure that makes forward useless. The work merges
+    /// into the entry the cursor is standing on.
+    #[test]
+    fn working_where_you_went_back_to_keeps_the_way_forward() {
+        let mut trail = Trail::default();
+        trail.note(at(10), &near(10), true, true);
+        trail.note(at(500), &near(500), true, true);
+        assert_eq!(trail.back().map(line_of), Some(10));
+        trail.note(at(12), &near(12), false, true);
+        assert_eq!(trail.forward().map(line_of), Some(500));
+    }
+
+    /// Going somewhere *else* after going back is taking the other branch, and
+    /// what was ahead goes.
+    #[test]
+    fn jumping_somewhere_else_after_going_back_drops_what_was_ahead() {
+        let mut trail = Trail::default();
+        trail.note(at(10), &near(10), true, true);
+        trail.note(at(500), &near(500), true, true);
+        assert_eq!(trail.back().map(line_of), Some(10));
+        trail.note(at(900), &near(900), true, true);
+        assert_eq!(trail.forward().map(line_of), None);
+        assert_eq!(trail.back().map(line_of), Some(10));
+    }
+
+    /// The last edit is walked past the places that were only read.
+    #[test]
+    fn the_last_edit_skips_the_places_that_were_only_read() {
+        let mut trail = Trail::default();
+        trail.note(at(10), &near(10), true, true);
+        trail.note(at(500), &near(500), true, false);
+        trail.note(at(900), &near(900), true, false);
+        assert_eq!(trail.back_edited().map(line_of), Some(10));
+        assert_eq!(trail.back_edited().map(line_of), None);
     }
 
     #[test]
-    fn the_list_is_capped() {
-        let mut history: History<usize> = History::default();
-        for pos in 0..LIMIT * 2 {
-            history.record(pos);
+    fn the_trail_is_capped() {
+        let mut trail = Trail::default();
+        for n in 0..LIMIT * 2 {
+            let line = n * REGION_LINES * 2;
+            trail.note(at(line), &near(line), true, true);
         }
-        assert!(history.entries.len() <= LIMIT);
-        assert_eq!(history.back(9999), Some(LIMIT * 2 - 1));
+        assert!(trail.entries.len() <= LIMIT);
     }
 }

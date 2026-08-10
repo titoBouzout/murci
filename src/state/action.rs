@@ -415,10 +415,15 @@ pub enum Action {
     /// selection gone: the way a column of carets is made out of a block of
     /// text that was selected with the mouse.
     SplitIntoLines { tab: TabId },
-    /// Walk the caret's history: `back` towards where it came from, forward
-    /// again otherwise. `global` walks the trail across every view — what the
-    /// mouse's side buttons do with a modifier — instead of this view's own.
-    Navigate { back: bool, global: bool },
+    /// Walk the trail of places you have been working: `back` towards where
+    /// you came from, forward again otherwise. `across_files` steps past the
+    /// places in the file you are already in — what the mouse's side buttons
+    /// do with a modifier. `edits` steps past the places you only read.
+    Navigate {
+        back: bool,
+        across_files: bool,
+        edits: bool,
+    },
     SelectAll { tab: TabId },
     /// Select the lines the selection touches, terminator included. With a
     /// character index, the line holding it — added to the carets already

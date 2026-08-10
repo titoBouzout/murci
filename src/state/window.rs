@@ -14,7 +14,7 @@
 
 use crate::state::dialog::Dialog;
 use crate::state::filetree::FileTree;
-use crate::state::jumps::{History, Jump};
+use crate::state::jumps::Trail;
 use crate::state::palette::Palette;
 use crate::state::popup::{Popup, Report};
 use crate::state::tab::Tab;
@@ -152,19 +152,20 @@ pub struct Window {
     /// The same reason `closed` is per window — repeating what you last did is
     /// no use if "you" means whichever window you happened to type in.
     pub last_command: Option<crate::keymap::Command>,
-    /// Where the caret has been across this window's views — what the modified
-    /// back and forward chords walk. The per-view trail lives in
-    /// `EditorView::jumps`.
+    /// The places you have been working in this window — what back and forward
+    /// walk. One trail, whether the place you want is in this file or another:
+    /// which list an entry landed on is not something anyone should have to
+    /// know before pressing a key.
     ///
-    /// Per window because every entry names a view, and a view is in a window:
-    /// one list for the program meant Alt+Left in the window you were reading
-    /// in could throw you into the *other* window's tab, raising it and moving
-    /// a caret nobody was looking at. Going back is going back where you were
-    /// here.
+    /// Per window because going back is going back where *you* were: one list
+    /// for the program meant Alt+Left in the window you were reading in could
+    /// throw you into the other window's tab, raising it and moving a caret
+    /// nobody was looking at.
     ///
-    /// Not carried across a restart: the views it names are gone by then, so
-    /// there would be nothing left to walk back to.
-    pub jumps: History<Jump>,
+    /// Carried across a restart, as paths and lines: the views are gone by
+    /// then, but the work is not, and "where was I on Friday" is the question
+    /// this answers best.
+    pub jumps: Trail,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -200,7 +201,7 @@ impl Window {
             last_dir: None,
             closed: Vec::new(),
             last_command: None,
-            jumps: History::default(),
+            jumps: Trail::default(),
             tab_scroll: 0.0,
         }
     }

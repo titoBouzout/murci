@@ -47,7 +47,7 @@ use crate::workers::Workers;
 use action::Action;
 use document::{Band, DocId, Document, Edit, Severity, Transaction};
 use filetree::{FileTree, SearchState, SelectMode};
-use jumps::{Jump, JUMP_LINES};
+use jumps::JUMP_LINES;
 use popup::{Job, Popup, PopupKind};
 use window::{Pane, Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
@@ -1196,16 +1196,24 @@ impl AppState {
     /// hit, a click, a tab switch, a reveal — including the ones added later.
     /// It costs two reads of the focused caret per outermost action.
     pub fn apply(&mut self, action: Action, w: &Workers) {
-        // Navigating is not a jump to remember, or going back would record the
-        // place it went back from and forward would never get anywhere.
-        let navigating = matches!(action, Action::Navigate { .. });
-        let before = (self.applying == 0 && !navigating).then(|| self.here()).flatten();
+        // Navigating is not a place to remember: it moves the cursor along the
+        // trail itself, and the caret it leaves behind is an entry already.
+        //
+        // Nor is a jump that has not landed. A file being read for a place we
+        // are on our way to leaves the caret where it was for as long as the
+        // read takes, and anything applied in that gap would be noting a place
+        // we have already left — pushing it in front of where we are going and
+        // taking the way forward with it.
+        let quiet = matches!(action, Action::Navigate { .. }) || self.pending_goto.is_some();
+        let before = (self.applying == 0 && !quiet).then(|| self.here()).flatten();
         let pane = (self.applying == 0).then(|| pane_of(&action)).flatten();
         self.applying += 1;
         self.apply_inner(action, w);
         self.applying -= 1;
         if self.applying == 0 {
-            self.note_jump(before);
+            if !quiet && self.pending_goto.is_none() {
+                self.note_jump(before);
+            }
             self.note_pane(pane);
         }
     }
@@ -2240,7 +2248,11 @@ impl AppState {
                 }
             }
             Action::AddCaretVertical { tab, down } => self.add_caret_vertical(tab, down),
-            Action::Navigate { back, global } => self.navigate(back, global),
+            Action::Navigate {
+                back,
+                across_files,
+                edits,
+            } => self.navigate(back, across_files, edits, w),
             Action::SplitIntoLines { tab } => self.split_into_lines(tab),
             Action::CollapseCarets { tab } => {
                 if let Some(view) = self.views.get_mut(&tab) {
@@ -6089,134 +6101,215 @@ impl AppState {
 
     // ---- where the caret has been ----------------------------------------
 
-    /// The place the keyboard is, as a history entry. `None` when nothing has
-    /// the keyboard, which is a window with no tabs in it.
-    fn here(&self) -> Option<Jump> {
+    /// The place the keyboard is. `None` when nothing has it, which is a
+    /// window with no tabs in it.
+    ///
+    /// The primary caret, deliberately: this is what the view follows and what
+    /// the status bar reports, and a *place* is one of those — an arrangement
+    /// of forty carets is not somewhere you can come back to, it is something
+    /// you were doing at a place. The third rule's two uses, exactly.
+    fn here(&self) -> Option<Spot> {
         let view = self.focus()?;
-        Some(Jump {
+        let editor = self.views.get(&view)?;
+        let doc = self.docs.get(editor.doc)?;
+        let pos = editor.cursor();
+        Some(Spot {
             view,
-            pos: self.views.get(&view)?.cursor(),
+            doc: editor.doc,
+            pos,
+            line: doc.line_of(pos),
+            version: doc.version,
         })
     }
 
-    /// The caret was *there* and is now *here*: decide whether that was a jump
-    /// worth being able to come back from.
+    /// Whether an entry on the trail names the region the caret is in now.
     ///
-    /// Two lists, two rules, and an entry never goes on both. Leaving a view
-    /// for another one is a step on the trail across views, and says nothing
-    /// about where the caret was inside either. Moving within one view is a
-    /// step on that view's own trail, and only when the caret moved further
-    /// than a screenful — otherwise every arrow key would fill the history
-    /// with places that are still on screen.
-    fn note_jump(&mut self, before: Option<Jump>) {
-        let (Some(before), Some(now)) = (before, self.here()) else {
-            return;
-        };
-        if before == now {
-            return;
-        }
-        if before.view != now.view {
-            // Left this view for another one: one entry on the trail across
-            // views, and nothing on either view's own — the caret did not move
-            // inside the file we were reading, we stopped reading it.
-            //
-            // On the trail of the window that *holds* the view we left, which
-            // is not always the one focused now: an action can move the caret
-            // and change window in one step, and the place we came from is a
-            // place in the window it was in.
-            if let Some(id) = self.window_of_view(before.view) {
-                if let Some(win) = self.win_by_mut(id) {
-                    win.jumps.record(before);
-                }
+    /// One line lookup on one document per call, and it is called against the
+    /// head once per action — the pass over the whole trail happens only when
+    /// the region changes, which is a jump.
+    fn same_region(&self, place: &jumps::Place, now: &Spot, path: Option<&Path>) -> bool {
+        match &place.at {
+            // The document, not the view: two views of one file are two ways
+            // of looking at the same place, and a trail with the place twice
+            // on it once per window pane is the repetition this is here to
+            // stop.
+            jumps::At::Open { view, pos } => {
+                self.views.get(view).is_some_and(|v| v.doc == now.doc)
+                    && self
+                        .docs
+                        .get(now.doc)
+                        .is_some_and(|d| d.line_of(*pos).abs_diff(now.line) < jumps::REGION_LINES)
             }
-            return;
+            jumps::At::Closed { path: p, line } => {
+                path == Some(p.as_path()) && line.abs_diff(now.line) < jumps::REGION_LINES
+            }
         }
-        // Two line lookups on one document — `O(log n)` each, once per action,
-        // never per frame and never per row.
-        let far = self
-            .views
-            .get(&now.view)
-            .and_then(|v| self.docs.get(v.doc))
-            .is_some_and(|doc| {
-                doc.line_of(before.pos).abs_diff(doc.line_of(now.pos)) >= JUMP_LINES
+    }
+
+    /// The trail of the window the caret is in, taken out for the length of
+    /// one question so the answer may read the documents it is about. A `Vec`
+    /// moved twice, and nothing may look at the trail in between.
+    fn with_trail<R>(&mut self, f: impl FnOnce(&mut jumps::Trail, &AppState) -> R) -> Option<R> {
+        let id = self.window;
+        let mut trail = std::mem::take(&mut self.win_by_mut(id)?.jumps);
+        let out = f(&mut trail, self);
+        if let Some(win) = self.win_by_mut(id) {
+            win.jumps = trail;
+        }
+        Some(out)
+    }
+
+    /// The caret is somewhere: tell the trail, and let it decide whether that
+    /// somewhere is a place.
+    ///
+    /// The two facts it cannot work out for itself are worked out here, and
+    /// neither needs to know which action ran — a rule that has to be taught
+    /// the name of every command is a rule the next command forgets.
+    /// *Far* is a line count: a move of more than a screenful in one action is
+    /// a goto, a search hit, a click across the file or a tab switch, whatever
+    /// spelled it. *Edited* is the document's version moving under us.
+    fn note_jump(&mut self, before: Option<Spot>) {
+        let Some(now) = self.here() else { return };
+        let same_doc = before.as_ref().is_some_and(|b| b.doc == now.doc);
+        // Arriving from another file — or from nothing — is arriving: a place
+        // you were taken to deliberately, and the one you came from is on the
+        // trail already.
+        let far = !same_doc || before.as_ref().is_some_and(|b| b.line.abs_diff(now.line) >= JUMP_LINES);
+        let edited = same_doc && before.as_ref().is_some_and(|b| b.version != now.version);
+        let path = self.docs.get(now.doc).and_then(|d| d.path.clone());
+        let at = jumps::At::Open {
+            view: now.view,
+            pos: now.pos,
+        };
+        self.with_trail(|trail, state| {
+            trail.note(
+                at,
+                &|place: &jumps::Place| state.same_region(place, &now, path.as_deref()),
+                far,
+                edited,
+            );
+        });
+    }
+
+    /// Walk the trail: one list, whichever file the place is in.
+    ///
+    /// `across` skips the places in the file we are in, which is the other
+    /// question worth asking — "the file I was in before this one" — and is
+    /// the same list read past a few entries rather than a second list that
+    /// could disagree with it.
+    fn navigate(&mut self, back: bool, across: bool, edits: bool, w: &Workers) {
+        // A place whose view has gone from this window is dropped and the walk
+        // carries on from there, so a tab dragged next door cannot leave a
+        // step that does nothing. Bounded by the trail, which is capped.
+        for _ in 0..jumps::LIMIT {
+            let mine = self.here().and_then(|s| self.docs.get(s.doc)).and_then(|d| d.path.clone());
+            let here = self.here().map(|s| s.doc);
+            let target = self.with_trail(|trail, state| {
+                let ours = |place: &jumps::Place| match &place.at {
+                    jumps::At::Open { view, .. } => {
+                        state.views.get(view).map(|v| v.doc) == here
+                    }
+                    jumps::At::Closed { path, .. } => Some(path.as_path()) == mine.as_deref(),
+                };
+                match (back, across, edits) {
+                    (_, _, true) => trail.back_edited(),
+                    (true, false, _) => trail.back(),
+                    (false, false, _) => trail.forward(),
+                    (true, true, _) => trail.back_across(&ours),
+                    (false, true, _) => trail.forward_across(&ours),
+                }
+                .cloned()
             });
-        if !far {
-            return;
-        }
-        if let Some(view) = self.views.get_mut(&now.view) {
-            view.jumps.record(before.pos);
-        }
-    }
-
-    /// Walk the history: this view's own trail, or the one across views.
-    fn navigate(&mut self, back: bool, global: bool) {
-        if global {
-            self.navigate_global(back);
-            return;
-        }
-        let Some(id) = self.focus() else { return };
-        let Some(view) = self.views.get(&id) else { return };
-        let now = view.cursor();
-        let target = match back {
-            true => self.views.get_mut(&id).and_then(|v| v.jumps.back(now)),
-            false => self.views.get_mut(&id).and_then(|v| v.jumps.forward()),
-        };
-        let Some(pos) = target else {
-            self.set_status(if back { "no earlier position" } else { "no later position" });
-            return;
-        };
-        // The document may have shrunk under a history that was mapped through
-        // every edit; clamping is what keeps "mapped" from meaning "trusted".
-        let len = self
-            .views
-            .get(&id)
-            .and_then(|v| self.docs.get(v.doc))
-            .map(|d| d.len_chars())
-            .unwrap_or(0);
-        if let Some(view) = self.views.get_mut(&id) {
-            view.set_cursor(pos.min(len), false);
+            let Some(place) = target.flatten() else {
+                self.set_status(match (back, edits) {
+                    (_, true) => "no earlier edit",
+                    (true, _) => "no earlier place",
+                    (false, _) => "no later place",
+                });
+                return;
+            };
+            if self.go_to_place(&place, w) {
+                return;
+            }
+            self.with_trail(|trail, _| trail.drop_here());
         }
     }
 
-    fn navigate_global(&mut self, back: bool) {
-        // A view this window no longer holds is not a place to go back to —
-        // its tab was closed, or a popup was dismissed, or it was dragged into
-        // the window next door, where going back to it is that window's to do.
-        // Dropping them here rather than on close keeps closing a tab `O(1)`,
-        // and costs one pass over what this window is showing.
-        let live: HashSet<TabId> = self
-            .win()
-            .tabs
-            .iter()
-            .map(|t| t.id)
-            .chain(self.win().popups.iter().map(|p| p.id))
-            .collect();
-        self.win_mut().jumps.retain(|jump| live.contains(&jump.view));
-        let now = self.here();
-        let target = match (back, now) {
-            (true, Some(now)) => self.win_mut().jumps.back(now),
-            (true, None) => None,
-            (false, _) => self.win_mut().jumps.forward(),
-        };
-        let Some(jump) = target else {
-            self.set_status(if back { "no earlier position" } else { "no later position" });
-            return;
-        };
-        // It is a *view*, so it may be a popup of this window rather than a
-        // tab. Show whatever holds it before moving the caret, or the caret
-        // would move somewhere nobody is looking. A popup is already on top.
-        if let Some(index) = self.win().tabs.iter().position(|t| t.id == jump.view) {
-            self.win_mut().active_tab = Some(index);
+    /// Put the caret in a place off the trail. `false` when the place is not
+    /// reachable from this window any more and the walk should step past it.
+    fn go_to_place(&mut self, place: &jumps::Place, w: &Workers) -> bool {
+        match &place.at {
+            jumps::At::Open { view, pos } => {
+                // It is a *view*, so it may be a popup of this window rather
+                // than a tab. Show whatever holds it before moving the caret,
+                // or the caret would move somewhere nobody is looking. A popup
+                // is already on top.
+                let shown = self.win().tabs.iter().position(|t| t.id == *view);
+                if let Some(index) = shown {
+                    self.win_mut().active_tab = Some(index);
+                } else if !self.win().popups.iter().any(|p| p.id == *view) {
+                    return false;
+                }
+                // The document may have shrunk under a trail that was mapped
+                // through every edit; clamping is what keeps "mapped" from
+                // meaning "trusted".
+                let len = self
+                    .views
+                    .get(view)
+                    .and_then(|v| self.docs.get(v.doc))
+                    .map(|d| d.len_chars())
+                    .unwrap_or(0);
+                let Some(editor) = self.views.get_mut(view) else {
+                    return false;
+                };
+                editor.set_cursor((*pos).min(len), false);
+                // Arriving, not walking: the place goes in the middle of the
+                // view with what was around it, which is what makes going back
+                // feel like returning to the work rather than to a line.
+                editor.center_cursor = true;
+                self.say_where(place);
+                true
+            }
+            // A file this window no longer holds open is still a place it was
+            // working in: the way back to it is the way anything is opened,
+            // which reuses the buffer if some other view has it and reads it
+            // once if nobody does.
+            jumps::At::Closed { path, line } => {
+                self.apply(
+                    Action::RevealLocation {
+                        path: path.clone(),
+                        line: *line,
+                        col: 0,
+                        utf16: false,
+                    },
+                    w,
+                );
+                self.say_where(place);
+                true
+            }
         }
-        let len = self
-            .views
-            .get(&jump.view)
-            .and_then(|v| self.docs.get(v.doc))
-            .map(|d| d.len_chars())
-            .unwrap_or(0);
-        if let Some(view) = self.views.get_mut(&jump.view) {
-            view.set_cursor(jump.pos.min(len), false);
-        }
+    }
+
+    /// Say where we landed. There is no list of places to look at — this is a
+    /// feature used with one hand on a chord — so the status line is where the
+    /// trail is legible: the file and the line, and whether it is somewhere
+    /// you were working or somewhere you were reading.
+    fn say_where(&mut self, place: &jumps::Place) {
+        let (name, line) = match &place.at {
+            jumps::At::Open { view, pos } => {
+                let doc = self.views.get(view).and_then(|v| self.docs.get(v.doc));
+                (
+                    doc.map(|d| d.title()).unwrap_or_default(),
+                    doc.map(|d| d.line_of(*pos)).unwrap_or(0),
+                )
+            }
+            jumps::At::Closed { path, line } => (
+                path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                *line,
+            ),
+        };
+        let mark = if place.edited { "edited" } else { "read" };
+        self.set_status(format!("{name}:{} — {mark} here", line + 1));
     }
 
     /// Go to the next problem in this view's document, wrapping at the end.
@@ -6686,6 +6779,11 @@ impl AppState {
         let closing = self.views.remove(&tab.id);
         let doc = closing.as_ref().map(|v| v.doc);
         let view = closing.map(|v| v.session()).unwrap_or_default();
+        // Before the document goes: while the rope is still here to say which
+        // line a place is on.
+        if let Some(doc) = doc {
+            self.settle_trails(tab.id, doc);
+        }
 
         // Remembered so `undo_close_tab` has something to reopen. Bounded, and
         // only files: an untitled buffer has nothing to reopen from.
@@ -8044,6 +8142,12 @@ impl AppState {
                 }
             }
             tree.moved(&moved_path);
+            // The places you were working in a file that has been closed are
+            // filed under its name, so they move with it too — otherwise going
+            // back after a rename reads the file back into existence at the
+            // name it no longer has. The places in a file that is *open* name
+            // the view, and a view does not care what its document is called.
+            window.jumps.moved(from, to);
         }
         // And what was cut is still cut, at the name it has now: the rows to
         // draw as leaving are the rows that are leaving, wherever the file
@@ -8817,12 +8921,45 @@ impl AppState {
         }
     }
 
+    /// A view is going, so the places on the trails that named it have to say
+    /// where they are some other way.
+    ///
+    /// Another view of the same document, when there is one — the place has
+    /// not moved, only the window onto it. Otherwise the file and the line it
+    /// was on, which is the last moment the rope can answer that question, and
+    /// what lets going back reopen a file you closed an hour ago. A place in a
+    /// buffer with no file goes with the buffer: there is nothing to reopen.
+    ///
+    /// Every window's trails, because a view is closed here and remembered
+    /// next door. One pass over capped lists, on a keystroke that closes a tab
+    /// rather than on every one that walks a trail.
+    fn settle_trails(&mut self, view: TabId, doc: DocId) {
+        let other = self
+            .views
+            .iter()
+            .find(|(id, v)| **id != view && v.doc == doc)
+            .map(|(id, _)| *id);
+        let docs = &self.docs;
+        let Some(document) = docs.get(doc) else { return };
+        let path = document.path.as_deref();
+        for win in self.windows.iter_mut() {
+            win.jumps.settle(view, |pos| match other {
+                Some(view) => Some(jumps::At::Open { view, pos }),
+                None => path.map(|path| jumps::At::Closed {
+                    path: path.to_path_buf(),
+                    line: document.line_of(pos),
+                }),
+            });
+        }
+    }
+
     /// Drop a view, and the document with it when nothing else is looking at
     /// it. Tabs and popups share this: they are the same thing.
     fn release_view(&mut self, id: TabId, w: &Workers) {
         let Some(view) = self.views.remove(&id) else {
             return;
         };
+        self.settle_trails(id, view.doc);
         // A report points into a view. The view going means the report is
         // about nothing, in whichever window was showing it.
         for window in self.windows.iter_mut() {
@@ -9528,19 +9665,16 @@ impl AppState {
             .map(|(id, _)| *id)
             .collect();
         // Every window's trail, not just this one's: the other window may have
-        // its own tab on this document, and its history of offsets goes stale
-        // the moment ours moves.
+        // its own tab on this document, and its places go stale the moment
+        // ours moves. Only the places in a document that is *open* are offsets
+        // to move — a place in a file nobody is holding is a line in a file on
+        // disk, which this edit is not about.
         for win in self.windows.iter_mut() {
-            win.jumps.remap(|jump| {
-                if of_doc.contains(&jump.view) {
-                    jump.pos = document::map_position(jump.pos, edits).min(len);
-                }
+            win.jumps.remap(|view, pos| {
+                of_doc
+                    .contains(&view)
+                    .then(|| document::map_position(pos, edits).min(len))
             });
-        }
-        for id in &of_doc {
-            if let Some(view) = self.views.get_mut(id) {
-                view.jumps.remap(|pos| *pos = document::map_position(*pos, edits).min(len));
-            }
         }
         for (id, view) in self.views.iter_mut() {
             if *id == edited || view.doc != doc {
@@ -9707,6 +9841,19 @@ impl AppState {
 // ---------------------------------------------------------------------------
 // Pure helpers: motion resolution and transaction building.
 // ---------------------------------------------------------------------------
+
+/// Where the caret is, read once before an action and once after it: enough to
+/// say whether it moved far, whether the text changed under it, and which place
+/// it is in now. Everything in it is already in hand except the line, which is
+/// one `O(log n)` lookup on one document.
+#[derive(Copy, Clone, Debug)]
+struct Spot {
+    view: TabId,
+    doc: DocId,
+    pos: usize,
+    line: usize,
+    version: u64,
+}
 
 /// Which half of the window an action says the user is working in, if it says
 /// anything at all.
@@ -15635,34 +15782,45 @@ mod tests {
         );
     }
 
-    /// A jump within a file can be undone, and a short move cannot: back would
-    /// look like nothing happened if every arrow key were a place to return to.
+    /// A jump within a file is a place to come back to, and a step is not:
+    /// back would look like nothing happened if every arrow key were a place.
     #[test]
     fn back_returns_from_a_jump_and_ignores_a_step() {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         state.docs[doc].text = Rope::from_str(&"line\n".repeat(200));
         let line = |state: &AppState, n: usize| state.docs[doc].line_range(n).0;
+        let go = |back: bool| Action::Navigate {
+            back,
+            across_files: false,
+            edits: false,
+        };
 
         state.apply(Action::GotoLine { tab, line: 10 }, &w);
         state.apply(Action::GotoLine { tab, line: 150 }, &w);
         assert_eq!(state.views[&tab].cursor(), line(&state, 150));
 
-        state.apply(Action::Navigate { back: true, global: false }, &w);
+        state.apply(go(true), &w);
         assert_eq!(state.views[&tab].cursor(), line(&state, 10));
-        state.apply(Action::Navigate { back: false, global: false }, &w);
+        state.apply(go(false), &w);
         assert_eq!(state.views[&tab].cursor(), line(&state, 150));
 
-        // A move of a couple of lines is not a jump: back still goes to 10.
+        // A move within the place we are in is that place moving, not a new
+        // one: back still goes to 10, and forward comes back to where the
+        // caret actually got to rather than where it first landed.
         state.apply(Action::GotoLine { tab, line: 152 }, &w);
-        state.apply(Action::Navigate { back: true, global: false }, &w);
+        state.apply(go(true), &w);
         assert_eq!(state.views[&tab].cursor(), line(&state, 10));
+        state.apply(go(false), &w);
+        assert_eq!(state.views[&tab].cursor(), line(&state, 152));
     }
 
-    /// The trail across views takes you to the tab you came from, and an edit
-    /// above a remembered place moves that place with the text.
+    /// One trail, whichever file the place is in: back is the place before
+    /// this one, and the modified chord is the place before this one in
+    /// another file. And an edit above a remembered place moves it with the
+    /// text.
     #[test]
-    fn the_global_trail_crosses_tabs_and_follows_edits() {
+    fn the_trail_crosses_tabs_and_follows_edits() {
         let (mut state, w, first) = with_a_file();
         let doc = state.docs.insert(Document::new(
             Some(PathBuf::from("/tmp/other.rs")),
@@ -15676,14 +15834,30 @@ mod tests {
         state.apply(Action::SelectTab(0), &w);
         state.apply(Action::SelectTab(1), &w);
         state.apply(Action::GotoLine { tab: second, line: 40 }, &w);
-        // Back across tabs is the tab we came from, not a place in this one.
-        state.apply(Action::Navigate { back: true, global: true }, &w);
+
+        // Back is the place before this one, which is in this same file.
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: false },
+            &w,
+        );
+        assert_eq!(state.active_tab_id(), Some(second));
+        assert_eq!(state.views[&second].cursor(), 0);
+        // And once more reaches the file we were in before that.
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: false },
+            &w,
+        );
         assert_eq!(state.active_tab_id(), Some(first));
-        state.apply(Action::Navigate { back: false, global: true }, &w);
+        // Forward across files reads past the places in the file we are in.
+        state.apply(
+            Action::Navigate { back: false, across_files: true, edits: false },
+            &w,
+        );
         assert_eq!(state.active_tab_id(), Some(second));
 
         // Typing above a remembered place moves that place with the text: the
         // trail is mapped through the edit exactly as the carets are.
+        state.apply(Action::GotoLine { tab: second, line: 40 }, &w);
         let was = state.views[&second].cursor();
         state.apply(Action::GotoLine { tab: second, line: 0 }, &w);
         state.apply(
@@ -15693,15 +15867,18 @@ mod tests {
             },
             &w,
         );
-        state.apply(Action::Navigate { back: true, global: false }, &w);
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: false },
+            &w,
+        );
         assert_eq!(state.views[&second].cursor(), was + 5);
     }
 
-    /// The trail across views belongs to the window it was walked in. One list
-    /// for the program meant going back in the window you were reading in
-    /// could raise the *other* window and move a caret nobody was looking at.
+    /// The trail belongs to the window it was walked in. One list for the
+    /// program meant going back in the window you were reading in could raise
+    /// the *other* window and move a caret nobody was looking at.
     #[test]
-    fn the_global_trail_is_this_windows() {
+    fn the_trail_is_this_windows() {
         let (mut state, w, first) = with_a_file();
         let doc = state.docs.insert(Document::new(
             Some(PathBuf::from("/tmp/other.rs")),
@@ -15719,7 +15896,10 @@ mod tests {
         assert_ne!(one, two);
         // Nothing has been walked here, so there is nowhere to go back to —
         // and going back must not reach into the window next door.
-        state.apply(Action::Navigate { back: true, global: true }, &w);
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: false },
+            &w,
+        );
         assert_eq!(state.win().id, two, "still in the window that asked");
         assert_eq!(
             state.win_by(one).unwrap().active_tab_id(),
@@ -15729,8 +15909,46 @@ mod tests {
 
         // Back in the window that has the trail, it still walks.
         state.window = one;
-        state.apply(Action::Navigate { back: true, global: true }, &w);
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: false },
+            &w,
+        );
         assert_eq!(state.active_tab_id(), Some(first));
+    }
+
+    /// A file you closed is still somewhere you were working: the place is
+    /// kept as the file and the line it was on, so going back asks for that
+    /// file — the same way anything is opened — rather than losing the place
+    /// with the tab.
+    #[test]
+    fn back_asks_for_a_file_whose_tab_was_closed() {
+        let (mut state, w, _first) = with_a_file();
+        let path = PathBuf::from("/tmp/closed-but-worked-in.rs");
+        let doc = state.docs.insert(Document::new(
+            Some(path.clone()),
+            Rope::from_str(&"line\n".repeat(50)),
+        ));
+        state.open_doc_tab(doc);
+        let second = state.active_tab_id().unwrap();
+        state.apply(Action::SelectTab(0), &w);
+        state.apply(Action::SelectTab(1), &w);
+        state.apply(Action::GotoLine { tab: second, line: 40 }, &w);
+        state.apply(Action::SelectTab(0), &w);
+
+        // The tab holding it goes, and the rope with it: the place it named
+        // becomes the file and the line, which is what can be opened again.
+        state.apply(Action::CloseTab(1), &w);
+        assert!(state.doc_by_path(&path).is_none(), "nothing holds it now");
+
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: false },
+            &w,
+        );
+        assert_eq!(
+            state.pending_goto,
+            Some((path, 40, 0, false)),
+            "the file we were working in, at the line we were on"
+        );
     }
 
     /// The wheel stops with the last line at the bottom of the window, not at
