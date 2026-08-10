@@ -320,6 +320,41 @@ impl Keymap {
                 input.events.retain(|e| !matches!(e, egui::Event::Text(_)));
             }
 
+            // Ctrl+X, Ctrl+C and Ctrl+V never arrive as keys at all: the
+            // backend turns them into `Cut`, `Copy` and `Paste` events and
+            // drops the press, because that is what a text field wants and
+            // because the same three mean the same three on a keyboard that
+            // spells them elsewhere. A map that binds the chord has to be able
+            // to say so anyway — `cut_files` in the sidebar is exactly that —
+            // so the event is read as the chord it is, and taken when
+            // something claims it.
+            //
+            // Nothing claims it in `keymap.json`, where cutting text is the
+            // editor's own reading of these events; so this costs one pass over
+            // the frame's events and changes nothing there.
+            let mut claimed = Vec::new();
+            input.events.retain(|event| {
+                let key = match event {
+                    egui::Event::Cut => Key::X,
+                    egui::Event::Copy => Key::C,
+                    egui::Event::Paste(_) => Key::V,
+                    _ => return true,
+                };
+                let binding = self.bindings.iter().rev().find(|b| {
+                    b.trigger == Trigger::Key(key)
+                        && Modifiers::COMMAND.matches_exact(b.modifiers)
+                        && b.command.to_action_for(state, target).is_some()
+                });
+                match binding {
+                    Some(binding) => {
+                        claimed.push(binding.command.clone());
+                        false
+                    }
+                    None => true,
+                }
+            });
+            resolved.extend(claimed);
+
             // The side buttons and the wheel are not this map's when it is the
             // sidebar's: see `rows_only`. Neither is read from an event a
             // match can consume, so layering cannot keep them from firing
@@ -378,8 +413,15 @@ impl Keymap {
             input.events = kept;
         });
 
+        // Against the map's target, the same one the scan gated on: a command
+        // that was let through because it had something to do must resolve to
+        // that same something. Resolved against `Target::None` instead, the
+        // sidebar's `delete` was let through for the rows that were picked and
+        // then went off to delete the file in the other half of the window.
         let commands = fired.into_iter().cloned().chain(resolved);
-        commands.filter_map(|c| c.to_action(state)).collect()
+        commands
+            .filter_map(|c| c.to_action_for(state, target))
+            .collect()
     }
 }
 

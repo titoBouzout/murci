@@ -17408,6 +17408,60 @@ mod tests {
         assert!(down.to_action(&state).is_none());
     }
 
+    /// Ctrl+X, Ctrl+C and Ctrl+V reach a map that binds them, though the
+    /// backend never sends them as keys — it turns them into `Cut`, `Copy` and
+    /// `Paste` events and drops the press. The sidebar binds all three, so
+    /// without this its cut did nothing at all.
+    ///
+    /// And what a chord fires is resolved against the map's target, not
+    /// against nothing: the sidebar's `cut_files` is the rows that are picked.
+    #[test]
+    fn the_clipboard_chords_reach_the_map_that_binds_them() {
+        use crate::keymap::{command, Keymap};
+        let mut state = AppState::default();
+        let root = std::path::PathBuf::from("/p");
+        state.win_mut().tree.reset(root.clone());
+        state
+            .win_mut()
+            .tree
+            .set_selection(vec![Place::new(root.clone(), root.join("a.rs"))]);
+
+        let fire = |state: &AppState, keymap: &Keymap, event: egui::Event| {
+            let ctx = egui::Context::default();
+            ctx.begin_pass(egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            });
+            let actions = keymap.dispatch_for(state, &ctx, &command::Target::Selection);
+            let left = ctx.input(|i| i.events.len());
+            let _ = ctx.end_pass();
+            (actions, left)
+        };
+
+        // The sidebar's map claims it, and the event is taken with it — the
+        // editor behind must not also cut the text it is showing.
+        let (actions, left) = fire(&state, &Keymap::tree(), egui::Event::Cut);
+        assert_eq!(left, 0);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::FileClipboard { op: ClipOp::Cut, paths }]
+                if paths == &[root.join("a.rs")]
+        ));
+
+        // Nothing in `keymap.json` binds it, so there it is left alone and
+        // stays the editor's own reading of the event.
+        let (actions, left) = fire(&state, &Keymap::default(), egui::Event::Cut);
+        assert!(actions.is_empty());
+        assert_eq!(left, 1);
+
+        // And with nothing picked there is nothing to cut, so the sidebar does
+        // not claim it either.
+        state.win_mut().tree.set_selection(Vec::new());
+        let (actions, left) = fire(&state, &Keymap::tree(), egui::Event::Cut);
+        assert!(actions.is_empty());
+        assert_eq!(left, 1);
+    }
+
     /// What was cut is drawn as leaving — the rows named, and everything a cut
     /// folder holds, since those are going with it. A copy replaces the cut, a
     /// paste spends it, and a file that moves takes its mark along.
