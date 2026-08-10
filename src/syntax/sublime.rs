@@ -2291,6 +2291,88 @@ contexts:
         assert!(parsed > 150, "only {parsed} test files were parsed");
     }
 
+    /// An embedded rule anchored at `^` beats the escape that should have
+    /// ended the embed — which is **wrong**, and is pinned here because it is
+    /// the largest single thing this editor colours differently from Sublime.
+    ///
+    /// The escape of an `embed` is built as a `with_prototype` holding a
+    /// lookahead, and `find_best_match` takes the leftmost match. So an
+    /// embedded pattern that starts earlier in the line wins, consumes the
+    /// escape text, and the embed is never left. Java's JavaDoc is exactly
+    /// this: `javadoc-body` matches `^\s*(\*)?\s*` at column 0 of `   */`,
+    /// the escape `\*+/` matches at column 3, and the comment runs to the end
+    /// of the file. Markdown has the same shape.
+    ///
+    /// **Upstream fixed it, and not by patching this.** syntect issue #222
+    /// records the failure in Java and Markdown by name; PR #615 replaced the
+    /// `embed` → push + `with_prototype` rewrite with a native
+    /// `MatchOperation::Embed`, where the escape is found first and every
+    /// other pattern's search is clipped to where it matched. That is 665
+    /// lines across eight files, it is on master rather than in 5.3.0, and it
+    /// is the reason `vendor/syntect/FORK.md` now says the next move is an
+    /// upgrade rather than another patch.
+    ///
+    /// So this test asserts what the parser does today, not what it should do.
+    /// When it starts failing, the fix has arrived and this should become the
+    /// assertion that the escape wins.
+    #[test]
+    fn an_embedded_rule_that_starts_earlier_beats_the_escape_and_should_not() {
+        let set = set_of(&[
+            r#"%YAML 1.2
+---
+name: Host
+scope: source.host
+file_extensions: [host]
+contexts:
+  main:
+    - match: /\*\*
+      scope: comment.begin
+      embed: 'scope:source.doc'
+      embed_scope: comment.body
+      escape: \*+/
+      escape_captures:
+        0: comment.end
+"#,
+            r#"%YAML 1.2
+---
+name: Doc
+scope: source.doc
+file_extensions: [doc]
+contexts:
+  main:
+    - match: '^\s*(\*)'
+      captures:
+        1: leading.star
+"#,
+        ]);
+        let syntax = set.find_syntax_by_name("Host").expect("Host");
+        let mut state = ParseState::new(syntax);
+        let mut stack = ScopeStack::new();
+        let mut seen = Vec::new();
+        for line in ["/**\n", "   */\n"] {
+            for (_, op) in state.parse_line(line, &set).expect("parses") {
+                stack.apply(&op).expect("applies");
+                seen.push(
+                    stack
+                        .as_slice()
+                        .iter()
+                        .map(|scope| scope.build_string())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
+        }
+        assert!(
+            seen.iter().any(|s| s.ends_with("leading.star")),
+            "the embedded rule no longer wins — see the doc comment: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|s| s.contains("comment.end")),
+            "the escape now wins, which is Sublime's answer. Turn this test \
+             around: assert the escape wins, and take the note out of FORK.md"
+        );
+    }
+
     /// A leading lookahead that governs only one branch of an alternation is
     /// not a prefilter.
     ///

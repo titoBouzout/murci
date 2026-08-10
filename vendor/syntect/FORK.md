@@ -179,6 +179,36 @@ writing a bug into the parser so that version 1 definitions can have it back is
 not worth anybody's time — and each is pinned by a test that runs Sublime's own
 example both ways.
 
+## The next move is an upgrade, not another change here
+
+**Everything this fork adds, upstream has since implemented — better — on
+master.** That was found by running upstream's own test corpus (`make
+conformance`) and then reading the issue tracker for the failures it turned up.
+None of it is released: crates.io is still 5.3.0, and this work is on `master`.
+
+| What | Upstream | Against this fork |
+|---|---|---|
+| `branch` / `fail` | **#614 merged**, with cross-line backtracking (#639, #645) | Ours is line-local by design and cannot rewind past the current line |
+| `embed` / `escape` | **#615 merged**: native `MatchOperation::Embed`, escape found first and every other pattern's search *clipped* to it | Ours rewrites to push + `with_prototype`, so an embedded rule that starts earlier wins and the embed is never left |
+| `extends`, `meta_prepend`, `meta_append` | **#638 merged**; #673 open on which parent wins a clash | Ours is a build-time YAML rewrite in `desugar.rs` — a whole module |
+| `set` and `clear_scopes` | **#676 open**: apply a non-topmost target's clear at the trigger position | Ours is change 6 below, and the corpus says it is worth ~600 assertions |
+
+Issue **#222** is the one to read first: it records `embed`/`escape` failing in
+**Java and Markdown** by name, which is two of the six files that account for
+most of what `make conformance` reports.
+
+**The catch, and it is the whole decision.** `two-face` ships a *dump*, and
+#638 changed `Context::meta_include_prototype` from `bool` to `Option<bool>` —
+a serialized field. A newer parser cannot read that dump, so upgrading means
+losing the 132 languages Sublime ships nothing for, or building a shim that
+reads the old dump with an old `syntect` at build time and converts. That is
+goal 4 ("remove two-face") arriving by another road, and it is the user's call,
+not a refactor to slip into a patch.
+
+Until then, what is here stays. `an_embedded_rule_that_starts_earlier_beats_the_escape_and_should_not`
+in `src/syntax/sublime.rs` pins the embed bug so that the day it starts passing
+for the right reason, somebody is told.
+
 ## Moving it to a new version
 
 1. Fetch the new `syntect` and copy it over `vendor/syntect`, then delete
