@@ -6304,19 +6304,24 @@ impl AppState {
         // into: the next thing noted would be the popup's place again, in
         // front of the place we had just walked to, taking the way forward
         // with it.
+        // A place inside one of them keeps that one, and takes down whatever
+        // was opened *from* it: popups are a chain, the innermost holds the
+        // keyboard, and landing in an outer one while an inner one is up is
+        // the same caret nobody is typing into.
         let staying = match &place.at {
-            jumps::At::Open { view, .. } => self.win().popups.iter().any(|p| p.id == *view),
-            jumps::At::Closed { .. } => false,
+            jumps::At::Open { view, .. } => self.win().popups.iter().position(|p| p.id == *view),
+            jumps::At::Closed { .. } => None,
         };
-        if !staying && !self.win().popups.is_empty() {
-            self.close_popups_from(0, w);
+        let from = staying.map(|index| index + 1).unwrap_or(0);
+        if from < self.win().popups.len() {
+            self.close_popups_from(from, w);
         }
         match &place.at {
             jumps::At::Open { view, pos } => {
                 // It is a *view*, so it may be a popup of this window rather
                 // than a tab. Show whatever holds it before moving the caret,
-                // or the caret would move somewhere nobody is looking. A popup
-                // is already on top.
+                // or the caret would move somewhere nobody is looking — a
+                // popup is on top already, and is now the innermost.
                 if let Some(index) = self.win().tabs.iter().position(|t| t.id == *view) {
                     self.win_mut().active_tab = Some(index);
                 }
@@ -6330,6 +6335,14 @@ impl AppState {
                     .map(|d| d.len_chars())
                     .unwrap_or(0);
                 let Some(editor) = self.views.get_mut(view) else { return };
+                // One caret, deliberately, and the third rule's exception
+                // argued here: a *place* is somewhere you were, not an
+                // arrangement of carets you were in. Keeping the ones that
+                // were somewhere else would leave the next edit landing in
+                // two places at once — one you went back to and one you did
+                // not — and the press after it ambiguous about which of them
+                // it is walking from. Every other way of arriving somewhere
+                // does the same, for the same reason.
                 editor.set_cursor((*pos).min(len), false);
                 // Arriving, not walking: the place goes in the middle of the
                 // view with what was around it, which is what makes going back
@@ -16212,6 +16225,11 @@ mod tests {
             &w,
         );
         assert!(state.win().popups.is_empty(), "and no longer peeking");
+        assert_eq!(
+            state.views[&tab].carets().len(),
+            1,
+            "arriving is a place, not an arrangement of carets"
+        );
         assert_eq!(
             state.views[&tab].cursor(),
             line(&state, 150),
