@@ -80,9 +80,16 @@ impl Report {
 }
 
 /// Runs every test file under `root` against `set`.
+///
+/// `$TEXTEDITOR_CONFORMANCE` narrows it to the files whose path contains that
+/// text, and makes it keep every failure rather than two per file. Diagnosing
+/// one language means reading its failures in order, and a hundred and sixty
+/// thousand of them is not a list anybody reads.
 pub fn run(root: &Path, set: &SyntaxSet) -> Report {
+    let only = std::env::var("TEXTEDITOR_CONFORMANCE").unwrap_or_default();
     let mut files = Vec::new();
     collect(root, &mut files);
+    files.retain(|path| only.is_empty() || path.to_string_lossy().contains(&only));
     files.sort();
 
     let mut report = Report {
@@ -100,7 +107,7 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
             .unwrap_or(path)
             .to_string_lossy()
             .into_owned();
-        match check(&text, set, &name) {
+        match check(&text, set, &name, !only.is_empty()) {
             None => report.skipped += 1,
             Some(one) => {
                 report.files += 1;
@@ -248,7 +255,7 @@ fn columns(ops: &[(usize, syntect::parsing::ScopeStackOp)], line: &str, stack: &
     out
 }
 
-fn check(text: &str, set: &SyntaxSet, name: &str) -> Option<FileOutcome> {
+fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOutcome> {
     let first = text.lines().next()?;
     let header = header(first)?;
     // By path first — the header names the file, and that is exact. By the
@@ -288,7 +295,7 @@ fn check(text: &str, set: &SyntaxSet, name: &str) -> Option<FileOutcome> {
                     out.assertions += 1;
                     if selector.does_match(here).is_none() {
                         out.failures += 1;
-                        if out.examples.len() < 2 {
+                        if every || out.examples.len() < 2 {
                             out.examples.push(format!(
                                 "{name}:{} column {column} of {:?}\n      wanted {:?}\n      got    {:?}",
                                 number + 1,

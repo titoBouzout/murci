@@ -2167,9 +2167,25 @@ contexts:
         for (name, failed, total) in report.worst.iter().take(12) {
             eprintln!("  {name}: {failed} of {total}");
         }
-        for example in report.examples.iter().take(6) {
+        for example in report.examples.iter().take(60) {
             eprintln!("    {example}");
         }
+        // The same corpus read the version 1 way, when a run is narrowed to
+        // one language: which of the two readings a file prefers is the
+        // question worth asking of a file that fails a lot.
+        if std::env::var_os("TEXTEDITOR_CONFORMANCE").is_some() {
+            let mut older = crate::syntax::sublime::compiled_set();
+            let ones = vec![1u8; older.syntaxes().len()];
+            older.set_versions(&ones);
+            let before = crate::syntax::conformance::run(&root, &older);
+            eprintln!(
+                "read as version 1: {} failed of {} — {:.1}% pass",
+                before.failures,
+                before.assertions,
+                before.rate()
+            );
+        }
+
         assert!(report.files > 150, "only {} files ran", report.files);
         assert!(
             report.rate() >= FLOOR,
