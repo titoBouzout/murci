@@ -3555,15 +3555,16 @@ impl AppState {
                     }
                 }
                 let Some(id) = self.doc_by_path(&path) else { return };
-                // Whatever this file was when its history was stored, it is not
-                // that now. A history is a list of splices at absolute offsets,
-                // so one that has outlived the text it describes is the single
-                // thing here that could corrupt a buffer: it goes the moment the
-                // file is *known* to have moved on, which is now and not on a
-                // notification that turned out to be about nothing.
-                if let Some(store) = self.undo_store.as_mut() {
-                    store.take(&path);
-                }
+                // The history kept for this file is *not* thrown away here.
+                // This is the moment the disk moved on, not the moment the
+                // buffer did: below, an unsaved buffer is a question, and the
+                // answer may well be "keep mine" — after which the text those
+                // offsets describe is still the text in front of the user, and
+                // dropping the history would have cost them every step behind
+                // it for a question they said no to. The reload arm is where
+                // the buffer actually changes, and it is where the history is
+                // dealt with.
+                //
                 // Saved while the read was in flight: there is nothing to lose
                 // any more, so it follows the disk like any untouched buffer.
                 if !self.docs.get(id).is_some_and(|d| d.is_dirty()) {
@@ -13949,6 +13950,79 @@ mod tests {
         // work out from a stamp that it no longer applies.
         let out = state.undo_histories().expect("the store was read");
         assert!(out.get(&path).is_none());
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// The disk moving on is not the buffer moving on. A file changed under an
+    /// unsaved buffer is a *question*, and until it is answered the text in
+    /// front of the user is still the text last time's history was recorded
+    /// against — so asking must not cost it. Answering "keep mine" leaves the
+    /// buffer exactly as it was, and Ctrl+Z still walks back through it.
+    #[test]
+    fn asking_about_a_changed_file_does_not_cost_the_buffer_its_history() {
+        let (w, _rx) = Workers::new();
+        let dir = std::env::temp_dir().join("text-editor-undo-asking");
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.canonicalize().unwrap();
+        let path = dir.join("a.rs");
+        std::fs::write(&path, "hello\n").unwrap();
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(1) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        // Unsaved, the way a restored session leaves it: the text came back
+        // out of `session.json` and the history is in the file beside it.
+        state.docs[doc].saved_version = 0;
+        let mut store = crate::user::undo::Store::default();
+        store.insert(
+            path.clone(),
+            crate::user::undo::Entry {
+                stamp: crate::user::undo::Stamp {
+                    chars: 6,
+                    dirty: true,
+                    ..Default::default()
+                },
+                undo: vec![crate::state::document::Transaction {
+                    edits: vec![crate::state::document::Edit {
+                        start: 0,
+                        removed: String::new(),
+                        inserted: "hello".into(),
+                    }],
+                    before: vec![Caret::at(0)],
+                    after: vec![Caret::at(5)],
+                }],
+                redo: Vec::new(),
+            },
+        );
+        state.undo_store = Some(store);
+
+        // Something else wrote the file. The buffer is unsaved, so this is a
+        // dialog and not a reload.
+        state.apply(
+            Action::FileDiffers { path: path.clone(), disk: Some(2) },
+            &w,
+        );
+        assert!(state.win().dialog.is_some(), "a question, not a reload");
+        assert!(
+            state.undo_store.as_ref().unwrap().get(&path).is_some(),
+            "the question has not been answered yet"
+        );
+
+        // Keep mine — the answer Enter and Escape both give — leaves the
+        // buffer exactly where it was, and the history is still there to walk
+        // back through.
+        state.apply(Action::AnswerDialog(1), &w);
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "\n",
+            "the step behind the buffer survived the question"
+        );
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
