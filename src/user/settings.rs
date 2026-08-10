@@ -649,7 +649,6 @@ pub fn rebase(mine: &Settings, was: &Settings, now: &Settings) -> Settings {
 /// cannot find out the meaning of is a setting they will not touch.
 pub const APP_DOCS: &[(&str, &str)] = &[
     ("zoom", "Scale of the whole interface — chrome, spacing and text together."),
-    ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
     ("sidebar_side", "Which edge the sidebar sits on: \"left\" or \"right\"."),
     ("sidebar_visible", "Whether the sidebar is shown at all."),
     ("panel", "Which sidebar panel a new window opens on: \"files\" or \"search\"."),
@@ -668,6 +667,8 @@ pub const APP_DOCS: &[(&str, &str)] = &[
 pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("font_size", "Size of the text in the editor, in points."),
     ("tab_width", "How many columns wide a tab character is drawn."),
+    ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
+
     ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways."),
     ("minimap", "Draw the miniature of the document instead of a plain scrollbar."),
     ("minimap_scrollbar", "Whether the plain scrollbar is drawn beside the minimap as well, at the window's edge. A view with no minimap always has the scrollbar: there it is the only thing that says the document is longer than the window."),
