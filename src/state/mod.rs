@@ -1206,14 +1206,21 @@ impl AppState {
         // read takes, and anything applied in that gap would be noting a place
         // we have already left — pushing it in front of where we are going and
         // taking the way forward with it.
-        let quiet = matches!(action, Action::Navigate { .. }) || self.pending_goto.is_some();
-        let before = (self.applying == 0 && !quiet).then(|| self.here()).flatten();
+        let navigating = matches!(action, Action::Navigate { .. });
+        let before = (self.applying == 0 && !navigating).then(|| self.here()).flatten();
         let pane = (self.applying == 0).then(|| pane_of(&action)).flatten();
         self.applying += 1;
         self.apply_inner(action, w);
         self.applying -= 1;
         if self.applying == 0 {
-            if !quiet && self.pending_goto.is_none() {
+            // Still on its way: a jump into a file that has to be read leaves
+            // the caret where it was until the read lands, and anything
+            // applied in that gap would note a place we have already left —
+            // pushing it in front of where we are going and taking the way
+            // forward with it. Asked *after* the action, so the one that lands
+            // the jump is noted: that is the arrival, and until it is on the
+            // trail there is nothing behind the place we jumped to.
+            if !navigating && self.pending_goto.is_none() {
                 self.note_jump(before);
             }
             self.note_pane(pane);
@@ -16036,6 +16043,46 @@ mod tests {
         assert_eq!(
             state.win().status, "no earlier place",
             "nothing the restore did is a place"
+        );
+    }
+
+    /// Arriving somewhere by a jump that had to *read* the file first is
+    /// still arriving: the place you jumped from has to be behind you the
+    /// moment you land, not one action later.
+    #[test]
+    fn a_jump_that_waits_for_a_read_still_leaves_a_way_back() {
+        let (mut state, w, first) = with_a_file();
+        state.apply(Action::GotoLine { tab: first, line: 0 }, &w);
+        let path = PathBuf::from("/tmp/jumped-to.rs");
+
+        // A definition, a diagnostic, a symbol: somewhere in a file nobody
+        // here holds yet, so the caret stays put until the read lands.
+        state.apply(
+            Action::RevealLocation { path: path.clone(), line: 30, col: 0, utf16: false },
+            &w,
+        );
+        assert!(state.pending_goto.is_some(), "still on its way");
+        state.apply(
+            Action::FileLoaded {
+                path: path.clone(),
+                text: "line\n".repeat(60),
+                disk: None,
+            },
+            &w,
+        );
+        assert!(state.pending_goto.is_none(), "landed");
+        let landed = state.active_tab_id().unwrap();
+        assert_ne!(landed, first, "in the file we jumped to");
+
+        // And back, right away, with nothing else having happened.
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: false },
+            &w,
+        );
+        assert_eq!(
+            state.active_tab_id(),
+            Some(first),
+            "the place we jumped from"
         );
     }
 

@@ -54,7 +54,7 @@ pub const JUMP_LINES: usize = 20;
 
 /// The oldest entries fall off the front. A trail is a convenience, not a
 /// record — nothing may grow with how long the editor has been running.
-pub const LIMIT: usize = 128;
+const LIMIT: usize = 128;
 
 /// Where a place is. Two forms, because a place outlives the buffer it was in.
 ///
@@ -95,7 +95,6 @@ impl Place {
             provisional: !edited,
         }
     }
-
 }
 
 /// The trail, and where on it we are.
