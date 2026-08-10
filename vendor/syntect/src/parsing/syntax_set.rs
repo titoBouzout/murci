@@ -550,6 +550,100 @@ impl SyntaxSetBuilder {
         Ok(())
     }
 
+    /// TEXT-EDITOR FORK: appends an already-linked set to this one, moving
+    /// every reference in it by however many syntaxes are already here.
+    ///
+    /// The editor compiles one set: Sublime's definitions, read from YAML, and
+    /// then the third-party ones `two-face` carries for the hundred-odd
+    /// languages Sublime ships nothing for. `two-face` publishes a *dump* and
+    /// not the YAML, so its definitions arrive already linked — every context
+    /// reference inside them is a pair of indices into the set they were built
+    /// in — and appending them to a different set without moving those indices
+    /// points every one of them at the wrong context.
+    ///
+    /// `drop_if` is asked about each of them by name and scope; what it says
+    /// yes to is left out, unless something being kept refers to it. That is
+    /// how the definitions Sublime also ships stop being carried twice.
+    ///
+    /// Returns how many were kept.
+    pub fn append_linked(
+        &mut self,
+        other: SyntaxSet,
+        drop_if: impl Fn(&str, Scope) -> bool,
+    ) -> usize {
+        let mut definitions = other.into_builder().syntaxes;
+
+        // What to keep: everything the caller did not object to, and then
+        // everything those refer to, to a fixed point. A definition kept for
+        // its own sake may reach one that was going to be dropped — `Vue
+        // Component` embeds `two-face`'s HTML — and a reference to a syntax
+        // that is not in the set is a context the parser cannot enter.
+        let mut keep: Vec<bool> = definitions
+            .iter()
+            .map(|def| !drop_if(&def.name, def.scope))
+            .collect();
+        loop {
+            let mut grew = false;
+            for index in 0..definitions.len() {
+                if !keep[index] {
+                    continue;
+                }
+                let mut wanted = Vec::new();
+                visit_context_ids(&mut definitions[index], &mut |id| wanted.push(id.syntax_index));
+                // Not its own: every context that includes the prototype
+                // carries a reference back into the syntax it is already part
+                // of, and reading that as "something needs this" would keep
+                // every definition there is.
+                for reached in wanted.into_iter().filter(|reached| *reached != index) {
+                    if let Some(slot) = keep.get_mut(reached) {
+                        if !*slot {
+                            *slot = true;
+                            grew = true;
+                        }
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+
+        // Where each of them lands, once the dropped ones are gone and the
+        // ones already in this builder are counted.
+        let base = self.syntaxes.len();
+        let mut moved_to: Vec<usize> = vec![usize::MAX; definitions.len()];
+        let mut next = base;
+        for (index, kept) in keep.iter().enumerate() {
+            if *kept {
+                moved_to[index] = next;
+                next += 1;
+            }
+        }
+
+        let mut added = 0;
+        for (index, mut definition) in definitions.drain(..).enumerate() {
+            if !keep[index] {
+                continue;
+            }
+            visit_context_ids(&mut definition, &mut |id| {
+                // A reference out of the set it was linked in cannot be
+                // repaired and cannot be followed; leaving it pointing at
+                // whatever now sits at that index is the one thing worse than
+                // leaving it dangling. `build` reports it as unlinked.
+                id.syntax_index = moved_to.get(id.syntax_index).copied().unwrap_or(usize::MAX);
+            });
+            self.syntaxes.push(definition);
+            added += 1;
+        }
+        // Deliberately no `path_syntaxes`: those are how an `include:
+        // Packages/…/….sublime-syntax` is resolved, `find_syntax_by_path`
+        // takes the *last* path that matches, and these definitions need none
+        // of it — every reference in them is already direct. Carrying them
+        // would mean a path in a Sublime definition resolving to `two-face`'s
+        // older copy of the same file.
+        added
+    }
+
     /// Build a [`SyntaxSet`] from the syntaxes that have been added to this
     /// builder.
     ///
@@ -927,6 +1021,44 @@ impl SyntaxSetBuilder {
         }
         if let Some(ref mut context_ref) = match_pat.with_prototype {
             Self::link_ref(context_ref, syntax_index, all_context_ids, syntaxes);
+        }
+    }
+}
+
+/// TEXT-EDITOR FORK: every [`ContextId`] inside a definition, to be read or
+/// moved. Used by [`SyntaxSetBuilder::append_linked`], which is the only thing
+/// that has ever needed to renumber a linked definition.
+fn visit_context_ids(definition: &mut SyntaxDefinition, at: &mut impl FnMut(&mut ContextId)) {
+    fn reference(context_ref: &mut ContextReference, at: &mut impl FnMut(&mut ContextId)) {
+        if let ContextReference::Direct(id) = context_ref {
+            at(id);
+        }
+    }
+    for context in definition.contexts.values_mut() {
+        if let Some(id) = context.prototype.as_mut() {
+            at(id);
+        }
+        for pattern in &mut context.patterns {
+            match pattern {
+                Pattern::Include(context_ref) => reference(context_ref, at),
+                Pattern::Match(match_pat) => {
+                    match &mut match_pat.operation {
+                        MatchOperation::Push(refs)
+                        | MatchOperation::Set(refs)
+                        | MatchOperation::Branch { contexts: refs, .. } => {
+                            for context_ref in refs {
+                                reference(context_ref, at);
+                            }
+                        }
+                        MatchOperation::Pop
+                        | MatchOperation::None
+                        | MatchOperation::Fail(_) => {}
+                    }
+                    if let Some(context_ref) = match_pat.with_prototype.as_mut() {
+                        reference(context_ref, at);
+                    }
+                }
+            }
         }
     }
 }

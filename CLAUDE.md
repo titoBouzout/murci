@@ -436,12 +436,14 @@ assets/           laid out as the user folder is, so a template and the file it
   desktop/        text-editor.{desktop,svg}: Linux desktop integration
 .syntaxes/        the build's cache of upstream's definitions, keyed by the
                   commit they came from. Untracked; `make syntaxes` refreshes
-vendor/           two dependencies of ours: `egui-winit` with nine lines
-                  changed, so Ctrl+V is visible when the clipboard holds files
-                  and no text, and `syntect` with four changes in the parser —
-                  `branch`/`fail` implemented, a literal prefilter, one region
-                  clone per token instead of per pattern, and a dump writer.
-                  `vendor/PATCH.md` is why, and how to move each forward.
+vendor/           two dependencies of ours. `egui-winit` is a *patch* — nine
+                  lines, so Ctrl+V is visible when the clipboard holds files
+                  and no text; `vendor/PATCH.md` is why. `syntect` is a
+                  *fork*: `branch`/`fail` implemented, a literal prefilter,
+                  one region clone per token instead of per pattern, merging
+                  an already-linked set, and a dump writer. Its record is
+                  `vendor/syntect/FORK.md`, and every change site is marked
+                  `TEXT-EDITOR FORK` — grep is the diff.
 ```
 
 The two roots line up on purpose: `assets/shortcuts/keymap.json` is written to
@@ -577,9 +579,9 @@ even if it compiles.
   a table here. If the interface has to draw something in the colour of a kind
   of code — an icon beside a completion — it names a *scope*, and the scope
   goes in `user::syntax_colors::NAMED`.
-- **A language:** usually nothing — around 300 `.sublime-syntax` definitions
-  ship with the editor, Sublime's own over `two-face`'s, and a file finds its
-  own by extension or first line. Add
+- **A language:** usually nothing — around 390 `.sublime-syntax` definitions
+  ship with the editor in one set built at compile time, Sublime's own over
+  `two-face`'s, and a file finds its own by extension or first line. Add
   a row to `Language` in `src/syntax/mod.rs` only when it also needs an LSP id,
   a comment token or a menu entry, and give it a `syntax_name` that the test in
   `src/syntax/sublime.rs` can find. A language nobody has a definition for is a

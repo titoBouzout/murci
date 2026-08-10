@@ -1602,6 +1602,16 @@ pub fn compute(values: &[u32], label: &str) -> Result<Vec<String>, Error> {
     #[test]
     #[ignore = "a measurement, not an assertion: make bench"]
     fn what_a_line_costs() {
+        // What the editor pays before it can colour anything: one dump, read.
+        let start = std::time::Instant::now();
+        let syntaxes = crate::syntax::sublime::Syntaxes::load();
+        let load = start.elapsed();
+        println!(
+            "set:        {} definitions, loaded in {:.1} ms",
+            syntaxes.count(),
+            load.as_secs_f64() * 1e3
+        );
+
         let rust = BLOCK.repeat(200);
         let (lines, each) = timed(Language::Rust, &rust);
         println!("rust:       {lines} lines, {each:.1} us/line");

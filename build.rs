@@ -12,11 +12,20 @@
 //! linking six thousand contexts happens here, once, and starting the editor
 //! is a `bincode` read of a few milliseconds.
 //!
-//! `two-face`'s set stays, underneath: Sublime ships no definition for Zig,
-//! Nix, Kotlin, Swift, Terraform, Svelte or a hundred other things, and those
-//! come from the third-party definitions `bat` curates. What upstream provides
-//! wins; what it does not, `two-face` still answers for. That split is
-//! `Syntaxes` in `src/syntax/sublime.rs`.
+//! `two-face`'s definitions go in the same dump, after Sublime's: Sublime ships
+//! none for Zig, Nix, Kotlin, Swift, Terraform, Svelte or a hundred other
+//! things, and those are the third-party ones `bat` curates. The ones Sublime
+//! *does* ship are dropped on the way in — carrying two copies of JavaScript
+//! is a megabyte of binary and a second answer to every lookup — so what comes
+//! out is one set with one definition per language, Sublime's wherever there
+//! is a choice.
+//!
+//! One set rather than two on purpose. Two meant two dumps read at startup,
+//! two answers to keep in a precedence order, and a definition of the user's
+//! that could only `include` from the one it was merged into. It also meant
+//! `two-face`'s dump had to keep the shape an unmodified `syntect` wrote it
+//! in, which is what blocked adding anything to a serialized type. Read here,
+//! and the fork is free.
 //!
 //! ### The network
 //!
@@ -69,27 +78,62 @@ fn main() {
     // load keeps the other 197.
     let staged = out.join("packages");
     let _ = std::fs::remove_dir_all(&staged);
-    let (loaded, skipped) = stage(&packages, &staged.join("Packages"), &mut report);
+    let (loaded, skipped, mut ours) = stage(&packages, &staged.join("Packages"), &mut report);
 
     let mut builder = SyntaxSetBuilder::new();
     // Sublime keeps plain text in the older `.tmLanguage` format, so it is not
     // among the files above — and a set without it has nothing to fall back to
     // when nothing else matches, which `find_syntax_plain_text` panics over.
     builder.add_plain_text_syntax();
+    ours.insert("Plain Text".to_string());
+    ours.insert("text.plain".to_string());
+
+    // `two-face`'s go in *first*, and Sublime's on top of them, because that
+    // is the order `syntect` resolves a `scope:` reference in: `find_id` takes
+    // the last syntax that answers, so that a definition added later can stand
+    // in for one added earlier. Put this way round, `embed: scope:source.js`
+    // inside Sublime's HTML reaches Sublime's JavaScript; the other way round
+    // it reached `two-face`'s older copy, and C++ asking `source.c` for a
+    // context that copy does not have came out unlinked.
+    //
+    // Which is also why the ones Sublime already answers for are dropped here,
+    // by name and by scope, rather than left to lose a lookup.
+    let before = two_face::syntax::extra_newlines().syntaxes().len();
+    let duplicates = two_face::syntax::extra_newlines()
+        .syntaxes()
+        .iter()
+        .filter(|s| ours.contains(&s.name) || ours.contains(&s.scope.build_string()))
+        .count();
+    let extra = builder.append_linked(two_face::syntax::extra_newlines(), |name, scope| {
+        ours.contains(name) || ours.contains(&scope.build_string())
+    });
+    report.push(format!(
+        "two-face: {before} definitions, {duplicates} of them Sublime also has, \
+         {} dropped and {} kept because something else needs them",
+        before - extra,
+        duplicates - (before - extra),
+    ));
+    let sublime_from = builder.syntaxes().len();
     if loaded > 0
         && let Err(e) = builder.add_from_folder(&staged, true)
     {
         println!("cargo:warning=syntaxes: {e}");
     }
+
     let set = builder.build();
 
     // A context reference that resolved to nothing: a definition we skipped
     // that another one includes. Not fatal — that context simply matches
     // nothing — but it is the shape of a set quietly getting worse, so it is
     // counted where a person will see it.
-    let unlinked = set.find_unlinked_contexts().len();
+    let unlinked = set.find_unlinked_contexts();
+    for one in &unlinked {
+        report.push(format!("unlinked: {one}"));
+    }
+    let unlinked = unlinked.len();
     report.push(format!(
-        "{loaded} definitions, {skipped} skipped, {unlinked} unlinked contexts"
+        "{loaded} definitions, {skipped} skipped, {extra} from two-face, \
+         {unlinked} unlinked contexts"
     ));
     if skipped > 0 || unlinked > 0 {
         println!("cargo:warning=syntaxes: {}", report[report.len() - 1]);
@@ -97,6 +141,13 @@ fn main() {
 
     syntect::dumps::dump_to_uncompressed_file(&set, out.join("sublimehq.packdump"))
         .expect("writing the syntax dump");
+    // Where Sublime's own definitions start in the set, so the editor can
+    // prefer them by name without having to ask each one where it came from.
+    std::fs::write(
+        out.join("boundary.rs"),
+        format!("pub const SUBLIME_FROM: usize = {sublime_from};\n"),
+    )
+    .expect("writing the syntax boundary");
     std::fs::write(out.join("sublimehq.report"), report.join("\n") + "\n")
         .expect("writing the syntax report");
 }
@@ -109,12 +160,17 @@ fn main() {
 /// `Packages/HTML/HTML.sublime-syntax`, and `syntect` resolves that by
 /// matching the end of the path a file was loaded from. `to` therefore ends in
 /// `Packages/`, and everything keeps the place it had upstream.
-fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> (usize, usize) {
+type Staged = (usize, usize, std::collections::HashSet<String>);
+
+fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> Staged {
     if !from.is_dir() {
-        return (0, 0);
+        return (0, 0, std::collections::HashSet::new());
     }
     let mut tree = desugar::Tree::read(from);
     let (mut loaded, mut skipped) = (0, 0);
+    // What Sublime turns out to answer for, by name and by scope, so that the
+    // set underneath can be asked to leave those out.
+    let mut ours = std::collections::HashSet::new();
     for file in tree.files() {
         let Ok(rel) = file.strip_prefix(from) else {
             continue;
@@ -141,10 +197,16 @@ fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> (usize, usize) {
         // Parsed here and thrown away: this is the question "will the set
         // still build with this in it", asked before the answer can take the
         // other 197 definitions down with it.
-        if let Err(e) = SyntaxDefinition::load_from_str(&text, true, file.to_str()) {
-            report.push(format!("skipped {}: {e:?}", rel.display()));
-            skipped += 1;
-            continue;
+        match SyntaxDefinition::load_from_str(&text, true, file.to_str()) {
+            Ok(definition) => {
+                ours.insert(definition.name);
+                ours.insert(definition.scope.build_string());
+            }
+            Err(e) => {
+                report.push(format!("skipped {}: {e:?}", rel.display()));
+                skipped += 1;
+                continue;
+            }
         }
         let target = to.join(rel);
         if let Some(dir) = target.parent() {
@@ -153,7 +215,7 @@ fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> (usize, usize) {
         std::fs::write(&target, text).expect("staging a syntax");
         loaded += 1;
     }
-    (loaded, skipped)
+    (loaded, skipped, ours)
 }
 
 /// Brings `.syntaxes/Packages` up to date with upstream, and says what it did.

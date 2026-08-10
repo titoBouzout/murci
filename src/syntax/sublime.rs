@@ -26,75 +26,73 @@ use rustc_hash::FxHashMap;
 
 use super::Language;
 
-/// Sublime Text's own definitions, compiled into the binary by `build.rs`.
-/// See that file for where they come from and how a build with no network
-/// still produces one.
-static UPSTREAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sublimehq.packdump"));
+/// The whole syntax set, compiled into the binary by `build.rs`: Sublime's own
+/// definitions and, underneath them, the third-party ones `two-face` carries
+/// for the languages Sublime ships none for. See that file for where they come
+/// from, why they are one set, and how a build with no network still produces
+/// one.
+static COMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sublimehq.packdump"));
+
+// `SUBLIME_FROM`: where Sublime's own definitions start in the set. Everything
+// before it is `two-face`'s, everything after it is the user's. Written by
+// `build.rs`, which is the only thing that knows the order it added them in.
+include!(concat!(env!("OUT_DIR"), "/boundary.rs"));
 
 /// What the build made of them: the commit, the counts, and every definition
 /// it had to skip. Small, and the only record of a set quietly getting worse —
-/// [`the_upstream_set_is_whole`] reads it.
+/// [`the_build_kept_what_it_fetched`] reads it.
 #[cfg(test)]
 pub const REPORT: &str = include_str!(concat!(env!("OUT_DIR"), "/sublimehq.report"));
 
 /// A syntax, and the set it came out of.
 ///
-/// The two always travel together: a `ParseState` is built from a syntax and
-/// stepped against a `SyntaxSet`, and a context reference inside it is an
-/// index into *that* set. Handing the parser a syntax from one set and the
-/// other set to resolve against does not fail loudly — it silently parses with
-/// whatever context happens to sit at that index.
+/// There is only one set now, so this is a convenience rather than a
+/// necessity — but it is the one that keeps a `ParseState` and the set it is
+/// stepped against travelling together, which is a pairing that fails silently
+/// when it is broken: a context reference is an index, and the wrong set
+/// answers with whatever happens to sit at it.
 #[derive(Clone, Copy)]
 pub struct Resolved<'a> {
     pub set: &'a SyntaxSet,
     pub syntax: &'a SyntaxReference,
 }
 
-/// Every syntax the editor can colour with, in three tiers.
+/// Every syntax the editor can colour with: one set, built at compile time,
+/// read in one go.
 ///
-/// **The user's own** beat everything: a definition dropped into
-/// `<install>/user/syntaxes/` is somebody saying this is how the language is
-/// spelled here.
+/// The order inside it is load-bearing and is decided by `build.rs`:
+/// `two-face`'s definitions first, Sublime's on top of them, and the user's —
+/// if they keep any — appended last. That is the order `syntect` resolves a
+/// `scope:` reference in, since `find_id` takes the last syntax that answers;
+/// so Sublime's HTML embedding `scope:source.js` reaches Sublime's JavaScript,
+/// and a definition of the user's stands in for whichever of ours it names.
 ///
-/// **Sublime's**, from <https://github.com/sublimehq/Packages>, are next.
-/// They are the definitions the `.sublime-syntax` format is defined by and the
-/// ones that move when a language does, and `build.rs` compiles the current
-/// ones into the binary.
-///
-/// **`two-face`'s** are underneath, for the hundred-odd languages Sublime
-/// ships nothing for — Zig, Nix, Kotlin, Swift, Terraform, Svelte, SCSS — which
-/// are the third-party definitions the `bat` project curates.
-///
-/// The first two are one set, because the user's may `include` Sublime's and a
-/// reference only resolves inside the set it was linked in. `two-face`'s is
-/// its own set for the opposite reason: its definitions arrive already linked
-/// to each other by index, and anything that reorders or drops one of them
-/// leaves the rest pointing at the wrong contexts.
+/// Looking a syntax up *by name or extension* is the other way round — the
+/// user's first, then Sublime's, then the rest — and that is this file's job
+/// rather than `syntect`'s, which is what [`Syntaxes::tiers`] is.
 pub struct Syntaxes {
-    /// Sublime's, with the user's appended.
-    main: SyntaxSet,
-    /// Where the user's start in `main`. Equal to the length when there are
-    /// none, which is the ordinary install.
+    set: SyntaxSet,
+    /// Where the user's own definitions start. Equal to the length when there
+    /// are none, which is the ordinary install.
     user_from: usize,
-    fallback: SyntaxSet,
 }
 
 impl Syntaxes {
     /// Built once, on the worker.
     ///
-    /// Both dumps are read rather than compiled — a couple of milliseconds
-    /// each. *Merging* the user's folder into one costs around four hundred,
-    /// whether that folder holds a definition or a hundred: `into_builder`
-    /// unlinks every context and `build` links them all again. That is paid
-    /// before the first line of the first file can be coloured, which is the
-    /// file the user is looking at while the editor starts.
+    /// One dump, read rather than compiled — around ten milliseconds for the
+    /// three hundred and eighty-odd definitions in it, on the highlight worker
+    /// and before the first file is coloured. There is nothing else: they were
+    /// read from YAML, linked, merged and dumped when the editor was built,
+    /// which is the whole of why starting it is not slow. `make bench` prints
+    /// this number.
     ///
-    /// So the folder is looked at before it is merged, and the usual folder —
-    /// the README the install writes into it, and nothing else — keeps the two
-    /// dumps as they were read. Somebody who has dropped a definition in still
-    /// pays the rebuild: their definition is the one that must win, and
-    /// colouring the file with ours first would be showing them a colour we
-    /// already know is not theirs.
+    /// *Merging* a folder of the user's own into it costs around four hundred
+    /// milliseconds, whether that folder holds a definition or a hundred:
+    /// `into_builder` unlinks every context and `build` links three hundred
+    /// syntaxes again. So it is done once per state of that folder and written
+    /// down — see [`merged_cache`] — and the usual folder, the README the
+    /// install writes into it and nothing else, never pays it at all.
     pub fn load() -> Syntaxes {
         Syntaxes::load_from(crate::user::dir().as_deref())
     }
@@ -107,20 +105,15 @@ impl Syntaxes {
     /// building a set beside it would read the temporary folder too.
     fn load_from(user: Option<&Path>) -> Syntaxes {
         let compiled = || -> SyntaxSet {
-            syntect::dumps::from_uncompressed_data(UPSTREAM).expect("the compiled-in syntax set")
+            syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set")
         };
-        let main = compiled();
-        let user_from = main.syntaxes().len();
-        let fallback = two_face::syntax::extra_newlines();
+        let set = compiled();
+        let user_from = set.syntaxes().len();
         let Some(dir) = user
             .map(|user| user.join("syntaxes"))
             .filter(|dir| has_definitions(dir))
         else {
-            return Syntaxes {
-                main,
-                user_from,
-                fallback,
-            };
+            return Syntaxes { set, user_from };
         };
 
         // The folder is unchanged since the last time it was merged: read back
@@ -130,14 +123,13 @@ impl Syntaxes {
         let mark = fingerprint(&dir);
         if let Some(cached) = cache.as_deref().and_then(|at| merged_cache(at, mark)) {
             return Syntaxes {
-                main: cached,
+                set: cached,
                 user_from,
-                fallback,
             };
         }
 
-        let mut builder = main.into_builder();
-        let main = match builder.add_from_folder(&dir, true) {
+        let mut builder = set.into_builder();
+        let set = match builder.add_from_folder(&dir, true) {
             Ok(()) => {
                 let built = builder.build();
                 if let Some(at) = cache.as_deref() {
@@ -151,28 +143,22 @@ impl Syntaxes {
                 compiled()
             }
         };
-        Syntaxes {
-            main,
-            user_from,
-            fallback,
-        }
+        Syntaxes { set, user_from }
     }
 
     /// Every syntax the editor can colour with, by name, in alphabetical
     /// order.
     ///
     /// Sent to the UI thread once when the set is built, because that is the
-    /// only thread the sets live on: the status bar's menu has to be able to
+    /// only thread the set lives on: the status bar's menu has to be able to
     /// list what the colourer can actually do, and three hundred short names
     /// is a list, not a walk of anything. Definitions the user dropped in are
-    /// in it like any other, and a name both tiers answer to appears once —
-    /// picking it resolves the same way anything else does.
+    /// in it like any other.
     pub fn names(&self) -> Vec<std::sync::Arc<str>> {
         let mut names: Vec<std::sync::Arc<str>> = self
-            .main
+            .set
             .syntaxes()
             .iter()
-            .chain(self.fallback.syntaxes())
             // Not the ones a definition marks `hidden`. Those are the pieces
             // other definitions `include` — the regular expression inside a
             // JavaScript file, the string inside a shell script — and they are
@@ -188,12 +174,53 @@ impl Syntaxes {
         names
     }
 
-    /// How many definitions there are across every tier, hidden ones and
-    /// duplicates included. What `names()` is measured against, and nothing
-    /// else: it is a count of the sets, not of the languages.
+    /// How many definitions there are, hidden ones included. What `names()` is
+    /// measured against, and nothing else.
     #[cfg(test)]
     pub fn count(&self) -> usize {
-        self.main.syntaxes().len() + self.fallback.syntaxes().len()
+        self.set.syntaxes().len()
+    }
+
+    #[cfg(test)]
+    pub fn set(&self) -> &SyntaxSet {
+        &self.set
+    }
+
+    /// The tiers, most specific first: the user's own, then Sublime's, then
+    /// the third-party ones underneath. Every lookup by name or extension
+    /// walks this and takes the first answer, so there is one place that says
+    /// which wins and it says it once.
+    fn tiers(&self) -> [Range<usize>; 3] {
+        let all = self.set.syntaxes().len();
+        [
+            self.user_from..all,
+            SUBLIME_FROM.min(self.user_from)..self.user_from,
+            0..SUBLIME_FROM.min(self.user_from),
+        ]
+    }
+
+    /// The first syntax any tier has that answers `wanted`.
+    fn first(&self, wanted: impl Fn(&SyntaxReference) -> bool) -> Option<Resolved<'_>> {
+        let all = self.set.syntaxes();
+        self.tiers().into_iter().find_map(|range| {
+            all[range.clone()]
+                .iter()
+                .find(|syntax| wanted(syntax))
+                .map(|syntax| Resolved {
+                    set: &self.set,
+                    syntax,
+                })
+        })
+    }
+
+    /// Where in the set the answer came from, for a test to assert on.
+    #[cfg(test)]
+    pub fn index_of(&self, found: &Resolved<'_>) -> usize {
+        self.set
+            .syntaxes()
+            .iter()
+            .position(|syntax| std::ptr::eq(syntax, found.syntax))
+            .expect("the syntax came out of this set")
     }
 
     /// Which tier answered, for a test to assert on. Never used to decide
@@ -201,32 +228,12 @@ impl Syntaxes {
     /// does not care where it came from.
     #[cfg(test)]
     pub fn tier_of(&self, found: &Resolved<'_>) -> &'static str {
-        match std::ptr::eq(found.set, &self.fallback) {
-            true => "two-face",
-            false => "sublime",
+        let at = self.index_of(found);
+        match at {
+            _ if at >= self.user_from => "user",
+            _ if at >= SUBLIME_FROM => "sublime",
+            _ => "two-face",
         }
-    }
-
-    /// The tiers, most specific first: the user's own, then Sublime's, then
-    /// `two-face`'s. Every lookup walks this and takes the first answer, so
-    /// there is one place that says which tier wins and it says it once.
-    fn tiers(&self) -> [(&SyntaxSet, Range<usize>); 3] {
-        let all = self.main.syntaxes().len();
-        [
-            (&self.main, self.user_from..all),
-            (&self.main, 0..self.user_from),
-            (&self.fallback, 0..self.fallback.syntaxes().len()),
-        ]
-    }
-
-    /// The first syntax any tier has that answers `wanted`.
-    fn first(&self, wanted: impl Fn(&SyntaxReference) -> bool) -> Option<Resolved<'_>> {
-        self.tiers().into_iter().find_map(|(set, range)| {
-            set.syntaxes()[range]
-                .iter()
-                .find(|syntax| wanted(syntax))
-                .map(|syntax| Resolved { set, syntax })
-        })
     }
 
     /// Which syntax colours this document.
@@ -234,8 +241,8 @@ impl Syntaxes {
     /// A syntax named outright wins over everything: it is somebody saying
     /// "colour this as Perl", either about this one file from the status bar's
     /// menu or about every file with this extension. Nothing else here is a
-    /// statement about *these* sets — the `Language` enum knows twenty names
-    /// and they know three hundred — so a name that answers to nothing falls
+    /// statement about *this* set — the `Language` enum knows twenty names and
+    /// it knows three hundred — so a name that answers to nothing falls
     /// through to the guessing below rather than leaving the file uncoloured.
     ///
     /// Then a language the user chose — the Language menu picked it, or a hover
@@ -285,20 +292,20 @@ impl Syntaxes {
         }
         // The one lookup that is not tier by tier: matching a first line means
         // running each definition's `first_line_match`, and the compiled
-        // regexes for that are cached by `syntect` per *set*, with no way to
-        // ask about a range of one. So a set is asked as a whole, and a user
-        // definition loses to a Sublime one that also matches the shebang.
-        // Rebuilding that cache here to settle it would cost every syntax's
-        // regex on the first file opened, to reorder an answer that is already
-        // the last guess before plain text.
-        for set in [&self.main, &self.fallback] {
-            if let Some(syntax) = set.find_syntax_by_first_line(first_line) {
-                return Resolved { set, syntax };
-            }
+        // regexes for that are cached by `syntect` per set, with no way to ask
+        // about a range of it. So the set is asked as a whole, and a `#!` line
+        // both a Sublime definition and one of the user's claim goes to
+        // whichever comes first — which is the last guess before plain text,
+        // and not worth a second regex cache to settle.
+        if let Some(syntax) = self.set.find_syntax_by_first_line(first_line) {
+            return Resolved {
+                set: &self.set,
+                syntax,
+            };
         }
         Resolved {
-            set: &self.main,
-            syntax: self.main.find_syntax_plain_text(),
+            set: &self.set,
+            syntax: self.set.find_syntax_plain_text(),
         }
     }
 }
@@ -314,7 +321,7 @@ impl Syntaxes {
 fn fingerprint(dir: &std::path::Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = rustc_hash::FxHasher::default();
-    UPSTREAM.len().hash(&mut hasher);
+    COMPILED.len().hash(&mut hasher);
     let mut files = Vec::new();
     collect_definitions(dir, &mut files, 0);
     files.sort();
@@ -388,6 +395,13 @@ fn save_merged_cache(path: &std::path::Path, mark: u64, set: &SyntaxSet) {
     if syntect::dumps::dump_uncompressed_to_writer(set, &mut bytes).is_ok() {
         let _ = std::fs::write(path, bytes);
     }
+}
+
+/// The set exactly as the build compiled it, before anything of the user's is
+/// layered on. For tests that need to ask what shipping looks like.
+#[cfg(test)]
+pub fn compiled_set() -> SyntaxSet {
+    syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set")
 }
 
 /// Where a user drops `.sublime-syntax` files of their own. A language the
@@ -730,13 +744,13 @@ mod tests {
     /// upstream would otherwise quietly downgrade that language to plain text.
     #[test]
     fn every_language_names_a_syntax_that_exists() {
-        let set = two_face::syntax::extra_newlines();
+        let syntaxes = syntaxes();
         for language in Language::ALL {
             let Some(name) = language.syntax_name() else {
                 continue;
             };
             assert!(
-                set.find_syntax_by_name(name).is_some(),
+                syntaxes.first(|s| s.name == name).is_some(),
                 "{} claims syntax {name:?}, which is not in the set",
                 language.name()
             );
@@ -806,6 +820,168 @@ mod tests {
         );
     }
 
+    /// Every definition in the set can be parsed with, whichever set it came
+    /// out of.
+    ///
+    /// This is the guard on the merge. `two-face`'s definitions arrive already
+    /// linked — every context reference in them is a pair of indices into the
+    /// set they were built in — and `build.rs` renumbers all of them to sit in
+    /// ours. Get that arithmetic wrong by one and nothing fails to build,
+    /// nothing fails to load, and some language quietly parses with another
+    /// language's contexts. So every syntax is asked to parse a few lines of
+    /// something, and a reference that landed anywhere it should not have is a
+    /// context id the set cannot resolve.
+    #[test]
+    fn every_definition_in_the_set_can_parse() {
+        let syntaxes = syntaxes();
+        let set = syntaxes.set();
+        // Punctuation, words, brackets, quotes and a newline: enough to make
+        // most definitions push and pop something.
+        let lines = ["a {\n", "  \"b\" <c> [1] // d\n", "}\n"];
+        let mut checked = 0;
+        for syntax in set.syntaxes() {
+            let mut state = syntect::parsing::ParseState::new(syntax);
+            let mut stack = ScopeStack::new();
+            for line in lines {
+                let ops = state.parse_line(line, set).unwrap_or_else(|e| {
+                    panic!("{} cannot parse: {e}", syntax.name);
+                });
+                for (_, op) in &ops {
+                    stack.apply(op).unwrap_or_else(|e| {
+                        panic!("{} produced an op that will not apply: {e}", syntax.name);
+                    });
+                }
+            }
+            checked += 1;
+        }
+        assert!(checked > 300, "only {checked} definitions in the set");
+    }
+
+    /// And the renumbered ones still colour what they are for.
+    ///
+    /// The test above would pass on a set where every reference happened to
+    /// resolve to *something*. This one says the something is right: a
+    /// language `two-face` supplies has to come out with its own scopes, and
+    /// one that embeds another has to reach it.
+    #[test]
+    fn the_definitions_that_were_renumbered_still_work() {
+        let syntaxes = syntaxes();
+        let cases: [(&str, Language, &str, &str); 4] = [
+            ("a.zig", Language::PlainText, "const x = 1;\n", "source.zig"),
+            ("a.kt", Language::PlainText, "val x = \"s\"\n", "source.Kotlin"),
+            ("a.scss", Language::PlainText, "$a: red;\n", "source.scss"),
+            ("a.nix", Language::PlainText, "{ a = 1; }\n", "source.nix"),
+        ];
+        for (file, language, source, root) in cases {
+            let found = syntaxes.resolve(None, language, Some(Path::new(file)), "");
+            assert_eq!(syntaxes.tier_of(&found), "two-face", "{file}");
+            let mut state = syntect::parsing::ParseState::new(found.syntax);
+            let mut stack = ScopeStack::new();
+            let ops = state.parse_line(source, found.set).expect("parses");
+            let mut scopes: Vec<String> = Vec::new();
+            for (_, op) in &ops {
+                stack.apply(op).expect("applies");
+                scopes.extend(stack.as_slice().iter().map(|s| s.build_string()));
+            }
+            assert!(
+                scopes.iter().any(|s| s.starts_with(root)),
+                "{file} produced no {root} scopes: {scopes:?}"
+            );
+            // Not just the file scope: something in the line has to have been
+            // recognised as *something*, which is what a broken reference
+            // takes away.
+            assert!(
+                scopes.iter().any(|s| s.split(' ').count() > 1 || !s.starts_with(root)),
+                "{file} came out as one flat scope: {scopes:?}"
+            );
+        }
+    }
+
+    /// A `scope:` reference resolves to Sublime's definition, not to the older
+    /// copy underneath it.
+    ///
+    /// `syntect` resolves one by taking the *last* syntax in the set that
+    /// answers, so the order `build.rs` adds them in is what decides this —
+    /// and getting it backwards is not loud. It cost C++, Objective-C++,
+    /// Python and Ruby a context each, and the only sign was three lines in
+    /// the build report.
+    #[test]
+    fn an_embed_reaches_sublimes_definition_and_not_the_older_one() {
+        let syntaxes = syntaxes();
+        let set = syntaxes.set();
+        for scope in ["source.js", "source.css", "source.c", "source.ruby", "text.html.basic"] {
+            let found = set
+                .find_syntax_by_scope(syntect::parsing::Scope::new(scope).unwrap())
+                .unwrap_or_else(|| panic!("nothing answers to {scope}"));
+            let at = set
+                .syntaxes()
+                .iter()
+                .position(|s| std::ptr::eq(s, found))
+                .expect("in the set");
+            assert!(
+                at >= SUBLIME_FROM,
+                "{scope} resolves to {} at {at}, which is below Sublime's own at {SUBLIME_FROM}",
+                found.name
+            );
+        }
+    }
+
+    /// The build says how the set was put together, and the numbers have to
+    /// stay sane. A floor and a ceiling rather than exact counts: upstream
+    /// adds and removes definitions and this must not fail for that.
+    #[test]
+    fn the_set_is_one_set_and_sublime_is_most_of_it() {
+        let syntaxes = syntaxes();
+        // Read into locals: what is being asserted is what the *build* came
+        // to, and a constant compared against a literal is an assertion the
+        // compiler answers rather than the set.
+        let (underneath, total) = (SUBLIME_FROM, syntaxes.count());
+        assert!(underneath > 100, "only {underneath} came from two-face");
+        assert!(
+            total - underneath > 150,
+            "only {} came from Sublime",
+            total - underneath
+        );
+        // Some definitions *are* carried twice: `build.rs` drops the ones
+        // Sublime also has, but keeps any that something else still points
+        // at — `two-face`'s Vue embeds `two-face`'s HTML by a reference that
+        // was baked into an index long before we saw it, and there is no
+        // re-pointing it at Sublime's copy, whose contexts are numbered
+        // differently.
+        //
+        // What must hold is that none of them is ever the answer to a lookup.
+        // That is the whole of what the tiers are for, and it is the thing
+        // that would break silently if the order in `build.rs` moved.
+        let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for syntax in syntaxes.set().syntaxes() {
+            *seen.entry(syntax.name.as_str()).or_default() += 1;
+        }
+        let doubled: Vec<&str> = seen
+            .iter()
+            .filter(|(_, count)| **count > 1)
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(
+            !doubled.is_empty(),
+            "no duplicates at all — has the merge stopped happening?"
+        );
+        for name in doubled {
+            let found = syntaxes
+                .first(|s| s.name == name)
+                .unwrap_or_else(|| panic!("{name} is in the set but answers to nothing"));
+            let at = syntaxes.index_of(&found);
+            // Index 0 is the plain-text definition `build.rs` adds itself,
+            // because Sublime keeps that one in the older `.tmLanguage` format
+            // and it is therefore not among the files we read. Everything else
+            // has to be answered by Sublime's own or by the user's.
+            assert!(
+                at == 0 || at >= SUBLIME_FROM,
+                "{name} is carried twice and the copy at {at} answers, \
+                 below Sublime's own at {SUBLIME_FROM}"
+            );
+        }
+    }
+
     /// `vendor/syntect` is still the patched copy.
     ///
     /// Every one of the four changes is invisible when it is lost: the build
@@ -813,7 +989,9 @@ mod tests {
     /// each is looked for by name, in the file it lives in, and re-vendoring
     /// without one of them fails here rather than a year from now.
     ///
-    /// `vendor/PATCH.md` says what each change is and how to put it back.
+    /// `vendor/syntect/FORK.md` says what each change is and how to put it
+    /// back, and every change site is marked `TEXT-EDITOR FORK` so that what
+    /// differs from upstream is one `grep` away.
     #[test]
     fn the_vendored_parser_is_still_patched() {
         for (what, file, marker) in [
@@ -842,13 +1020,38 @@ mod tests {
                 include_str!("../../vendor/syntect/src/dumps.rs"),
                 "dump_uncompressed_to_writer",
             ),
+            (
+                "merging an already-linked set",
+                include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
+                "fn append_linked",
+            ),
         ] {
             assert!(
                 file.contains(marker),
                 "vendor/syntect has been re-vendored without {what} — see \
-                 vendor/PATCH.md and workflow rule 5"
+                 vendor/syntect/FORK.md and workflow rule 5"
             );
         }
+
+        // Every change carries the marker, so `grep TEXT-EDITOR FORK` is the
+        // whole diff against upstream and this file cannot silently become the
+        // only record of it.
+        let marked: usize = [
+            include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+            include_str!("../../vendor/syntect/src/parsing/regex.rs"),
+            include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
+            include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
+            include_str!("../../vendor/syntect/src/parsing/yaml_load.rs"),
+            include_str!("../../vendor/syntect/src/dumps.rs"),
+        ]
+        .iter()
+        .map(|file| file.matches("TEXT-EDITOR FORK").count())
+        .sum();
+        assert!(
+            marked >= 15,
+            "only {marked} places in vendor/syntect are marked as ours — a \
+             re-vendor has dropped some of the fork"
+        );
 
         // And that the prefilter is still checked rather than trusted: the
         // assertion is the whole reason it is allowed to skip a search.

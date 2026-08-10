@@ -307,7 +307,7 @@ impl SyntaxDefinition {
         };
 
         let mut has_captures = false;
-        // Local addition: `branch`/`fail` before the rest, because a rule that
+        // TEXT-EDITOR FORK: `branch`/`fail` before the rest, because a rule that
         // carries one carries no `push`, `pop` or `set` — and because reading
         // them in any later arm would mean the arms above had already claimed
         // the rule and thrown the branch away, which is what used to happen.

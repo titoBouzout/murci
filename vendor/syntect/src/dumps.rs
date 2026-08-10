@@ -99,7 +99,7 @@ pub fn dump_to_uncompressed_file<T: Serialize, P: AsRef<Path>>(o: &T, path: P) -
     serialize_to_writer_impl(o, out, false)
 }
 
-/// Local addition: the same as [`dump_to_uncompressed_file`], to a writer
+/// TEXT-EDITOR FORK: the same as [`dump_to_uncompressed_file`], to a writer
 /// rather than to a path.
 ///
 /// The editor caches its merged syntax set in one file with a fingerprint in

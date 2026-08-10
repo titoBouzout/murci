@@ -137,7 +137,7 @@ pub enum MatchOperation {
     Set(Vec<ContextReference>),
     Pop,
     None,
-    /// Local addition: Sublime's `branch_point` + `branch`.
+    /// TEXT-EDITOR FORK: Sublime's `branch_point` + `branch`.
     ///
     /// Two or more readings of what follows, tried in order. The first is
     /// pushed like any other `push`; a [`MatchOperation::Fail`] naming the
@@ -151,7 +151,7 @@ pub enum MatchOperation {
         point: String,
         contexts: Vec<ContextReference>,
     },
-    /// Local addition: Sublime's `fail`. Names the branch point to rewind to.
+    /// TEXT-EDITOR FORK: Sublime's `fail`. Names the branch point to rewind to.
     Fail(String),
 }
 

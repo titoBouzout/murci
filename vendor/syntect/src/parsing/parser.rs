@@ -61,7 +61,7 @@ pub struct ParseState {
     // See issue #101. Contains indices of frames pushed by `with_prototype`s.
     // Doesn't look at `with_prototype`s below top of stack.
     proto_starts: Vec<usize>,
-    /// Local addition: the branch points open on the line being parsed.
+    /// TEXT-EDITOR FORK: the branch points open on the line being parsed.
     ///
     /// Emptied at the top of every [`ParseState::parse_line`], so a state
     /// cached between lines carries none of it and costs nothing to clone.
@@ -73,7 +73,7 @@ pub struct ParseState {
     branches: Vec<BranchPoint>,
 }
 
-/// A place a definition may come back to, and the reading it is currently
+/// TEXT-EDITOR FORK: a place a definition may come back to, and the reading it is currently
 /// trying.
 ///
 /// Sublime's `branch` lists two or more readings of what follows — CSS writes
@@ -123,7 +123,7 @@ struct RegexMatch<'a> {
     would_loop: bool,
 }
 
-/// The best match so far, before its region has been fetched.
+/// TEXT-EDITOR FORK: the best match so far, before its region has been fetched.
 ///
 /// Everything the comparison in `find_best_match` needs, and nothing that
 /// costs an allocation to carry: the region is looked up once, for whichever
@@ -348,7 +348,7 @@ impl ParseState {
         )?;
 
         if let Some(reg_match) = best_match {
-            // A `fail` is not a thing to emit scopes for; it is a decision
+            // TEXT-EDITOR FORK: a `fail` is not a thing to emit scopes for; it is a decision
             // about where the parser should be. Taken here, before the rule is
             // executed, because executing it would push the very ops the
             // rewind is about to throw away.
@@ -420,7 +420,7 @@ impl ParseState {
         }
     }
 
-    /// The branch point a `fail` names, if it is still open and still has a
+    /// TEXT-EDITOR FORK: the branch point a `fail` names, if it is still open and still has a
     /// reading left to try. Innermost first: a name reused inside a branch
     /// means the one that was opened last.
     fn rewind_target(&self, point: &str) -> Option<usize> {
@@ -429,7 +429,7 @@ impl ParseState {
             .rposition(|branch| branch.point == point && branch.next + 1 < branch.total)
     }
 
-    /// Puts the parser back where the branch was and moves it on to the next
+    /// TEXT-EDITOR FORK: puts the parser back where the branch was and moves it on to the next
     /// reading.
     ///
     /// Everything emitted since the branch is dropped — that text is about to
@@ -573,7 +573,7 @@ impl ParseState {
 
     /// Where this pattern matches at or after `start`, if it does.
     ///
-    /// ### Local change: the span, not the region
+    /// ### TEXT-EDITOR FORK: the span, not the region
     ///
     /// This used to return a cloned [`Region`] — a `Vec` allocation — and it is
     /// called once per pattern per token, which on a context of a hundred
@@ -615,7 +615,7 @@ impl ParseState {
             }
             _ => (match_pat.regex(), true),
         };
-        // Whether a `fail` matches depends on the branch points open at this
+        // TEXT-EDITOR FORK: whether a `fail` matches depends on the branch points open at this
         // moment, and those change as the line is parsed. Caching the answer
         // would answer a later question with an earlier state.
         let can_cache = can_cache && !matches!(match_pat.operation, MatchOperation::Fail(_));
@@ -672,7 +672,7 @@ impl ParseState {
         let pat = context.match_at(reg_match.pat_index)?;
         // println!("running pattern {:?} on '{}' at {}, operation {:?}", pat.regex_str, line, match_start, pat.operation);
 
-        // A branch is a push of whichever reading is current, so it is turned
+        // TEXT-EDITOR FORK: a branch is a push of whichever reading is current, so it is turned
         // into exactly that and handed to the same code every other push goes
         // through. The branch point is opened here, before a single op is
         // emitted, because that is the state a rewind has to arrive back at.
@@ -719,7 +719,7 @@ impl ParseState {
         self.perform_op(line, &reg_match.regions, pat, operation, syntax_set)
     }
 
-    /// Opens or advances the branch point a branch rule names, and says which
+    /// TEXT-EDITOR FORK: opens or advances the branch point a branch rule names, and says which
     /// reading to push for it.
     ///
     /// `None` for every other kind of rule, which is nearly all of them.

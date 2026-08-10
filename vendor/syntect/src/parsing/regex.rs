@@ -9,7 +9,7 @@ use std::error::Error;
 /// * Makes regexes serializable and deserializable using just the pattern string.
 /// * Lazily compiles regexes on first use to improve initialization time.
 ///
-/// ### Local change: the prefilter
+/// ### TEXT-EDITOR FORK: the prefilter
 ///
 /// Colouring a line costs one regex search per pattern in the context stack,
 /// and a context has tens of them. Nearly all of those searches fail, and a
