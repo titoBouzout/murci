@@ -66,6 +66,16 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    /// What this holds on the heap, near enough: the text it took out and the
+    /// text it put in. Everything else about a transaction is a handful of
+    /// integers, and the strings are what can be a megabyte.
+    pub fn weight(&self) -> usize {
+        self.edits
+            .iter()
+            .map(|e| e.removed.len() + e.inserted.len())
+            .sum()
+    }
+
     /// A transaction of edits already applied. The id is minted when it is
     /// recorded — until then it is not a state the buffer has been in.
     pub fn new(
@@ -352,6 +362,25 @@ pub enum Grouping {
 /// buffer and carrying on is a separate thing to undo.
 const GROUP_IDLE: std::time::Duration = std::time::Duration::from_millis(1200);
 
+/// How many steps back one document keeps, and how many are let go at a time
+/// when it is full — in a batch, so that a stack at the ceiling does not move
+/// every element of a vector on every keystroke.
+const MAX_STEPS: usize = 4096;
+const STEPS_DROPPED: usize = 1024;
+
+/// And what they may weigh, which is the ceiling that actually binds.
+///
+/// A count bounds a day of typing and nothing else: four thousand
+/// transactions are a few hundred kilobytes when they are keystrokes and two
+/// gigabytes when they are pastes of a megabyte, and a file being rewritten
+/// under an open tab records one splice the size of the file every time it is
+/// written. So the history is measured, and the oldest steps go until it fits.
+///
+/// Eight times what one document may write to `undo.bin`: what is kept in
+/// memory should be more than what survives a restart, and both are per
+/// document.
+const MAX_HISTORY_BYTES: usize = 8 * crate::user::undo::MAX_DOC_BYTES;
+
 /// The lines that could have picked up trailing whitespace since the buffer
 /// last agreed with the disk.
 ///
@@ -521,6 +550,9 @@ pub struct Document {
     pub saved: Option<u64>,
     /// The last id handed out. See [`Transaction::id`].
     next_id: u64,
+    /// What the undo stack weighs, kept as it changes rather than measured:
+    /// every keystroke would otherwise walk it. See [`MAX_HISTORY_BYTES`].
+    undo_bytes: usize,
     /// The mark of the text this buffer and its file last agreed on: what was
     /// read from that path, or written to it. `None` for a buffer that has
     /// never met a file — a scratch buffer, git output, a session's unsaved
@@ -702,6 +734,7 @@ impl Document {
             version: 1,
             saved: Some(0),
             next_id: 0,
+            undo_bytes: 0,
             // Whoever built this rope says what it and the file agree on: a
             // read knows, and a buffer made out of thin air has nothing to say.
             disk: None,
@@ -806,6 +839,7 @@ impl Document {
         let clean = !self.is_dirty();
         self.undo = undo;
         self.redo = redo;
+        self.undo_bytes = self.undo.iter().map(Transaction::weight).sum();
         let mut id = self.next_id;
         for tx in self.undo.iter_mut().chain(self.redo.iter_mut()) {
             id += 1;
@@ -1275,21 +1309,70 @@ impl Document {
         self.redo.clear();
         if joins {
             let id = tx.id;
+            let added = tx.weight();
             let last = self.undo.last_mut().expect("checked by `joins`");
             last.edits.extend(tx.edits);
             last.after = tx.after;
+            self.undo_bytes += added;
             // A joined transaction leaves the buffer somewhere it has not been
             // before, so it is a new state even though the stack is the same
             // height. Without this, typing a second character into a run that
             // was saved after the first would read as saved.
             last.id = id;
+            self.trim();
             return;
         }
+        self.undo_bytes += tx.weight();
         self.undo.push(tx);
-        // Bounded history — an editor left open for days must not grow forever.
-        if self.undo.len() > 4096 {
-            self.undo.drain(0..1024);
+        self.trim();
+    }
+
+    /// Let go of the oldest steps until the history fits — in steps and in
+    /// bytes. An editor left open for days must not grow for ever.
+    ///
+    /// The newest step is never dropped, even when it is over the ceiling on
+    /// its own. A ceiling that leaves the user unable to take back the paste
+    /// that hit it takes away the one step they are most likely to want.
+    ///
+    /// Only the undo stack is measured. The redo stack cannot grow on its own
+    /// — it fills only with steps taken off this one, and recording anything
+    /// empties it.
+    fn trim(&mut self) {
+        let mut drop = 0;
+        if self.undo.len() > MAX_STEPS {
+            drop = STEPS_DROPPED;
         }
+        let mut bytes = self.undo_bytes;
+        for tx in &self.undo[..drop] {
+            bytes -= tx.weight();
+        }
+        while bytes > MAX_HISTORY_BYTES && drop + 1 < self.undo.len() {
+            bytes -= self.undo[drop].weight();
+            drop += 1;
+        }
+        if drop == 0 {
+            return;
+        }
+        // A state that has just been let go of cannot be returned to, so a
+        // buffer saved in it is modified for ever after — including the state
+        // it was opened in, which is `0` and is what an empty stack reads as.
+        // Without this, undoing everything that is left would put the buffer
+        // at the bottom of a stack that no longer reaches the file and call it
+        // saved.
+        let lost = self.saved == Some(0)
+            || self.undo[..drop].iter().any(|tx| Some(tx.id) == self.saved);
+        if lost {
+            self.saved = None;
+        }
+        self.undo.drain(0..drop);
+        self.undo_bytes = bytes;
+    }
+
+    /// Throw the history away: it describes text this buffer no longer holds.
+    pub fn forget_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.undo_bytes = 0;
     }
 
     /// Returns the view the carets belong to, those carets, and the edits
@@ -1300,6 +1383,7 @@ impl Document {
         // transaction of its own rather than joining the one just taken back.
         self.open_group = None;
         let tx = self.undo.pop()?;
+        self.undo_bytes -= tx.weight();
         // Undoing runs the inverses backwards: the last edit applied is the
         // first one taken back, or the offsets underneath it have moved.
         let undone: Vec<Edit> = tx.edits.iter().rev().map(|e| e.inverse()).collect();
@@ -1321,6 +1405,7 @@ impl Document {
         let carets = tx.after.clone();
         let edits = tx.edits.clone();
         let view = tx.view;
+        self.undo_bytes += tx.weight();
         self.undo.push(tx);
         Some((view, carets, edits))
     }
@@ -1332,6 +1417,81 @@ mod tests {
 
     fn doc(text: &str) -> Document {
         Document::new(None, Rope::from_str(text))
+    }
+
+    /// A history is bounded by what it weighs, not only by how many steps it
+    /// is. Four thousand keystrokes are a few hundred kilobytes; four thousand
+    /// pastes of a megabyte are four gigabytes, and a file rewritten under an
+    /// open tab records a splice the size of the file every time it is
+    /// written.
+    #[test]
+    fn a_history_is_bounded_by_what_it_weighs() {
+        let mut d = doc("");
+        let big = "x".repeat(MAX_HISTORY_BYTES / 8);
+        for n in 0..40 {
+            let at = d.text.len_chars();
+            let edit = Edit { start: at, removed: String::new(), inserted: big.clone() };
+            d.apply_edit(&edit);
+            d.record(Transaction::new(None, vec![edit], Vec::new(), Vec::new()));
+            assert!(
+                d.undo_bytes <= MAX_HISTORY_BYTES,
+                "step {n}: {} bytes of history",
+                d.undo_bytes
+            );
+        }
+        assert!(!d.undo.is_empty(), "and there is still a history");
+        assert_eq!(
+            d.undo_bytes,
+            d.undo.iter().map(Transaction::weight).sum::<usize>(),
+            "the running total is what the stack actually holds"
+        );
+
+        // Walking back and forth moves the weight between the stacks and
+        // leaves the count of what is behind the caret right.
+        d.undo();
+        assert_eq!(d.undo_bytes, d.undo.iter().map(Transaction::weight).sum::<usize>());
+        d.redo();
+        assert_eq!(d.undo_bytes, d.undo.iter().map(Transaction::weight).sum::<usize>());
+    }
+
+    /// One step is never dropped for being too heavy. A ceiling that leaves
+    /// the user unable to take back the paste that hit it takes away the one
+    /// step they are most likely to want.
+    #[test]
+    fn the_newest_step_survives_a_ceiling_it_broke_on_its_own() {
+        let mut d = doc("");
+        let huge = "x".repeat(MAX_HISTORY_BYTES * 2);
+        let edit = Edit { start: 0, removed: String::new(), inserted: huge };
+        d.apply_edit(&edit);
+        d.record(Transaction::new(None, vec![edit], Vec::new(), Vec::new()));
+        assert_eq!(d.undo.len(), 1, "the step that broke the ceiling is kept");
+        assert!(d.undo().is_some(), "and can be taken back");
+        assert_eq!(d.text.len_chars(), 0);
+    }
+
+    /// A state that has been let go of cannot be returned to, and a buffer
+    /// saved in it is modified for ever after. The state a file was opened in
+    /// is `0`, which is also what an empty stack reads as — so without this,
+    /// undoing everything left after a trim would put the buffer at the bottom
+    /// of a stack that no longer reaches the file and call it saved.
+    #[test]
+    fn a_saved_state_that_was_dropped_stops_being_the_saved_one() {
+        let mut d = doc("");
+        assert!(!d.is_dirty(), "as opened");
+        let big = "x".repeat(MAX_HISTORY_BYTES / 4);
+        for _ in 0..8 {
+            let at = d.text.len_chars();
+            let edit = Edit { start: at, removed: String::new(), inserted: big.clone() };
+            d.apply_edit(&edit);
+            d.record(Transaction::new(None, vec![edit], Vec::new(), Vec::new()));
+        }
+        assert!(d.undo.len() < 8, "the oldest steps went");
+        while d.undo().is_some() {}
+        assert!(d.undo.is_empty());
+        assert!(
+            d.is_dirty(),
+            "the bottom of what is left is not the text the file holds"
+        );
     }
 
     /// A splice records where it was in the coordinates the server has —

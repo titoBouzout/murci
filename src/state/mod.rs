@@ -3406,8 +3406,7 @@ impl AppState {
                         document::Grouping::Alone,
                     ),
                     false => {
-                        doc.undo.clear();
-                        doc.redo.clear();
+                        doc.forget_history();
                         // And the one kept from last time is not this buffer's
                         // either, for exactly the same reason — an empty stack
                         // here means "we threw it away", not "nothing has
@@ -5824,8 +5823,7 @@ impl AppState {
                     document.version += 1;
                     // The history described the last answer, which is not this
                     // one — and this buffer has none to keep anyway.
-                    document.undo.clear();
-                    document.redo.clear();
+                    document.forget_history();
                     document.mark_saved();
                     document.replaced = true;
                     document.dirty_from = 0;
