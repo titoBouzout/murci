@@ -9761,6 +9761,24 @@ impl AppState {
                 }
                 continue;
             }
+            // Something happened in it, but there is still nothing *behind*
+            // the caret: it was typed in and taken back, so the buffer holds
+            // the text it was opened with — which is the text whatever is kept
+            // for it describes. That past is still this file's past, and this
+            // run only added a future to it. Written the way pressing Ctrl+Z
+            // once more would have made it, so that leaving without doing so
+            // costs nothing.
+            //
+            // The one buffer this is not true of is one whose text was
+            // replaced under it, which is not what any kept entry describes,
+            // however empty the stack behind it looks.
+            if !doc.replaced && doc.history.can_adopt() {
+                if let Some(mut kept) = out.take(&path) {
+                    kept.redo = undo::tail(doc.history.ahead(), undo::MAX_DOC_BYTES).to_vec();
+                    out.insert(path, kept);
+                    continue;
+                }
+            }
             // Trimmed as it is copied, not after: a day of editing leaves a
             // stack far bigger than what will be written, and cloning the
             // whole of it to encode the last half-megabyte would be a copy the
@@ -14514,6 +14532,67 @@ mod tests {
         assert_eq!(entry.stamp.mark, 12, "and it describes the text that is here");
     }
 
+    /// Leaving without pressing Ctrl+Z again must not cost what pressing it
+    /// would have found. A tab typed in and taken back holds the text a kept
+    /// history describes, so that history is still its past — and what this
+    /// run did is a future on top of it, not a replacement for it.
+    #[test]
+    fn a_tab_typed_in_and_taken_back_keeps_last_nights_history_on_the_way_out() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-typed-back-exit.rs");
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        // Read already, and holding what last night left for this file.
+        let mut store = crate::user::undo::Store::default();
+        store.insert(
+            path.clone(),
+            crate::user::undo::Entry {
+                stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
+                undo: vec![crate::state::history::Transaction::new(
+                    crate::state::history::Carets::Anyones(
+                        vec![Caret::at(0)],
+                        vec![Caret::at(5)],
+                    ),
+                    vec![crate::state::document::Edit {
+                        start: 0,
+                        removed: String::new(),
+                        inserted: "hello".into(),
+                    }],
+                )],
+                redo: Vec::new(),
+            },
+        );
+        state.undo_store = store;
+        state.undo_read = true;
+
+        // Typed in and taken back, and then the editor is closed without
+        // anybody pressing Ctrl+Z again.
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc_of(&state, tab)].text.to_string(), "hello\n");
+
+        let out = state.undo_histories().expect("something happened");
+        let entry = out.get(&path).expect("kept for this file");
+        assert_eq!(
+            entry.undo.len(),
+            1,
+            "last night's step is still behind the caret"
+        );
+        assert_eq!(entry.undo[0].edits[0].inserted, "hello");
+        assert_eq!(
+            entry.redo.len(),
+            1,
+            "and this run's own step is ahead of it"
+        );
+        assert_eq!(entry.redo[0].edits[0].inserted, "x");
+        assert_eq!(entry.stamp.mark, 11, "about the text that is here");
+    }
+
     /// A tab closed with unsaved work in it is the user throwing that text
     /// away, and nothing anywhere holds it afterwards — a closed tab is
     /// remembered as a path, and reopening it re-reads the disk. So its
@@ -17165,6 +17244,10 @@ mod tests {
                 state.apply(Action::ToggleWordWrap, &workers);
             }
         }
+    }
+
+    fn doc_of(state: &AppState, tab: TabId) -> DocId {
+        state.views[&tab].doc
     }
 
     fn with_a_file() -> (AppState, Workers, TabId) {

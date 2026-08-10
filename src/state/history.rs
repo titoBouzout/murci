@@ -530,6 +530,10 @@ impl History {
         self.redo.clear();
         self.bytes = 0;
         self.open_group = None;
+        // Nothing has been let go of from a stack that no longer exists. What
+        // stops a buffer whose text was thrown away from taking on a history
+        // is `Document::replaced`, which is about the text and not the stack.
+        self.from_the_start = true;
     }
 
     /// Let go of the oldest steps until the history fits — in steps and in
