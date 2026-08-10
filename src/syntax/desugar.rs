@@ -648,4 +648,285 @@ mod tests {
     fn quoted(pattern: &str) -> String {
         format!("'{}'", pattern.replace('\'', "''"))
     }
+
+    /// The scopes of a context's rules, in order — which is the whole of what
+    /// a splice decides, and the one thing a reader of the definition sees.
+    fn scopes(doc: &Yaml, context: &str) -> Vec<String> {
+        doc["contexts"][context]
+            .as_vec()
+            .unwrap_or_else(|| panic!("no context {context}"))
+            .iter()
+            .map(|rule| rule["scope"].as_str().unwrap_or("?").to_string())
+            .collect()
+    }
+
+    /// A parent with two contexts and a variable, for the inheritance tests to
+    /// extend. Its `main` is two rules, so a splice has an order to get wrong.
+    fn base(folder: &Folder) {
+        folder.file(
+            "Base.sublime-syntax",
+            "%YAML 1.2\n---\nname: Base\nscope: source.base\nfile_extensions: [base]\n\
+             variables:\n  word: '[a-z]+'\n  kept: 'from-the-parent'\n\
+             contexts:\n  main:\n    - match: 'a'\n      scope: base.one\n    - match: 'b'\n      scope: base.two\n  only_the_parent_has_this:\n    - match: 'c'\n      scope: base.three\n",
+        );
+    }
+
+    /// A child's context replaces the parent's, a context only the parent has
+    /// is inherited, and the keys the docs say are not inherited are not.
+    ///
+    /// The last part is the one worth stating: `name`, `scope` and
+    /// `file_extensions` coming through from a parent would give two
+    /// definitions the same scope, and the set resolves a `scope:` reference to
+    /// the *last* syntax that answers — so an inherited scope is a definition
+    /// standing in for its own parent, silently.
+    #[test]
+    fn extends_merges_the_parent_underneath_the_child() {
+        let folder = Folder::new("extends");
+        base(&folder);
+        folder.file(
+            "Child.sublime-syntax",
+            "%YAML 1.2\n---\nname: Child\nscope: source.child\nfile_extensions: [child]\n\
+             extends: Base.sublime-syntax\n\
+             variables:\n  word: 'mine'\n\
+             contexts:\n  main:\n    - match: 'x'\n      scope: child.one\n",
+        );
+        let doc = folder.document("Child.sublime-syntax");
+
+        assert_eq!(scopes(&doc, "main"), ["child.one"], "the child's context wins outright");
+        assert_eq!(
+            scopes(&doc, "only_the_parent_has_this"),
+            ["base.three"],
+            "a context the child never mentions is inherited"
+        );
+        assert_eq!(doc["name"].as_str(), Some("Child"));
+        assert_eq!(doc["scope"].as_str(), Some("source.child"));
+        assert_eq!(
+            doc["file_extensions"].as_vec().map(Vec::len),
+            Some(1),
+            "file_extensions is not inherited"
+        );
+        assert!(doc["extends"].is_badvalue(), "the key itself is spent");
+        assert_eq!(
+            doc["variables"]["word"].as_str(),
+            Some("mine"),
+            "a variable of the same name is the child's"
+        );
+        assert_eq!(
+            doc["variables"]["kept"].as_str(),
+            Some("from-the-parent"),
+            "and the rest of the parent's are still there"
+        );
+    }
+
+    /// `meta_prepend` puts the child's rules in front of the parent's, and
+    /// `meta_append` behind — which is what the marker is for, and the reason
+    /// a child can add a rule to a context without restating it.
+    #[test]
+    fn a_marker_says_which_end_the_childs_rules_go_on() {
+        let folder = Folder::new("splice");
+        base(&folder);
+        for (marker, name) in [("meta_prepend", "Front"), ("meta_append", "Back")] {
+            folder.file(
+                &format!("{name}.sublime-syntax"),
+                &format!(
+                    "%YAML 1.2\n---\nname: {name}\nscope: source.{name}\n\
+                     extends: Base.sublime-syntax\n\
+                     contexts:\n  main:\n    - {marker}: true\n    - match: 'x'\n      scope: child.one\n"
+                ),
+            );
+        }
+        assert_eq!(
+            scopes(&folder.document("Front.sublime-syntax"), "main"),
+            ["child.one", "base.one", "base.two"]
+        );
+        assert_eq!(
+            scopes(&folder.document("Back.sublime-syntax"), "main"),
+            ["base.one", "base.two", "child.one"]
+        );
+    }
+
+    /// Both markers in one context list is treated as *prepend*.
+    ///
+    /// An approximation, pinned so that changing it is a decision: the markers
+    /// are entries in the list rather than keys on a rule, so there is no way
+    /// to tell from the YAML which of the child's rules were meant for which
+    /// end. Sublime's documentation lists `meta_prepend` first, and that is the
+    /// whole of the argument for this side of it.
+    #[test]
+    fn both_markers_in_one_context_are_treated_as_prepend() {
+        let folder = Folder::new("both-markers");
+        base(&folder);
+        folder.file(
+            "Both.sublime-syntax",
+            "%YAML 1.2\n---\nname: Both\nscope: source.both\nextends: Base.sublime-syntax\n\
+             contexts:\n  main:\n    - meta_prepend: true\n    - match: 'x'\n      scope: child.one\n    - meta_append: true\n    - match: 'y'\n      scope: child.two\n",
+        );
+        assert_eq!(
+            scopes(&folder.document("Both.sublime-syntax"), "main"),
+            ["child.one", "child.two", "base.one", "base.two"]
+        );
+    }
+
+    /// `extends: [a, b]` merges `a`, then `b` over it, then the child over
+    /// both — "processing occurs sequentially top-to-bottom".
+    ///
+    /// Also an interpretation, and pinned for the same reason: upstream's docs
+    /// do not say which parent wins a clash. What this asserts is that the
+    /// *later* parent does, and that a context only the first parent has is
+    /// still there — a merge that took the first parent's side would pass a
+    /// count of loaded definitions and fail this.
+    #[test]
+    fn multiple_inheritance_merges_parents_left_to_right() {
+        let folder = Folder::new("multiple");
+        folder.file(
+            "First.sublime-syntax",
+            "%YAML 1.2\n---\nname: First\nscope: source.first\n\
+             contexts:\n  main:\n    - match: 'a'\n      scope: first.main\n  first_only:\n    - match: 'b'\n      scope: first.only\n",
+        );
+        folder.file(
+            "Second.sublime-syntax",
+            "%YAML 1.2\n---\nname: Second\nscope: source.second\n\
+             contexts:\n  main:\n    - match: 'c'\n      scope: second.main\n",
+        );
+        folder.file(
+            "Child.sublime-syntax",
+            "%YAML 1.2\n---\nname: Child\nscope: source.child\n\
+             extends:\n  - First.sublime-syntax\n  - Second.sublime-syntax\n\
+             contexts:\n  main:\n    - meta_append: true\n    - match: 'd'\n      scope: child.main\n",
+        );
+        let doc = folder.document("Child.sublime-syntax");
+        assert_eq!(
+            scopes(&doc, "main"),
+            ["second.main", "child.main"],
+            "the later parent's context won, and the child appended to it"
+        );
+        assert_eq!(
+            scopes(&doc, "first_only"),
+            ["first.only"],
+            "what only the first parent had is still inherited"
+        );
+    }
+
+    /// A definition that extends itself, directly or round a loop, is an error
+    /// naming the file — not a build that never finishes.
+    #[test]
+    fn extends_that_loops_is_an_error_and_not_a_hang() {
+        let folder = Folder::new("loop");
+        folder.file(
+            "Itself.sublime-syntax",
+            "%YAML 1.2\n---\nname: Itself\nscope: source.itself\nextends: Itself.sublime-syntax\n\
+             contexts:\n  main:\n    - match: 'a'\n      scope: a\n",
+        );
+        folder.file(
+            "Ping.sublime-syntax",
+            "%YAML 1.2\n---\nname: Ping\nscope: source.ping\nextends: Pong.sublime-syntax\n\
+             contexts:\n  main:\n    - match: 'a'\n      scope: a\n",
+        );
+        folder.file(
+            "Pong.sublime-syntax",
+            "%YAML 1.2\n---\nname: Pong\nscope: source.pong\nextends: Ping.sublime-syntax\n\
+             contexts:\n  main:\n    - match: 'b'\n      scope: b\n",
+        );
+        for name in ["Itself.sublime-syntax", "Ping.sublime-syntax"] {
+            let why = folder.compile(name).expect_err("a loop is an error");
+            assert!(why.contains("loops back to"), "{name}: {why}");
+        }
+    }
+
+    /// A marker with no parent context to splice into has still said all it
+    /// had to say, and is taken out of the list.
+    ///
+    /// Left in, it is an entry with no `match` in it, which is
+    /// `MissingMandatoryKey("match")` — one of the two errors that used to
+    /// account for 120 of the 198 definitions.
+    #[test]
+    fn a_marker_with_nothing_to_splice_into_is_stripped() {
+        let folder = Folder::new("stripped");
+        base(&folder);
+        folder.file(
+            "Child.sublime-syntax",
+            "%YAML 1.2\n---\nname: Child\nscope: source.child\nextends: Base.sublime-syntax\n\
+             contexts:\n  the_parent_never_heard_of_this:\n    - meta_append: true\n    - match: 'x'\n      scope: child.one\n",
+        );
+        let doc = folder.document("Child.sublime-syntax");
+        assert_eq!(scopes(&doc, "the_parent_never_heard_of_this"), ["child.one"]);
+        assert!(
+            doc["contexts"]["the_parent_never_heard_of_this"][0]["meta_append"].is_badvalue(),
+            "the marker is gone, not carried into the set as a rule with no match"
+        );
+    }
+
+    /// A rule that both pops and embeds becomes the `set` that means the same
+    /// thing — pop, then push the escape context and the embedded syntax.
+    ///
+    /// `syntect` reads the first of pop/push/set/embed and ignores the rest, so
+    /// before this the `pop` won and the `<script>` body of every HTML file
+    /// came out as plain text. Nothing reported it: it is not an error.
+    #[test]
+    fn pop_and_embed_become_the_set_that_means_the_same_thing() {
+        let folder = Folder::new("unpop");
+        folder.file(
+            "Host.sublime-syntax",
+            "%YAML 1.2\n---\nname: Host\nscope: source.host\n\
+             contexts:\n  main:\n    - match: '<%'\n      pop: true\n      embed: 'scope:source.js'\n      embed_scope: 'source.js.embedded'\n      escape: '%>'\n      escape_captures:\n        1: punctuation.section.end\n",
+        );
+        let doc = folder.document("Host.sublime-syntax");
+        let rule = &doc["contexts"]["main"][0];
+
+        assert!(rule["pop"].is_badvalue(), "the pop is spent");
+        assert!(rule["embed"].is_badvalue(), "and so is the embed");
+        assert!(rule["embed_scope"].is_badvalue());
+        assert!(rule["escape_captures"].is_badvalue());
+        assert_eq!(
+            rule["escape"].as_str(),
+            Some("%>"),
+            "escape stays: syntect reads it a second time to build the \
+             with_prototype, and without it the embed could never be left"
+        );
+
+        let set = rule["set"].as_vec().expect("a set of two references");
+        assert_eq!(set.len(), 2);
+        assert_eq!(set[1].as_str(), Some("scope:source.js"), "the syntax is pushed last");
+        let escape = set[0].as_vec().expect("the escape context, written inline");
+        assert_eq!(escape[0]["meta_include_prototype"].as_bool(), Some(false));
+        assert_eq!(escape[1]["meta_content_scope"].as_str(), Some("source.js.embedded"));
+        assert_eq!(escape[2]["match"].as_str(), Some("%>"));
+        assert_eq!(escape[2]["pop"].as_bool(), Some(true));
+        assert_eq!(
+            escape[2]["captures"][1].as_str(),
+            Some("punctuation.section.end"),
+            "escape_captures becomes the captures of the rule that pops"
+        );
+    }
+
+    /// An `embed` with no `escape` is left exactly as it was.
+    ///
+    /// It is an error `syntect` reports on its own, and rewriting it would turn
+    /// a definition the build says something about into a syntax that cannot be
+    /// left — every line after the embed coloured as the embedded language.
+    #[test]
+    fn an_embed_with_no_way_out_is_not_rewritten() {
+        let folder = Folder::new("no-escape");
+        folder.file(
+            "Host.sublime-syntax",
+            "%YAML 1.2\n---\nname: Host\nscope: source.host\n\
+             contexts:\n  main:\n    - match: '<%'\n      pop: true\n      embed: 'scope:source.js'\n",
+        );
+        let rule = &folder.document("Host.sublime-syntax")["contexts"]["main"][0];
+        assert_eq!(rule["pop"].as_bool(), Some(true));
+        assert_eq!(rule["embed"].as_str(), Some("scope:source.js"));
+        assert!(rule["set"].is_badvalue());
+    }
+
+    /// A definition holding none of the constructs is copied across untouched.
+    ///
+    /// `None` rather than a re-emitted document, and it is the answer for about
+    /// a third of upstream's files: the fewer definitions whose meaning depends
+    /// on this module being right, the better.
+    #[test]
+    fn a_definition_with_none_of_the_constructs_is_copied_untouched() {
+        let folder = Folder::new("untouched");
+        base(&folder);
+        assert_eq!(folder.compile("Base.sublime-syntax"), Ok(None));
+    }
 }
