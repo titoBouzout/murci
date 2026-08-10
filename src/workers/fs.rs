@@ -767,12 +767,11 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     }
                 }
                 FsRequest::UndoHistory => {
-                    let mut store = crate::user::undo::Store::load();
-                    // The `stat` per entry happens here rather than on the UI
-                    // thread: what arrives is a store already stripped of every
-                    // history whose file has been written by something else since,
-                    // so adopting one costs a map lookup and no syscall at all.
-                    store.verify();
+                    // Read here and asked nothing else: whether an entry still
+                    // describes its file is answered by the mark the buffer
+                    // already carries, so there is no `stat` per entry and the
+                    // UI thread adopts one for a map lookup.
+                    let store = crate::user::undo::Store::load();
                     let _ = actions.send(Action::UndoHistoryLoaded(Box::new(store)));
                 }
                 // Listings and watches belong to the tree thread.
@@ -1108,8 +1107,10 @@ fn read_file(path: &Path, binary: bool) -> std::io::Result<Option<String>> {
 /// two processes, a rewrite of identical contents, and a clock with a second's
 /// resolution all get the same, correct answer from the text itself.
 ///
-/// It never leaves the process and is never stored, so which hash it is is of
-/// no consequence beyond being fast and not colliding by accident.
+/// Which hash it is is of no consequence beyond being fast and not colliding
+/// by accident. It is written down in one place — the stamp on an undo
+/// history, which is a cache — and a build whose hasher answers differently
+/// loses those histories rather than misusing them.
 pub(crate) fn mark(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

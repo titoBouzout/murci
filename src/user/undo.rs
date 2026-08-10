@@ -44,16 +44,22 @@
 //!
 //! - `chars`, the length of the buffer it was recorded against;
 //! - `dirty`, whether that buffer was the file or something newer;
-//! - `size` and `mtime`, the file's own, when the buffer *was* the file.
+//! - `mark`, the text the buffer and its file last agreed on, when the buffer
+//!   *was* the file.
 //!
-//! Deliberately not a hash of the text. Hashing means walking every open
-//! document on the way out and again on the way back — megabytes of work, on
-//! the UI thread, for a guard, and the thing it buys is catching an edit that
-//! changed no byte count and left the mtime alone. What is here is what every
-//! build system in the world trusts, costs one `stat`, and fails *closed*: a
-//! file touched by anything — a checkout, a formatter, another editor — loses
-//! its history rather than mis-replaying it. Losing a history is a keystroke
-//! that does nothing; the other way is a corrupted file.
+//! The mark is `workers::fs::mark` — the hash of the bytes, taken by the
+//! worker that read or wrote them, which every document already carries as
+//! `Document::disk`. So it is exact where a size and a timestamp are a
+//! heuristic, and it costs nothing at all: not a `stat` per entry on the way
+//! in, not a byte read on the way back, not a walk of anything. The file a
+//! history belongs to is opened before its history is wanted, and opening it
+//! is where the hash comes from.
+//!
+//! It fails *closed*. A file touched by anything — a checkout, a formatter,
+//! another editor — comes back with a different mark and loses its history
+//! rather than mis-replaying it, and so does a build of the editor whose
+//! hasher answers differently. Losing a history is a keystroke that does
+//! nothing; the other way is a corrupted file.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -66,7 +72,7 @@ pub const UNDO: &str = "session/undo.bin";
 /// Magic and version in one: a file laid out by a different build reads as
 /// "not ours" and is skipped rather than misparsed. There is no migration —
 /// it is a cache, and the cost of a format change is one lost history.
-const MAGIC: &[u8; 8] = b"TEUNDO01";
+const MAGIC: &[u8; 8] = b"TEUNDO02";
 
 /// One entry per document that was open, so this is the tab ceiling the
 /// session file already keeps.
@@ -78,55 +84,48 @@ pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 /// cannot leave the other sixty-three with nothing.
 pub const MAX_DOC_BYTES: usize = 512 * 1024;
 
-/// What identifies the text an entry belongs to, without reading or hashing
-/// it. See the module comment for why it is this and not a digest.
+/// What identifies the text an entry belongs to. See the module comment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stamp {
     /// Length of the buffer in characters.
     pub chars: u64,
     /// Whether that buffer was ahead of its file.
     pub dirty: bool,
-    /// The file's own size and modification time, in bytes and nanoseconds
-    /// since the epoch. Both zero when there was no file to ask, which is the
-    /// case a `dirty` buffer restored from `session.json` answers for itself.
-    pub size: u64,
-    pub mtime: u64,
+    /// The mark of the text the buffer and its file last agreed on —
+    /// `Document::disk`, which is the hash of the bytes that were read or
+    /// written. Says nothing about a `dirty` buffer, whose text is ahead of
+    /// what the file holds and comes back out of `session.json` instead.
+    pub mark: u64,
 }
 
 impl Stamp {
-    /// What to write down for a document as the editor goes.
-    ///
-    /// The `stat` is why this is here rather than in `AppState`: it is one
-    /// syscall per open document, on the way out, where there is no frame left
-    /// to miss. A clean buffer *is* its file, so the file's own size and time
-    /// are the cheapest true thing to say about the text.
-    pub fn of(path: Option<&Path>, chars: usize, dirty: bool) -> Stamp {
-        let meta = match (path, dirty) {
-            (Some(path), false) => std::fs::metadata(path).ok(),
-            _ => None,
-        };
+    /// What to write down for a document. Three fields it already has: no
+    /// syscall, no hash, nothing to walk — which is what lets this be taken
+    /// wherever a document goes away, and not only on the way out.
+    pub fn of(chars: usize, dirty: bool, mark: Option<u64>) -> Stamp {
         Stamp {
             chars: chars as u64,
             dirty,
-            size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
-            mtime: meta.as_ref().and_then(mtime).unwrap_or(0),
+            mark: mark.unwrap_or_default(),
         }
     }
 
     /// Whether the buffer in front of us is the one this was written for.
-    /// The file half is answered by [`Store::verify`] on the worker, where the
-    /// `stat` costs the UI thread nothing.
-    pub fn fits(&self, chars: usize, dirty: bool) -> bool {
-        self.chars == chars as u64 && self.dirty == dirty
+    ///
+    /// A clean buffer is answered by the mark alone — it is the hash of the
+    /// bytes, so agreeing means the text is the same text. A `dirty` one has
+    /// no file to agree with: its text came back out of `session.json`
+    /// verbatim and its length is what there is to check.
+    ///
+    /// A clean buffer that does not know what it agrees with is refused. It is
+    /// not a case that arises — a document with a path was read or written,
+    /// and both answer with a mark — and guessing in the direction of "yes"
+    /// here is what corrupts a file.
+    pub fn fits(&self, chars: usize, dirty: bool, mark: Option<u64>) -> bool {
+        self.chars == chars as u64
+            && self.dirty == dirty
+            && (dirty || mark == Some(self.mark))
     }
-}
-
-fn mtime(meta: &std::fs::Metadata) -> Option<u64> {
-    meta.modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_nanos() as u64)
 }
 
 /// One file's history: the stack behind the caret and the stack ahead of it.
@@ -182,25 +181,6 @@ impl Store {
             };
             self.at.insert(new, entry);
         }
-    }
-
-    /// Drop every entry whose file is not the file it was written for. Run on
-    /// the worker, right after the read: one `stat` per entry, at most
-    /// [`MAX_DOCS`] of them, off the UI thread — and the UI thread then has a
-    /// store it can trust without touching the disk at all.
-    ///
-    /// A buffer that was `dirty` has nothing to check here: its text came back
-    /// out of `session.json` verbatim, and [`Stamp::fits`] answers for it.
-    pub fn verify(&mut self) {
-        self.at.retain(|path, entry| {
-            if entry.stamp.dirty {
-                return true;
-            }
-            let Ok(meta) = std::fs::metadata(path) else {
-                return false;
-            };
-            meta.len() == entry.stamp.size && mtime(&meta) == Some(entry.stamp.mtime)
-        });
     }
 
     /// Never fails: no file, an unreadable one, or bytes that are not ours all
@@ -266,8 +246,7 @@ fn encode_one(out: &mut Vec<u8>, path: &str, entry: &Entry) {
     put_bytes(out, path.as_bytes());
     put(out, entry.stamp.chars);
     out.push(u8::from(entry.stamp.dirty));
-    put(out, entry.stamp.size);
-    put(out, entry.stamp.mtime);
+    put(out, entry.stamp.mark);
     // The undo stack is offered the whole of one document's budget and the
     // redo stack gets what is left: going back is what the ceiling is for, and
     // going forward again is only reachable through it.
@@ -390,8 +369,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Entry)> {
     let stamp = Stamp {
         chars: r.varint()?,
         dirty: r.u8()? != 0,
-        size: r.varint()?,
-        mtime: r.varint()?,
+        mark: r.varint()?,
     };
     let undo = decode_stack(r)?;
     let redo = decode_stack(r)?;
@@ -535,8 +513,7 @@ mod tests {
             stamp: Stamp {
                 chars: 120,
                 dirty: false,
-                size: 4096,
-                mtime: 1_700_000_000_000_000_000,
+                mark: 0x9e37_79b9_7f4a_7c15,
             },
             undo,
             redo: vec![tx(9, "", "z")],
@@ -699,58 +676,54 @@ mod tests {
     }
 
     /// The guard against replaying a history into text it was not recorded
-    /// against. A buffer of a different length, or one that is unsaved when
-    /// the history belongs to the file, is not that text.
+    /// against. A buffer of a different length, one that is unsaved when the
+    /// history belongs to the file, and — the case only the mark can catch —
+    /// one whose file has been written by something else since, leaving the
+    /// length exactly as it was.
     #[test]
     fn a_stamp_only_fits_the_text_it_was_written_for() {
         let stamp = Stamp {
             chars: 120,
             dirty: false,
-            size: 4096,
-            mtime: 7,
+            mark: 7,
         };
-        assert!(stamp.fits(120, false));
-        assert!(!stamp.fits(121, false));
-        assert!(!stamp.fits(120, true));
+        assert!(stamp.fits(120, false, Some(7)));
+        assert!(!stamp.fits(121, false, Some(7)));
+        assert!(!stamp.fits(120, true, Some(7)));
+        assert!(
+            !stamp.fits(120, false, Some(8)),
+            "the same length is not the same text"
+        );
+        assert!(
+            !stamp.fits(120, false, None),
+            "a clean buffer that cannot say what it agrees with is refused"
+        );
+
+        // An unsaved buffer has no file to agree with: its text came back out
+        // of the session file, and the mark says nothing about it.
+        let unsaved = Stamp { chars: 4, dirty: true, mark: 0 };
+        assert!(unsaved.fits(4, true, None));
+        assert!(unsaved.fits(4, true, Some(99)));
+        assert!(!unsaved.fits(5, true, None));
     }
 
-    /// And the file half of it: an entry whose file has been written by
-    /// something else since is dropped, on the worker, before the UI thread
-    /// ever sees the store.
+    /// The stamp goes through the file with the history it guards. A mark
+    /// wider than a byte is a varint like every other number here, and comes
+    /// back as itself.
     #[test]
-    fn a_file_that_moved_on_loses_its_history() {
-        let dir = std::env::temp_dir().join("text-editor-undo-verify");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("a.rs");
-        std::fs::write(&path, "hello\n").unwrap();
-        let meta = std::fs::metadata(&path).unwrap();
-
+    fn a_stamp_survives_the_round_trip() {
         let mut store = Store::default();
-        let stamp = Stamp {
-            chars: 6,
-            dirty: false,
-            size: meta.len(),
-            mtime: mtime(&meta).unwrap(),
-        };
-        store.insert(path.clone(), Entry { stamp, undo: vec![tx(0, "", "hello")], redo: vec![] });
-        // A buffer nobody saved keeps its history without the file being asked
-        // about at all — its text came back out of the session file.
+        let path = PathBuf::from("/tmp/marked.rs");
         store.insert(
-            dir.join("unsaved.rs"),
+            path.clone(),
             Entry {
-                stamp: Stamp { dirty: true, ..Default::default() },
-                undo: vec![tx(0, "", "x")],
+                stamp: Stamp { chars: 120, dirty: false, mark: u64::MAX },
+                undo: vec![tx(0, "", "hello")],
                 redo: vec![],
             },
         );
-        store.verify();
-        assert_eq!(store.at.len(), 2, "nothing has changed yet");
-
-        std::fs::write(&path, "goodbye, and rather longer\n").unwrap();
-        store.verify();
-        assert!(store.get(&path).is_none(), "the file is not the file it was");
-        assert!(store.get(&dir.join("unsaved.rs")).is_some());
-
-        let _ = crate::workers::delete::dir_all(&dir);
+        let back = decode(&store.encode());
+        assert_eq!(back.get(&path).unwrap().stamp.mark, u64::MAX);
+        assert!(!back.get(&path).unwrap().stamp.dirty);
     }
 }

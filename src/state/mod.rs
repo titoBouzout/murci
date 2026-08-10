@@ -9525,7 +9525,7 @@ impl AppState {
         let Some(document) = self.docs.get_mut(doc) else { return };
         let Some(path) = document.path.clone() else { return };
         let Some(entry) = store.take(&path) else { return };
-        if !entry.stamp.fits(document.len_chars(), document.is_dirty()) {
+        if !entry.stamp.fits(document.len_chars(), document.is_dirty(), document.disk) {
             return;
         }
         document.undo = entry.undo;
@@ -9541,8 +9541,8 @@ impl AppState {
     /// undid in, whatever was kept for it last time, passed through untouched
     /// so that two quiet restarts in a row do not quietly lose it.
     ///
-    /// Bounded by the open tabs, on the way out, where there is no frame left
-    /// to miss. The one syscall per document is [`Stamp::of`]'s.
+    /// Bounded by the open tabs, and it touches the disk for nothing: the
+    /// stamp is three fields each document already carries.
     pub fn undo_histories(&self) -> Option<crate::user::undo::Store> {
         use crate::user::undo::{self, Entry, Stamp, Store};
         let edited = self
@@ -9589,7 +9589,7 @@ impl AppState {
             out.insert(
                 path.clone(),
                 Entry {
-                    stamp: Stamp::of(Some(&path), doc.len_chars(), doc.is_dirty()),
+                    stamp: Stamp::of(doc.len_chars(), doc.is_dirty(), doc.disk),
                     undo: undo::tail(&doc.undo, undo::MAX_DOC_BYTES).to_vec(),
                     redo: undo::tail(&doc.redo, undo::MAX_DOC_BYTES).to_vec(),
                 },
@@ -13902,10 +13902,9 @@ mod tests {
 
         // What the editor would write on the way out, through its own file.
         let store = state.undo_histories().expect("something was edited");
-        let mut store = crate::user::undo::decode(&store.encode());
-        // The worker's half of the guard: an unsaved buffer's history needs no
-        // file to agree with it, so it survives.
-        store.verify();
+        let store = crate::user::undo::decode(&store.encode());
+        // An unsaved buffer's history needs no file to agree with it: its text
+        // came back out of the session file, so nothing on disk is asked.
         assert!(store.get(&path).is_some());
 
         // A new run, the tab back with the text the session file carried —
@@ -13976,6 +13975,44 @@ mod tests {
         assert_eq!(back.docs[doc].text.to_string(), "something else entirely\n");
     }
 
+    /// And the case a length cannot catch: the file was written by something
+    /// else while the editor was closed — a checkout, a formatter, another
+    /// editor — and came back exactly as long as it went. The mark is the hash
+    /// of the bytes the buffer and the file agreed on, so it says no, and it
+    /// says it for a `u64` comparison and no syscall at all.
+    #[test]
+    fn a_history_is_refused_when_the_file_changed_under_it() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-mark.rs");
+
+        // A clean buffer, saved, with a history behind it.
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        state.docs[doc].saved_version = state.docs[doc].version;
+        state.docs[doc].disk = Some(11);
+        let store = state.undo_histories().unwrap();
+        assert_eq!(store.get(&path).unwrap().stamp.mark, 11);
+
+        // Next run, same path, same length, different bytes.
+        let mut back = AppState::default();
+        back.apply(
+            Action::FileLoaded { path: path.clone(), text: "yellow\n".into(), disk: Some(12) },
+            &w,
+        );
+        let tab = back.active_tab_id().unwrap();
+        let doc = back.view(tab).unwrap().doc;
+        back.apply(Action::Undo { tab }, &w);
+        back.apply(Action::UndoHistoryLoaded(Box::new(store)), &w);
+        assert!(back.docs[doc].undo.is_empty(), "the file is not the file it was");
+        assert_eq!(back.docs[doc].text.to_string(), "yellow\n");
+    }
+
     /// A buffer whose text was replaced under it — a formatter rewriting the
     /// file, or the user reverting when there was nothing to keep — has an
     /// empty stack because the editor emptied it, not because nothing has
@@ -13997,7 +14034,7 @@ mod tests {
 
         let mut state = AppState::default();
         state.apply(
-            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: None },
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
             &w,
         );
         let tab = state.active_tab_id().unwrap();
@@ -14018,7 +14055,7 @@ mod tests {
         store.insert(
             path.clone(),
             crate::user::undo::Entry {
-                stamp: crate::user::undo::Stamp::of(Some(&path), 6, false),
+                stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
                 undo: vec![crate::state::document::Transaction {
                     edits: vec![crate::state::document::Edit {
                         start: 0,
@@ -14061,7 +14098,7 @@ mod tests {
 
         let mut state = AppState::default();
         state.apply(
-            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: None },
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
             &w,
         );
         let tab = state.active_tab_id().unwrap();
@@ -14071,7 +14108,7 @@ mod tests {
         store.insert(
             path.clone(),
             crate::user::undo::Entry {
-                stamp: crate::user::undo::Stamp::of(Some(&path), 6, false),
+                stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
                 undo: vec![crate::state::document::Transaction {
                     edits: vec![crate::state::document::Edit {
                         start: 0,
