@@ -6185,6 +6185,15 @@ impl AppState {
     /// a goto, a search hit, a click across the file or a tab switch, whatever
     /// spelled it. *Edited* is the document's version moving under us.
     fn note_jump(&mut self, before: Option<Spot>) {
+        // A window putting its tabs back is not somebody going anywhere. Each
+        // file lands as the active tab so the next one goes after it, so a
+        // session of twelve files would otherwise write twelve places nobody
+        // visited over the ones the session was keeping — and back would walk
+        // the restore instead of the work. `pending_active` is set for exactly
+        // as long as a window is coming back.
+        if self.win().pending_active.is_some() {
+            return;
+        }
         let Some(now) = self.here() else { return };
         let same_doc = before.as_ref().is_some_and(|b| b.doc == now.doc);
         // Arriving from another file — or from nothing — is arriving: a place
@@ -14285,9 +14294,17 @@ mod tests {
             "and the file we were in before it"
         );
 
-        // Read back: the trail is behind you, at the newest place, and it
-        // walks back through the places in the order they were left.
+        // Read back, the whole trail is behind you: the first back is the
+        // last place you were, and it walks on in the order they were left.
         let mut back = jumps::Trail::restored(saved);
+        assert_eq!(
+            back.back().map(|place| place.at.clone()),
+            Some(jumps::At::Closed {
+                path: PathBuf::from("/tmp/other.rs"),
+                line: 60,
+            }),
+            "last night's last place, not the one before it"
+        );
         assert_eq!(
             back.back().map(|place| place.at.clone()),
             Some(jumps::At::Closed {
@@ -15987,6 +16004,36 @@ mod tests {
             &w,
         );
         assert_eq!(state.views[&tab].cursor(), line(&state, 150));
+    }
+
+    /// A window putting its tabs back is not somebody going anywhere. Each
+    /// restored file lands as the active tab, so without this the trail comes
+    /// back holding the restore rather than the work it was keeping.
+    #[test]
+    fn a_window_coming_back_writes_no_places() {
+        let (mut state, w, _tab) = with_a_file();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/other.rs")),
+            Rope::from_str(&"line\n".repeat(50)),
+        ));
+        // As a restore leaves it: the window is waiting to be told which tab
+        // was active, which is true for exactly as long as it is coming back.
+        state.win_mut().pending_active = Some(0);
+        state.open_doc_tab(doc);
+        let second = state.active_tab_id().unwrap();
+        state.apply(Action::SelectTab(0), &w);
+        state.apply(Action::SelectTab(1), &w);
+        state.apply(Action::GotoLine { tab: second, line: 40 }, &w);
+
+        state.win_mut().pending_active = None;
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: false },
+            &w,
+        );
+        assert_eq!(
+            state.win().status, "no earlier place",
+            "nothing the restore did is a place"
+        );
     }
 
     /// The trail belongs to the window it was walked in. One list for the

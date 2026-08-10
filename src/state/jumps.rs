@@ -102,7 +102,9 @@ impl Place {
 #[derive(Clone, Debug, Default)]
 pub struct Trail {
     /// Oldest first. `cursor` indexes the entry the caret is in — the head,
-    /// unless back has been pressed.
+    /// unless back has been pressed — or `entries.len()` when the caret is in
+    /// none of them and the whole trail is behind us, which is a trail read
+    /// back from a session and one that has nothing on it yet.
     entries: Vec<Place>,
     cursor: usize,
 }
@@ -300,8 +302,14 @@ impl Trail {
             .collect()
     }
 
-    /// And back again, at the newest place: the trail is behind you, which is
-    /// what "where was I" means on the first morning back.
+    /// And back again, with the whole of it *behind* you — the cursor past the
+    /// end rather than on the newest place.
+    ///
+    /// Nothing has happened in this run yet, so the caret is in none of these
+    /// places; a cursor on the newest one would claim it is standing there,
+    /// and the first back would step over it to the one before. Past the end,
+    /// the first back is last night's last place, which is the question this
+    /// is here to answer.
     pub fn restored(places: Vec<(PathBuf, usize, bool)>) -> Trail {
         let entries: Vec<Place> = places
             .into_iter()
@@ -315,7 +323,7 @@ impl Trail {
                 provisional: false,
             })
             .collect();
-        let cursor = entries.len().saturating_sub(1);
+        let cursor = entries.len();
         Trail { entries, cursor }
     }
 
@@ -488,6 +496,32 @@ mod tests {
         trail.note(at(900), &near(900), true, false, NEVER);
         assert_eq!(trail.back_edited().map(line_of), Some(10));
         assert_eq!(trail.back_edited().map(line_of), None);
+    }
+
+    /// A trail read back from a session is all behind you: the first back is
+    /// the last place you were, not the one before it.
+    #[test]
+    fn a_restored_trail_is_entirely_behind_you() {
+        let places = vec![
+            (PathBuf::from("/f"), 10, true),
+            (PathBuf::from("/g"), 200, false),
+        ];
+        let mut trail = Trail::restored(places);
+        assert_eq!(trail.forward().map(line_of), None, "nothing is ahead");
+        assert_eq!(trail.back().map(line_of), Some(200));
+        assert_eq!(trail.back().map(line_of), Some(10));
+        assert_eq!(trail.back().map(line_of), None);
+    }
+
+    /// And working somewhere after coming back does not overwrite the place
+    /// the session left at the top: nothing was standing on it.
+    #[test]
+    fn working_after_a_restore_keeps_what_the_session_kept() {
+        let places = vec![(PathBuf::from("/f"), 10, true)];
+        let mut trail = Trail::restored(places);
+        trail.note(at(900), &near(900), true, true, NEVER);
+        assert_eq!(trail.entries.len(), 2);
+        assert_eq!(trail.back().map(line_of), Some(10));
     }
 
     #[test]
