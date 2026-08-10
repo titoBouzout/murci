@@ -1502,6 +1502,104 @@ mod fork_tests {
         seen
     }
 
+    /// The same definition read both ways: version 1, and version 2.
+    ///
+    /// Sublime gates its bug fixes behind `version:`, so the difference
+    /// between the two readings *is* the behaviour, and a test that pins one
+    /// without the other cannot tell "fixed" from "broken the other way".
+    /// Every version-2 test below is written this way, on the example out of
+    /// Sublime's own documentation for that fix.
+    fn both_readings(body: &str) -> (SyntaxSet, SyntaxSet) {
+        let one = format!("%YAML 1.2\n---\n{body}");
+        let two = format!("%YAML 1.2\n---\nversion: 2\n{body}");
+        (set_of(&[&one]), set_of(&[&two]))
+    }
+
+    /// The scope stack at the first token to be given `wanted`.
+    ///
+    /// Which is the question every one of Sublime's examples asks — "the text
+    /// `(` should get the scope …" — and it has to be asked at the token,
+    /// because the stack at the end of the line is back where it started.
+    fn stack_at(set: &SyntaxSet, name: &str, text: &str, wanted: &str) -> String {
+        let syntax = set
+            .find_syntax_by_name(name)
+            .unwrap_or_else(|| panic!("no syntax {name}"));
+        let mut state = ParseState::new(syntax);
+        let mut stack = ScopeStack::new();
+        for line in text.split_inclusive('\n') {
+            for op in state.parse_line(line, set).expect("the line parses") {
+                stack.apply(&op.1).expect("the op applies");
+                let here: Vec<String> = stack
+                    .as_slice()
+                    .iter()
+                    .map(|scope| scope.build_string())
+                    .collect();
+                if here.iter().any(|scope| scope == wanted) {
+                    return here.join(" ");
+                }
+            }
+        }
+        panic!("nothing was given {wanted} in {text:?}");
+    }
+
+    /// A `set` whose target clears scopes clears them — the third of the six
+    /// things version 2 corrects.
+    ///
+    /// Sublime's own example, verbatim from the documentation, and its own
+    /// verdict on it: the `(` "should get the scope `meta.function.params
+    /// punctuation.section.group.begin`. Instead it gets the incorrect scope
+    /// `meta.function meta.function.params punctuation.section.group.begin`."
+    /// `clear_scopes: 1` on the target should have taken `meta.function` off,
+    /// and in version 1 it does not.
+    #[test]
+    fn version_two_clears_scopes_when_a_set_targets_a_context_that_asks() {
+        let (one, two) = both_readings(
+            "name: Setter
+scope: source.lang
+file_extensions: [setter]
+contexts:
+  main:
+    - match: \\bdef\\b
+      scope: keyword
+      push:
+        - function
+        - function-name
+  function:
+    - meta_scope: meta.function
+  function-name:
+    - match: '[a-zA-Z0-9_]+'
+      scope: variable.function
+    - match: \\(
+      scope: punctuation.section.group.begin
+      set: function-params
+  function-params:
+    - meta_scope: meta.function.params
+    - clear_scopes: 1
+    - match: \\)
+      scope: punctuation.section.group.end
+      pop: 2
+",
+        );
+        let at = |set: &SyntaxSet| {
+            stack_at(set, "Setter", "def abc()\n", "punctuation.section.group.begin")
+        };
+        assert!(
+            at(&one).contains("meta.function "),
+            "version 1 is meant to keep the scope the clear should have taken: {}",
+            at(&one)
+        );
+        assert!(
+            !at(&two).contains("meta.function "),
+            "the target's clear_scopes was not applied: {}",
+            at(&two)
+        );
+        assert!(
+            at(&two).contains("meta.function.params punctuation.section.group.begin"),
+            "and what the target does add has to still be there: {}",
+            at(&two)
+        );
+    }
+
     /// A definition that reads a word two ways, and abandons the first when it
     /// turns out to be wrong. The shape CSS uses to tell a property from a
     /// selector, in twenty lines.

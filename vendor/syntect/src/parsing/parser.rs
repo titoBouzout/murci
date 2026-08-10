@@ -679,7 +679,19 @@ impl ParseState {
         let reading = self.open_branch(pat, match_start, ops.len());
         let operation = reading.as_ref().unwrap_or(&pat.operation);
 
-        self.push_meta_ops(true, match_start, level_context, operation, syntax_set, ops)?;
+        // TEXT-EDITOR FORK: which reading of the rules this context was written
+        // against, worked out once — the stack does not move until `perform_op`
+        // at the end of this function.
+        let version = self.version(syntax_set);
+        self.push_meta_ops(
+            true,
+            match_start,
+            level_context,
+            operation,
+            syntax_set,
+            version,
+            ops,
+        )?;
         for s in &pat.scope {
             // println!("pushing {:?} at {}", s, match_start);
             ops.push((match_start, ScopeStackOp::Push(*s)));
@@ -714,7 +726,15 @@ impl ParseState {
             // println!("popping at {}", match_end);
             ops.push((match_end, ScopeStackOp::Pop(pat.scope.len())));
         }
-        self.push_meta_ops(false, match_end, level_context, operation, syntax_set, ops)?;
+        self.push_meta_ops(
+            false,
+            match_end,
+            level_context,
+            operation,
+            syntax_set,
+            version,
+            ops,
+        )?;
 
         self.perform_op(line, &reg_match.regions, pat, operation, syntax_set)
     }
@@ -766,6 +786,22 @@ impl ParseState {
         Some(MatchOperation::Push(vec![reading.clone()]))
     }
 
+    /// TEXT-EDITOR FORK: which reading of Sublime's rules the context on top of
+    /// the stack was written against.
+    ///
+    /// Per *syntax*, not per parse: a line of HTML with JavaScript embedded in
+    /// it is two definitions that may declare different versions, and the one
+    /// that decides how a context's meta scopes stack is the one that wrote
+    /// that context. The stack top is where `push_meta_ops` is acting, so it is
+    /// the one asked.
+    fn version(&self, syntax_set: &SyntaxSet) -> u8 {
+        self.stack
+            .last()
+            .and_then(|level| syntax_set.syntaxes().get(level.context.syntax_index))
+            .map_or(1, |syntax| syntax.version)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn push_meta_ops(
         &self,
         initial: bool,
@@ -773,6 +809,8 @@ impl ParseState {
         cur_context: &Context,
         match_op: &MatchOperation,
         syntax_set: &SyntaxSet,
+        // TEXT-EDITOR FORK: the reading the current context was written for.
+        version: u8,
         ops: &mut Vec<(usize, ScopeStackOp)>,
     ) -> Result<(), ParsingError> {
         // println!("metas ops for {:?}, initial: {}",
@@ -811,7 +849,18 @@ impl ParseState {
                     for r in context_refs.iter() {
                         let ctx = r.resolve(syntax_set)?;
 
-                        if !is_set {
+                        // TEXT-EDITOR FORK: version 2 fix, "Match Pattern with
+                        // `set` and Target with `clear_scopes`". A `set` is a
+                        // pop and a push, so a target asking for scopes to be
+                        // cleared should have them cleared before the matched
+                        // text is scoped, exactly as a `push` does. Version 1
+                        // clears after the token instead, and the matched text
+                        // keeps a scope that should have gone: Sublime's own
+                        // example has `(` coming out
+                        // `meta.function meta.function.params
+                        // punctuation.section.group.begin` where the first of
+                        // those should have been cleared away.
+                        if !is_set || version >= 2 {
                             if let Some(clear_amount) = ctx.clear_scopes {
                                 ops.push((index, ScopeStackOp::Clear(clear_amount)));
                             }
@@ -829,7 +878,11 @@ impl ParseState {
                             let ctx = r.resolve(syntax_set).unwrap();
 
                             !ctx.meta_content_scope.is_empty()
-                                || (ctx.clear_scopes.is_some() && is_set)
+                                // TEXT-EDITOR FORK: in version 2 the target's
+                                // clear happens before the token, so it is no
+                                // longer something the end of the token has to
+                                // be rearranged for.
+                                || (ctx.clear_scopes.is_some() && is_set && version < 2)
                         });
                     if repush {
                         // remove previously pushed meta scopes, so that meta content scopes will be applied in the correct order
@@ -857,7 +910,9 @@ impl ParseState {
                             let ctx = r.resolve(syntax_set)?;
 
                             // for some reason, contrary to my reading of the docs, set does this after the token
-                            if is_set {
+                            // TEXT-EDITOR FORK: and in version 2 it does not —
+                            // the clear happened before the token, above.
+                            if is_set && version < 2 {
                                 if let Some(clear_amount) = ctx.clear_scopes {
                                     ops.push((index, ScopeStackOp::Clear(clear_amount)));
                                 }
