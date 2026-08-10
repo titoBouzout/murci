@@ -1198,14 +1198,14 @@ impl AppState {
     /// lookup on one document for each: `O(log n)`, never per frame and never
     /// per row.
     pub fn apply(&mut self, action: Action, w: &Workers) {
-        // Navigating is not a place to remember: it moves the cursor along the
-        // trail itself, and the caret it leaves behind is an entry already.
-        //
-        // Nor is a jump that has not landed. A file being read for a place we
-        // are on our way to leaves the caret where it was for as long as the
-        // read takes, and anything applied in that gap would be noting a place
-        // we have already left — pushing it in front of where we are going and
-        // taking the way forward with it.
+        // Navigating is not a place to remember: it moves the trail's own
+        // cursor, and the caret it leaves behind is an entry already. Cheap
+        // insurance rather than the thing that protects the trail — a walk
+        // lands the caret *exactly* on the entry the cursor moved to, so
+        // noting it would merge into that entry and change nothing. Which is
+        // why the same command run by name is safe without being recognised
+        // here: from the palette or a menu the outermost action is a
+        // `RunCommand` and this sees nothing, and the merge covers it.
         let navigating = matches!(action, Action::Navigate { .. });
         let before = (self.applying == 0 && !navigating).then(|| self.here()).flatten();
         let pane = (self.applying == 0).then(|| pane_of(&action)).flatten();
@@ -1213,9 +1213,11 @@ impl AppState {
         self.apply_inner(action, w);
         self.applying -= 1;
         if self.applying == 0 {
-            // Still on its way: a jump into a file that has to be read leaves
-            // the caret where it was until the read lands, and anything
-            // applied in that gap would note a place we have already left —
+            // Still on its way, which *is* load-bearing: a jump into a file
+            // that has to be read leaves the caret where it was until the read
+            // lands, and anything applied in that gap would note a place we
+            // have already left — the one case where the caret and the trail's
+            // cursor are in two different places, so the merge cannot save it —
             // pushing it in front of where we are going and taking the way
             // forward with it. Asked *after* the action, so the one that lands
             // the jump is noted: that is the arrival, and until it is on the
@@ -16332,6 +16334,38 @@ mod tests {
         state.apply(go(true, false), &w);
         assert_eq!(at(&state, a), 10);
         assert_eq!(state.views[&a].cursor(), line_a(&state, 10) + 1, "after what was typed there");
+    }
+
+    /// Going back from the palette is going back. A command run by name
+    /// arrives wrapped in `RunCommand`, and the walk it does is still the
+    /// trail moving its own cursor — not somewhere the user went, which would
+    /// be recorded in front of where they had just gone and take the way
+    /// forward with it.
+    #[test]
+    fn going_back_by_name_is_not_somewhere_you_went() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str(&"line\n".repeat(300));
+        let line = |state: &AppState, n: usize| state.docs[doc].line_range(n).0;
+        let by_name = |back: bool| {
+            Action::RunCommand(crate::keymap::Command::Navigate {
+                back,
+                across_files: false,
+                edits: false,
+            })
+        };
+
+        state.apply(Action::GotoLine { tab, line: 10 }, &w);
+        state.apply(Action::GotoLine { tab, line: 200 }, &w);
+
+        state.apply(by_name(true), &w);
+        assert_eq!(state.views[&tab].cursor(), line(&state, 10), "back, from the palette");
+        state.apply(by_name(false), &w);
+        assert_eq!(
+            state.views[&tab].cursor(),
+            line(&state, 200),
+            "and forward still leads back to where we were"
+        );
     }
 
     /// The trail belongs to the window it was walked in. One list for the
