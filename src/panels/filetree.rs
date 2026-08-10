@@ -216,85 +216,89 @@ impl Panel for FileTreePanel {
         // One block for both kinds, because they are one question asked twice
         // over: which row, and how much moving the list is worth.
         let offset_id = ui.id().with("tree-offset");
-        let since_id = ui.id().with("tree-ask-since");
+        let since_id = ui.id().with("tree-tint-since");
         let mut lit = 0.0f32;
         let mut tinted: Option<std::path::PathBuf> = None;
         if let Some((ask, wanted)) = state.tree().asked() {
             let found = rows.iter().position(|row| row.entry.path == wanted);
-            // The clock starts when the row is on screen, not when the request
-            // was made: the ancestors may still be listing, and a tint that
-            // spent its life on a row that did not exist yet would say nothing.
-            // Timed from the frame rather than from an instant in `AppState`,
-            // because nothing in the state ticks — a window that is not drawing
-            // is not fading anything.
-            let now = ui.input(|i| i.time);
-            let since = match ui.ctx().data(|d| d.get_temp::<(std::path::PathBuf, f64)>(since_id)) {
-                Some((was, at)) if was == wanted => Some(at),
-                // Not started yet, or started on the row of an older ask.
-                _ => found.map(|_| {
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(since_id, (wanted.to_path_buf(), now)));
-                    now
-                }),
+            let scroll_to = |area: egui::ScrollArea, index: usize| {
+                let view = Viewport {
+                    pitch,
+                    row_h,
+                    seen: ui.available_height(),
+                    sticky: state.settings().tree_sticky_parents,
+                };
+                let was = ui.ctx().data(|d| d.get_temp(offset_id)).unwrap_or(0.0);
+                area.vertical_scroll_offset(view.offset_for(ask, was, index, rows[index].depth))
             };
-            match (found, since) {
-                // The frame the row turns up: move the list to it. Once only —
-                // `since` is set from here on, and a list that re-scrolled every
-                // frame could not be scrolled away from.
-                (Some(index), Some(at)) => {
-                    if at == now {
-                        let view = Viewport {
-                            pitch,
-                            row_h,
-                            seen: ui.available_height(),
-                            sticky: state.settings().tree_sticky_parents,
-                        };
-                        let was = ui.ctx().data(|d| d.get_temp(offset_id)).unwrap_or(0.0);
-                        area = area.vertical_scroll_offset(view.offset_for(
-                            ask,
-                            was,
-                            index,
-                            rows[index].depth,
-                        ));
-                    }
-                    match ask {
-                        // A locate says which row as well: the hover colour, so
-                        // it reads as "here it is" and never as picked, held
-                        // while the eye arrives and then faded out. The fade is
-                        // what ends the ask.
-                        Ask::Locate => {
-                            // Long enough to find with the eye, short enough
-                            // not to be taken for a mode the tree is now in.
-                            const HOLD: f64 = 1.0;
-                            const FADE: f64 = 0.5;
-                            let fade = match state.settings().tree_animation {
-                                true => FADE,
-                                false => 0.0,
-                            };
-                            let gone = match fade > 0.0 {
-                                true => ((now - at - HOLD) / fade).clamp(0.0, 1.0),
-                                false => f64::from(now - at >= HOLD),
-                            };
-                            lit = 1.0 - gone as f32;
-                            tinted = Some(wanted.to_path_buf());
-                            match lit <= 0.0 {
-                                true => actions.push(Action::TreeAskDone),
-                                // Nothing else on screen is moving while it
-                                // fades, so the frames it needs are asked for.
-                                false => ui.ctx().request_repaint(),
-                            }
+            match (ask, found) {
+                // The keyboard's: move the list and be done with it, on the
+                // frame the row exists.
+                (Ask::Show, Some(index)) => {
+                    area = scroll_to(area, index);
+                    actions.push(Action::TreeAskDone);
+                }
+                // A locate says *which* row as well as where it is: the hover
+                // colour, so it reads as "here it is" and never as picked, held
+                // while the eye arrives and then faded out. So this one outlives
+                // its scroll, and the fade is what ends it.
+                //
+                // The clock starts when the row turns up, not when the locate
+                // was asked for: the folders holding it may still be listing,
+                // and a tint that spent its life on a row that did not exist
+                // would say nothing. It is also what says the scroll has
+                // happened — the list has to be free to be scrolled away from
+                // while the tint is still on screen. Timed from the frame
+                // rather than from an instant in `AppState`, because nothing in
+                // the state ticks: a window that is not drawing is not fading
+                // anything.
+                (Ask::Locate, Some(index)) => {
+                    // Long enough to find with the eye, short enough not to be
+                    // taken for a mode the tree is now in.
+                    const HOLD: f64 = 1.0;
+                    const FADE: f64 = 0.5;
+                    let now = ui.input(|i| i.time);
+                    let at = match ui.ctx().data(|d| d.get_temp::<(std::path::PathBuf, f64)>(since_id)) {
+                        Some((was, at)) if was == wanted => at,
+                        _ => {
+                            area = scroll_to(area, index);
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(since_id, (wanted.to_path_buf(), now)));
+                            now
                         }
-                        Ask::Show => actions.push(Action::TreeAskDone),
+                    };
+                    let fade = match state.settings().tree_animation {
+                        true => FADE,
+                        false => 0.0,
+                    };
+                    let gone = match fade > 0.0 {
+                        true => ((now - at - HOLD) / fade).clamp(0.0, 1.0),
+                        false => f64::from(now - at >= HOLD),
+                    };
+                    lit = 1.0 - gone as f32;
+                    tinted = Some(wanted.to_path_buf());
+                    match lit <= 0.0 {
+                        // Done, and the clock with it: left behind, it would
+                        // say the *next* locate of this row had already been
+                        // answered, and that one would not scroll.
+                        true => {
+                            ui.ctx().data_mut(|d| d.remove::<(std::path::PathBuf, f64)>(since_id));
+                            actions.push(Action::TreeAskDone);
+                        }
+                        // Nothing else on screen is moving while it fades, so
+                        // the frames it needs are asked for.
+                        false => ui.ctx().request_repaint(),
                     }
                 }
                 // Nothing left to list and still no row: the path is not in the
                 // tree at all, so stop looking rather than scan for it forever.
-                (None, _) if state.tree_cache.loading.is_empty() => {
+                (_, None) if state.tree_cache.loading.is_empty() => {
                     actions.push(Action::TreeAskDone)
                 }
-                _ => {}
+                (_, None) => {}
             }
         }
+
         // Typing at the tree goes to the row that starts with it — the reflex
         // everyone has in a file manager, and the one thing here that cannot be
         // a binding, because it is *every* letter rather than a chord. So it is
