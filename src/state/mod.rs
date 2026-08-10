@@ -14039,6 +14039,96 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&dir);
     }
 
+    /// Ordinary editing, taken all the way back and all the way forward
+    /// again. A session's worth of the everyday operations — a word typed, a
+    /// newline, a run of backspaces, a paste, an indent, a line duplicated, a
+    /// forward delete, an edit at three carets — each of which is one step,
+    /// then Ctrl+Z until there is nothing left and Ctrl+Y until there is
+    /// nothing more.
+    ///
+    /// Every text the buffer passed through on the way out has to be the text
+    /// it passes through on the way back, in reverse, and again on the way
+    /// forward. Nothing in this file is about keeping histories across tabs or
+    /// restarts; it is here because all of that machinery — the states, the
+    /// weights, the runs, the ownership — sits underneath the two keys people
+    /// actually press, and this is what says those two keys still work.
+    #[test]
+    fn everyday_editing_goes_all_the_way_back_and_all_the_way_forward() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let text = |state: &AppState| state.docs[doc].text.to_string();
+        assert!(!state.docs[doc].is_dirty(), "as opened");
+
+        // Each of these is one step: a run of the same kind of keystroke, or
+        // an operation that is one action on its own.
+        let steps: Vec<Vec<EditOp>> = vec![
+            "hello".chars().map(|c| EditOp::Insert(c.to_string())).collect(),
+            vec![EditOp::Newline],
+            "world".chars().map(|c| EditOp::Insert(c.to_string())).collect(),
+            vec![EditOp::Backspace, EditOp::Backspace, EditOp::Backspace],
+            vec![EditOp::Paste("// pasted\n".into())],
+            vec![EditOp::Indent],
+            vec![EditOp::DuplicateLines],
+            vec![EditOp::Delete],
+            vec![EditOp::Outdent],
+            vec![EditOp::ToggleComment],
+        ];
+        let mut passed = vec![text(&state)];
+        for (n, ops) in steps.iter().enumerate() {
+            for op in ops {
+                state.apply(Action::Edit { tab, op: op.clone() }, &w);
+            }
+            assert_eq!(
+                state.docs[doc].history.steps().len(),
+                n + 1,
+                "step {n} is one step: {:?}",
+                ops.first()
+            );
+            passed.push(text(&state));
+        }
+
+        // An edit at three carets, which is one step like any other.
+        let end = state.docs[doc].len_chars();
+        let lines: Vec<usize> = (0..3)
+            .map(|line| state.docs[doc].text.line_to_char(line))
+            .collect();
+        state.views.get_mut(&tab).unwrap().set_carets(
+            lines
+                .iter()
+                .map(|at| Caret { cursor: *at, anchor: *at, goal_col: None, primary: *at == end })
+                .collect(),
+        );
+        state.apply(Action::Edit { tab, op: EditOp::Insert("@".into()) }, &w);
+        assert_eq!(state.docs[doc].history.steps().len(), steps.len() + 1);
+        passed.push(text(&state));
+        assert!(state.docs[doc].is_dirty());
+
+        // All the way back, through every text it passed through.
+        for want in passed.iter().rev().skip(1) {
+            state.apply(Action::Undo { tab }, &w);
+            assert_eq!(&text(&state), want, "on the way back");
+        }
+        assert!(
+            state.docs[doc].history.steps().is_empty(),
+            "and there is nothing left behind the caret"
+        );
+        assert!(!state.docs[doc].is_dirty(), "back at what the file holds");
+
+        // One more press does nothing at all, and does not lose the way
+        // forward.
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(&text(&state), &passed[0]);
+
+        // And all the way forward again.
+        for want in passed.iter().skip(1) {
+            state.apply(Action::Redo { tab }, &w);
+            assert_eq!(&text(&state), want, "on the way forward");
+        }
+        assert!(state.docs[doc].is_dirty());
+        state.apply(Action::Redo { tab }, &w);
+        assert_eq!(&text(&state), passed.last().unwrap(), "nothing more to redo");
+    }
+
     /// A word typed is one undo, not one undo per letter. Moving the caret in
     /// the middle of it ends the run, so typing here and then over there is two
     /// things to take back, in the order they were done.
