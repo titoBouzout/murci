@@ -63,7 +63,28 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let h = full.height().max(1.0);
     // What a tab is worth when there is room, between the two the theme names.
     let (natural_min, natural_max) = (metrics.tab_min_width, metrics.tab_max_width);
-    let gap = metrics.tab_spacing;
+    // The air between two tabs, and where it is.
+    //
+    // While the window floats it is a gap: bar showing between two boxes, the
+    // same margin the strip keeps at its left edge. Against the edge of the
+    // screen it moves *inside* the tab, as a border along its right — the same
+    // width, in the bar's own colour, so it looks exactly like the gap it
+    // replaces and reads as one. The difference is what a click on it does: a
+    // gap is bar and answers nothing, and a border is part of the tab it is
+    // drawn on. Maximized there is then no pixel of the row that is not a tab,
+    // which is what "throw the pointer at the top of the screen" is worth —
+    // landing between two tabs and having nothing happen is the same miss as
+    // landing above them.
+    //
+    // Only the right, and on every tab including the last: the first tab is
+    // against the corner of the screen (`ui::render` drops the strip's left
+    // padding with the top one) and a border on both sides would be two gaps
+    // between neighbours.
+    let flush = super::fills_screen(ui);
+    let (gap, border) = match flush {
+        true => (0.0, metrics.tab_spacing),
+        false => (metrics.tab_spacing, 0.0),
+    };
 
     // The bar reads left to right: the tabs, then blank bar out to the corner
     // controls. That blank is the part that grows — the room the tabs did not
@@ -135,7 +156,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // cross sitting off to one side of it, which reads as a tab that has been
     // cut in half rather than as a button. So this is the floor, and past it
     // the strip scrolls.
-    let squeezed = CLOSE_BOX + metrics.tab_padding.right * 2.0;
+    //
+    // Plus the border, which is not part of the tab's face: what is squeezed
+    // down to a close box is what the user sees, and the strip beside it is the
+    // gap in another guise.
+    let squeezed = CLOSE_BOX + metrics.tab_padding.right * 2.0 + border;
 
     // What each tab would like to be, then what it gets. Shrinking is
     // proportional, so a bar of long names and short ones keeps looking like
@@ -145,7 +170,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // The name's own width, plus the padding at both ends, plus the close
     // square and the air before it — which is a padding too, so the mark is
     // spaced the same from the name as from the edge.
-    let reserved = metrics.tab_padding.horizontal() + CLOSE_BOX + metrics.tab_padding.right;
+    // — and the border, so a tab is the same width whether the air beside it is
+    // outside it or inside it.
+    let reserved =
+        metrics.tab_padding.horizontal() + CLOSE_BOX + metrics.tab_padding.right + border;
     let natural: Vec<f32> = state
         .win()
         .tabs
@@ -392,6 +420,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 index,
                 rect,
                 strip,
+                border,
                 active == Some(index),
                 false,
                 &response,
@@ -442,7 +471,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // the pointer is still travelling.
     if let Some((index, rect, response)) = carried {
         actions.extend(paint_tab(
-            state, ui, &painter, &font, index, rect, strip, true, true, &response,
+            state, ui, &painter, &font, index, rect, strip, border, true, true, &response,
         ));
         let centre = rect.center().x + scroll - strip.left();
         // Its neighbour's slot, measured the same way. One step per frame,
@@ -661,6 +690,7 @@ fn paint_tab(
     index: usize,
     rect: Rect,
     strip: Rect,
+    border: f32,
     active: bool,
     carried: bool,
     response: &egui::Response,
@@ -669,6 +699,12 @@ fn paint_tab(
     let theme = state.theme();
     let metrics = &theme.metrics;
     let tab = &state.win().tabs[index];
+    // What the tab *is*, and what it is *drawn as*. `rect` is the whole of it,
+    // which is what the pointer was tested against; the border along its right
+    // is left unpainted, so the bar's own colour shows through it and it reads
+    // as the gap between two tabs — see the top of `ui`. They are the same
+    // rectangle while the window floats, where the gap is real bar.
+    let face = Rect::from_min_max(rect.min, Pos2::new(rect.right() - border, rect.bottom()));
     let cx = super::Ctx {
         state,
         tab: Some(tab.id),
@@ -695,7 +731,7 @@ fn paint_tab(
             // Lifted: a shadow under it, so it reads as being above the row it
             // came out of rather than as having changed colour.
             painter.rect_filled(
-                rect.translate(Vec2::new(0.0, 1.0)),
+                face.translate(Vec2::new(0.0, 1.0)),
                 rounding,
                 Color32::from_black_alpha(60),
             );
@@ -712,7 +748,7 @@ fn paint_tab(
         // first line — and half of that is the most this can take. Towards
         // white rather than towards the text, because "lit" has to mean lit in
         // a light scheme too, where a step towards the text darkens.
-        painter.rect_filled(rect, rounding, theme.bg.lerp_to_gamma(Color32::WHITE, 0.03));
+        painter.rect_filled(face, rounding, theme.bg.lerp_to_gamma(Color32::WHITE, 0.03));
         // The line along the top that says which tab you are in. Not the
         // accent: a bar of grey names with one sky-blue stripe in it reads as a
         // warning, and the stripe is not information — the panel shape under it
@@ -720,13 +756,13 @@ fn paint_tab(
         // lifted towards the text just enough to be a highlight on the edge
         // rather than a mark on it.
         painter.rect_filled(
-            Rect::from_min_size(rect.left_top(), Vec2::new(rect.width(), 2.0)),
+            Rect::from_min_size(face.left_top(), Vec2::new(face.width(), 2.0)),
             metrics.top_rounding(metrics.tab_rounding),
             theme.bg.lerp_to_gamma(theme.text, 0.28),
         );
     } else {
         painter.rect_filled(
-            rect,
+            face,
             rounding,
             match response.hovered() {
                 true => theme.chrome_active,
@@ -757,8 +793,8 @@ fn paint_tab(
     // every dirty dot and close cross floating a point and a half above the
     // middle of its own tab.
     let close_center = Pos2::new(
-        rect.right() - metrics.tab_padding.right - CLOSE_BOX * 0.5,
-        rect.center().y,
+        face.right() - metrics.tab_padding.right - CLOSE_BOX * 0.5,
+        face.center().y,
     );
     // Two rects around the same centre: the one the affordance is *drawn* in,
     // which is what the name has to stop short of, and the slightly larger one
@@ -773,12 +809,12 @@ fn paint_tab(
         .map(|p| close_hit.contains(p) && strip.contains(p))
         .unwrap_or(false);
 
-    if rect.width() >= NAMED {
+    if face.width() >= NAMED {
         let label_rect = Rect::from_min_max(
-            rect.left_top() + Vec2::new(metrics.tab_padding.left, metrics.tab_padding.top),
+            face.left_top() + Vec2::new(metrics.tab_padding.left, metrics.tab_padding.top),
             Pos2::new(
                 close_box.left() - metrics.tab_padding.right,
-                rect.bottom() - metrics.tab_padding.bottom,
+                face.bottom() - metrics.tab_padding.bottom,
             ),
         );
         painter
@@ -813,7 +849,7 @@ fn paint_tab(
         cross(painter, close_center, theme.text);
     } else if dirty {
         painter.circle_filled(close_center, 3.5, theme.accent);
-    } else if response.hovered() && rect.width() >= NAMED {
+    } else if response.hovered() && face.width() >= NAMED {
         // The dim cross the rest of the tab's hover brings up, but only while
         // the tab is wide enough to have a name beside it. Squeezed past that
         // the tab *is* the close box: a cross appearing the moment the pointer

@@ -202,14 +202,19 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // shown, so the sidebar takes the full height and the tabs begin where the
     // text under them does. The tabs belong to the document, not to the window.
     //
-    // Air above the tabs — except when the window is against the edge of the
-    // screen, where the tabs take it. Flush with that edge a tab can be hit by
-    // throwing the pointer at the top of the screen, which is the whole reason
-    // a maximised browser's tabs sit there; a floating window has nothing to
-    // slam against, and the band of bar is what keeps it from looking like the
-    // tabs were cut off by the frame around them.
+    // Air above and to the left of the tabs — except when the window is against
+    // the edge of the screen, where the tabs take it. Flush with that edge a tab
+    // can be hit by throwing the pointer at the top of the screen, or into the
+    // corner, which is the whole reason a maximised browser's tabs sit there; a
+    // floating window has nothing to slam against, and the band of bar is what
+    // keeps it from looking like the tabs were cut off by the frame around them.
+    //
+    // The gaps *between* the tabs go the same way, and for the same reason: see
+    // `tabbar::ui`, where each tab keeps that much of itself as a border on its
+    // right instead, so there is nowhere along the strip that is bar rather than
+    // tab.
     let tabbar_padding = match fills_screen(ui) {
-        true => user::theme::Edges { top: 0.0, ..metrics.tabbar_padding },
+        true => user::theme::Edges { top: 0.0, left: 0.0, ..metrics.tabbar_padding },
         false => metrics.tabbar_padding,
     };
     egui::Panel::top(egui::Id::new(("tabbar", win)))
