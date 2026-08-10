@@ -4645,6 +4645,49 @@ mod tests {
         }
     }
 
+    /// What a copy in the text leaves on the clipboard — the leg of cut/copy/
+    /// paste that starts and ends in the editor, which is the one nobody thinks
+    /// to check because it is the one everybody uses.
+    ///
+    /// Every caret, not the primary: a multi-caret copy that took one selection
+    /// would quietly copy a document nobody is looking at.
+    #[test]
+    fn a_copy_in_the_text_takes_every_caret_along() {
+        use crate::state::tab::Caret;
+        let doc = crate::state::document::Document::new(
+            None,
+            ropey::Rope::from_str("one\ntwo\nthree"),
+        );
+        let mut view = EditorView::new(DocId::default());
+
+        // Selections: one line per caret, in document order.
+        view.set_carets(vec![
+            Caret { cursor: 3, anchor: 0, goal_col: None, primary: true },
+            Caret { cursor: 7, anchor: 4, goal_col: None, primary: false },
+        ]);
+        assert_eq!(copied_selection(&view, &doc), "one\ntwo");
+
+        // Nothing selected is not nothing to copy: it is the line the caret is
+        // on, terminator included — so pasting it back puts a line back.
+        view.set_carets(vec![Caret { cursor: 5, anchor: 5, goal_col: None, primary: true }]);
+        assert_eq!(copied_selection(&view, &doc), "");
+        assert_eq!(copied_lines(&view, &doc), "two\n");
+
+        // Two carets on one line are one line, not two copies of it…
+        view.set_carets(vec![
+            Caret { cursor: 4, anchor: 4, goal_col: None, primary: true },
+            Caret { cursor: 6, anchor: 6, goal_col: None, primary: false },
+        ]);
+        assert_eq!(copied_lines(&view, &doc), "two\n");
+
+        // …and two carets on two lines are both, in the order they are read.
+        view.set_carets(vec![
+            Caret { cursor: 1, anchor: 1, goal_col: None, primary: true },
+            Caret { cursor: 10, anchor: 10, goal_col: None, primary: false },
+        ]);
+        assert_eq!(copied_lines(&view, &doc), "one\nthree\n");
+    }
+
     /// The bar and the minimap are two strips side by side, not two drawn on
     /// top of each other: the bar keeps the window's edge, the map ends where
     /// the bar starts, and each answers for its own column — a press on the bar
@@ -4830,6 +4873,53 @@ mod tests {
     }
 }
 
+/// What a copy puts on the clipboard when something is selected: every caret's
+/// selection, in document order, one per line. Every caret — a copy that took
+/// only the primary's would be a copy of a document nobody is looking at.
+fn copied_selection(view: &EditorView, doc: &Document) -> String {
+    let len = doc.len_chars();
+    let parts: Vec<String> = view
+        .carets()
+        .iter()
+        .filter(|c| c.has_selection())
+        .map(|c| {
+            let (a, b) = c.range();
+            doc.text.slice(a.min(len)..b.min(len)).to_string()
+        })
+        .collect();
+    parts.join("\n")
+}
+
+/// And when nothing is selected: the line each caret is on, terminator
+/// included, the way every editor with this gesture behaves. A line two carets
+/// share is one line, not two copies of it, and the last line of a file gets
+/// the terminator it does not have on disk — a line pasted back without one is
+/// not a line.
+fn copied_lines(view: &EditorView, doc: &Document) -> String {
+    let len = doc.len_chars();
+    let text = &doc.text;
+    let mut out = String::new();
+    let mut last: Option<usize> = None;
+    for caret in view.carets() {
+        let line = text.char_to_line(caret.cursor.min(len));
+        if last == Some(line) {
+            continue;
+        }
+        last = Some(line);
+        let start = text.line_to_char(line);
+        let end = if line + 1 < text.len_lines() {
+            text.line_to_char(line + 1)
+        } else {
+            len
+        };
+        out.push_str(&text.slice(start..end).to_string());
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn handle_keys(
     cx: &Ctx<'_>,
     ui: &mut egui::Ui,
@@ -4851,50 +4941,8 @@ fn handle_keys(
 
     // Every caret's selection, in document order, one per line — the shape a
     // paste back into the same carets round-trips through.
-    let selected_text = || -> String {
-        let len = doc.len_chars();
-        let parts: Vec<String> = view
-            .carets()
-            .iter()
-            .filter(|c| c.has_selection())
-            .map(|c| {
-                let (a, b) = c.range();
-                doc.text.slice(a.min(len)..b.min(len)).to_string()
-            })
-            .collect();
-        parts.join("\n")
-    };
-
-    // Nothing selected is not nothing to copy: it is the line the caret is on,
-    // terminator included, the way every editor with this gesture behaves.
-    // Every caret's line, in document order — a caret is never one — and a
-    // line two carets share is one line, not two copies of it.
-    let caret_lines = || -> String {
-        let len = doc.len_chars();
-        let text = &doc.text;
-        let mut out = String::new();
-        let mut last: Option<usize> = None;
-        for caret in view.carets() {
-            let line = text.char_to_line(caret.cursor.min(len));
-            if last == Some(line) {
-                continue;
-            }
-            last = Some(line);
-            let start = text.line_to_char(line);
-            let end = if line + 1 < text.len_lines() {
-                text.line_to_char(line + 1)
-            } else {
-                len
-            };
-            out.push_str(&text.slice(start..end).to_string());
-            // The last line of a file has no terminator of its own, and a line
-            // pasted back without one is not a line.
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-        }
-        out
-    };
+    let selected_text = || copied_selection(view, doc);
+    let caret_lines = || copied_lines(view, doc);
 
     for event in events {
         match event {

@@ -493,26 +493,34 @@ pub fn clipboard(actions: &Sender<Action>, op: ClipOp, paths: Vec<PathBuf>) {
 pub fn paste_into(actions: &Sender<Action>, view: crate::state::tab::TabId) {
     let actions = actions.clone();
     std::thread::spawn(move || {
-        let paths = read_clipboard().map(|(_, paths)| paths).unwrap_or_default();
-        // Cut or copy makes no difference to a document: a path typed out is
-        // not the file moving anywhere, and the cut stays on the clipboard for
-        // whoever pastes it somewhere it does mean that.
-        let _ = actions.send(match paths.is_empty() {
-            // Nothing of ours on it: it is text, or it is nothing, and egui
-            // reads text on every platform better than we would.
-            true => Action::Clipboard(ClipOp::Paste),
-            false => Action::Edit {
-                tab: view,
-                op: crate::state::tab::EditOp::Paste(
-                    paths
-                        .iter()
-                        .map(|path| path.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                ),
-            },
-        });
+        let _ = actions.send(paste_into_action(view, read_clipboard()));
     });
+}
+
+/// What a paste into a document comes to. The other half of `plan_paste`, for
+/// the other place a paste can land, and pure for the same reason.
+fn paste_into_action(
+    view: crate::state::tab::TabId,
+    clipboard: Option<(bool, Vec<PathBuf>)>,
+) -> Action {
+    // Cut or copy makes no difference to a document: a path typed out is not
+    // the file moving anywhere, and the cut stays on the clipboard for whoever
+    // pastes it somewhere it does mean that.
+    match clipboard.map(|(_, paths)| paths).unwrap_or_default() {
+        // Nothing of ours on it: it is text, or it is nothing, and egui reads
+        // text on every platform better than we would.
+        paths if paths.is_empty() => Action::Clipboard(ClipOp::Paste),
+        paths => Action::Edit {
+            tab: view,
+            op: crate::state::tab::EditOp::Paste(
+                paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        },
+    }
 }
 
 fn put(actions: &Sender<Action>, cut: bool, paths: Vec<PathBuf>) {
@@ -886,10 +894,32 @@ fn uri_to_path(uri: &str) -> Option<PathBuf> {
 /// that can just happen and the part the user has to answer for.
 fn paste(actions: &Sender<Action>, target: PathBuf) {
     let dir = container(&target);
-    let Some((cut, paths)) = read_clipboard() else {
-        let _ = actions.send(Action::Status("clipboard has no files".into()));
-        return;
+    for action in plan_paste(read_clipboard(), &dir) {
+        // A cut is spent once it is pasted, exactly as in a file manager.
+        if matches!(&action, Action::PastePaths { cut: true, .. }) {
+            if let Ok(mut slot) = FALLBACK.lock() {
+                *slot = None;
+            }
+        }
+        let _ = actions.send(action);
+    }
+}
+
+/// What a paste into `dir` comes to, as the actions it produces: the part that
+/// can just happen, the part the user has to answer for, and what to say about
+/// it. A pure decision over what the clipboard turned out to hold — the one
+/// place that decides what "paste here" means, and the one thing worth testing
+/// about it.
+///
+/// Reads the filesystem (is this a folder, is that name taken) and so belongs
+/// on this thread, never the UI one.
+fn plan_paste(clipboard: Option<(bool, Vec<PathBuf>)>, dir: &Path) -> Vec<Action> {
+    // Text, or nothing: whatever is on the clipboard, it is not files, and a
+    // folder is not a place to put text.
+    let Some((cut, paths)) = clipboard else {
+        return vec![Action::Status("clipboard has no files".into())];
     };
+    let mut out: Vec<Action> = Vec::new();
     let mut ready: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut conflicts: Vec<Landing> = Vec::new();
     for from in paths {
@@ -897,7 +927,7 @@ fn paste(actions: &Sender<Action>, target: PathBuf) {
         let to = dir.join(name);
         // A folder cannot be pasted into itself, and would copy forever trying.
         if from.is_dir() && dir.starts_with(&from) {
-            let _ = actions.send(Action::Error(format!(
+            out.push(Action::Error(format!(
                 "cannot paste {} into itself",
                 from.display()
             )));
@@ -921,25 +951,17 @@ fn paste(actions: &Sender<Action>, target: PathBuf) {
     let pasted = ready.len();
     let asked = conflicts.len();
     if !ready.is_empty() {
-        let _ = actions.send(Action::PastePaths { cut, items: ready });
+        out.push(Action::PastePaths { cut, items: ready });
     }
     if !conflicts.is_empty() {
-        let _ = actions.send(Action::PasteConflict {
-            cut,
-            items: conflicts,
-        });
-    }
-    if cut && pasted + asked > 0 {
-        // A cut is spent once it is pasted, exactly as in a file manager.
-        if let Ok(mut slot) = FALLBACK.lock() {
-            *slot = None;
-        }
+        out.push(Action::PasteConflict { cut, items: conflicts });
     }
     // What is being asked about speaks for itself, in a dialog; this reports
     // only what happened without asking.
     if pasted > 0 || asked == 0 {
-        let _ = actions.send(Action::Status(format!("pasted {pasted} into {}", dir.display())));
+        out.push(Action::Status(format!("pasted {pasted} into {}", dir.display())));
     }
+    out
 }
 
 /// The first name beside `path` that nothing is using: `notes.txt` ->
@@ -1120,5 +1142,125 @@ mod tests {
             read_clipboard(),
             Some((false, vec![PathBuf::from("/tmp/a b.txt")]))
         );
+    }
+
+    /// Every way a cut or a copy can reach a paste, from every place one can
+    /// start: the desktop's file manager, this editor's sidebar, and its text.
+    ///
+    /// The clipboard is the one thing all three share, and what it holds is the
+    /// whole of what a paste has to go on — files with a cut/copy flag, or
+    /// something that is not files at all. So the matrix is that value against
+    /// the two places a paste can land, and it is driven here rather than
+    /// through the desktop: a test that actually cut and pasted would be a test
+    /// that clobbers whatever the person running it had copied.
+    ///
+    /// The three sources differ only in what they leave behind:
+    ///   - a file manager: files, cut or copied, and no text at all
+    ///   - the sidebar: the same, since `put` writes the same formats
+    ///   - the editor: text, which is no files
+    #[test]
+    fn every_cut_copy_and_paste_between_the_desktop_the_sidebar_and_the_text() {
+        let root = std::env::temp_dir().join(format!("te-paste-{}", std::process::id()));
+        let dir = root.join("into");
+        let other = root.join("from");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let file = other.join("a.rs");
+        std::fs::write(&file, "").unwrap();
+        let folder = other.join("sub");
+        std::fs::create_dir_all(&folder).unwrap();
+
+        // What each source leaves on the clipboard.
+        let file_manager_cut = Some((true, vec![file.clone()]));
+        let file_manager_copy = Some((false, vec![file.clone()]));
+        // The sidebar's cut and copy are the same two: `put` writes the same
+        // formats a file manager does, which is why they interchange at all.
+        let sidebar_cut = file_manager_cut.clone();
+        let sidebar_copy = file_manager_copy.clone();
+        // And the editor leaves text, which is no files.
+        let editor_text: Option<(bool, Vec<PathBuf>)> = None;
+
+        let view = crate::state::tab::TabId(1);
+        let moves = |actions: &[Action], cut: bool, to: &Path| {
+            actions.iter().any(|action| {
+                matches!(action, Action::PastePaths { cut: c, items }
+                    if *c == cut && items.iter().any(|(_, landing)| landing == to))
+            })
+        };
+        let says = |actions: &[Action], what: &str| {
+            actions.iter().any(|action| {
+                matches!(action, Action::Status(msg) if msg.contains(what))
+            })
+        };
+        let typed = |action: &Action| match action {
+            Action::Edit { op: crate::state::tab::EditOp::Paste(text), .. } => Some(text.clone()),
+            _ => None,
+        };
+
+        // ---- into the sidebar ------------------------------------------
+        // A cut moves, a copy copies, and both land under the folder pasted
+        // into. The difference is one flag, which is what the fs worker reads
+        // to decide between a rename and a copy.
+        for (from, cut) in [(&file_manager_cut, true), (&sidebar_cut, true)] {
+            let actions = plan_paste(from.clone(), &dir);
+            assert!(moves(&actions, cut, &dir.join("a.rs")));
+            assert!(says(&actions, "pasted 1"));
+        }
+        for from in [&file_manager_copy, &sidebar_copy] {
+            let actions = plan_paste(from.clone(), &dir);
+            assert!(moves(&actions, false, &dir.join("a.rs")));
+        }
+        // Text in the sidebar is nothing to paste: a folder is not a place to
+        // put a sentence, and saying so beats doing nothing.
+        let actions = plan_paste(editor_text.clone(), &dir);
+        assert!(says(&actions, "clipboard has no files"));
+        assert!(!actions.iter().any(|a| matches!(a, Action::PastePaths { .. })));
+
+        // ---- into the sidebar, where it already is ---------------------
+        // A file cut and pasted into the folder it is in has not moved, so
+        // nothing happens; copied there it is the duplicate that was asked for,
+        // beside itself under a free name.
+        let actions = plan_paste(file_manager_cut.clone(), &other);
+        assert!(!actions.iter().any(|a| matches!(a, Action::PastePaths { .. })));
+        assert!(says(&actions, "pasted 0"));
+        let actions = plan_paste(file_manager_copy.clone(), &other);
+        assert!(moves(&actions, false, &other.join("a copy.rs")));
+
+        // A name already taken is a question, never an overwrite.
+        std::fs::write(dir.join("a.rs"), "").unwrap();
+        let actions = plan_paste(file_manager_copy.clone(), &dir);
+        assert!(actions.iter().any(|a| matches!(a, Action::PasteConflict { .. })));
+        assert!(!actions.iter().any(|a| matches!(a, Action::PastePaths { .. })));
+        crate::workers::delete::file(&dir.join("a.rs")).unwrap();
+
+        // And a folder cannot be pasted inside itself, however it got there.
+        let inside = folder.join("deeper");
+        std::fs::create_dir_all(&inside).unwrap();
+        let actions = plan_paste(Some((false, vec![folder.clone()])), &inside);
+        assert!(actions.iter().any(|a| matches!(a, Action::Error(_))));
+        assert!(!actions.iter().any(|a| matches!(a, Action::PastePaths { .. })));
+
+        // ---- into the text ---------------------------------------------
+        // Files become their paths, one per line, whether they were cut or
+        // copied and whoever cut them: a path typed into a document is not the
+        // file moving anywhere, so the cut stays on the clipboard for a paste
+        // that does mean that.
+        for from in [&file_manager_cut, &file_manager_copy, &sidebar_cut, &sidebar_copy] {
+            let action = paste_into_action(view, from.clone());
+            assert_eq!(typed(&action).as_deref(), Some(file.display().to_string().as_str()));
+        }
+        let two = Some((false, vec![file.clone(), folder.clone()]));
+        assert_eq!(
+            typed(&paste_into_action(view, two)).as_deref(),
+            Some(format!("{}\n{}", file.display(), folder.display()).as_str())
+        );
+        // Text in the text is the ordinary paste, and it goes back to the
+        // backend: it reads text on every platform, and ours reads files.
+        assert!(matches!(
+            paste_into_action(view, editor_text),
+            Action::Clipboard(ClipOp::Paste)
+        ));
+
+        crate::workers::delete::dir_all(&root).ok();
     }
 }
