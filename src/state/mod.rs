@@ -7096,8 +7096,18 @@ impl AppState {
         // `saving` is what says the write is in flight; the reply says what
         // the file holds when it lands. Between the two, a notification about
         // this path is about a file we are in the middle of writing.
-        self.saving.insert(path.clone(), doc.history.state());
+        let state = doc.history.state();
+        self.saving.insert(path.clone(), state);
         w.fs.write_file(path, doc.text.clone());
+        // And the run of typing ends here, whatever the clock says. A save
+        // names a state — this one — and the next character would otherwise
+        // join the transaction that state is the end of, mint it a new name,
+        // and leave the text that was written unreachable: undo would step
+        // straight past it to before the run began. Saving is as deliberate as
+        // a pause, and it is the state the user is most likely to want back.
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            doc.history.end_run();
+        }
     }
 
     /// Take the trailing whitespace off the lines that have been edited, as one
@@ -14819,6 +14829,55 @@ mod tests {
             "\n",
             "the step behind the buffer survived the question"
         );
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// A save ends the run of typing it went out in the middle of. Type,
+    /// Ctrl+S, type on within the same breath: the second run would otherwise
+    /// join the first, and the state that was written would stop being a state
+    /// at all — one Ctrl+Z would step straight past what is on disk to before
+    /// the typing began, and nothing could get back to it.
+    #[test]
+    fn a_save_ends_the_run_it_went_out_in() {
+        let (w, rx) = Workers::new();
+        let dir = std::env::temp_dir().join(format!("te-undo-save-run-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.canonicalize().unwrap();
+        let path = dir.join("a.rs");
+        std::fs::write(&path, "\n").unwrap();
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded {
+                path: path.clone(),
+                text: "\n".into(),
+                disk: Some(crate::workers::fs::mark("\n")),
+            },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+
+        // A run of typing, saved part of the way through, and carried on with
+        // straight away — well inside the window two keystrokes join in.
+        state.apply(Action::Edit { tab, op: EditOp::Insert("a".into()) }, &w);
+        state.apply(Action::Save, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("b".into()) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "ab\n");
+        assert_eq!(
+            state.docs[doc].history.steps().len(),
+            2,
+            "the save ended the run the way a pause would"
+        );
+        assert!(pump(&mut state, &w, &rx, |state| state.saving.is_empty()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\n");
+        assert!(state.docs[doc].is_dirty(), "the b is not on disk");
+
+        // And one step back is what was written, exactly.
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a\n");
+        assert!(!state.docs[doc].is_dirty(), "which is what the file holds");
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
