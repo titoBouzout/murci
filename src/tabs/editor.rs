@@ -1659,14 +1659,11 @@ fn draw(
             egui::Sense::click_and_drag(),
         );
         if handle.hovered() || handle.dragged() {
+            // The cursor is the whole hint, here as at the sidebar's edge: a
+            // rule lit up along the edge under the pointer says a second time
+            // what the pointer already says, and it says it *over the document*
+            // — a line down the text that is not in the text.
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            full_painter.line_segment(
-                [
-                    Pos2::new(rail.rect.left() + 0.5, rect.top()),
-                    Pos2::new(rail.rect.left() + 0.5, rect.bottom()),
-                ],
-                Stroke::new(1.0, theme.accent),
-            );
         }
         if handle.dragged() {
             if let Some(pos) = handle.interact_pointer_pos() {
