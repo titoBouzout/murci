@@ -40,13 +40,17 @@
 //! syntax — so the rule is rewritten as the `set` of those two that `syntect`
 //! would have built. See [`unpop_embeds`].
 //!
-//! ### What is left
+//! ### `version: 2` and `embed_scope`
 //!
-//! What none of this fixes is the five behaviour changes `version: 2` makes
-//! to `embed_scope`, `set` and `clear_scopes`. Those live in the parser, and
-//! `syntect` implements the version 1 reading of all five. They are subtle
-//! (a scope that stacks where it should replace) rather than structural, and
-//! the set is far better off with them than without the definitions.
+//! Most of what `version: 2` changes is scope stacking, which lives in the
+//! parser — `vendor/syntect` implements it, and `SyntaxReference::version` is
+//! how it knows. One of the six belongs here as well: in version 2 an
+//! `embed_scope` *replaces* the embedded syntax's own scope instead of
+//! stacking with it, which is done by entering that syntax at `__main` rather
+//! than `main`. `syntect` does that for an `embed` it reads, and cannot for
+//! one this module has rewritten into a `set` — so [`unpop_embed`] writes the
+//! sub-context into the reference itself. That is the case that matters most:
+//! HTML's `<script>` is a pop+embed, and HTML declares version 2.
 //!
 //! `branch`/`fail` used to be a third, taken as far as a rewrite could take
 //! it — the first reading, with the `fail` rules dropped. It is not here any

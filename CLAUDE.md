@@ -376,7 +376,7 @@ what is active, so the same name works from a chord and from a right-click.
    Ctrl+V silently stops seeing a clipboard that holds files, or every
    definition that branches goes back to colouring `color: red` as
    `invalid.illegal`. `vendor/egui-winit` is upstream with nine lines changed;
-   `vendor/syntect` is upstream with four changes in the parser. So upgrading `eframe`, `egui` or that crate is not done until
+   `vendor/syntect` is upstream with six changes in the parser. So upgrading `eframe`, `egui` or that crate is not done until
    the patch is back on the new version.
    - **Re-vendor and re-apply by hand**, following `vendor/PATCH.md` — which
      carries the diff, the exact commands and what to check. By hand on
@@ -392,6 +392,12 @@ what is active, so the same name works from a chord and from a right-click.
      what a line costs before and after. The parser is the frame loop's
      supplier, and a change there that quietly doubles it is the kind nothing
      else notices.
+   - **`make conformance` too**, which parses upstream's own test corpus — 8 MB
+     of sample code in a couple of hundred languages — with the prefilter
+     checking every search it skips against the engine it skipped. The tests
+     here are written against definitions somebody chose; that is written
+     against all of them, and it is what caught a prefilter that skipped a
+     search it should not have, in OCaml, after everything else passed.
    - **Run `make clipboard` afterwards.** The patch exists so a clipboard
      holding files and no text can be pasted at all, and those tests are the
      only ones that touch a real clipboard — the guard proves the lines are
@@ -435,13 +441,16 @@ assets/           laid out as the user folder is, so a template and the file it
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
   desktop/        text-editor.{desktop,svg}: Linux desktop integration
 .syntaxes/        the build's cache of upstream's definitions, keyed by the
-                  commit they came from. Untracked; `make syntaxes` refreshes
+                  commit they came from, and `Tests/`, upstream's own sample
+                  code per language — not compiled into anything, read by
+                  `make conformance`. Untracked; `make syntaxes` refreshes
 vendor/           two dependencies of ours. `egui-winit` is a *patch* — nine
                   lines, so Ctrl+V is visible when the clipboard holds files
                   and no text; `vendor/PATCH.md` is why. `syntect` is a
                   *fork*: `branch`/`fail` implemented, a literal prefilter,
                   one region clone per token instead of per pattern, merging
-                  an already-linked set, and a dump writer. Its record is
+                  an already-linked set, a dump writer, and the `version:` a
+                  definition declares. Its record is
                   `vendor/syntect/FORK.md`, and every change site is marked
                   `TEXT-EDITOR FORK` — grep is the diff.
 ```
@@ -619,6 +628,7 @@ make            # release build
 make run        # build, then open this folder in the editor
 make check      # debug build + clippy
 make bench      # what a line of colouring costs, in microseconds
+make conformance # the parser over upstream's own test corpus, prefilter checked
 make clipboard  # the clipboard tests: they take the clipboard, so they are
                 # `#[ignore]`d and never run by `cargo test` or `make check`
 make install    # -> $INSTALL_DIR (one portable folder) plus a .desktop entry

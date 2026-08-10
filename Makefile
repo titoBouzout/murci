@@ -77,6 +77,15 @@ syntaxes:
 bench:
 	$(CARGO) test --release -- --ignored --nocapture what_a_line_costs
 
+# The parser over upstream's own test corpus: 8 MB of sample code in a couple
+# of hundred languages, written by the people who write the definitions. Debug,
+# because the point is the `debug_assert` that puts every search the prefilter
+# skipped to the engine it skipped — a release build has no assertion in it.
+# `#[ignore]`d and named, because half a minute is too long to spend on every
+# `cargo test`.
+conformance:
+	$(CARGO) test -- --ignored --nocapture the_parser_agrees_with_the_engine
+
 clean:
 	$(CARGO) clean
 

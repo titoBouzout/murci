@@ -277,7 +277,10 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
         .trim()
         .to_string(),
     };
-    if !want.is_empty() && want == have && packages.is_dir() {
+    // The corpus counts as part of being up to date: a cache from before it
+    // was fetched has the definitions and none of the tests, and the download
+    // is what puts them there.
+    if !want.is_empty() && want == have && packages.is_dir() && cache.join("Tests").is_dir() {
         return format!("up to date at {}", &want[..want.len().min(12)]);
     }
 
@@ -315,10 +318,10 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
         };
     }
 
-    // Only the definitions, and only after the download succeeded: the cache
-    // is replaced when there is something to replace it with, never emptied
-    // first and then found to be unfillable. The rest of the archive is
-    // snippets, themes, completions and a few thousand test files.
+    // The definitions, and only after the download succeeded: the cache is
+    // replaced when there is something to replace it with, never emptied first
+    // and then found to be unfillable. The rest of the archive is snippets,
+    // themes and completions.
     let mut files = Vec::new();
     collect(&unpacked, &mut files);
     let _ = std::fs::remove_dir_all(packages);
@@ -327,6 +330,27 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
             continue;
         };
         let target = packages.join(rel);
+        if let Some(dir) = target.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::copy(file, &target);
+    }
+
+    // And upstream's own tests, which are the only oracle there is for what
+    // these definitions are *supposed* to colour things. They are not compiled
+    // into anything — 8 MB of sample code in a couple of hundred languages —
+    // and nothing reads them at runtime; `make conformance` parses the lot,
+    // which is how a prefilter that skips a search it should not get caught.
+    // See `the_parser_agrees_with_the_engine_over_upstreams_own_tests`.
+    let tests_at = cache.join("Tests");
+    let mut tests = Vec::new();
+    collect_tests(&unpacked, &mut tests);
+    let _ = std::fs::remove_dir_all(&tests_at);
+    for file in &tests {
+        let Ok(rel) = file.strip_prefix(&unpacked) else {
+            continue;
+        };
+        let target = tests_at.join(rel);
         if let Some(dir) = target.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -342,6 +366,25 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
             files.len(),
             &want[..want.len().min(12)]
         ),
+    }
+}
+
+/// Upstream's syntax tests: a file of sample code per language, with the
+/// scopes it should come out with written in the comments.
+fn collect_tests(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            collect_tests(&path, out);
+        } else if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("syntax_test"))
+        {
+            out.push(path);
+        }
     }
 }
 
