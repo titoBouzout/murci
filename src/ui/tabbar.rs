@@ -350,6 +350,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // The one the pointer is carrying, if any: it is drawn last, over its
     // neighbours, and it follows the pointer rather than its slot.
     let mut carried: Option<(usize, Rect, egui::Response)> = None;
+    // And the one that has been carried out of the bar altogether, which is
+    // drawn somewhere else entirely — see `ghost` below.
+    let mut ghost: Option<(usize, Rect, egui::Response)> = None;
+    // How far the pointer has to take a tab out of the bar's own band before it
+    // stops being a tab in this row. One bar's height: far enough that shuffling
+    // along the row, or overshooting it by a hair, is still a reorder, and near
+    // enough that a tab on its way to another window leaves at once. A number
+    // out of the theme rather than one typed here, so it follows the bar it is
+    // measured against when the chrome is scaled.
+    let detach = metrics.tabbar_height;
 
     for index in 0..count {
         let tab = &state.win().tabs[index];
@@ -381,22 +391,45 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             }
         }
         let dragging = response.dragged();
+        // How far out of the bar's band the pointer has taken it. Vertically
+        // only: this row runs across the window, so travel *along* it is the
+        // reorder the bar is for, and only travel away from it says the tab is
+        // going somewhere that is not this row.
+        let away = match dragging {
+            true => response.interact_pointer_pos().map_or(0.0, |p| {
+                (full.top() - p.y).max(p.y - full.bottom()).max(0.0)
+            }),
+            false => 0.0,
+        };
+        let detached = away > detach;
         let rect = match (dragging, response.interact_pointer_pos()) {
             (true, Some(pos)) => {
                 let grab = ui
                     .data(|d| d.get_temp::<f32>(grab_id))
                     .unwrap_or(width * 0.5);
-                let rect =
-                    Rect::from_min_size(Pos2::new(pos.x - grab, full.top()), Vec2::new(width, h));
-                // While the pointer has it, *it* is where the tab is: the
-                // animation is told so, with no time to take about it, so that
-                // letting go eases from where the tab was let go of rather
-                // than from wherever it would have slid to on its own.
-                ui.ctx().animate_value_with_time(
-                    ui.id().with(("tab_slot", tab.id)),
-                    rect.left() + scroll - strip.left(),
-                    0.0,
-                );
+                // Detached it follows the pointer in both axes — it is no
+                // longer a tab lying in a strip — and in the strip it stays on
+                // the strip's own line, where the row it is being shuffled
+                // through is.
+                let top = match detached {
+                    true => pos.y - h * 0.5,
+                    false => full.top(),
+                };
+                let rect = Rect::from_min_size(Pos2::new(pos.x - grab, top), Vec2::new(width, h));
+                // While the pointer has it *in the row*, it is where the tab
+                // is: the animation is told so, with no time to take about it,
+                // so that letting go eases from where the tab was let go of
+                // rather than from wherever it would have slid to on its own.
+                // Detached, it is not in the row at all and the slot is left to
+                // animate on its own, so the gap it came out of is where it
+                // slides back to when the pointer brings it home.
+                if !detached {
+                    ui.ctx().animate_value_with_time(
+                        ui.id().with(("tab_slot", tab.id)),
+                        rect.left() + scroll - strip.left(),
+                        0.0,
+                    );
+                }
                 rect
             }
             _ => rect,
@@ -409,7 +442,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         let visible = rect.intersects(strip);
 
         if dragging {
-            carried = Some((index, rect, response.clone()));
+            match detached {
+                true => ghost = Some((index, rect, response.clone())),
+                false => carried = Some((index, rect, response.clone())),
+            }
             actions.extend(carrying(state, ui, &response));
         } else if visible {
             actions.extend(paint_tab(
@@ -482,6 +518,32 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         } else if index + 1 < count && centre > slots[index + 1] + widths[index + 1] * 0.5 {
             actions.push(Action::MoveTab { from: index, to: index + 1 });
         }
+    }
+
+    // Carried out of the bar: the tab is drawn under the pointer, wherever the
+    // pointer has gone, faded — the dragged image a browser gives you, which
+    // says the pointer is holding this particular tab without pretending the
+    // tab is still lying in a row it has left. The row does not shuffle for it
+    // while it is out there (nothing above pushed a `MoveTab`), and the gap it
+    // came out of stays open as the place it drops back into.
+    //
+    // Its own layer, above the document and clipped to nothing: the strip's
+    // painter is clipped to the strip, which is exactly what this is outside
+    // of. A pointer that leaves the *window* is past what any painter of ours
+    // can reach — there `carrying` sets the cursor shape, which is the only
+    // mark another window's screen will show.
+    if let Some((index, rect, response)) = ghost {
+        let mut painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new(("carried-tab", state.win().id.0)),
+        ));
+        // Enough of the tab to read its name and know which one is in the hand,
+        // little enough that what it is over is still legible — it is passing
+        // over the document, not landing on it.
+        painter.set_opacity(0.75);
+        actions.extend(paint_tab(
+            state, ui, &painter, &font, index, rect, rect, border, true, true, &response,
+        ));
     }
 
     // No hairline under the bar. The browsers draw one and break it at the
@@ -689,7 +751,12 @@ fn paint_tab(
     font: &FontId,
     index: usize,
     rect: Rect,
-    strip: Rect,
+    // What the tab may draw inside, and what a pointer has to be within for the
+    // close mark to answer it. The strip for a tab lying in the row, so a name
+    // cannot spill past the end of the bar; the tab's own rect for one carried
+    // out of the row, which is drawn on a layer of its own and is deliberately
+    // nowhere near the strip.
+    clip: Rect,
     border: f32,
     active: bool,
     carried: bool,
@@ -804,10 +871,14 @@ fn paint_tab(
     // `reserved` width the strip is laid out with was quietly a lie.
     let close_box = Rect::from_center_size(close_center, Vec2::splat(CLOSE_BOX));
     let close_hit = Rect::from_center_size(close_center, Vec2::splat(CLOSE_BOX + 3.0));
-    let close_hovered = ui
-        .input(|i| i.pointer.hover_pos())
-        .map(|p| close_hit.contains(p) && strip.contains(p))
-        .unwrap_or(false);
+    // And never while the tab is in the pointer's hand: a carried tab travels
+    // *under* the pointer, so the cross would light up under it for the whole
+    // drag and offer a click that the button being down makes impossible.
+    let close_hovered = !carried
+        && ui
+            .input(|i| i.pointer.hover_pos())
+            .map(|p| close_hit.contains(p) && clip.contains(p))
+            .unwrap_or(false);
 
     if face.width() >= NAMED {
         let label_rect = Rect::from_min_max(
@@ -818,7 +889,7 @@ fn paint_tab(
             ),
         );
         painter
-            .with_clip_rect(label_rect.intersect(strip))
+            .with_clip_rect(label_rect.intersect(clip))
             .text(
                 // The same middle the cross beside it is on, so a tab's name,
                 // its close cross and the buttons at the end of the bar all sit
