@@ -1813,6 +1813,20 @@ impl AppState {
                     at: std::time::Instant::now(),
                 });
             }
+            Action::PathsToNewWindow(paths) => {
+                if paths.is_empty() {
+                    return;
+                }
+                let to = self.open_window();
+                self.take_paths(paths, to, w);
+            }
+            Action::TakePaths(paths) => {
+                if paths.is_empty() {
+                    return;
+                }
+                let here = self.win().id;
+                self.take_paths(paths, here, w);
+            }
             Action::Carrying(carried) => self.carrying = carried,
             Action::TakeDropped(to) => {
                 let Some(drop) = self.pending_drop.take() else { return };
@@ -1844,11 +1858,10 @@ impl AppState {
                     // Rows dropped where no window is: a window is what they
                     // were dropped *into*, so one is opened for them. The same
                     // answer a tab gets, and the same one the desktop gives when
-                    // a folder is dropped on a program that is not running.
-                    Dropped::Paths(paths) => {
-                        let to = self.open_window();
-                        self.take_paths(paths, to, w);
-                    }
+                    // a folder is dropped on a program that is not running —
+                    // and the same one rows let go of over the window they came
+                    // from get, which is why it is one arm and not two.
+                    Dropped::Paths(paths) => self.apply(Action::PathsToNewWindow(paths), w),
                 }
             }
             Action::NewWindow => {

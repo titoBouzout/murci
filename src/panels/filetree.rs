@@ -400,6 +400,17 @@ impl Panel for FileTreePanel {
         // anything else is being held; outside, whatever it is has left for
         // another window.
         let outside = pointer.is_some_and(|at| !ui.ctx().viewport_rect().contains(at));
+        // The sidebar itself, not the room this panel was given inside it: the
+        // frame's inner margin is the sidebar's own padding, and a row let go of
+        // on that margin was let go of on the sidebar and not past it.
+        let sidebar = {
+            let pad = metrics.sidebar_padding;
+            let room = ui.max_rect();
+            egui::Rect::from_min_max(
+                room.min - Vec2::new(pad.left, pad.top),
+                room.max + Vec2::new(pad.right, pad.bottom),
+            )
+        };
 
         // Where a row in the list actually lands, taken from the first one
         // drawn rather than worked out again. A scroll area rounds the origin
@@ -743,6 +754,28 @@ impl Panel for FileTreePanel {
             ));
         }
 
+        // Where the gesture would land if it were let go now. Asked once, and
+        // it decides all three things that follow: whether what is being
+        // carried lines up with the list, whether the reorder below is on at
+        // all, and what letting go actually does.
+        let landing = pointer
+            .map(|at| {
+                let list = out.inner_rect;
+                // The first y past the last row. Below it is the tree's blank:
+                // sidebar that is not a row, which is the one place in it that
+                // is not already about some file.
+                let end = list.top() - out.state.offset.y + rows.len() as f32 * pitch;
+                match (outside, sidebar.contains(at), list.contains(at) && at.y < end) {
+                    (true, _, _) => Landing::Away,
+                    (_, false, _) => Landing::Window,
+                    (_, _, true) => Landing::Rows,
+                    _ => Landing::Blank,
+                }
+            })
+            // No pointer at all — another program took it. Nothing has landed
+            // anywhere, which is what the list itself means here.
+            .unwrap_or(Landing::Rows);
+
         // A row on its way somewhere: out of the window, or up the list. The
         // rows themselves are drawn under the pointer, faded, wherever it has
         // taken them — over the list, over the document, over the tabs — which
@@ -767,17 +800,23 @@ impl Panel for FileTreePanel {
                     false => egui::CursorIcon::Grabbing,
                 });
             }
-            if let Some(at) = pointer.filter(|_| down && !lost && !outside) {
-                let visible = out.inner_rect;
-                let lane = lane.unwrap_or(visible.x_range());
-                // In the list's own lane while the pointer is still over the
-                // list: a row lifted out of a list must not step sideways as it
-                // goes, and over the list it is still a row of it — on its way
-                // to a place in it, or on its way out. Off the list it is not in
-                // any lane and follows the pointer in both axes, the way a tab
-                // does once it has left its bar.
-                let over_list = visible.contains(at);
-                let (x, width) = match over_list {
+            if let Some(at) = pointer.filter(|_| down && !lost && landing != Landing::Away) {
+                let lane = lane.unwrap_or(out.inner_rect.x_range());
+                // The block lines itself up with the list exactly where letting
+                // go would put it *in* the list, and follows the pointer freely
+                // everywhere else. A root being reordered is over the rows it is
+                // being placed between, so it lines up there; anything else over
+                // those rows is only passing across them — snapping it into the
+                // column would say it was about to land on the row under it,
+                // which is not a thing this list does. The blank under the last
+                // row is the one place a row can be dropped *into* the tree, so
+                // that is where it lines up.
+                let magnet = match landing {
+                    Landing::Rows => drag.is_some(),
+                    Landing::Blank => true,
+                    _ => false,
+                };
+                let (x, width) = match magnet {
                     true => (lane.min, lane.span()),
                     false => (at.x - held.grab.x, held.width),
                 };
@@ -792,11 +831,28 @@ impl Panel for FileTreePanel {
                     theme,
                 );
             }
-            // Let go of outside: the rows go to whichever window was under the
+            // Let go: what that means is where it landed.
+            //
+            // Outside the window the rows go to whichever window was under the
             // pointer, and `DropPaths` waits for one to say so — the same wait,
-            // and the same answer when nobody does, that a tab gets.
-            if !down && outside {
-                actions.push(Action::DropPaths(held.paths.clone()));
+            // and the same answer when nobody does, that a tab gets. Inside it
+            // but out of the sidebar — over the tabs, the document — there is
+            // nothing to wait for, since the window under the pointer is this
+            // one and it already has them: they become a window of their own,
+            // exactly as a tab pulled into the middle of the screen does. On the
+            // blank under the last row they are given to *this* tree, a folder
+            // as a root of it and a file opened here — except for a root being
+            // reordered, which is being put last in the list and is the
+            // reorder's business below.
+            if !down {
+                let paths = || held.paths.clone();
+                let landed = match landing {
+                    Landing::Away => Some(Action::DropPaths(paths())),
+                    Landing::Window => Some(Action::PathsToNewWindow(paths())),
+                    Landing::Blank if drag.is_none() => Some(Action::TakePaths(paths())),
+                    _ => None,
+                };
+                actions.extend(landed);
             }
             let now = (down && !lost && outside).then(|| crate::state::Carried {
                 from: state.win().id,
@@ -833,13 +889,13 @@ impl Panel for FileTreePanel {
                 return actions;
             };
 
-            // Out of the window, this stops being a reorder: the row is on its
-            // way to another window and the carry above is what answers for it.
-            // So no line, no ghost and no reorder — a drop line drawn at the
-            // pointer's height while the pointer is off the side of the window
+            // Off the list, this stops being a reorder: the row is on its way to
+            // another window, or to one of its own, and the carry above is what
+            // answers for it. So no line and no reorder — a drop line drawn at
+            // the pointer's height while the pointer is out over the document
             // would be promising a place in the list that letting go there does
             // not give it.
-            if outside {
+            if !matches!(landing, Landing::Rows | Landing::Blank) {
                 if !ui.input(|i| i.pointer.any_down()) {
                     drag = None;
                     end_drag(ui.ctx(), drag_id, scroll_id);
@@ -1269,6 +1325,32 @@ fn paint_carried(
             theme.text_dim,
         );
     }
+}
+
+/// Where a drag out of the tree would land if the pointer let go of it now.
+///
+/// One question with one answer, because three things read it and they must not
+/// disagree: what the carried block lines up with, whether a root is being
+/// reordered, and what the drop does. A block that snapped into the list's
+/// column and then opened a window would be the pointer promising one thing and
+/// the release doing another.
+#[derive(Clone, Copy, PartialEq)]
+enum Landing {
+    /// On the rows themselves. A root is being put between two others; anything
+    /// else is only passing over the list it came out of, and letting go there
+    /// does nothing at all.
+    Rows,
+    /// The sidebar, off the rows — the blank under the last one. The one place
+    /// in the tree that is not already about some file, so it is where a row can
+    /// be dropped *into* the tree: a folder becomes a root, a file opens here.
+    Blank,
+    /// Somewhere else in this window: the tabs, the document, the status line.
+    /// Out of the tree, and the window under the pointer is the one that already
+    /// has these paths — so what is being asked for is another one.
+    Window,
+    /// Off this window entirely, where only another window or the desktop can
+    /// answer, and neither of them this frame.
+    Away,
 }
 
 /// A root part-way through being dragged somewhere else in the list: which one

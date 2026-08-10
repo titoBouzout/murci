@@ -259,6 +259,17 @@ pub enum Action {
     /// They wait exactly as a dropped tab does, and land as a folder dropped
     /// from the desktop does: roots into the sidebar, files into the editor.
     DropPaths(Vec<PathBuf>),
+    /// The same rows, let go of somewhere inside the window they came from —
+    /// but out of the tree: over the tabs, the document, the status line. There
+    /// is nothing to wait for, since the window under the pointer is the one
+    /// that already has them, so they go straight into a window of their own.
+    PathsToNewWindow(Vec<PathBuf>),
+    /// And the same rows let go of on the blank under the last row: this
+    /// window's tree is being given them, so a folder becomes a root of it and
+    /// a file opens here. Exactly what another window does with rows dropped on
+    /// it — the sidebar's own empty space is the nearest thing it has to being
+    /// dropped on.
+    TakePaths(Vec<PathBuf>),
     /// Something is being carried outside the window it belongs to, right now,
     /// with the button still down — or `None` the moment it stops being. What
     /// the other windows light up on: while the drag is on they cannot see the
