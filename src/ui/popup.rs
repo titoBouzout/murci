@@ -281,14 +281,11 @@ fn resize_grip(ui: &egui::Ui, popup: &Popup, size: Vec2, grip_width: f32) -> Vec
         egui::Sense::drag(),
     );
     if response.hovered() || response.dragged() {
+        // The cursor and nothing else, as at the sidebar's edge and the
+        // minimap's: an edge lit up under the pointer says a second time what
+        // the pointer has already said, and this one would say it in the
+        // selection colour, over the popup's own border.
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        ui.painter().line_segment(
-            [
-                Pos2::new(frame.right() - 0.5, frame.top()),
-                Pos2::new(frame.right() - 0.5, frame.bottom()),
-            ],
-            Stroke::new(1.0, ui.style().visuals.selection.bg_fill),
-        );
     }
     if response.drag_started() {
         // Resizing one is using it: it stops being something that vanishes
