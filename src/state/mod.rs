@@ -14952,6 +14952,64 @@ mod tests {
         assert_eq!(state.docs[doc].text.to_string(), "fn main() {}\n", "the reload, redone");
     }
 
+    /// A view holds carets, plural, and an edit through five of them is one
+    /// step. Undo puts the text back at every one of them and puts every one
+    /// of them back where it was — selections included, which are what the
+    /// user was standing on when they typed over them.
+    #[test]
+    fn undo_puts_back_every_caret_and_every_selection() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/three-carets.rs")),
+            Rope::from_str("aaa\nbbb\nccc\n"),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+
+        // A selection, a bare caret, and a selection drawn the other way.
+        let carets = vec![
+            Caret { cursor: 1, anchor: 3, goal_col: None, primary: false },
+            Caret { cursor: 5, anchor: 5, goal_col: None, primary: true },
+            Caret { cursor: 11, anchor: 9, goal_col: None, primary: false },
+        ];
+        state.views.get_mut(&tab).unwrap().set_carets(carets.clone());
+
+        state.apply(Action::Edit { tab, op: EditOp::Insert("X".into()) }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "aX\nbXbb\ncX\n");
+        assert_eq!(
+            state.docs[doc].history.steps().len(),
+            1,
+            "one keystroke through three carets is one step"
+        );
+        let after = state.views[&tab].carets().to_vec();
+        assert_eq!(after.len(), 3, "and three carets came out of it");
+
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "aaa\nbbb\nccc\n",
+            "every caret's splice was taken back, not the first one"
+        );
+        let back = state.views[&tab].carets();
+        assert_eq!(back.len(), 3);
+        assert_eq!(
+            back.iter().map(|c| (c.anchor, c.cursor)).collect::<Vec<_>>(),
+            vec![(3, 1), (5, 5), (9, 11)],
+            "each one where it was, selections and their direction with it"
+        );
+        assert_eq!(
+            back.iter().filter(|c| c.primary).count(),
+            1,
+            "exactly one is the one the view follows"
+        );
+
+        // And forward again is where the edit left them.
+        state.apply(Action::Redo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "aX\nbXbb\ncX\n");
+        assert_eq!(state.views[&tab].carets(), after.as_slice());
+    }
+
     /// The carets in a transaction are one view's — the view that made the
     /// edit. Handing them to whichever view happens to press Ctrl+Z moved that
     /// view's caret to wherever somebody else was typing, in a split, a second
