@@ -123,7 +123,7 @@ write a dump that is not the start of a file.
 
 ## 6. The version each definition declares — `syntax_definition.rs`, `yaml_load.rs`, `syntax_set.rs`
 
-`version: 2` in a `.sublime-syntax` says which reading of five scope-stacking
+`version: 2` in a `.sublime-syntax` says which reading of six documented
 behaviours the definition was written against. Upstream never reads the key.
 
 `SyntaxDefinition::version` is read from the YAML and carried across `build`
@@ -142,9 +142,26 @@ byte written per syntax rather than `into_builder` + `build`, which unlinks and
 relinks every context in the set — four hundred milliseconds to change 387
 bytes.
 
-Nothing acts on the version yet: all five behaviours are still read the version
-1 way. This is the plumbing, landed on its own so that the five can be taken
-one at a time on top of something that is already known to work.
+Three of Sublime's six version 2 corrections are acted on, and they are the
+three this parser had:
+
+- **`set` with a target that has `clear_scopes`** — the clear happens before
+  the matched text is scoped, as it does for a `push`, rather than after it.
+- **`set` and `meta_content_scope`** — the matched text no longer gets the
+  content scope of the context being left, which is what a `pop` has always
+  done. `meta_scope` still applies, as it does for a `pop`.
+- **`embed_scope`** — an embed with one enters the other syntax at `__main`
+  rather than `main`, so that syntax's own `scope:` no longer stacks under the
+  `embed_scope`. `desugar.rs` does the same for a pop+embed, which never
+  reaches the `embed` handling here.
+
+The other three, syntect never got wrong: the `clear_scopes` of several pushed
+contexts are applied in order rather than summed, a capture group is scoped
+wherever in the match it landed, and an embed's `escape` already gets the meta
+scopes of the context around it. Nothing is gated on the version for those —
+writing a bug into the parser so that version 1 definitions can have it back is
+not worth anybody's time — and each is pinned by a test that runs Sublime's own
+example both ways.
 
 ## Moving it to a new version
 
@@ -169,16 +186,13 @@ one at a time on top of something that is already known to work.
 
 ## What is still not implemented
 
-**The five behaviours `version: 2` corrects** — how `embed_scope` stacks, what
-`set` does with `meta_content_scope` and with `clear_scopes`, whether an embed's
-escape gets the meta scopes, and whether `clear_scopes` accumulates across
-several pushed contexts. `syntect` implements the version 1 reading of all
-five, and 172 of upstream's 198 definitions declare version 2. It is not
-academic: `embed_scope` is written 353 times across 49 of them, `clear_scopes`
-175 times across 48 — JavaScript, JSON, Go, C# among them.
+**Nothing of `version: 2` is outstanding.** All six of the differences
+Sublime documents are accounted for — three implemented in change 6 above,
+three that were never wrong here and are pinned by tests. The list said five
+for a while; the documentation lists six, the sixth being capture group order.
 
-**The plumbing is now in — change 6 above.** What is left is the five
-behaviours themselves.
+**Done — change 6 above.** The note below is kept because the reason it was
+wrong is worth keeping.
 
 **An earlier note here said this was blocked. It was wrong, and the reason it
 was wrong is worth keeping.** The claim was that the parser would have to know
@@ -198,8 +212,9 @@ so each needs a hand-built pair of definitions and a test that pins the
 difference. That is a piece of work in its own right, and stacking it on top of
 `branch`/`fail` in one go is how a subtle regression gets buried.
 
-The way in is `SyntaxReference::version`, which is already there and already
-right on every definition in the set. Take the five one at a time, each with a
-hand-built pair of definitions — one version 1, one version 2, otherwise
-identical — and a test that pins the difference in the scope stack a line comes
-out with. Do it with Sublime open beside you.
+The way it was done: `SyntaxReference::version`, then one behaviour at a time,
+each with a hand-built pair of definitions — one version 1, one version 2,
+otherwise identical — and a test asserting the whole scope stack the line comes
+out with. The examples came from Sublime's own documentation, which gives the
+right answer for each; that is the oracle this work was said to be missing, and
+it is at <https://www.sublimetext.com/docs/syntax.html> under Compatibility.
