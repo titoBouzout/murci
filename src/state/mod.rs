@@ -9252,6 +9252,15 @@ impl AppState {
         // would refuse this history for ever, so keeping it would hold one of
         // the store's places and up to half a megabyte to say nothing.
         //
+        // One narrow case goes with it: a save dispatched and the tab closed
+        // before the write lands is still `dirty` here, and its history is
+        // dropped though the file is about to hold exactly that text. Keeping
+        // it would need the mark of a text only the worker has — hashing the
+        // buffer here is a walk of the whole rope on the UI thread — and what
+        // it would buy is the history of a file the user has just closed. The
+        // ordinary way of closing an edited tab answers "Save", which closes
+        // it when the write lands and is clean by then.
+        //
         // The way out is different, and this is the whole of the difference:
         // there `session.json` carries the unsaved text, so the buffer comes
         // back as it was and the history still describes it.

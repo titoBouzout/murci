@@ -227,6 +227,14 @@ impl Store {
                     Err(_) => continue,
                 }
             };
+            // Something was already filed under the name this is moving to —
+            // a file closed earlier, whose place has now been taken. What
+            // moved is what lives there now, so its history is the one that
+            // answers for the path, and the one it displaced goes: two
+            // entries under one name is one name in the list twice, and a
+            // history offered for text that is no longer at it.
+            self.at.remove(&new);
+            self.order.retain(|at| *at != new);
             // In place, so a rename is not also a bump up the list: nothing
             // about this file was touched, it is only called something else.
             for at in self.order.iter_mut().filter(|at| **at == old) {
@@ -772,6 +780,33 @@ mod tests {
         assert!(unsaved.fits(4, true, None));
         assert!(unsaved.fits(4, true, Some(99)));
         assert!(!unsaved.fits(5, true, None));
+    }
+
+    /// A file moved onto a name something else was filed under. The fifth
+    /// rule says the two documents become one; the same has to happen here, or
+    /// the list holds one name twice and a history is offered for text that is
+    /// no longer at it.
+    #[test]
+    fn a_file_moved_onto_another_takes_its_place_in_the_store() {
+        let mut store = Store::default();
+        let (from, onto) = (PathBuf::from("/tmp/from.rs"), PathBuf::from("/tmp/onto.rs"));
+        store.insert(onto.clone(), entry(vec![tx(0, "", "displaced")]));
+        store.insert(from.clone(), entry(vec![tx(0, "", "moved")]));
+
+        store.retarget(&from, &onto);
+        assert!(store.get(&from).is_none(), "nothing is left at the old name");
+        assert_eq!(
+            store.get(&onto).unwrap().undo[0].edits[0].inserted,
+            "moved",
+            "what moved there is what answers for the name"
+        );
+        assert_eq!(store.at.len(), 1);
+        assert_eq!(store.order.len(), 1, "and the name is in the list once");
+
+        // Which is what the file says too.
+        let back = decode(&store.encode());
+        assert_eq!(back.at.len(), 1);
+        assert_eq!(back.get(&onto).unwrap().undo[0].edits[0].inserted, "moved");
     }
 
     /// Bounded where the entries are made, not only where they are written: a
