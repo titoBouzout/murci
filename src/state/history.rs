@@ -66,9 +66,9 @@ pub enum Grouping {
     /// Delete, which eats forwards and so cannot be the same run as backspace.
     DeletingForward,
     /// Dragging a colour around the wheel, which lands as a run of rewrites of
-    /// the same literal and should take one press to undo. There is no pause
-    /// to wait for: the wheel is not the keyboard, so nothing else can arrive
-    /// in the middle of the run to break it.
+    /// the same literal and should take one press to undo. Not timed: the
+    /// wheel is not the keyboard, so a drag that stops to look for a second is
+    /// still the same drag, and what ends it is the wheel being closed.
     Picking,
     /// The file being rewritten under the buffer. Joins to another of itself
     /// and to nothing else, and — alone among these — without a clock: what
@@ -77,6 +77,19 @@ pub enum Grouping {
     /// the user never saw, so they are one step back to the text they last
     /// touched, whether the writes were a second or an hour apart.
     Reloading,
+}
+
+impl Grouping {
+    /// Whether a pause ends this run.
+    ///
+    /// True of the keyboard, where a pause is the only thing that separates
+    /// two runs of typing. False where something else says when the run is
+    /// over — the wheel closing, or the user doing anything at all between two
+    /// writes of a file — and there a clock would cut one action into two for
+    /// no reason the user could name.
+    fn timed(self) -> bool {
+        !matches!(self, Grouping::Picking | Grouping::Reloading)
+    }
 }
 
 /// Whose carets a transaction carries, which is the whole of who may have them
@@ -336,8 +349,7 @@ impl History {
         tx.id = self.next_id;
         let joins = group != Grouping::Alone
             && self.open_group.is_some_and(|(kind, at)| {
-                kind == group
-                    && (group == Grouping::Reloading || now.duration_since(at) < GROUP_IDLE)
+                kind == group && (!group.timed() || now.duration_since(at) < GROUP_IDLE)
             })
             && self.undo.last().is_some_and(|last| {
                 // A run that has already reached the ceiling stops taking
@@ -405,6 +417,14 @@ impl History {
         let (carets, edits) = (tx.carets.clone(), tx.edits.clone());
         self.undo.push(tx);
         Some((carets, edits))
+    }
+
+    /// End the run in progress: the next edit starts a step of its own.
+    ///
+    /// What a pause does for typing, said by the thing that knows — the wheel
+    /// closing ends a drag, whether it was a second long or a minute.
+    pub fn end_run(&mut self) {
+        self.open_group = None;
     }
 
     /// Take on a history that was kept for this file — from `undo.bin`, or

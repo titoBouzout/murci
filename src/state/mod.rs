@@ -3967,7 +3967,7 @@ impl AppState {
             Action::CloseReport => self.win_mut().report = None,
             Action::PickColor { view, at, pointer } => self.pick_color(view, at, pointer),
             Action::ColorPicked { rgba } => self.write_color(rgba, w),
-            Action::ClosePicker => self.win_mut().picker = None,
+            Action::ClosePicker => self.close_picker(),
             Action::ToggleLanguageTool => {
                 let mut config = (*self.language_tool).clone();
                 config.enabled = !config.enabled;
@@ -9918,6 +9918,17 @@ impl AppState {
         });
     }
 
+    /// Put the wheel away, and with it the run of rewrites it was making: the
+    /// next turn of a wheel opened again is a step of its own, however soon
+    /// after this one it comes.
+    fn close_picker(&mut self) {
+        let doc = self.win().picker.map(|pick| pick.doc);
+        self.win_mut().picker = None;
+        if let Some(document) = doc.and_then(|doc| self.docs.get_mut(doc)) {
+            document.history.end_run();
+        }
+    }
+
     /// Write the colour the wheel is on into the document.
     ///
     /// One splice, at the range the picker is holding — which it then moves to
@@ -9939,7 +9950,7 @@ impl AppState {
         // edited in another view. Nothing is written over text nobody has
         // looked at.
         if pick.end > doc.len_chars() {
-            self.win_mut().picker = None;
+            self.close_picker();
             return;
         }
         let removed = doc.text.slice(pick.start..pick.end).to_string();
@@ -17049,12 +17060,46 @@ mod tests {
         assert_eq!(state.docs[doc].text.to_string(), "a { color: #f80; }\n");
 
         // Escape answers the wheel before it answers anything else.
+        state.apply(Action::Redo { tab }, &w);
         let close = Command::ClosePopup { all: false }
             .to_action_for(&state, &Target::None)
             .expect("escape resolves to closing the picker");
         assert!(matches!(close, Action::ClosePicker));
         state.apply(close, &w);
         assert!(state.win().picker.is_none());
+
+        // And closing it ends the run. A wheel opened again is another drag,
+        // however soon after: two colours picked at two sittings are two
+        // steps, where the turns within one sitting were one.
+        let version = state.docs[doc].version;
+        state.docs[doc].highlights.accept(
+            version,
+            crate::syntax::HighlightMap {
+                first: 0,
+                lines: vec![Box::from(Vec::new())],
+                prose: Vec::new(),
+                colors: vec![crate::syntax::Colored {
+                    line: 0,
+                    start: 11,
+                    end: 18,
+                    value: crate::syntax::color::parse("#010203").expect("a colour"),
+                }],
+                ..Default::default()
+            },
+        );
+        state.apply(
+            Action::PickColor { view: tab, at: 12, pointer: None },
+            &w,
+        );
+        assert!(state.win().picker.is_some(), "the wheel opened again");
+        state.apply(Action::ColorPicked { rgba: [9, 9, 9, 255] }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "a { color: #090909; }\n");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "a { color: #010203; }\n",
+            "back to where the first drag left it, not past it"
+        );
     }
 
     /// The scroll position is a whole row — a view parked on a fraction of one
