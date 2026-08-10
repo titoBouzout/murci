@@ -11,10 +11,18 @@ state machine. Sublime's own documentation is the reference:
 
   https://www.sublimetext.com/docs/syntax.html
 
-Most languages already have one. The editor ships the set curated by the `bat`
-project — around 200, including everything the Language menu names — so check
-the language shown in the status bar before writing anything: a file you thought
-was unrecognised may already be coloured.
+Most languages already have one. The editor ships two sets, and looks in this
+folder before either of them:
+
+  * Sublime Text's own definitions, from https://github.com/sublimehq/Packages,
+    fetched and compiled in when the editor was built. Around 200, and current
+    as of that build.
+  * the set curated by the `bat` project, underneath, for the hundred-odd
+    languages Sublime ships nothing for — Zig, Nix, Kotlin, Swift, Terraform,
+    Svelte, SCSS and so on.
+
+So check the language shown in the status bar before writing anything: a file
+you thought was unrecognised may already be coloured.
 
 `.tmLanguage` files are not read. Convert one to `.sublime-syntax` first —
 Sublime does it from *Tools → Developer → New Syntax from …*.
@@ -27,33 +35,31 @@ this folder, replacing whatever a previous run put there. It needs `curl` and
 `tar`, reports what it did in a popup, and re-colours every open file when it
 finishes — no restart.
 
-**Read this before expecting much from it.** Sublime's syntax format has a
-version 2 that this editor's parser (`syntect`) does not implement, and most of
-the current upstream definitions use it. At the time of writing that is roughly
-half the packages, and they are the ones you would care about most: JavaScript
-and TypeScript, HTML, PHP, Markdown, Python, Ruby, Go, Java, C#, shell.
+This is the same archive the build already fetches, so it is worth running only
+between builds — when upstream has moved and you would rather not rebuild. What
+it writes wins over what was compiled in, because this folder always does.
 
-So the update takes packages **whole or not at all**. A package where even one
-file fails to parse is left alone entirely, because the alternative is worse
-than doing nothing: the package's main definition would override a built-in one
-that works while the embedded definitions it delegates to are missing, and a
-language coloured half-right by a definition we chose over a working one is a
-regression. The popup names every package it took and every one it skipped.
+Definitions are rewritten on the way in, exactly as the build rewrites them:
+Sublime's syntax format has three constructs `syntect` does not implement —
+`extends`, `meta_prepend`/`meta_append`, and an `embed` that also pops — and
+without that rewriting most of upstream will not load at all. Packages are
+still taken **whole or not at all**: a package where even one file fails to
+parse is left alone, because the alternative is a main definition overriding a
+working one while the embedded definitions it delegates to are missing. The
+popup names every package it took and every one it skipped.
 
-The practical shape of this: the bundled set is *newer and more complete* than
-what this command can extract from upstream today. Run it if a language you use
-lives in one of the packages that does load, or point it somewhere better:
+Point it elsewhere with
 
     "syntax_source": "https://…/something.tar.gz"
 
-in `settings.json`. Any `.tar.gz` with one top-level directory of
+in `editor.json`. Any `.tar.gz` with one top-level directory of
 `<Package>/<Name>.sublime-syntax` works — a fork, a tagged release, your own
 collection. The nesting matters: definitions reference each other as
-`Packages/<Package>/<Name>.sublime-syntax`, and folders like
-`PHP/Embeddings/` are what make embedded languages work, so the tree is copied
-as it stands rather than flattened.
+`Packages/<Package>/<Name>.sublime-syntax`, and folders like `PHP/Embeddings/`
+are what make embedded languages work, so the tree is copied as it stands
+rather than flattened.
 
 A file this parser cannot read is reported and left behind. A file that is
 broken outright makes the loader skip this whole folder and fall back to the
-built-in set, with a line on stderr saying so — the editor never comes up
+compiled-in sets, with a line on stderr saying so — the editor never comes up
 without colours.

@@ -466,16 +466,26 @@ pub enum BinaryFiles {
 
 /// Where a colour is written, unless `settings.json` says otherwise.
 ///
-/// Three clauses, which is every way the CSS family says a colour:
-/// `constant.other.color` is a hex value, `#` and all; `support.constant.color`
-/// is a keyword like `red`; and `meta.function-call.css` is the whole of
-/// `rgb(1, 2, 3)` — the only way to reach the arguments, since the grammar puts
-/// `support.function.color` on the name alone. The last one is suffixed `.css`
-/// rather than left bare because that suffix is what every grammar in the
-/// family — CSS, SCSS, LESS, Sass — writes on its function calls, and a bare
+/// Every way the CSS family says a colour: `constant.other.color` is a hex
+/// value, `#` and all; `support.constant.color` is a keyword like `red`; and
+/// the `meta.function-call` clauses are the whole of `rgb(1, 2, 3)` — the only
+/// way to reach the arguments, since the grammar puts `support.function.color`
+/// on the name alone.
+///
+/// Three of those last clauses because the two generations of the CSS
+/// definition disagree about where a call ends. Sublime's current one splits
+/// it in two — `meta.function-call.identifier.css` is `rgb` and
+/// `meta.function-call.arguments.css` is `(1, 2, 3)` — and the adjacent runs
+/// are merged back into one value by the colourer. `meta.function-call.css` is
+/// the older spelling, which SCSS, LESS and Sass still come to us in.
+///
+/// Every one of them is suffixed `.css` rather than left bare because that
+/// suffix is what the whole family writes on its function calls, and a bare
 /// `meta.function-call` would be every call in every language.
-pub const DEFAULT_COLOR_SCOPES: &str =
-    "constant.other.color, support.constant.color, meta.function-call.css";
+pub const DEFAULT_COLOR_SCOPES: &str = "constant.other.color, support.constant.color, \
+                                       meta.function-call.identifier.css, \
+                                       meta.function-call.arguments.css, \
+                                       meta.function-call.css";
 
 /// The punctuation a word stops at, unless `settings.json` says otherwise.
 /// Whitespace is not listed: it always separates.

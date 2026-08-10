@@ -66,7 +66,7 @@
   "color_preview": true,
 
   // Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off.
-  "color_scopes": "constant.other.color, support.constant.color, meta.function-call.css",
+  "color_scopes": "constant.other.color, support.constant.color, meta.function-call.identifier.css, meta.function-call.arguments.css, meta.function-call.css",
 
   // Characters that end a word. Everything else that is not whitespace is inside one.
   "word_separators": "./\\()\"'-:,.;<>~!@#$%^&*|+=[]{}`~?",

@@ -15,6 +15,7 @@
 //! `<?php`), so a composed file costs no extra machinery here.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::Path;
 
 use syntect::highlighting::ScopeSelector;
@@ -24,60 +25,118 @@ use syntect::parsing::ScopeStack;
 
 use super::Language;
 
-/// Every syntax the editor can colour with: the definitions curated by the
-/// `bat` project, plus anything the user dropped in their own folder.
+/// Sublime Text's own definitions, compiled into the binary by `build.rs`.
+/// See that file for where they come from and how a build with no network
+/// still produces one.
+static UPSTREAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sublimehq.packdump"));
+
+/// What the build made of them: the commit, the counts, and every definition
+/// it had to skip. Small, and the only record of a set quietly getting worse —
+/// [`the_upstream_set_is_whole`] reads it.
+#[cfg(test)]
+pub const REPORT: &str = include_str!(concat!(env!("OUT_DIR"), "/sublimehq.report"));
+
+/// A syntax, and the set it came out of.
+///
+/// The two always travel together: a `ParseState` is built from a syntax and
+/// stepped against a `SyntaxSet`, and a context reference inside it is an
+/// index into *that* set. Handing the parser a syntax from one set and the
+/// other set to resolve against does not fail loudly — it silently parses with
+/// whatever context happens to sit at that index.
+#[derive(Clone, Copy)]
+pub struct Resolved<'a> {
+    pub set: &'a SyntaxSet,
+    pub syntax: &'a SyntaxReference,
+}
+
+/// Every syntax the editor can colour with, in three tiers.
+///
+/// **The user's own** beat everything: a definition dropped into
+/// `<install>/user/syntaxes/` is somebody saying this is how the language is
+/// spelled here.
+///
+/// **Sublime's**, from <https://github.com/sublimehq/Packages>, are next.
+/// They are the definitions the `.sublime-syntax` format is defined by and the
+/// ones that move when a language does, and `build.rs` compiles the current
+/// ones into the binary.
+///
+/// **`two-face`'s** are underneath, for the hundred-odd languages Sublime
+/// ships nothing for — Zig, Nix, Kotlin, Swift, Terraform, Svelte, SCSS — which
+/// are the third-party definitions the `bat` project curates.
+///
+/// The first two are one set, because the user's may `include` Sublime's and a
+/// reference only resolves inside the set it was linked in. `two-face`'s is
+/// its own set for the opposite reason: its definitions arrive already linked
+/// to each other by index, and anything that reorders or drops one of them
+/// leaves the rest pointing at the wrong contexts.
 pub struct Syntaxes {
-    set: SyntaxSet,
+    /// Sublime's, with the user's appended.
+    main: SyntaxSet,
+    /// Where the user's start in `main`. Equal to the length when there are
+    /// none, which is the ordinary install.
+    user_from: usize,
+    fallback: SyntaxSet,
 }
 
 impl Syntaxes {
-    /// Built once, on the worker. The dump the built-in set is read from
-    /// costs a couple of milliseconds — but *merging* the user's folder into
-    /// it costs around four hundred, whether that folder holds a definition or
-    /// a hundred: `into_builder` unlinks every context in the built-in set and
-    /// `build` links all two hundred syntaxes again. That is paid before the
-    /// first line of the first file can be coloured, which is the file the
-    /// user is looking at while the editor starts.
+    /// Built once, on the worker.
+    ///
+    /// Both dumps are read rather than compiled — a couple of milliseconds
+    /// each. *Merging* the user's folder into one costs around four hundred,
+    /// whether that folder holds a definition or a hundred: `into_builder`
+    /// unlinks every context and `build` links them all again. That is paid
+    /// before the first line of the first file can be coloured, which is the
+    /// file the user is looking at while the editor starts.
     ///
     /// So the folder is looked at before it is merged, and the usual folder —
-    /// the README the install writes into it, and nothing else — keeps the set
-    /// that was read in two milliseconds. Somebody who has dropped a
-    /// definition in still pays the rebuild: their definition is the one that
-    /// must win, and colouring the file with the built-in one first would be
-    /// showing them a colour we already know is not theirs.
+    /// the README the install writes into it, and nothing else — keeps the two
+    /// dumps as they were read. Somebody who has dropped a definition in still
+    /// pays the rebuild: their definition is the one that must win, and
+    /// colouring the file with ours first would be showing them a colour we
+    /// already know is not theirs.
     pub fn load() -> Syntaxes {
-        let set = two_face::syntax::extra_newlines();
+        let main: SyntaxSet =
+            syntect::dumps::from_uncompressed_data(UPSTREAM).expect("the compiled-in syntax set");
+        let user_from = main.syntaxes().len();
+        let fallback = two_face::syntax::extra_newlines();
         let Some(dir) = user_syntaxes_dir().filter(|dir| has_definitions(dir)) else {
-            return Syntaxes { set };
+            return Syntaxes {
+                main,
+                user_from,
+                fallback,
+            };
         };
-        let mut builder = set.into_builder();
-        let set = match builder.add_from_folder(&dir, true) {
+        let mut builder = main.into_builder();
+        let main = match builder.add_from_folder(&dir, true) {
             Ok(()) => builder.build(),
             Err(e) => {
                 eprintln!("syntaxes in {}: {e}", dir.display());
-                // A broken user file must not cost the built-in set.
-                two_face::syntax::extra_newlines()
+                // A broken user file must not cost the set it was layered on.
+                syntect::dumps::from_uncompressed_data(UPSTREAM).expect("the compiled-in syntax set")
             }
         };
-        Syntaxes { set }
+        Syntaxes {
+            main,
+            user_from,
+            fallback,
+        }
     }
 
-    pub fn set(&self) -> &SyntaxSet {
-        &self.set
-    }
-
-    /// Every syntax in the set, by name, in alphabetical order.
+    /// Every syntax the editor can colour with, by name, in alphabetical
+    /// order.
     ///
     /// Sent to the UI thread once when the set is built, because that is the
-    /// only thread the set lives on: the status bar's menu has to be able to
-    /// list what the colourer can actually do, and around two hundred short
-    /// names is a list, not a walk of anything. Definitions the user dropped in
-    /// are in it like any other — they were loaded into the same set.
+    /// only thread the sets live on: the status bar's menu has to be able to
+    /// list what the colourer can actually do, and three hundred short names
+    /// is a list, not a walk of anything. Definitions the user dropped in are
+    /// in it like any other, and a name both tiers answer to appears once —
+    /// picking it resolves the same way anything else does.
     pub fn names(&self) -> Vec<std::sync::Arc<str>> {
         let mut names: Vec<std::sync::Arc<str>> = self
-            .set
+            .main
             .syntaxes()
             .iter()
+            .chain(self.fallback.syntaxes())
             // Not the ones a definition marks `hidden`. Those are the pieces
             // other definitions `include` — the regular expression inside a
             // JavaScript file, the string inside a shell script — and they are
@@ -93,13 +152,54 @@ impl Syntaxes {
         names
     }
 
+    /// How many definitions there are across every tier, hidden ones and
+    /// duplicates included. What `names()` is measured against, and nothing
+    /// else: it is a count of the sets, not of the languages.
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.main.syntaxes().len() + self.fallback.syntaxes().len()
+    }
+
+    /// Which tier answered, for a test to assert on. Never used to decide
+    /// anything: the point of the tiers is that a caller gets an answer and
+    /// does not care where it came from.
+    #[cfg(test)]
+    pub fn tier_of(&self, found: &Resolved<'_>) -> &'static str {
+        match std::ptr::eq(found.set, &self.fallback) {
+            true => "two-face",
+            false => "sublime",
+        }
+    }
+
+    /// The tiers, most specific first: the user's own, then Sublime's, then
+    /// `two-face`'s. Every lookup walks this and takes the first answer, so
+    /// there is one place that says which tier wins and it says it once.
+    fn tiers(&self) -> [(&SyntaxSet, Range<usize>); 3] {
+        let all = self.main.syntaxes().len();
+        [
+            (&self.main, self.user_from..all),
+            (&self.main, 0..self.user_from),
+            (&self.fallback, 0..self.fallback.syntaxes().len()),
+        ]
+    }
+
+    /// The first syntax any tier has that answers `wanted`.
+    fn first(&self, wanted: impl Fn(&SyntaxReference) -> bool) -> Option<Resolved<'_>> {
+        self.tiers().into_iter().find_map(|(set, range)| {
+            set.syntaxes()[range]
+                .iter()
+                .find(|syntax| wanted(syntax))
+                .map(|syntax| Resolved { set, syntax })
+        })
+    }
+
     /// Which syntax colours this document.
     ///
     /// A syntax named outright wins over everything: it is somebody saying
     /// "colour this as Perl", either about this one file from the status bar's
     /// menu or about every file with this extension. Nothing else here is a
-    /// statement about *this* set — the `Language` enum knows twenty names and
-    /// the set knows two hundred — so a name that answers to nothing falls
+    /// statement about *these* sets — the `Language` enum knows twenty names
+    /// and they know three hundred — so a name that answers to nothing falls
     /// through to the guessing below rather than leaving the file uncoloured.
     ///
     /// Then a language the user chose — the Language menu picked it, or a hover
@@ -115,19 +215,19 @@ impl Syntaxes {
         language: Language,
         path: Option<&Path>,
         first_line: &str,
-    ) -> &SyntaxReference {
-        if let Some(syntax) = chosen.and_then(|name| self.set.find_syntax_by_name(name)) {
-            return syntax;
+    ) -> Resolved<'_> {
+        if let Some(found) = chosen.and_then(|want| self.first(|s| s.name == want)) {
+            return found;
         }
         let by_name = || {
             language
                 .syntax_name()
-                .and_then(|name| self.set.find_syntax_by_name(name))
+                .and_then(|want| self.first(|s| s.name == want))
         };
         let deliberate = path.map(Language::from_path) != Some(language);
         if deliberate && language != Language::PlainText {
-            if let Some(syntax) = by_name() {
-                return syntax;
+            if let Some(found) = by_name() {
+                return found;
             }
         }
         if let Some(path) = path {
@@ -135,20 +235,35 @@ impl Syntaxes {
             // matched by name rather than by a suffix that means nothing.
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if let Some(syntax) = self
-                .set
-                .find_syntax_by_extension(name)
-                .or_else(|| self.set.find_syntax_by_extension(ext))
-            {
-                return syntax;
+            let by_ext = |want: &str| {
+                (!want.is_empty())
+                    .then(|| self.first(|s| s.file_extensions.iter().any(|e| e == want)))
+                    .flatten()
+            };
+            if let Some(found) = by_ext(name).or_else(|| by_ext(ext)) {
+                return found;
             }
         }
-        if let Some(syntax) = by_name() {
-            return syntax;
+        if let Some(found) = by_name() {
+            return found;
         }
-        self.set
-            .find_syntax_by_first_line(first_line)
-            .unwrap_or_else(|| self.set.find_syntax_plain_text())
+        // The one lookup that is not tier by tier: matching a first line means
+        // running each definition's `first_line_match`, and the compiled
+        // regexes for that are cached by `syntect` per *set*, with no way to
+        // ask about a range of one. So a set is asked as a whole, and a user
+        // definition loses to a Sublime one that also matches the shebang.
+        // Rebuilding that cache here to settle it would cost every syntax's
+        // regex on the first file opened, to reorder an answer that is already
+        // the last guess before plain text.
+        for set in [&self.main, &self.fallback] {
+            if let Some(syntax) = set.find_syntax_by_first_line(first_line) {
+                return Resolved { set, syntax };
+            }
+        }
+        Resolved {
+            set: &self.main,
+            syntax: self.main.find_syntax_plain_text(),
+        }
     }
 }
 
@@ -402,10 +517,10 @@ mod tests {
         let syntaxes = syntaxes();
         let mut proser = Proser::new("comment, text.html.markdown - markup.raw", "");
         let stack = |source: &str, language: Language, at: usize| -> Vec<Scope> {
-            let syntax = syntaxes.resolve(None, language, None, source);
-            let mut parser = syntect::parsing::ParseState::new(syntax);
+            let found = syntaxes.resolve(None, language, None, source);
+            let mut parser = syntect::parsing::ParseState::new(found.syntax);
             let mut stack = ScopeStack::new();
-            let ops = parser.parse_line(source, syntaxes.set()).unwrap();
+            let ops = parser.parse_line(source, found.set).unwrap();
             let mut here = Vec::new();
             let mut column = 0usize;
             for (offset, op) in ops {
@@ -425,9 +540,7 @@ mod tests {
     }
 
     fn syntaxes() -> Syntaxes {
-        Syntaxes {
-            set: two_face::syntax::extra_newlines(),
-        }
+        Syntaxes::load()
     }
 
     /// What "Disable Scope" writes: the kind of text the word is, with the
@@ -480,7 +593,7 @@ mod tests {
         let syntaxes = syntaxes();
         for name in ["Diff", "Git Commit"] {
             assert!(
-                syntaxes.set().find_syntax_by_name(name).is_some(),
+                syntaxes.names().iter().any(|n| &**n == name),
                 "no `{name}` syntax in the set"
             );
         }
@@ -509,7 +622,7 @@ mod tests {
     fn typescript_is_a_first_class_syntax() {
         let syntaxes = syntaxes();
         let syntax = syntaxes.resolve(None, Language::TypeScript, None, "");
-        assert_eq!(syntax.name, "TypeScript");
+        assert_eq!(syntax.syntax.name, "TypeScript");
     }
 
     /// A syntax named outright beats everything the file name suggests — that
@@ -521,11 +634,11 @@ mod tests {
         let syntaxes = syntaxes();
         let rs = Some(Path::new("x.rs"));
         assert_eq!(
-            syntaxes.resolve(Some("Python"), Language::Rust, rs, "").name,
+            syntaxes.resolve(Some("Python"), Language::Rust, rs, "").syntax.name,
             "Python"
         );
         assert_eq!(
-            syntaxes.resolve(Some("Nothing At All"), Language::Rust, rs, "").name,
+            syntaxes.resolve(Some("Nothing At All"), Language::Rust, rs, "").syntax.name,
             "Rust"
         );
         // The list the menu offers is the set itself, so every name in it
@@ -534,7 +647,7 @@ mod tests {
         assert!(names.len() > 100, "{} syntaxes", names.len());
         for name in &names {
             assert_eq!(
-                syntaxes.resolve(Some(name), Language::PlainText, None, "").name,
+                syntaxes.resolve(Some(name), Language::PlainText, None, "").syntax.name,
                 **name
             );
         }
@@ -545,23 +658,100 @@ mod tests {
     fn resolution_falls_through_to_the_first_line() {
         let syntaxes = syntaxes();
         assert_eq!(
-            syntaxes.resolve(None, Language::PlainText, Some(Path::new("x.rs")), "").name,
+            syntaxes.resolve(None, Language::PlainText, Some(Path::new("x.rs")), "").syntax.name,
             "Rust"
         );
         assert_eq!(
             syntaxes
                 .resolve(None, Language::PlainText, Some(Path::new("Cargo.lock")), "")
+                .syntax
                 .name,
             "TOML"
         );
         let shebang = "#!/usr/bin/env python3\n";
         assert_eq!(
-            syntaxes.resolve(None, Language::PlainText, Some(Path::new("run")), shebang).name,
+            syntaxes.resolve(None, Language::PlainText, Some(Path::new("run")), shebang).syntax.name,
             "Python"
         );
         assert_eq!(
-            syntaxes.resolve(None, Language::PlainText, None, "").name,
+            syntaxes.resolve(None, Language::PlainText, None, "").syntax.name,
             "Plain Text"
+        );
+    }
+
+    /// The languages Sublime maintains itself are coloured by Sublime's own
+    /// definitions, which is the whole point of fetching them: a definition
+    /// that lost to `two-face`'s older copy would be a tier that does nothing.
+    #[test]
+    fn sublime_answers_for_the_languages_it_ships() {
+        let syntaxes = syntaxes();
+        for (file, expected) in [
+            ("a.rs", "Rust"),
+            ("a.html", "HTML"),
+            ("a.css", "CSS"),
+            ("a.js", "JavaScript"),
+            ("a.ts", "TypeScript"),
+            ("a.py", "Python"),
+            ("a.md", "Markdown"),
+            ("a.go", "Go"),
+            ("a.php", "PHP"),
+            ("a.c", "C"),
+            ("a.json", "JSON"),
+            ("a.yaml", "YAML"),
+        ] {
+            let found = syntaxes.resolve(None, Language::PlainText, Some(Path::new(file)), "");
+            assert_eq!(found.syntax.name, expected, "{file}");
+            assert_eq!(syntaxes.tier_of(&found), "sublime", "{file}");
+        }
+    }
+
+    /// And the ones it does not ship come from underneath, which is the other
+    /// half: dropping `two-face` for being older would drop a hundred
+    /// languages Sublime has never had a definition for.
+    #[test]
+    fn two_face_answers_for_what_sublime_does_not() {
+        let syntaxes = syntaxes();
+        for (file, expected) in [
+            ("a.zig", "Zig"),
+            ("a.nix", "Nix"),
+            ("a.kt", "Kotlin"),
+            ("a.swift", "Swift"),
+            ("a.tf", "Terraform"),
+            ("a.scss", "SCSS"),
+        ] {
+            let found = syntaxes.resolve(None, Language::PlainText, Some(Path::new(file)), "");
+            assert_eq!(found.syntax.name, expected, "{file}");
+            assert_eq!(syntaxes.tier_of(&found), "two-face", "{file}");
+        }
+    }
+
+    /// The set the build compiled in is a set, not a handful of leftovers.
+    ///
+    /// A floor rather than a number: upstream adds and removes definitions and
+    /// this must not fail for that. What it catches is the build quietly
+    /// producing nothing — no network and no cache, a rewrite that started
+    /// throwing away every file — which otherwise shows up as a language
+    /// nobody noticed had gone back to `two-face`'s copy.
+    #[test]
+    fn the_build_kept_what_it_fetched() {
+        // The report reads "197 definitions, 1 skipped, ...", so a count is
+        // the word before its label.
+        let words: Vec<&str> = REPORT.split_whitespace().collect();
+        let count = |label: &str| -> usize {
+            words
+                .iter()
+                .position(|word| word.starts_with(label))
+                .and_then(|at| at.checked_sub(1))
+                .and_then(|at| words[at].parse().ok())
+                .unwrap_or(0)
+        };
+        assert!(
+            count("definitions") > 150,
+            "the upstream set is nearly empty:\n{REPORT}"
+        );
+        assert!(
+            count("skipped") < 10,
+            "too many definitions were skipped:\n{REPORT}"
         );
     }
 
@@ -572,7 +762,7 @@ mod tests {
         let syntaxes = syntaxes();
         for (file, expected) in [("main.zig", "Zig"), ("flake.nix", "Nix"), ("a.kt", "Kotlin")] {
             let syntax = syntaxes.resolve(None, Language::PlainText, Some(Path::new(file)), "");
-            assert_eq!(syntax.name, expected, "{file}");
+            assert_eq!(syntax.syntax.name, expected, "{file}");
         }
     }
 }
@@ -584,15 +774,15 @@ mod list_tests {
     /// (Javascript)` is a piece of the JavaScript definition, never a file.
     #[test]
     fn the_syntax_list_leaves_the_fragments_out() {
-        let syntaxes = super::Syntaxes {
-            set: two_face::syntax::extra_newlines(),
-        };
+        let syntaxes = super::Syntaxes::load();
         let names = syntaxes.names();
         assert!(names.iter().any(|n| &**n == "JavaScript"));
         assert!(!names.iter().any(|n| n.starts_with("Regular Expressions")));
-        assert!(names.len() < syntaxes.set.syntaxes().len());
+        assert!(names.len() < syntaxes.count());
     }
 }
+
+
 
 
 

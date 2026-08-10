@@ -27,7 +27,7 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
 use crate::state::action::Action;
 use crate::state::document::DocId;
-use crate::syntax::sublime::{Colorer, Proser, Scopes, Syntaxes};
+use crate::syntax::sublime::{Colorer, Proser, Resolved, Scopes, Syntaxes};
 use crate::syntax::{Colored, HighlightMap, Language, Prose, Segment, Span};
 
 /// Lines between saved parse states. Small enough that an edit re-runs a
@@ -337,7 +337,7 @@ fn highlight(
     // Enough of it to carry a shebang or a modeline, and never a whole line
     // of minified anything.
     let first_line: String = text.line(0).chars().take(256).collect();
-    let syntax = syntaxes.resolve(
+    let Resolved { set, syntax } = syntaxes.resolve(
         req.syntax_choice.as_deref(),
         req.language,
         req.path.as_deref(),
@@ -425,7 +425,7 @@ fn highlight(
         // cost what is on screen.
         let keep = line >= first;
         let spans = parse_line(
-            syntaxes.set(),
+            set,
             keep.then_some(&mut scopes),
             &mut state,
             &mut stack,
@@ -490,7 +490,8 @@ fn scope_at(
     let column = at - text.line_to_char(line);
 
     let first_line: String = text.line(0).chars().take(256).collect();
-    let syntax = syntaxes.resolve(syntax_choice.as_deref(), language, path.as_deref(), &first_line);
+    let Resolved { set, syntax } =
+        syntaxes.resolve(syntax_choice.as_deref(), language, path.as_deref(), &first_line);
     let name: std::sync::Arc<str> = std::sync::Arc::from(syntax.name.as_str());
 
     let cache = docs.entry(doc).or_insert_with(|| DocCache {
@@ -530,7 +531,7 @@ fn scope_at(
                 &owned
             }
         };
-        if state.parse_line(slice, syntaxes.set()).is_ok_and(|ops| {
+        if state.parse_line(slice, set).is_ok_and(|ops| {
             ops.iter().all(|(_, op)| stack.apply(op).is_ok())
         }) {
             continue;
@@ -553,7 +554,7 @@ fn scope_at(
         }
     };
     let byte: usize = slice.chars().take(column).map(|c| c.len_utf8()).sum();
-    if let Ok(ops) = state.parse_line(slice, syntaxes.set()) {
+    if let Ok(ops) = state.parse_line(slice, set) {
         for (offset, op) in ops {
             if offset > byte {
                 break;
@@ -816,7 +817,7 @@ fn highlight_segments(
     let line_count = text.len_lines();
     let mut lines: Vec<Box<[Span]>> = vec![Box::from(Vec::new()); line_count];
     for segment in segments {
-        let syntax = syntaxes.resolve(None, segment.language, None, "");
+        let Resolved { set, syntax } = syntaxes.resolve(None, segment.language, None, "");
         let mut state = ParseState::new(syntax);
         let mut stack = ScopeStack::new();
         for line in segment.start_line..segment.end_line.min(line_count) {
@@ -832,7 +833,7 @@ fn highlight_segments(
             // No swatches in a composed document: it is a hover reply or an
             // offer, and the colours in one are not text anybody can edit.
             lines[line] = parse_line(
-                syntaxes.set(),
+                set,
                 Some(&mut scopes),
                 &mut state,
                 &mut stack,
@@ -1161,7 +1162,7 @@ mod tests {
         let source = "text\n\n```rust\nfn main() {}\n```\n";
         let map = map_of(source, Language::Markdown, (0, 6));
         assert!(
-            has(&map, 3, "storage.type.function"),
+            has(&map, 3, "keyword.declaration.function"),
             "fenced rust uncoloured: {:?}",
             runs(&map, 3)
         );
@@ -1343,7 +1344,10 @@ mod tests {
                 .map(|span| colors[span.scope as usize])
                 .unwrap_or_else(|| panic!("no {term} on the line: {:?}", runs(&map, 0)))
         };
-        let keyword = color_of("storage.type").expect("a keyword is coloured");
+        // `keyword.declaration`, not `storage.type`: Sublime moved every
+        // declaring keyword under `keyword` some releases ago, and this test
+        // is against the definitions as they are, not as they were.
+        let keyword = color_of("keyword.declaration").expect("a keyword is coloured");
         let string = color_of("string.quoted").expect("a string is coloured");
         let comment = color_of("comment.line").expect("a comment is coloured");
         assert_ne!(keyword, string);

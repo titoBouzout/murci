@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "A native code editor with a pluggable sidebar, tabs, Sublime-syntax highlighting and LSP"
 license = "GPL-3.0-or-later"
+# `build.rs` fetches Sublime Text's own syntax definitions and compiles them
+# into the binary; `.syntaxes/` is its cache and is not part of the crate.
+exclude = [".syntaxes"]
 
 [profile.release]
 # Worth the longer build for an editor: this is the frame loop.
@@ -41,6 +44,10 @@ syntect = { version = "5.3.0", default-features = false, features = [
     # `syntaxes-colors/` instead of asking us to ship it.
     "plist-load",
 ] }
+# The YAML parser `syntect` reads a `.sublime-syntax` with. Named directly
+# because `src/syntax/desugar.rs` rewrites the document before `syntect` sees
+# it, and it has to see the file the same way.
+yaml-rust = "0.4.5"
 two-face = { version = "0.5.1", default-features = false, features = ["syntect-onig"] }
 ureq = { version = "3.3.0", default-features = false, features = ["rustls", "json", "gzip"] }
 csscolorparser = "0.8.3"
@@ -81,3 +88,18 @@ zbus = "5.18.0"
 # the exact version eframe resolves, or cargo builds two of them.
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
+
+# The syntax set is built here rather than at startup: `build.rs` reads
+# upstream's definitions, flattens the inheritance `syntect` cannot, links the
+# set and dumps it. `dump-create` is the writing half of that and is wanted
+# only here — the binary reads dumps (`default-syntaxes` implies `dump-load`)
+# and never writes one. `yaml-rust` is the same parser `syntect` reads a
+# `.sublime-syntax` with, so the flattening sees the file the way it will.
+[build-dependencies]
+syntect = { version = "5.3.0", default-features = false, features = [
+    "parsing",
+    "yaml-load",
+    "regex-onig",
+    "dump-create",
+] }
+yaml-rust = "0.4.5"

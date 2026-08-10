@@ -2,6 +2,7 @@
 #
 #   make                 release build
 #   make run             build and run against this folder
+#   make syntaxes        re-fetch Sublime's syntax definitions, then rebuild
 #   make clipboard       the clipboard tests (they take the clipboard: see below)
 #   make install         install into INSTALL_DIR (no sudo)
 #   make install INSTALL_DIR=/media/stick/text-editor
@@ -29,7 +30,7 @@ CARGO       ?= cargo
 BIN         := text-editor
 TARGET      := target/release/$(BIN)
 
-.PHONY: all build run check clipboard clean install install-bin install-desktop uninstall icons
+.PHONY: all build run check clipboard clean install install-bin install-desktop uninstall icons syntaxes
 
 all: build
 
@@ -52,6 +53,22 @@ check:
 # loss they would otherwise hide.
 clipboard:
 	$(CARGO) test -- --ignored --test-threads=1 through_the_real_clipboard
+
+# Ask upstream what it has now.
+#
+# `build.rs` compiles Sublime's own syntax definitions into the binary, and
+# caches the download in `.syntaxes/` keyed by the commit it came from. Cargo
+# re-runs a build script only when something it named changes, so an ordinary
+# build never goes near the network — and never notices that upstream moved.
+# Removing the stamp is what says "look again": the next build checks, fetches
+# if the commit is new, and reports what it made of it.
+#
+# The definitions are also the user's to refresh without a rebuild, from
+# Code -> Update Sublime Syntaxes... — that writes them into `user/syntaxes/`,
+# where they are read at startup instead of compiled in.
+syntaxes:
+	rm -f .syntaxes/stamp
+	$(CARGO) build --release
 
 clean:
 	$(CARGO) clean

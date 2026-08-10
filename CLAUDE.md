@@ -395,6 +395,8 @@ what is active, so the same name works from a chord and from a right-click.
 ## Layout
 
 ```
+build.rs          fetches Sublime's own syntax definitions, rewrites what
+                  `syntect` cannot read, links the set and compiles it in
 src/
   main.rs         eframe bootstrap, CLI args (folder + files to open)
   app.rs          App: drains the action channel, renders the shell
@@ -407,7 +409,8 @@ src/
   panels/         Panel trait + registry: filetree, search, diagnostics
   tabs/           TabContent trait + registry: editor, welcome
   workers/        fs walk/watch, syntax highlight, LSP client, git, desktop
-  syntax/         language registry, .sublime-syntax set, scope -> color
+  syntax/         language registry, .sublime-syntax set, scope -> color,
+                  and `desugar.rs`, shared with `build.rs`
 assets/           laid out as the user folder is, so a template and the file it
                   becomes are at the same path under a different root
   settings/       settings.json (the app) and editor.json (the code),
@@ -424,6 +427,8 @@ assets/           laid out as the user folder is, so a template and the file it
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
   desktop/        text-editor.{desktop,svg}: Linux desktop integration
+.syntaxes/        the build's cache of upstream's definitions, keyed by the
+                  commit they came from. Untracked; `make syntaxes` refreshes
 vendor/           one dependency of ours: `egui-winit` with nine lines changed,
                   so Ctrl+V is visible when the clipboard holds files and no
                   text. `vendor/PATCH.md` is why, and how to move it forward.
@@ -562,8 +567,9 @@ even if it compiles.
   a table here. If the interface has to draw something in the colour of a kind
   of code — an icon beside a completion — it names a *scope*, and the scope
   goes in `user::syntax_colors::NAMED`.
-- **A language:** usually nothing — around 200 `.sublime-syntax` definitions
-  ship with the editor and a file finds its own by extension or first line. Add
+- **A language:** usually nothing — around 300 `.sublime-syntax` definitions
+  ship with the editor, Sublime's own over `two-face`'s, and a file finds its
+  own by extension or first line. Add
   a row to `Language` in `src/syntax/mod.rs` only when it also needs an LSP id,
   a comment token or a menu entry, and give it a `syntax_name` that the test in
   `src/syntax/sublime.rs` can find. A language nobody has a definition for is a

@@ -1,0 +1,297 @@
+//! Compiles the syntax set into the binary, from Sublime Text's own
+//! definitions.
+//!
+//! `syntect` ships a set, and `two-face` ships a wider one on top of it, but
+//! both are snapshots: they are cut when a release of those crates is cut, and
+//! the definitions themselves move far more often than that. Sublime's are
+//! maintained at <https://github.com/sublimehq/Packages> and are the ones the
+//! format is defined by, so those are the ones the editor should be colouring
+//! with. This fetches them, flattens the constructs `syntect` cannot read
+//! (see `src/syntax/desugar.rs`), links the set, and writes it out as a binary dump
+//! that the binary carries — so the work of reading two hundred YAML files and
+//! linking six thousand contexts happens here, once, and starting the editor
+//! is a `bincode` read of a few milliseconds.
+//!
+//! `two-face`'s set stays, underneath: Sublime ships no definition for Zig,
+//! Nix, Kotlin, Swift, Terraform, Svelte or a hundred other things, and those
+//! come from the third-party definitions `bat` curates. What upstream provides
+//! wins; what it does not, `two-face` still answers for. That split is
+//! `Syntaxes` in `src/syntax/sublime.rs`.
+//!
+//! ### The network
+//!
+//! A build that cannot reach GitHub is not a build that fails. The download is
+//! cached in `.syntaxes/` beside this file, keyed by the commit it came from,
+//! and a build with a cache and no network uses the cache. A build with
+//! neither says so — one `cargo:warning` — and produces an empty upstream set,
+//! which leaves `two-face` answering for everything, exactly as before this
+//! existed. `TEXTEDITOR_SYNTAXES_OFFLINE=1` skips the check outright.
+//!
+//! Cargo only re-runs this when this file, `src/syntax/desugar.rs` or the stamp
+//! changes, so an ordinary build never touches the network. `make syntaxes`
+//! removes the stamp, which is what asks for a fresh look.
+
+#[path = "src/syntax/desugar.rs"]
+mod desugar;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use syntect::parsing::{SyntaxDefinition, SyntaxSetBuilder};
+
+/// Sublime Text's default packages. `codeload` is GitHub's plain-file
+/// endpoint, so this is one download rather than a clone of the history.
+const SOURCE: &str = "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master";
+
+/// Asked what `master` currently is, so a build that already has that commit
+/// does not download eight megabytes to find out it has it.
+const REF: &str = "https://api.github.com/repos/sublimehq/Packages/commits/master";
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/syntax/desugar.rs");
+    println!("cargo:rerun-if-changed=.syntaxes/stamp");
+    println!("cargo:rerun-if-env-changed=TEXTEDITOR_SYNTAXES_OFFLINE");
+    println!("cargo:rerun-if-env-changed=TEXTEDITOR_SYNTAXES_SOURCE");
+
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    let cache = manifest.join(".syntaxes");
+    let packages = cache.join("Packages");
+
+    let fetched = fetch(&cache, &packages, &out);
+    let mut report = vec![fetched];
+
+    // Flattened and validated into `OUT_DIR`, one file at a time, because
+    // `add_from_folder` gives up on the whole folder at the first definition
+    // it cannot read — and one definition upstream (`ActionScript`) uses a
+    // scope with more atoms than `syntect` can hold. Staging the ones that do
+    // load keeps the other 197.
+    let staged = out.join("packages");
+    let _ = std::fs::remove_dir_all(&staged);
+    let (loaded, skipped, branches) = stage(&packages, &staged.join("Packages"), &mut report);
+
+    let mut builder = SyntaxSetBuilder::new();
+    // Sublime keeps plain text in the older `.tmLanguage` format, so it is not
+    // among the files above — and a set without it has nothing to fall back to
+    // when nothing else matches, which `find_syntax_plain_text` panics over.
+    builder.add_plain_text_syntax();
+    if loaded > 0
+        && let Err(e) = builder.add_from_folder(&staged, true)
+    {
+        println!("cargo:warning=syntaxes: {e}");
+    }
+    let set = builder.build();
+
+    // A context reference that resolved to nothing: a definition we skipped
+    // that another one includes. Not fatal — that context simply matches
+    // nothing — but it is the shape of a set quietly getting worse, so it is
+    // counted where a person will see it.
+    let unlinked = set.find_unlinked_contexts().len();
+    report.push(format!(
+        "{loaded} definitions, {skipped} skipped, {branches} branch points taken first, {unlinked} unlinked contexts"
+    ));
+    if skipped > 0 || unlinked > 0 {
+        println!("cargo:warning=syntaxes: {}", report[report.len() - 1]);
+    }
+
+    syntect::dumps::dump_to_uncompressed_file(&set, out.join("sublimehq.packdump"))
+        .expect("writing the syntax dump");
+    std::fs::write(out.join("sublimehq.report"), report.join("\n") + "\n")
+        .expect("writing the syntax report");
+}
+
+/// Reads every definition under `from`, resolves what it inherits, and writes
+/// the ones `syntect` can read into `to`.
+///
+/// The folder written is the folder linked, so the layout matters: a
+/// definition names another one by a path like
+/// `Packages/HTML/HTML.sublime-syntax`, and `syntect` resolves that by
+/// matching the end of the path a file was loaded from. `to` therefore ends in
+/// `Packages/`, and everything keeps the place it had upstream.
+fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> (usize, usize, usize) {
+    if !from.is_dir() {
+        return (0, 0, 0);
+    }
+    let mut tree = desugar::Tree::read(from);
+    let (mut loaded, mut skipped) = (0, 0);
+    for file in tree.files() {
+        let Ok(rel) = file.strip_prefix(from) else {
+            continue;
+        };
+        let flattened = match tree.compile(&file) {
+            Ok(text) => text,
+            Err(e) => {
+                report.push(format!("skipped {}: {e}", rel.display()));
+                skipped += 1;
+                continue;
+            }
+        };
+        let text = match flattened {
+            Some(text) => text,
+            None => match std::fs::read_to_string(&file) {
+                Ok(text) => text,
+                Err(e) => {
+                    report.push(format!("skipped {}: {e}", rel.display()));
+                    skipped += 1;
+                    continue;
+                }
+            },
+        };
+        // Parsed here and thrown away: this is the question "will the set
+        // still build with this in it", asked before the answer can take the
+        // other 197 definitions down with it.
+        if let Err(e) = SyntaxDefinition::load_from_str(&text, true, file.to_str()) {
+            report.push(format!("skipped {}: {e:?}", rel.display()));
+            skipped += 1;
+            continue;
+        }
+        let target = to.join(rel);
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir).expect("staging a syntax folder");
+        }
+        std::fs::write(&target, text).expect("staging a syntax");
+        loaded += 1;
+    }
+    (loaded, skipped, tree.branches)
+}
+
+/// Brings `.syntaxes/Packages` up to date with upstream, and says what it did.
+///
+/// Never fatal: everything here is a best effort over a network that may not
+/// be there, and the cache — or, failing that, `two-face` alone — is always a
+/// working answer.
+fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
+    let stamp = cache.join("stamp");
+    let have = std::fs::read_to_string(&stamp).unwrap_or_default();
+    let have = have.trim().to_string();
+    let source = std::env::var("TEXTEDITOR_SYNTAXES_SOURCE").unwrap_or_else(|_| SOURCE.into());
+    let pinned = source != SOURCE;
+
+    if std::env::var_os("TEXTEDITOR_SYNTAXES_OFFLINE").is_some() {
+        return match packages.is_dir() {
+            true => format!("offline, cached {have}"),
+            false => "offline with no cache: two-face only".into(),
+        };
+    }
+
+    // What upstream's `master` is now, as forty characters and nothing else.
+    // Cheaper than the tarball by three orders of magnitude, which is what
+    // makes "when it has moved" affordable to ask.
+    let want = match pinned {
+        true => String::new(),
+        false => run(Command::new("curl").args([
+            "-fsSL",
+            "--max-time",
+            "30",
+            "-H",
+            "Accept: application/vnd.github.sha",
+            REF,
+        ]))
+        .unwrap_or_default()
+        .trim()
+        .to_string(),
+    };
+    if !want.is_empty() && want == have && packages.is_dir() {
+        return format!("up to date at {}", &want[..want.len().min(12)]);
+    }
+
+    let archive = out.join("packages.tar.gz");
+    let unpacked = out.join("unpacked");
+    let _ = std::fs::remove_dir_all(&unpacked);
+    if std::fs::create_dir_all(&unpacked).is_err() {
+        return "could not unpack: cache kept".into();
+    }
+    let downloaded = run(Command::new("curl").args([
+        "-fsSL",
+        "--max-time",
+        "300",
+        "-o",
+        &archive.to_string_lossy(),
+        &source,
+    ]))
+    .and_then(|_| {
+        run(Command::new("tar").args([
+            "-xzf",
+            &archive.to_string_lossy(),
+            "-C",
+            &unpacked.to_string_lossy(),
+            "--strip-components=1",
+        ]))
+    });
+    if let Err(e) = downloaded {
+        let _ = std::fs::remove_dir_all(&unpacked);
+        return match packages.is_dir() {
+            true => format!("fetch failed ({e}), cached {have}"),
+            false => {
+                println!("cargo:warning=syntaxes: {e}; building with two-face's set alone");
+                format!("fetch failed ({e}), no cache")
+            }
+        };
+    }
+
+    // Only the definitions, and only after the download succeeded: the cache
+    // is replaced when there is something to replace it with, never emptied
+    // first and then found to be unfillable. The rest of the archive is
+    // snippets, themes, completions and a few thousand test files.
+    let mut files = Vec::new();
+    collect(&unpacked, &mut files);
+    let _ = std::fs::remove_dir_all(packages);
+    for file in &files {
+        let Ok(rel) = file.strip_prefix(&unpacked) else {
+            continue;
+        };
+        let target = packages.join(rel);
+        if let Some(dir) = target.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::copy(file, &target);
+    }
+    let _ = std::fs::remove_dir_all(&unpacked);
+    let _ = std::fs::remove_file(&archive);
+    let _ = std::fs::write(&stamp, format!("{want}\n"));
+    match want.is_empty() {
+        true => format!("fetched {} definitions from {source}", files.len()),
+        false => format!(
+            "fetched {} definitions at {}",
+            files.len(),
+            &want[..want.len().min(12)]
+        ),
+    }
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            collect(&path, out);
+        } else if path.extension().is_some_and(|e| e == "sublime-syntax") {
+            out.push(path);
+        }
+    }
+}
+
+/// A subprocess, as its standard output or a sentence about why not.
+///
+/// `curl` and `tar` rather than crates of our own: both ship with every
+/// platform the editor builds on, the Makefile already fetches the icon font
+/// with one of them, and neither belongs in the dependency tree of a text
+/// editor for the sake of one build-time download.
+fn run(command: &mut Command) -> Result<String, String> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let output = command
+        .output()
+        .map_err(|e| format!("{name}: {e}"))?;
+    if !output.status.success() {
+        let why = String::from_utf8_lossy(&output.stderr);
+        let why = why.trim();
+        return Err(match why.is_empty() {
+            true => format!("{name}: {}", output.status),
+            false => format!("{name}: {why}"),
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}

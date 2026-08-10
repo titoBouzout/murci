@@ -15,6 +15,13 @@
 //! like `Packages/HTML/HTML.sublime-syntax`, and syntect resolves those by
 //! matching the end of the path a file was loaded from. Flattening the tree
 //! would break every cross-package `include`, which is most of the embedding.
+//!
+//! What is *written* is not what was downloaded: every file goes through
+//! [`crate::syntax::desugar`] first, the same rewrite `build.rs` does to
+//! compile the set into the binary. Without it most of upstream will not load
+//! at all, and the few files that do would shadow a compiled-in definition
+//! that had been rewritten properly — a folder that makes the editor worse,
+//! which is the one thing this command must not do.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -28,12 +35,13 @@ use crate::state::action::Action;
 use crate::state::popup::Job;
 
 /// Where the definitions come from unless `syntax_source` says otherwise:
-/// Sublime Text's own default packages. `codeload` is GitHub's plain-file
-/// endpoint, so this is one download rather than a clone of the history.
+/// Sublime Text's own default packages, and the same archive `build.rs`
+/// compiles the built-in set from. `codeload` is GitHub's plain-file endpoint,
+/// so this is one download rather than a clone of the history.
 ///
-/// Be warned about this default. Sublime's format has a version 2 that
-/// `syntect` does not read, and most of the current upstream definitions use
-/// it — see the module comment. Whole packages will be skipped.
+/// Running this is only worth it between builds: a build of the editor already
+/// fetches this archive and compiles what it holds in, so a folder written
+/// here is the same definitions, read at startup instead of at build time.
 pub const DEFAULT_SOURCE: &str =
     "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master";
 
@@ -100,6 +108,12 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str) -> Result<usize, S
         .find(|path| path.is_dir())
         .ok_or_else(|| "the archive unpacked to nothing".to_string())?;
 
+    // Rewritten before anything is looked at, over the whole tree at once:
+    // `extends` reaches across packages — `HTML` inherits `HTML (Plain)`, the
+    // Go embeddings inherit the definitions they embed — so a package cannot
+    // be resolved on its own.
+    let mut tree = crate::syntax::desugar::Tree::read(&root);
+
     let destination = dir.join("Packages");
     // Replaced wholesale rather than merged: a definition deleted upstream
     // that lingers here would go on shadowing the built-in one forever.
@@ -108,7 +122,7 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str) -> Result<usize, S
         copied,
         taken,
         skipped,
-    } = copy_syntaxes(&root, &destination)?;
+    } = copy_syntaxes(&mut tree, &root, &destination)?;
     let _ = crate::workers::delete::dir_all(&staging);
 
     if copied == 0 {
@@ -155,13 +169,16 @@ struct Report {
 /// folder holding the definitions that make *their* embedding work. Flatten
 /// any of it and the references stop resolving.
 ///
-/// And a package is taken whole or not at all. Sublime's format has a version
-/// this editor's parser does not read, and a package where only some files
+/// And a package is taken whole or not at all. A package where only some files
 /// parse is the bad case: the main definition would override a built-in one
 /// that works, while the embedded definitions it delegates to are missing. A
 /// language coloured half-right by a definition we chose over a working one is
 /// worse than leaving the working one alone.
-fn copy_syntaxes(root: &Path, destination: &Path) -> Result<Report, String> {
+fn copy_syntaxes(
+    tree: &mut crate::syntax::desugar::Tree,
+    root: &Path,
+    destination: &Path,
+) -> Result<Report, String> {
     let mut report = Report {
         copied: 0,
         taken: Vec::new(),
@@ -180,7 +197,7 @@ fn copy_syntaxes(root: &Path, destination: &Path) -> Result<Report, String> {
             continue;
         };
         let mut files = Vec::new();
-        let readable = collect(&package, &mut files, 0);
+        let readable = collect(tree, &package, &mut files, 0);
         if files.is_empty() {
             continue;
         }
@@ -192,13 +209,13 @@ fn copy_syntaxes(root: &Path, destination: &Path) -> Result<Report, String> {
             report.skipped.push(name);
             continue;
         }
-        for file in &files {
+        for (file, text) in &files {
             let relative = file.strip_prefix(root).map_err(|e| e.to_string())?;
             let into = destination.join(relative);
             if let Some(parent) = into.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
             }
-            std::fs::copy(file, &into).map_err(|e| format!("{}: {e}", file.display()))?;
+            std::fs::write(&into, text).map_err(|e| format!("{}: {e}", into.display()))?;
             report.copied += 1;
         }
         report.taken.push(name);
@@ -210,11 +227,20 @@ fn copy_syntaxes(root: &Path, destination: &Path) -> Result<Report, String> {
 /// rather than an expectation, so a cycle cannot walk forever.
 const MAX_DEPTH: usize = 8;
 
-/// Every syntax definition under `from`, and whether this parser can read all
-/// of them. Reading them here is the point: the loader that runs at startup
-/// takes the folder or leaves it, so one file it chokes on would cost every
-/// other file in it.
-fn collect(from: &Path, files: &mut Vec<PathBuf>, depth: usize) -> bool {
+/// Every syntax definition under `from` as the text to write for it, and
+/// whether this parser can read all of them.
+///
+/// Rewriting and then reading them here is the point: the loader that runs at
+/// startup takes the folder or leaves it, so one file it chokes on would cost
+/// every other file in it. What is checked is therefore the rewritten text —
+/// the bytes that will actually be written — and not what came out of the
+/// archive.
+fn collect(
+    tree: &mut crate::syntax::desugar::Tree,
+    from: &Path,
+    files: &mut Vec<(PathBuf, String)>,
+    depth: usize,
+) -> bool {
     if depth > MAX_DEPTH {
         return false;
     }
@@ -228,15 +254,23 @@ fn collect(from: &Path, files: &mut Vec<PathBuf>, depth: usize) -> bool {
         // followed: an archive is not a thing to chase pointers out of.
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            readable &= collect(&path, files, depth + 1);
+            readable &= collect(tree, &path, files, depth + 1);
             continue;
         }
         if !kind.is_file() || path.extension().is_none_or(|e| e != "sublime-syntax") {
             continue;
         }
-        match std::fs::read_to_string(&path) {
-            Ok(source) if SyntaxDefinition::load_from_str(&source, true, path.to_str()).is_ok() => {
-                files.push(path);
+        let source = match tree.compile(&path) {
+            // Nothing to rewrite: the file goes across as it is.
+            Ok(None) => std::fs::read_to_string(&path).ok(),
+            Ok(Some(text)) => Some(text),
+            Err(_) => None,
+        };
+        match source {
+            Some(source)
+                if SyntaxDefinition::load_from_str(&source, true, path.to_str()).is_ok() =>
+            {
+                files.push((path, source));
             }
             _ => readable = false,
         }
@@ -378,7 +412,9 @@ mod tests {
         )
         .unwrap();
 
-        let report = copy_syntaxes(&root.join("archive"), &root.join("out")).unwrap();
+        let archive = root.join("archive");
+        let mut tree = crate::syntax::desugar::Tree::read(&archive);
+        let report = copy_syntaxes(&mut tree, &archive, &root.join("out")).unwrap();
         assert_eq!(report.taken, vec!["Whole".to_string()]);
         assert_eq!(report.skipped, vec!["Half".to_string()]);
         assert_eq!(report.copied, 1);

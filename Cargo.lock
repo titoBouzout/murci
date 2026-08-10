@@ -3501,6 +3501,7 @@ dependencies = [
  "ureq",
  "winit",
  "wl-clipboard-rs",
+ "yaml-rust",
  "zbus",
 ]
 

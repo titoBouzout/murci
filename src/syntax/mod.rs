@@ -6,6 +6,12 @@
 //! leaves on a map: the colourer says what each run of text *is*, in scopes,
 //! and what that comes to is `user::syntax_colors`.
 
+/// The parts of a `.sublime-syntax` `syntect` cannot read, rewritten into
+/// the parts it can. Shared by `build.rs`, which compiles the set into the
+/// binary, and by the worker that refreshes the user's folder — one
+/// implementation, so the two cannot come to different definitions of the
+/// same file.
+pub mod desugar;
 pub mod color;
 pub mod markdown;
 pub mod sublime;
