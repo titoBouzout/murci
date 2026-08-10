@@ -1621,7 +1621,12 @@ impl Command {
             Command::Outdent => edit(EditOp::Outdent)?,
             Command::Cut => Action::Clipboard(ClipOp::Cut),
             Command::Copy => Action::Clipboard(ClipOp::Copy),
-            Command::Paste => Action::Clipboard(ClipOp::Paste),
+            // Through the fs worker rather than straight to egui: the
+            // clipboard may hold *files* and no text at all — which is what a
+            // file manager leaves on it — and egui asks it only for text. What
+            // comes back is the paths, typed out at the carets; a clipboard
+            // with text on it takes egui's road as before.
+            Command::Paste => Action::PasteInto(view?),
             Command::Recase(case) => edit(EditOp::Case(*case))?,
             Command::Transform(what) => edit(EditOp::Transform(*what))?,
             Command::DuplicateLine => edit(EditOp::DuplicateLines)?,

@@ -86,6 +86,15 @@
   { "keys": "shift+f5", "command": "refresh_tree" },
 
   { "keys": "f11", "command": "toggle_fullscreen" },
+  // The X11 trio, which the backend leaves alone. Ctrl+V it does not: it
+  // swallows the chord and asks the clipboard for *text*, so a clipboard
+  // holding files and no text — which is what a file manager leaves — arrives
+  // here as no event at all. Shift+Insert is the paste that can see it, and
+  // pastes the paths of whatever was copied.
+  { "keys": "shift+insert", "command": "paste" },
+  { "keys": "ctrl+insert", "command": "copy" },
+  { "keys": "shift+delete", "command": "cut" },
+
   { "keys": "ctrl+b", "command": "toggle_sidebar" },
   // Ctrl+B shows the sidebar; Alt+B goes to it. From there the file tree has
   // the keyboard and `keymap-tree.json` is what the arrows mean, until Escape

@@ -541,6 +541,11 @@ pub enum Action {
     /// The selection is left alone: locating a file says where it is, it does
     /// not say the user has stopped working on what they had picked.
     RevealInTree(PathBuf),
+    /// Paste into this view, whatever the clipboard turns out to hold. Asked
+    /// of the fs worker first, because a clipboard holding files says nothing
+    /// to egui — it reads text and a file manager offers none — and pasting
+    /// files into a document means typing out their paths.
+    PasteInto(TabId),
     /// The panel has done what the tree asked of it — scrolled to the row, or
     /// finished pointing at it — or there is no such row to do it to. Either
     /// way the request is no longer standing.

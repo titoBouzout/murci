@@ -476,6 +476,45 @@ pub fn clipboard(actions: &Sender<Action>, op: ClipOp, paths: Vec<PathBuf>) {
     });
 }
 
+/// Paste into a document: the clipboard's files as their paths, one per line,
+/// or the clipboard's text if it is holding text instead.
+///
+/// The files are asked about *first*, because that is the case egui cannot see.
+/// It reads the clipboard as text — which is the right thing for text and the
+/// only thing it does — and a file manager here offers `text/uri-list` and
+/// nothing else, so `Ctrl+V` after copying a file in one arrives as no event at
+/// all: not a paste, not even a key press, since the backend swallows the chord
+/// on its way to a clipboard that has nothing to say. That is why this is a
+/// command of ours on a chord of its own rather than a better answer to the
+/// paste egui already handles.
+///
+/// Off the UI thread, like every other clipboard read: it is a round trip to
+/// another process, sometimes two.
+pub fn paste_into(actions: &Sender<Action>, view: crate::state::tab::TabId) {
+    let actions = actions.clone();
+    std::thread::spawn(move || {
+        let paths = read_clipboard().map(|(_, paths)| paths).unwrap_or_default();
+        // Cut or copy makes no difference to a document: a path typed out is
+        // not the file moving anywhere, and the cut stays on the clipboard for
+        // whoever pastes it somewhere it does mean that.
+        let _ = actions.send(match paths.is_empty() {
+            // Nothing of ours on it: it is text, or it is nothing, and egui
+            // reads text on every platform better than we would.
+            true => Action::Clipboard(ClipOp::Paste),
+            false => Action::Edit {
+                tab: view,
+                op: crate::state::tab::EditOp::Paste(
+                    paths
+                        .iter()
+                        .map(|path| path.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+            },
+        });
+    });
+}
+
 fn put(actions: &Sender<Action>, cut: bool, paths: Vec<PathBuf>) {
     let verb = if cut { "cut" } else { "copy" };
     let uris: Vec<String> = paths.iter().map(|p| path_to_uri(p)).collect();

@@ -1628,6 +1628,14 @@ impl AppState {
                 }
             }
             Action::Clipboard(op) => self.clipboard.push(ClipboardJob::Request(op)),
+            // The clipboard is asked what it *holds* before it is asked for
+            // text. A file manager's copy offers a list of files and, on this
+            // desktop, no text at all — so egui, which asks for text, is handed
+            // nothing and the paste goes nowhere. The worker reads the file
+            // formats we already read for the sidebar, and a document takes the
+            // paths; with no files on it the request goes back to egui, which
+            // is still the one that knows how to read text on every platform.
+            Action::PasteInto(view) => crate::workers::os::paste_into(&w.actions, view),
             Action::CopyText(text) => {
                 self.set_status(format!("copied {text}"));
                 self.clipboard.push(ClipboardJob::Text(text));

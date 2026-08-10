@@ -643,6 +643,45 @@ mod tests {
         assert!(keymap.bindings.iter().any(|b| b.command == Command::Delete));
     }
 
+    /// The three chords the backend does not swallow, which is what makes them
+    /// the ones a file clipboard can be pasted with. Ctrl+V, Ctrl+C and Ctrl+X
+    /// never arrive as keys at all — see `dispatch` — so these are not a second
+    /// way to do the same thing, they are the only way to do it when the
+    /// clipboard is holding files.
+    #[test]
+    fn the_insert_chords_are_bound_because_the_backend_leaves_them_alone() {
+        let keymap = Keymap::default();
+        let bound = |modifiers: Modifiers, key: Key| {
+            keymap
+                .bindings
+                .iter()
+                .rev()
+                .find(|b| b.trigger == Trigger::Key(key) && modifiers.matches_exact(b.modifiers))
+                .map(|b| b.command.clone())
+        };
+        assert_eq!(bound(Modifiers::SHIFT, Key::Insert), Some(Command::Paste));
+        assert_eq!(bound(Modifiers::COMMAND, Key::Insert), Some(Command::Copy));
+        assert_eq!(bound(Modifiers::SHIFT, Key::Delete), Some(Command::Cut));
+
+        // And the sidebar's are the same three about files.
+        let tree = Keymap::tree();
+        let bound = |modifiers: Modifiers, key: Key| {
+            tree.bindings
+                .iter()
+                .rev()
+                .find(|b| b.trigger == Trigger::Key(key) && modifiers.matches_exact(b.modifiers))
+                .map(|b| b.command.clone())
+        };
+        assert_eq!(
+            bound(Modifiers::SHIFT, Key::Insert),
+            Some(Command::ClipboardFiles(crate::state::action::ClipOp::Paste))
+        );
+        assert_eq!(
+            bound(Modifiers::SHIFT, Key::Delete),
+            Some(Command::ClipboardFiles(crate::state::action::ClipOp::Cut))
+        );
+    }
+
     #[test]
     fn chords() {
         assert_eq!(
