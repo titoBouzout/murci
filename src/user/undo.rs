@@ -12,10 +12,11 @@
 //!
 //! The rules it lives by:
 //!
-//! - **Only the files that were open.** A document's history dies with its
-//!   last view *during* a session already, so there is nothing to persist for a
-//!   file no tab held on the way out. That bounds the file at
-//!   [`MAX_DOCS`] entries before any ceiling has to bind.
+//! - **The files that are open, and the ones that were.** A history no longer
+//!   dies with the last view of its file: closing a tab files it here under
+//!   its path, so opening that file again — in this run or the next one —
+//!   gets it back. Bounded where the entries are made, at [`MAX_DOCS`] of
+//!   them, and what is dropped is whatever has been wanted least recently.
 //! - **Nothing is read at startup.** The first undo in a tab whose stack is
 //!   empty is what asks for this file, on the fs worker, once for the whole
 //!   program. A session where nobody presses Ctrl+Z never opens it, and a
@@ -139,21 +140,62 @@ pub struct Entry {
 #[derive(Clone, Debug, Default)]
 pub struct Store {
     at: HashMap<PathBuf, Entry>,
+    /// The same paths, oldest first. A store is filled as tabs are closed as
+    /// well as on the way out, so it needs to know which entry to drop when it
+    /// is full — and "the one nobody has touched for longest" is the only
+    /// answer that keeps the file you just closed.
+    order: Vec<PathBuf>,
 }
 
 impl Store {
+    /// Newest wins, and the oldest is dropped once there are [`MAX_DOCS`] of
+    /// them — the same ceiling the file has, applied where the entries are
+    /// made rather than only where they are written, so a day of opening and
+    /// closing files cannot grow this without bound.
     pub fn insert(&mut self, path: PathBuf, entry: Entry) {
+        self.order.retain(|at| *at != path);
+        self.order.push(path.clone());
         self.at.insert(path, entry);
+        while self.order.len() > MAX_DOCS {
+            let oldest = self.order.remove(0);
+            self.at.remove(&oldest);
+        }
     }
 
     pub fn get(&self, path: &Path) -> Option<&Entry> {
         self.at.get(path)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.at.is_empty()
+    }
+
     /// A history is claimed once: the document that takes it owns it from then
     /// on, and nothing here can hand the same offsets to a second buffer.
     pub fn take(&mut self, path: &Path) -> Option<Entry> {
+        self.order.retain(|at| at != path);
         self.at.remove(path)
+    }
+
+    /// Take in what was written last time, under what this session already
+    /// knows. The store is filled as tabs close, so the file arrives *after*
+    /// entries that describe the same paths — and those are the newer ones, by
+    /// a session.
+    pub fn absorb(&mut self, older: Store) {
+        for path in older.order.iter().rev() {
+            if self.at.contains_key(path) {
+                continue;
+            }
+            let Some(entry) = older.at.get(path) else {
+                continue;
+            };
+            self.at.insert(path.clone(), entry.clone());
+            self.order.insert(0, path.clone());
+        }
+        while self.order.len() > MAX_DOCS {
+            let oldest = self.order.remove(0);
+            self.at.remove(&oldest);
+        }
     }
 
     /// A file that moved is still that file, so its history moves with it —
@@ -179,6 +221,11 @@ impl Store {
                     Err(_) => continue,
                 }
             };
+            // In place, so a rename is not also a bump up the list: nothing
+            // about this file was touched, it is only called something else.
+            for at in self.order.iter_mut().filter(|at| **at == old) {
+                *at = new.clone();
+            }
             self.at.insert(new, entry);
         }
     }
@@ -208,18 +255,18 @@ impl Store {
         std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// The file. Entries in path order, so two runs that remembered the same
-    /// thing produce the same bytes and the write is not noise.
+    /// The file, newest entry first — which is the order the ceilings have to
+    /// bite in: what falls off the end is what has been wanted least recently.
     pub fn encode(&self) -> Vec<u8> {
-        let mut entries: Vec<(&PathBuf, &Entry)> = self
-            .at
+        let entries = self
+            .order
             .iter()
+            .rev()
             // A path that is not UTF-8 is left out rather than written
             // lossily: a mangled key could never match its file again, and
             // could match a different one.
-            .filter(|(path, _)| path.to_str().is_some())
-            .collect();
-        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            .filter(|path| path.to_str().is_some())
+            .filter_map(|path| Some((path, self.at.get(path)?)));
 
         let mut out = Vec::with_capacity(4096);
         out.extend_from_slice(MAGIC);
@@ -227,7 +274,7 @@ impl Store {
         // many entries there really are.
         out.extend_from_slice(&0u32.to_le_bytes());
         let mut count = 0u32;
-        for (path, entry) in entries.into_iter().take(MAX_DOCS) {
+        for (path, entry) in entries.take(MAX_DOCS) {
             let at = out.len();
             encode_one(&mut out, path.to_str().unwrap_or_default(), entry);
             if out.len() > MAX_BYTES {
@@ -354,12 +401,18 @@ pub fn decode(bytes: &[u8]) -> Store {
     let hint = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
     store.at.reserve(hint.min(MAX_DOCS));
 
+    // Read newest first, as it was written, and put in oldest first so that
+    // the store agrees with the file about which entry is the stale one.
     let mut r = Reader { bytes, at: 12 };
-    while store.at.len() < MAX_DOCS {
-        let Some((path, entry)) = decode_one(&mut r) else {
+    let mut read = Vec::with_capacity(hint.min(MAX_DOCS));
+    while read.len() < MAX_DOCS {
+        let Some(entry) = decode_one(&mut r) else {
             break;
         };
-        store.at.insert(path, entry);
+        read.push(entry);
+    }
+    for (path, entry) in read.into_iter().rev() {
+        store.insert(path, entry);
     }
     store
 }
@@ -705,6 +758,68 @@ mod tests {
         assert!(unsaved.fits(4, true, None));
         assert!(unsaved.fits(4, true, Some(99)));
         assert!(!unsaved.fits(5, true, None));
+    }
+
+    /// Bounded where the entries are made, not only where they are written: a
+    /// day of opening and closing files must not grow this without bound. What
+    /// falls off is the entry nobody has touched for longest, and the one just
+    /// closed is always kept.
+    #[test]
+    fn the_store_keeps_the_newest_and_drops_the_oldest() {
+        let mut store = Store::default();
+        for n in 0..MAX_DOCS + 8 {
+            store.insert(PathBuf::from(format!("/tmp/{n}.rs")), entry(vec![tx(0, "", "a")]));
+        }
+        assert_eq!(store.at.len(), MAX_DOCS);
+        assert!(store.get(Path::new("/tmp/0.rs")).is_none(), "the oldest went");
+        let newest = format!("/tmp/{}.rs", MAX_DOCS + 7);
+        assert!(store.get(Path::new(&newest)).is_some(), "the newest stayed");
+
+        // Touched again, so it is not the oldest any more.
+        let kept = PathBuf::from(format!("/tmp/{}.rs", MAX_DOCS + 2));
+        store.insert(kept.clone(), entry(vec![tx(0, "", "b")]));
+        for n in 100..108 {
+            store.insert(PathBuf::from(format!("/tmp/{n}.rs")), entry(vec![tx(0, "", "c")]));
+        }
+        assert_eq!(store.at.len(), MAX_DOCS);
+        assert!(store.get(&kept).is_some(), "wanted recently, so still here");
+
+        // And the file agrees: the newest is written first, so the ceilings
+        // bite on the entries nobody has wanted.
+        let back = decode(&store.encode());
+        assert!(back.get(&kept).is_some());
+        assert!(back.get(Path::new("/tmp/107.rs")).is_some());
+    }
+
+    /// The file arrives after a session has been running, so what it holds is
+    /// a session older than anything already here: entries in hand win, and
+    /// the ones the file adds are the older end of the list.
+    #[test]
+    fn what_the_file_holds_goes_under_what_the_session_knows() {
+        let path = PathBuf::from("/tmp/both.rs");
+        let mut session = Store::default();
+        session.insert(path.clone(), entry(vec![tx(0, "", "session")]));
+
+        let mut file = Store::default();
+        file.insert(path.clone(), entry(vec![tx(0, "", "file")]));
+        file.insert(PathBuf::from("/tmp/only-in-the-file.rs"), entry(vec![tx(0, "", "x")]));
+
+        session.absorb(file);
+        assert_eq!(
+            session.get(&path).unwrap().undo[0].edits[0].inserted,
+            "session",
+            "a tab closed this session is newer than the file"
+        );
+        assert!(
+            session.get(Path::new("/tmp/only-in-the-file.rs")).is_some(),
+            "and what only the file had is kept"
+        );
+        // The file's entries are the older end, so they are the first to go.
+        let mut session = session;
+        for n in 0..MAX_DOCS {
+            session.insert(PathBuf::from(format!("/tmp/new{n}.rs")), entry(vec![]));
+        }
+        assert!(session.get(Path::new("/tmp/only-in-the-file.rs")).is_none());
     }
 
     /// The stamp goes through the file with the history it guards. A mark

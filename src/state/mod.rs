@@ -423,13 +423,18 @@ pub struct AppState {
     /// What each watch scope last asked the fs worker for, so a resync that
     /// changes nothing costs one comparison instead of a message and a diff.
     watching: HashMap<WatchScope, (Vec<PathBuf>, Vec<PathBuf>)>,
-    /// The undo histories kept from last time, once somebody has asked for
-    /// them. `None` is "not read yet", which is the ordinary state of a
-    /// session where nobody pressed Ctrl+Z — the file is never opened.
+    /// The undo histories of files no document holds: the ones kept from last
+    /// time, once somebody has asked for them, and the ones of tabs closed in
+    /// this session.
     ///
-    /// Entries leave it as they are claimed, so it empties as the tabs that
-    /// came back are worked in, and a history is never handed to two buffers.
-    undo_store: Option<crate::user::undo::Store>,
+    /// Entries leave it as they are claimed, so a history is never handed to
+    /// two buffers, and it is bounded where they are made rather than only
+    /// where they are written.
+    undo_store: crate::user::undo::Store,
+    /// Whether the file has been read into it. A session where nobody presses
+    /// Ctrl+Z never opens it, so an empty store is not the same as "there is
+    /// nothing kept" — this is what says which.
+    undo_read: bool,
     /// Whether the read has been asked for. One in-flight job for the whole
     /// program, and one for the whole run: there is one file.
     undo_asked: bool,
@@ -601,7 +606,8 @@ impl Default for AppState {
             conflicts: HashSet::new(),
             cut: Vec::new(),
             watching: HashMap::new(),
-            undo_store: None,
+            undo_store: crate::user::undo::Store::default(),
+            undo_read: false,
             undo_asked: false,
             undo_pending: None,
             applying: 0,
@@ -1639,7 +1645,11 @@ impl AppState {
             Action::RestoreSession(session) => self.restore_session(*session, w),
             Action::RestorePlaces(places) => self.places = *places,
             Action::UndoHistoryLoaded(store) => {
-                self.undo_store = Some(*store);
+                self.undo_read = true;
+                // Under what this session already knows: a tab closed an hour
+                // ago left a history for a path the file may also have an
+                // entry for, and the newer one is the one in hand.
+                self.undo_store.absorb(*store);
                 // And the keystroke that asked for it, now that there is
                 // something for it to walk back through.
                 if let Some((tab, undo)) = self.undo_pending.take() {
@@ -3316,7 +3326,7 @@ impl AppState {
                 // replayed into the text it was recorded against. The reply
                 // would be refused, so the read is not worth asking for; the
                 // first Ctrl+Z is what asks, as it always was.
-                if self.wants_history(id) && self.undo_store.is_some() {
+                if self.wants_history(id) {
                     self.adopt_history(id);
                 }
                 let Some(doc) = self.docs.get(id) else { return };
@@ -3369,9 +3379,7 @@ impl AppState {
                 // And whatever was kept for this file from last time is this
                 // buffer's business now, either way: it is claimed here so
                 // that nothing can offer the same absolute offsets twice.
-                if let Some(store) = self.undo_store.as_mut() {
-                    store.take(&path);
-                }
+                self.undo_store.take(&path);
                 let Some(doc) = self.docs.get_mut(id) else { return };
                 doc.text = new;
                 doc.disk = disk;
@@ -7013,6 +7021,9 @@ impl AppState {
             let still_used = self.views.values().any(|v| v.doc == doc);
             if !still_used {
                 if let Some(document) = self.docs.remove(doc) {
+                    // What was done in it is not over because the tab is: the
+                    // file opened again gets its history back.
+                    self.keep_history(&document);
                     if let Some(path) = document.path.clone() {
                         // Nobody here holds it any more, so the next window
                         // that wants it should get it rather than be sent here.
@@ -8350,9 +8361,7 @@ impl AppState {
         // And the histories kept for the files that were open last time, when
         // they have been read: an entry left under the old name would be
         // offered to whatever appears there next.
-        if let Some(store) = self.undo_store.as_mut() {
-            store.retarget(from, to);
-        }
+        self.undo_store.retarget(from, to);
         // Which open buffers the move covers, and where each one lands. The
         // path itself, and — when it is a folder — everything below it.
         let moved: Vec<(DocId, PathBuf, PathBuf)> = self
@@ -9171,6 +9180,7 @@ impl AppState {
             return;
         }
         if let Some(document) = self.docs.remove(view.doc) {
+            self.keep_history(&document);
             if let Some(path) = document.path.clone() {
                 w.ipc.retract(path.clone());
                 if document.lsp_open {
@@ -9180,6 +9190,42 @@ impl AppState {
         }
         w.highlight.drop_doc(view.doc);
         w.prose.drop_doc(view.doc);
+    }
+
+    /// A document is going: what could still be undone in it goes to the
+    /// store, under the path it was.
+    ///
+    /// The history used to die with the last view of a file, so closing a tab
+    /// and opening it again — which is a thing people do without thinking of
+    /// it as anything — silently threw away every step behind it, while
+    /// closing the *editor* kept them. It is the same history either way, and
+    /// the store is already keyed by path and already guards what it hands
+    /// back with a stamp.
+    ///
+    /// Everything it needs is in hand: three fields for the stamp, and the
+    /// stack trimmed as it is copied, to the same ceiling it would be written
+    /// with. No syscall, and nothing proportional to anything but the history
+    /// being kept.
+    fn keep_history(&mut self, document: &Document) {
+        use crate::user::undo::{self, Entry, Stamp};
+        // Composed text a server sent is not a file and cannot be undone back
+        // into one, and a buffer that never had a file has nowhere to be
+        // filed under.
+        if document.read_only {
+            return;
+        }
+        let Some(path) = document.path.clone() else { return };
+        if document.undo.is_empty() && document.redo.is_empty() {
+            return;
+        }
+        self.undo_store.insert(
+            path,
+            Entry {
+                stamp: Stamp::of(document.len_chars(), document.is_dirty(), document.disk),
+                undo: undo::tail(&document.undo, undo::MAX_DOC_BYTES).to_vec(),
+                redo: undo::tail(&document.redo, undo::MAX_DOC_BYTES).to_vec(),
+            },
+        );
     }
 
     /// The furthest first-line a view may scroll to.
@@ -9433,22 +9479,20 @@ impl AppState {
         let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
             return;
         };
-        // An empty stack in a tab that was just restored may only *look*
-        // empty: the steps that got this file into this shape are in a file of
-        // their own, and this is the keystroke that asks for it. Once — the
-        // reply carries every document's, and the read never happens again.
-        if self.wants_history(doc_id) {
-            match self.undo_store.is_some() {
-                true => self.adopt_history(doc_id),
-                false => {
-                    self.undo_pending = Some((tab, undo));
-                    if !self.undo_asked {
-                        self.undo_asked = true;
-                        w.fs.undo_history();
-                    }
-                    return;
-                }
+        // An empty stack in a tab that was just restored, or reopened after
+        // being closed, may only *look* empty: the steps that got this file
+        // into this shape are held for it elsewhere. The store answers for a
+        // tab closed this session without touching the disk; if it has nothing
+        // and the file has never been read, this is the keystroke that asks
+        // for it. Once — the reply carries every document's, and the read
+        // never happens again.
+        if self.wants_history(doc_id) && !self.adopt_history(doc_id) && !self.undo_read {
+            self.undo_pending = Some((tab, undo));
+            if !self.undo_asked {
+                self.undo_asked = true;
+                w.fs.undo_history();
             }
+            return;
         }
         let carets = {
             let Some(doc) = self.docs.get_mut(doc_id) else {
@@ -9515,52 +9559,61 @@ impl AppState {
     /// Give a document the history that was kept for it, if it is still that
     /// document's history.
     ///
-    /// Two map lookups and a move. The file half of the guard — whether
-    /// anything else has written the file since — was answered on the worker
-    /// before this store arrived; what is left is what only the buffer can
-    /// say. Claimed by taking, so no second buffer can be handed the same
-    /// absolute offsets.
-    fn adopt_history(&mut self, doc: DocId) {
-        let Some(store) = self.undo_store.as_mut() else { return };
-        let Some(document) = self.docs.get_mut(doc) else { return };
-        let Some(path) = document.path.clone() else { return };
-        let Some(entry) = store.take(&path) else { return };
+    /// Two map lookups and a move, and it says whether it found one — a
+    /// keystroke that came up empty here is the one that asks the disk.
+    ///
+    /// The whole guard is the stamp, and the buffer answers all of it: the
+    /// mark of the text it and its file last agreed on is a `u64` it already
+    /// carries. Claimed by taking, so no second buffer can be handed the same
+    /// absolute offsets — including one that does not fit, which is a history
+    /// of a file this is not and is worth no further questions.
+    fn adopt_history(&mut self, doc: DocId) -> bool {
+        let Some(document) = self.docs.get_mut(doc) else { return false };
+        let Some(path) = document.path.clone() else { return false };
+        let Some(entry) = self.undo_store.take(&path) else { return false };
+        let Some(document) = self.docs.get_mut(doc) else { return false };
         if !entry.stamp.fits(document.len_chars(), document.is_dirty(), document.disk) {
-            return;
+            return false;
         }
         document.undo = entry.undo;
         document.redo = entry.redo;
+        true
     }
 
     /// What to write on the way out, or `None` when the file on disk is
     /// already right.
     ///
-    /// Only the documents still open: a history dies with its last view during
-    /// a session anyway, so a file no tab holds has nothing to carry. What is
-    /// written for each is its live stack — or, for a tab nobody edited or
-    /// undid in, whatever was kept for it last time, passed through untouched
-    /// so that two quiet restarts in a row do not quietly lose it.
+    /// The store — which holds every tab closed this session — with the
+    /// documents still open written over the top of it. What goes in for each
+    /// of those is its live stack, or, for a tab nobody edited or undid in,
+    /// whatever was kept for it last time, passed through untouched so that
+    /// two quiet restarts in a row do not quietly lose it.
     ///
-    /// Bounded by the open tabs, and it touches the disk for nothing: the
-    /// stamp is three fields each document already carries.
+    /// Bounded by the open tabs plus a store that is bounded as it is filled,
+    /// and it touches the disk for nothing: the stamp is three fields each
+    /// document already carries.
     pub fn undo_histories(&self) -> Option<crate::user::undo::Store> {
         use crate::user::undo::{self, Entry, Stamp, Store};
         let edited = self
             .docs
             .values()
             .any(|doc| !doc.undo.is_empty() || !doc.redo.is_empty());
-        // Nobody edited anything and nobody asked for the file: whatever is in
-        // it is what we would write, so it is not opened at all.
-        if !edited && self.undo_store.is_none() {
+        // Nobody edited anything, nothing was closed with a history in it and
+        // nobody asked for the file: whatever is in it is what we would write,
+        // so it is not opened at all.
+        if !edited && self.undo_store.is_empty() && !self.undo_read {
             return None;
         }
-        // Only now, and only if it was never read this session — the entries
-        // for tabs that came back and were never touched are in it.
-        let kept = match &self.undo_store {
-            Some(store) => store.clone(),
-            None => Store::load(),
+        // What the tabs that came back and were never touched still have,
+        // when nothing this session has opened the file to find out.
+        let kept = match self.undo_read {
+            true => Store::default(),
+            false => Store::load(),
         };
-        let mut out = Store::default();
+        // Every tab closed on the way here, and the histories from last time
+        // that nothing has claimed. Both are already trimmed to what one
+        // document may write.
+        let mut out = self.undo_store.clone();
         for doc in self.docs.values() {
             // Composed text a server sent is not a file and cannot be undone
             // back into one.
@@ -9574,11 +9627,16 @@ impl AppState {
                 // carried whole rather than re-stamped.
                 //
                 // Unless the text was replaced under it: a buffer that was
-                // reloaded or reverted is not what the kept entry describes,
-                // and writing it out again would leave the next run to work
+                // reloaded or reverted is not what any kept entry describes,
+                // and writing one out again would leave the next run to work
                 // that out from a stamp. It is known here, so it goes here.
-                if let Some(entry) = kept.get(&path).filter(|_| !doc.replaced) {
-                    out.insert(path, entry.clone());
+                match doc.replaced {
+                    true => drop(out.take(&path)),
+                    false => {
+                        if let Some(entry) = kept.get(&path) {
+                            out.insert(path, entry.clone());
+                        }
+                    }
                 }
                 continue;
             }
@@ -13975,6 +14033,113 @@ mod tests {
         assert_eq!(back.docs[doc].text.to_string(), "something else entirely\n");
     }
 
+    /// A history no longer dies with the last view of its file. Closing a tab
+    /// and opening the file again is a thing people do without thinking of it
+    /// as anything, and it used to throw away every step behind the buffer —
+    /// while closing the whole editor kept them.
+    #[test]
+    fn a_closed_tab_leaves_its_history_behind() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-closed.rs");
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        // Saved, so closing it asks nothing.
+        let doc = state.view(tab).unwrap().doc;
+        state.docs[doc].saved_version = state.docs[doc].version;
+        state.docs[doc].disk = Some(12);
+        state.apply(Action::CloseTab(0), &w);
+        assert!(state.docs.get(doc).is_none(), "the buffer went with the tab");
+
+        // The same file again. Nothing on disk is asked: the history of a tab
+        // closed this session is in hand.
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "xhello\n".into(), disk: Some(12) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.apply(Action::Undo { tab }, &w);
+        assert!(!state.undo_asked, "answered without touching the disk");
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "hello\n",
+            "the step behind the tab that was closed"
+        );
+        state.apply(Action::Redo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "xhello\n");
+    }
+
+    /// And it is guarded the same way a history from last time is: the file
+    /// may have been written by something else while no tab held it, and the
+    /// mark says so.
+    #[test]
+    fn a_file_that_changed_while_it_was_closed_does_not_get_its_history_back() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-closed-changed.rs");
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        let doc = state.view(tab).unwrap().doc;
+        state.docs[doc].saved_version = state.docs[doc].version;
+        state.docs[doc].disk = Some(12);
+        state.apply(Action::CloseTab(0), &w);
+
+        // Something else wrote it while nothing held it — the same length, so
+        // only the mark can tell.
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "yellow\n".into(), disk: Some(13) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "yellow\n");
+        assert!(state.docs[doc].undo.is_empty(), "not this text's history");
+    }
+
+    /// A tab closed on the way to the exit is written out with the ones still
+    /// open, so it is there on the next run too.
+    #[test]
+    fn a_closed_tabs_history_is_written_out_with_the_open_ones() {
+        let (w, _rx) = Workers::new();
+        let closed = std::env::temp_dir().join("text-editor-undo-exit-closed.rs");
+        let open = std::env::temp_dir().join("text-editor-undo-exit-open.rs");
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: closed.clone(), text: "a\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        let doc = state.view(tab).unwrap().doc;
+        state.docs[doc].saved_version = state.docs[doc].version;
+        state.apply(Action::CloseTab(0), &w);
+
+        state.apply(
+            Action::FileLoaded { path: open.clone(), text: "b\n".into(), disk: Some(12) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("y".into()) }, &w);
+
+        let out = state.undo_histories().expect("something was edited");
+        let out = crate::user::undo::decode(&out.encode());
+        assert!(out.get(&open).is_some(), "the tab that is still open");
+        assert!(out.get(&closed).is_some(), "and the one that was closed");
+    }
+
     /// And the case a length cannot catch: the file was written by something
     /// else while the editor was closed — a checkout, a formatter, another
     /// editor — and came back exactly as long as it went. The mark is the hash
@@ -14121,7 +14286,7 @@ mod tests {
                 redo: Vec::new(),
             },
         );
-        state.undo_store = Some(store);
+        state.undo_store = store;
 
         std::fs::write(&path, "formatted\n").unwrap();
         state.apply(
@@ -14137,7 +14302,7 @@ mod tests {
         assert_eq!(state.docs[doc].text.to_string(), "\n", "and the step behind it");
         // Claimed once: the entry is the buffer's now, and cannot be handed
         // to a second buffer at the same path.
-        assert!(state.undo_store.as_ref().unwrap().get(&path).is_none());
+        assert!(state.undo_store.get(&path).is_none());
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
@@ -14187,7 +14352,7 @@ mod tests {
                 redo: Vec::new(),
             },
         );
-        state.undo_store = Some(store);
+        state.undo_store = store;
 
         // Something else wrote the file. The buffer is unsaved, so this is a
         // dialog and not a reload.
@@ -14197,7 +14362,7 @@ mod tests {
         );
         assert!(state.win().dialog.is_some(), "a question, not a reload");
         assert!(
-            state.undo_store.as_ref().unwrap().get(&path).is_some(),
+            state.undo_store.get(&path).is_some(),
             "the question has not been answered yet"
         );
 
