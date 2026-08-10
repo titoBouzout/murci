@@ -122,8 +122,14 @@ cargo builds both and the patch does nothing.
    ```sh
    cargo build
    cargo tree -i egui-winit          # must show the path, not a registry version
-   grep -c "TEXT-EDITOR PATCH" vendor/egui-winit/src/lib.rs   # must print 1
+   cargo test the_vendored_backend   # the guard: see below
    ```
+
+   `the_vendored_backend_is_still_patched` (in `src/keymap/mod.rs`) reads this
+   file and fails if the marker is gone *or* if the `return` is back outside
+   the branch that pushes the event — a re-vendor that drops the patch, and a
+   re-apply that only puts the comment back. It is the reason a forgotten
+   upgrade cannot reach a commit; never delete the marker to make it pass.
 
 5. Try it: copy a file in a file manager, press Ctrl+V in a document (the path
    should be typed out) and in the sidebar with a folder picked (the file should

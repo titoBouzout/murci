@@ -643,6 +643,40 @@ mod tests {
         assert!(keymap.bindings.iter().any(|b| b.command == Command::Delete));
     }
 
+    /// The backend under us is upstream with nine lines changed, and Ctrl+V on
+    /// a clipboard holding files depends on them: without the patch that chord
+    /// arrives as no event at all — not a paste, not a key — and there is
+    /// nothing to bind. Re-vendored without it, everything still builds and
+    /// every other test still passes, which is exactly why this one is here.
+    ///
+    /// `vendor/PATCH.md` says what the change is and how to put it back. The
+    /// marker is what this looks for, so it stays in the file it marks.
+    #[test]
+    fn the_vendored_backend_is_still_patched() {
+        let vendored = include_str!("../../vendor/egui-winit/src/lib.rs");
+        assert!(
+            vendored.contains("TEXT-EDITOR PATCH"),
+            "vendor/egui-winit has been re-vendored without our patch — see \
+             vendor/PATCH.md and workflow rule 5"
+        );
+        // And the shape of it, so the marker cannot outlive what it marks: the
+        // `return` belongs *inside* the branch that pushed the event, which is
+        // the whole change — upstream returns whether or not it pushed one.
+        let paste = vendored
+            .split_once("is_paste_command(self.egui_input.modifiers, active_key)")
+            .expect("the paste branch has been rewritten upstream")
+            .1;
+        let branch = &paste[..paste.find("\n                }").unwrap_or(paste.len())];
+        assert!(
+            branch.contains("events.push(egui::Event::Paste(contents));")
+                && branch
+                    .split_once("events.push(egui::Event::Paste(contents));")
+                    .is_some_and(|(_, after)| after.trim_start().starts_with("return;")),
+            "the patch is not in force: Ctrl+V is swallowed when the clipboard \
+             holds no text — see vendor/PATCH.md"
+        );
+    }
+
     /// The three chords the backend does not swallow, which is what makes them
     /// the ones a file clipboard can be pasted with. Ctrl+V, Ctrl+C and Ctrl+X
     /// never arrive as keys at all — see `dispatch` — so these are not a second

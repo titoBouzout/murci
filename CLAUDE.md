@@ -338,6 +338,22 @@ what is active, so the same name works from a chord and from a right-click.
    `<install>/user/` is not ours to write.
 4. Build must be clean — no warnings introduced. `make check` runs a debug build
    plus clippy.
+5. **A patched dependency stays patched.** `vendor/egui-winit` is upstream with
+   nine lines changed, and the change is invisible when it is lost: the build
+   succeeds, the tests pass, and Ctrl+V silently stops seeing a clipboard that
+   holds files. So upgrading `eframe`, `egui` or that crate is not done until
+   the patch is back on the new version.
+   - **Re-vendor and re-apply by hand**, following `vendor/PATCH.md` — which
+     carries the diff, the exact commands and what to check. By hand on
+     purpose: a stored patch that applies cleanly to a function upstream has
+     rewritten is worse than a minute of reading it.
+   - **The version must be the one `eframe` resolves** (`cargo tree -i
+     egui-winit`), or cargo builds both and the patch does nothing.
+   - **The guard is a test** — `the_vendored_backend_is_still_patched` fails
+     the moment the marker is gone, so a re-vendor that forgets this cannot
+     reach a commit. Never delete the marker to make it pass.
+   - **Say so in the commit**, with the version moved from and to, so the next
+     upgrade knows what it is following.
 
 ## Layout
 
