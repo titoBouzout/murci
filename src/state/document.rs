@@ -124,6 +124,26 @@ impl Reload {
         self.head == self.old_len && self.old_len == self.new_len
     }
 
+    /// The one splice that turns the old text into the new one: everything
+    /// between the prefix the two share and the suffix they share.
+    ///
+    /// Free of the diff, because the two ends *are* the diff — the scans that
+    /// found them are the scans the mapping needed anyway. It is the whole
+    /// change and it is contiguous, which is what lets a reload be recorded as
+    /// an edit like any other: undoing it puts back exactly the text every
+    /// transaction beneath it was recorded against, so nothing below has to be
+    /// remapped and nothing is left pointing at offsets that have moved.
+    ///
+    /// Only meaningful when the texts differ; [`Reload::unchanged`] is asked
+    /// first, and answers "there is no splice here" for free.
+    pub fn edit(&self, old: &Rope, new: &Rope) -> Edit {
+        Edit {
+            start: self.head,
+            removed: old.slice(self.head..self.old_len - self.tail).to_string(),
+            inserted: new.slice(self.head..self.new_len - self.tail).to_string(),
+        }
+    }
+
     /// A position above the change stays where it is, one below it moves with
     /// the text, and one *inside* what was replaced keeps its offset within
     /// what replaced it, clamped to the ends of it.

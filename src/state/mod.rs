@@ -3318,19 +3318,43 @@ impl AppState {
                         Some((*tab, doc.line_range(line).0))
                     })
                     .collect();
-                // Whatever this file was when its history was stored, it is not
-                // that now. A history is a list of splices at absolute offsets,
-                // so one that has outlived the text it describes is the single
-                // thing here that could corrupt a buffer — and this is the
-                // moment the file is *known* to have moved on, rather than the
-                // moment something said it might have.
+                // The one splice that turns what is here into what the file
+                // holds, and whether this reload can be *recorded* rather than
+                // wiped.
+                //
+                // A history is a list of splices at absolute offsets, so one
+                // that has outlived the text it describes is the single thing
+                // here that could corrupt a buffer. But it has not outlived it
+                // if the way back is still on the stack: record the reload as
+                // an edit and Ctrl+Z puts the pre-reload text back byte for
+                // byte, which is exactly the text every transaction beneath it
+                // was recorded against. Nothing below has to be remapped, and
+                // the user's work is reachable instead of gone.
+                //
+                // Two reasons not to:
+                //
+                // - There is nothing to lose. A clean buffer with an empty
+                //   stack has no way back worth keeping, and this is the
+                //   ordinary case — a file changed by something else in a tab
+                //   nobody has typed in. It also has to stay cheap: a build
+                //   rewriting a file over and over must not put a copy of it
+                //   in memory each time.
+                // - The splice is enormous. A whole file replaced by a
+                //   different one is the change, and a transaction bigger than
+                //   the whole of one document's budget in `undo.bin` could not
+                //   survive a restart anyway — so holding a second copy of the
+                //   file buys one keystroke and costs the size of the file.
+                let splice = moved.edit(&doc.text, &new);
+                let worth_keeping = (doc.is_dirty() || !doc.undo.is_empty() || !doc.redo.is_empty())
+                    && splice.removed.len() + splice.inserted.len()
+                        <= crate::user::undo::MAX_DOC_BYTES;
+                // And whatever was kept for this file from last time is this
+                // buffer's business now, either way: it is claimed here so
+                // that nothing can offer the same absolute offsets twice.
                 if let Some(store) = self.undo_store.as_mut() {
                     store.take(&path);
                 }
                 let Some(doc) = self.docs.get_mut(id) else { return };
-                // A reload is not an edit: the undo history described a file
-                // that no longer exists, and keeping it would let one Ctrl+Z
-                // reinstate text that was never on disk.
                 doc.text = new;
                 doc.disk = disk;
                 // The file on disk may have been rewritten with different
@@ -3339,12 +3363,33 @@ impl AppState {
                 doc.version += 1;
                 doc.saved_version = doc.version;
                 doc.touched.saved();
-                doc.undo.clear();
-                doc.redo.clear();
-                // And the one kept from last time is not this buffer's either,
-                // for exactly the same reason — an empty stack here means "we
-                // threw it away", not "nothing has happened yet".
-                doc.replaced = true;
+                match worth_keeping {
+                    // The reload is a step like any other, and the steps behind
+                    // it are still steps. Carets belong to no view here — a
+                    // reload is not something anybody typed — so the
+                    // transaction carries none, and every view of the document
+                    // follows the text on the way back exactly as it followed
+                    // it on the way in. `record_as` clears the redo stack,
+                    // which is right: what was ahead of the caret was recorded
+                    // against the text that has just gone.
+                    true => doc.record_as(
+                        document::Transaction {
+                            edits: vec![splice],
+                            before: Vec::new(),
+                            after: Vec::new(),
+                        },
+                        document::Grouping::Alone,
+                    ),
+                    false => {
+                        doc.undo.clear();
+                        doc.redo.clear();
+                        // And the one kept from last time is not this buffer's
+                        // either, for exactly the same reason — an empty stack
+                        // here means "we threw it away", not "nothing has
+                        // happened yet".
+                        doc.replaced = true;
+                    }
+                }
                 doc.dirty_from = 0;
                 // The colours are *not* thrown away. They describe the file as
                 // it was a moment ago, and a reload is usually a few lines
@@ -9400,9 +9445,30 @@ impl AppState {
         let Some((carets, edits)) = carets else { return };
         let len = self.docs.get(doc_id).map(|d| d.len_chars()).unwrap_or(0);
         if let Some(view) = self.views.get_mut(&tab) {
-            // Undo puts the carets back where they were, all of them: a
-            // multi-caret edit is undone as the one action it was.
-            view.set_carets(carets.iter().map(|c| c.clamped(len)).collect());
+            match carets.is_empty() {
+                // Undo puts the carets back where they were, all of them: a
+                // multi-caret edit is undone as the one action it was.
+                false => view.set_carets(carets.iter().map(|c| c.clamped(len)).collect()),
+                // A transaction nobody's carets belong to: a reload, recorded
+                // as the edit it is. There is no "where they were" to put back
+                // — the text moved under every view of this document at once —
+                // so the view that pressed the key follows the text the way
+                // `follow_edits` moves all the others, rather than being
+                // handed some other view's carets.
+                true => {
+                    let moved = view
+                        .carets()
+                        .iter()
+                        .map(|c| Caret {
+                            cursor: document::map_position(c.cursor, &edits).min(len),
+                            anchor: document::map_position(c.anchor, &edits).min(len),
+                            goal_col: None,
+                            primary: c.primary,
+                        })
+                        .collect();
+                    view.set_carets(moved);
+                }
+            }
         }
         self.follow_edits(tab, doc_id, &edits);
         self.request_highlight(doc_id, w);
@@ -14025,6 +14091,135 @@ mod tests {
         );
 
         let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// A reload with something to lose is recorded, not wiped. Reverting a
+    /// buffer, or following a file something else rewrote under unsaved work,
+    /// used to be the one way the editor could destroy text with no way back.
+    /// It is one splice, so undoing it puts the buffer back byte for byte —
+    /// which is exactly the text the steps beneath it were recorded against,
+    /// so they still work too.
+    #[test]
+    fn a_reload_can_be_taken_back() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("// a\n".into()) }, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Paste("// b\n".into()) }, &w);
+        let mine = state.docs[doc].text.to_string();
+        assert_eq!(mine, "// a\n// b\nfn main() {}\n");
+        assert!(state.docs[doc].is_dirty(), "unsaved work to lose");
+
+        // The file on disk arrives over the top of it.
+        state.apply(
+            Action::FileReloaded {
+                path,
+                text: "fn main() {}\n".into(),
+                disk: Some(1),
+            },
+            &w,
+        );
+        let doc_ref = &state.docs[doc];
+        assert_eq!(doc_ref.text.to_string(), "fn main() {}\n");
+        assert!(!doc_ref.is_dirty(), "it is the file now");
+        assert!(!doc_ref.replaced, "nothing was thrown away, so nothing is lost");
+
+        // One Ctrl+Z and the unsaved work is back.
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), mine, "the reload came back");
+        // And the steps behind it are steps, in the coordinates they were
+        // recorded in — which is the whole reason to record the reload rather
+        // than remap them.
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "// a\nfn main() {}\n");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "fn main() {}\n");
+
+        // And forward again, all the way through the reload.
+        for _ in 0..3 {
+            state.apply(Action::Redo { tab }, &w);
+        }
+        assert_eq!(state.docs[doc].text.to_string(), "fn main() {}\n", "the reload, redone");
+    }
+
+    /// The carets of a reload belong to no view — nobody typed it — so undoing
+    /// one must not hand the view that pressed the key some other view's
+    /// carets. Every view of the document follows the text on the way back
+    /// exactly as it followed it on the way in.
+    #[test]
+    fn undoing_a_reload_leaves_every_view_its_own_carets() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("// a\n".into()) }, &w);
+
+        // A second view of the same buffer, its caret somewhere else.
+        state.apply(Action::CloneTab(0), &w);
+        let other = state.win().tabs[1].id;
+        assert_eq!(state.views[&other].doc, doc, "one file, two views");
+        state.views.get_mut(&other).unwrap().set_carets(vec![Caret::at(0)]);
+        let at = "// a\nfn ".chars().count();
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(at)]);
+
+        state.apply(
+            Action::FileReloaded {
+                path,
+                text: "fn main() {}\n".into(),
+                disk: Some(1),
+            },
+            &w,
+        );
+        // Undone from the second view: it keeps its own caret, mapped through
+        // the splice, and the first view keeps its own.
+        state.apply(Action::Undo { tab: other }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "// a\nfn main() {}\n");
+        assert_eq!(state.views[&other].carets()[0].cursor, 0, "its own caret, not the other view's");
+        assert_eq!(state.views[&tab].carets()[0].cursor, at, "and the other view kept its own");
+    }
+
+    /// The cheap case stays cheap. A clean buffer nobody has typed in has no
+    /// way back worth keeping, so a file rewritten under it — a build running,
+    /// a formatter on save elsewhere — costs one rope and never a growing
+    /// stack of copies of the file.
+    #[test]
+    fn a_reload_with_nothing_to_lose_records_nothing() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        for n in 0..3 {
+            state.apply(
+                Action::FileReloaded {
+                    path: path.clone(),
+                    text: format!("fn main() {{ {n} }}\n"),
+                    disk: Some(n as u64 + 1),
+                },
+                &w,
+            );
+            assert!(state.docs[doc].undo.is_empty(), "nothing was there to keep");
+            assert!(state.docs[doc].replaced, "and the stack is empty because we emptied it");
+        }
+        assert_eq!(state.docs[doc].text.to_string(), "fn main() { 2 }\n");
+    }
+
+    /// The other reason not to record one: a splice bigger than the whole of
+    /// one document's budget in `undo.bin` could not survive a restart anyway,
+    /// so holding a second copy of the file in memory buys one keystroke and
+    /// costs the size of the file.
+    #[test]
+    fn a_reload_too_big_to_keep_is_not_kept() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("// a\n".into()) }, &w);
+
+        let huge = "x".repeat(crate::user::undo::MAX_DOC_BYTES + 1);
+        state.apply(
+            Action::FileReloaded { path, text: huge.clone(), disk: Some(1) },
+            &w,
+        );
+        assert_eq!(state.docs[doc].text.to_string(), huge);
+        assert!(state.docs[doc].undo.is_empty());
+        assert!(state.docs[doc].replaced);
     }
 
     /// A notification is not a change. A file rewritten byte for byte — a
