@@ -131,6 +131,7 @@ impl Tree {
         YamlEmitter::new(&mut out)
             .dump(&doc)
             .map_err(|e| format!("emitting: {e:?}"))?;
+        round_trip(&out, &doc)?;
         Ok(Some(out))
     }
 
@@ -200,6 +201,88 @@ impl Tree {
             .iter()
             .find(|(_, slashed)| slashed.ends_with(&tail))
             .map(|(path, _)| path.clone())
+    }
+}
+
+/// That the emitted text still says what the document said.
+///
+/// Everything else here is checked by parsing the result: the rewritten file
+/// loads, so 197 of 198 definitions arrive instead of 78. What parsing cannot
+/// tell us is whether it arrived meaning the same thing. This module hands a
+/// `Yaml` document to an *emitter*, and an emitter makes choices — what to
+/// quote, how to fold a long scalar, when a `#` starts a comment — and a regex
+/// re-quoted a little differently is a pattern that matches something else,
+/// through a file that parses and loads and colours a language nobody happened
+/// to open that week. So the emitted text is read back and compared to what it
+/// was emitted from: `Yaml` is `PartialEq`, and equal is the whole claim.
+///
+/// A definition that does not round trip is an error, which the build reports
+/// and skips. Skipping costs that one language its own definition — two-face's
+/// copy or plain text — and that is the cheap side of this trade: the
+/// expensive side is a definition that is subtly not the one upstream wrote,
+/// and nothing anywhere saying so.
+fn round_trip(out: &str, doc: &Yaml) -> Result<(), String> {
+    let read = YamlLoader::load_from_str(out)
+        .map_err(|e| format!("what was emitted does not parse: {e}"))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "what was emitted is empty".to_string())?;
+    if read == *doc {
+        return Ok(());
+    }
+    Err(format!(
+        "the emitted document differs from the one emitted{}",
+        match difference(doc, &read, String::new()) {
+            Some(where_) => format!(" at {where_}"),
+            None => String::new(),
+        }
+    ))
+}
+
+/// Where two documents first disagree, as a path a person can go and look at.
+///
+/// "They differ" is true and useless in a 4000-line definition; "they differ at
+/// contexts.main[3].match" is a line to open. Depth-first and first-difference
+/// only — the second one is found by fixing the first.
+fn difference(want: &Yaml, got: &Yaml, at: String) -> Option<String> {
+    let here = || {
+        Some(match at.is_empty() {
+            true => "the document itself".to_string(),
+            false => at.clone(),
+        })
+    };
+    match (want, got) {
+        (Yaml::Hash(want), Yaml::Hash(got)) => {
+            for (key, value) in want {
+                let name = key.as_str().unwrap_or("?");
+                let Some(other) = got.get(key) else {
+                    return Some(format!("{at}.{name} (missing)"));
+                };
+                if let Some(deeper) = difference(value, other, format!("{at}.{name}")) {
+                    return Some(deeper);
+                }
+            }
+            match got.len() == want.len() {
+                true => None,
+                false => here(),
+            }
+        }
+        (Yaml::Array(want), Yaml::Array(got)) => {
+            for (index, value) in want.iter().enumerate() {
+                let Some(other) = got.get(index) else {
+                    return Some(format!("{at}[{index}] (missing)"));
+                };
+                if let Some(deeper) = difference(value, other, format!("{at}[{index}]")) {
+                    return Some(deeper);
+                }
+            }
+            match got.len() == want.len() {
+                true => None,
+                false => here(),
+            }
+        }
+        _ if want == got => None,
+        _ => here(),
     }
 }
 
@@ -420,4 +503,149 @@ fn unpop_embed(item: &mut Yaml) {
         key("set"),
         Yaml::Array(vec![Yaml::Array(escape_context), embed]),
     );
+}
+
+/// What this module does to a document, on documents written for the purpose.
+///
+/// These are unit tests and deliberately not part of the syntax *set* tests in
+/// `sublime.rs`: nothing here fetches, links or parses a real definition, so
+/// none of them care what upstream shipped this week or whether the machine
+/// has a network. Every one is a small YAML string in, a `Yaml` value out.
+///
+/// They exist because everything this module does is silent when it is wrong.
+/// A merge that takes the wrong parent, a splice at the wrong end, a rule
+/// rewritten into one that means nearly the same thing: the build succeeds,
+/// the definition loads, the count in the report does not move, and one
+/// language comes out coloured slightly wrong. "197 of 198 load" is the only
+/// thing that used to be checked here, and a subtly wrong merge passes it.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of definitions written for one test, removed when it ends.
+    struct Folder {
+        root: PathBuf,
+    }
+
+    impl Folder {
+        fn new(tag: &str) -> Folder {
+            let root = std::env::temp_dir().join(format!(
+                "text-editor-desugar-{tag}-{}",
+                std::process::id()
+            ));
+            // Through the filter like everything else that deletes — the
+            // module is compiled by `build.rs` too, but only ever without
+            // `cfg(test)`, so nothing here is asked of the build script.
+            let _ = crate::workers::delete::dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            Folder { root }
+        }
+
+        fn file(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.root.join(name);
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::fs::write(&path, text).unwrap();
+            path
+        }
+
+        fn compile(&self, name: &str) -> Result<Option<String>, String> {
+            Tree::read(&self.root).compile(&self.root.join(name))
+        }
+
+        /// The compiled definition, parsed back — every assertion here is on
+        /// what the document came to, never on which function ran.
+        fn document(&self, name: &str) -> Yaml {
+            let out = self
+                .compile(name)
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+                .unwrap_or_else(|| panic!("{name} was copied untouched"));
+            YamlLoader::load_from_str(&out)
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+                .remove(0)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = crate::workers::delete::dir_all(&self.root);
+        }
+    }
+
+    /// The patterns an emitter is most likely to change the meaning of survive
+    /// the trip through it — quoted, escaped, empty, or looking like something
+    /// other than a string.
+    ///
+    /// This is the check the module could not make before: the file parses and
+    /// loads either way, so the only way to know a regex arrived intact is to
+    /// compare it with the one that went in.
+    #[test]
+    fn a_rewritten_definition_still_says_what_it_said() {
+        let folder = Folder::new("round-trip");
+        folder.file(
+            "Base.sublime-syntax",
+            "%YAML 1.2\n---\nname: Base\nscope: source.base\ncontexts:\n  main:\n    - match: '\\bbase\\b'\n      scope: keyword.base\n",
+        );
+        let awkward = [
+            r"#",                    // a comment character, alone
+            r"\bon\b|\byes\b",       // words a YAML reader may take for booleans
+            r"\s*:\s*",              // a colon, which is what a mapping is
+            r"",                     // empty
+            r"(?=\{)",               // a brace, which is what a flow mapping is
+            r#""[^"\\]*(\\.[^"\\]*)*""#, // quotes and backslashes together
+            r"1.20",                 // a number
+            r"- ",                   // what a list entry starts with
+        ];
+        let rules: String = awkward
+            .iter()
+            .enumerate()
+            .map(|(n, pattern)| {
+                format!("    - match: {}\n      scope: keyword.n{n}\n", quoted(pattern))
+            })
+            .collect();
+        folder.file(
+            "Child.sublime-syntax",
+            &format!(
+                "%YAML 1.2\n---\nname: Child\nscope: source.child\nextends: Base.sublime-syntax\ncontexts:\n  main:\n    - meta_prepend: true\n{rules}"
+            ),
+        );
+
+        let doc = folder.document("Child.sublime-syntax");
+        let main = doc["contexts"]["main"].as_vec().expect("a main context");
+        for (n, pattern) in awkward.iter().enumerate() {
+            assert_eq!(
+                main[n]["match"].as_str(),
+                Some(*pattern),
+                "pattern {n} came back changed"
+            );
+        }
+    }
+
+    /// A definition that does not survive the emitter is refused, not staged.
+    ///
+    /// `'true'` is a string and `true` is a boolean; a rule whose pattern
+    /// changed type on the way out is exactly the failure this exists for, and
+    /// the error says where to look rather than "they differ".
+    #[test]
+    fn a_document_the_emitter_changed_is_an_error_naming_the_place() {
+        let doc = YamlLoader::load_from_str("contexts:\n  main:\n    - match: 'true'\n")
+            .unwrap()
+            .remove(0);
+        let mangled = "contexts:\n  main:\n    - match: true\n";
+        let why = round_trip(mangled, &doc).expect_err("a boolean is not that string");
+        assert!(why.contains("contexts.main[0].match"), "{why}");
+
+        // And the check does not cry wolf: the same document, emitted the way
+        // this module emits it, is equal to itself.
+        let mut out = String::new();
+        YamlEmitter::new(&mut out).dump(&doc).unwrap();
+        assert_eq!(round_trip(&out, &doc), Ok(()));
+    }
+
+    /// A pattern as a single-quoted YAML scalar: `''` is the only escape, so
+    /// nothing a regex holds can be read as anything but itself.
+    fn quoted(pattern: &str) -> String {
+        format!("'{}'", pattern.replace('\'', "''"))
+    }
 }
