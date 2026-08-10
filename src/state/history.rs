@@ -205,7 +205,9 @@ impl Transaction {
     /// recorded — until then it is not a state the buffer has been in.
     pub fn new(carets: Carets, edits: Vec<Edit>) -> Transaction {
         Transaction {
-            bytes: Transaction::weigh(&edits),
+            bytes: Transaction::weigh_edits(&edits)
+                + Transaction::weigh_carets(carets.before())
+                + Transaction::weigh_carets(carets.after()),
             edits,
             carets,
             id: 0,
@@ -222,18 +224,36 @@ impl Transaction {
             .sum()
     }
 
-    /// What this holds on the heap, near enough: the text it took out and the
-    /// text it put in. Everything else about a transaction is a handful of
-    /// integers, and the strings are what can be a megabyte.
+    /// What this holds on the heap, near enough: the text it took out, the
+    /// text it put in, and the carets around them. Everything else about a
+    /// transaction is a handful of integers.
+    ///
+    /// The carets are counted because a view holds carets *plural*: an edit
+    /// through ten thousand of them carries twenty thousand here, which is
+    /// most of a megabyte with a splice of one character at each. Left out,
+    /// the ceiling would measure the tenth of it that happens to be text.
     pub fn weight(&self) -> usize {
         self.bytes
     }
 
-    fn weigh(edits: &[Edit]) -> usize {
+    fn weigh_edits(edits: &[Edit]) -> usize {
         edits
             .iter()
             .map(|e| e.removed.len() + e.inserted.len())
             .sum()
+    }
+
+    fn weigh_carets(carets: &[Caret]) -> usize {
+        carets.len() * std::mem::size_of::<Caret>()
+    }
+
+    /// The same, worked out from what is actually here rather than read off
+    /// the number kept beside it. What the tests hold that number to.
+    #[cfg(test)]
+    fn measured(&self) -> usize {
+        Transaction::weigh_edits(&self.edits)
+            + Transaction::weigh_carets(self.carets.before())
+            + Transaction::weigh_carets(self.carets.after())
     }
 }
 
@@ -372,17 +392,25 @@ impl History {
         self.open_group = Some((group, now));
         self.redo.clear();
         if joins {
-            let (id, added) = (tx.id, tx.weight());
+            let id = tx.id;
             let last = self.undo.last_mut().expect("checked by `joins`");
+            // What the join adds, and what it replaces: the carets this step
+            // ends at become the run's, so the ones it ended at before are not
+            // held any more. Arithmetic rather than a fresh measure, because
+            // measuring walks the edits and a run of typing joins once per
+            // keystroke — the walk would grow with the run.
+            let delta = Transaction::weigh_edits(&tx.edits) as isize
+                + Transaction::weigh_carets(tx.carets.after()) as isize
+                - Transaction::weigh_carets(last.carets.after()) as isize;
             last.edits.extend(tx.edits);
             last.carets.set_after(tx.carets.after().to_vec());
-            last.bytes += added;
+            last.bytes = last.bytes.saturating_add_signed(delta);
             // A joined transaction leaves the buffer somewhere it has not been
             // before, so it is a new state even though the stack is the same
             // height. Without this, typing a second character into a run that
             // was saved after the first would read as saved.
             last.id = id;
-            self.bytes += added;
+            self.bytes = self.bytes.saturating_add_signed(delta);
             self.trim();
             return;
         }
@@ -440,6 +468,11 @@ impl History {
     /// not changed by this: taking on a history does not move a single
     /// character of the text.
     pub fn adopt(&mut self, undo: Vec<Transaction>, redo: Vec<Transaction>) {
+        // Onto an empty history only. What is taken on describes the text the
+        // buffer was opened with, so anything already here would have to go
+        // *on top* of it — and the caller is what knows the buffer has not
+        // moved since (`AppState::wants_history`), which is the same thing.
+        debug_assert!(self.is_empty(), "a history is taken on, not merged");
         self.undo = undo;
         self.redo = redo;
         self.bytes = self.undo.iter().map(Transaction::weight).sum();
@@ -539,7 +572,7 @@ mod tests {
     fn what_the_stack_weighs_is_what_it_holds() {
         let view = TabId(1);
         let mut h = History::default();
-        let weighed = |h: &History| h.steps().iter().map(Transaction::weight).sum::<usize>();
+        let weighed = |h: &History| h.steps().iter().map(Transaction::measured).sum::<usize>();
 
         h.record_as(typed(view, 0, "hello"), Grouping::Alone);
         assert_eq!(h.bytes, weighed(&h));
@@ -583,6 +616,45 @@ mod tests {
         assert!(!h.is_saved(), "there is no state here the file holds");
     }
 
+    /// The carets are part of what a step holds. A view holds carets plural,
+    /// so a step through ten thousand of them carries twenty thousand — most
+    /// of a megabyte with a splice of one character at each, and none of it
+    /// text. A ceiling that measured only the text would let a hundred of
+    /// those through without noticing.
+    #[test]
+    fn what_a_step_weighs_counts_its_carets() {
+        let view = TabId(1);
+        let many: Vec<Caret> = (0..10_000).map(|n| caret(n * 4)).collect();
+        let tx = Transaction::new(
+            Carets::Of(view, many.clone(), many.clone()),
+            vec![insert(0, "x")],
+        );
+        assert!(
+            tx.weight() > 20_000 * std::mem::size_of::<Caret>(),
+            "the carets are in it: {}",
+            tx.weight()
+        );
+        assert_eq!(tx.weight(), tx.measured());
+
+        // And a run that joins keeps the number right as the carets it ends
+        // at are replaced: the ones it ended at before are not held any more.
+        let mut h = History::default();
+        h.record_as(
+            Transaction::new(Carets::Of(view, many.clone(), many.clone()), vec![insert(0, "a")]),
+            Grouping::Typing,
+        );
+        h.record_as(
+            Transaction::new(Carets::Of(view, many, vec![caret(0)]), vec![insert(1, "b")]),
+            Grouping::Typing,
+        );
+        assert_eq!(h.steps().len(), 1, "one run");
+        assert_eq!(
+            h.bytes,
+            h.steps().iter().map(Transaction::measured).sum::<usize>(),
+            "and what it weighs is what it holds"
+        );
+    }
+
     /// A history from another run names its states in that run's numbers, and
     /// two runs would otherwise agree about an id and disagree about what text
     /// it means.
@@ -592,6 +664,9 @@ mod tests {
         let mut h = History::default();
         h.record_as(typed(view, 0, "here"), Grouping::Alone);
         let ours = h.state();
+        // Taken on by a buffer that has done nothing since it was opened,
+        // which is the only buffer one may be taken on by.
+        h.forget();
 
         let mut theirs = Transaction::new(Carets::Nobodys, vec![insert(0, "there")]);
         theirs.id = ours;
@@ -686,7 +761,7 @@ mod tests {
         assert!(!h.is_empty(), "and there is still a history");
         assert_eq!(
             h.bytes,
-            h.steps().iter().map(Transaction::weight).sum::<usize>()
+            h.steps().iter().map(Transaction::measured).sum::<usize>()
         );
     }
 
@@ -732,7 +807,7 @@ mod tests {
         assert!(!h.is_empty());
         assert_eq!(
             h.bytes,
-            h.steps().iter().map(Transaction::weight).sum::<usize>()
+            h.steps().iter().map(Transaction::measured).sum::<usize>()
         );
         assert!(h.back().is_some(), "and what is left is still a history");
     }
