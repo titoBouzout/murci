@@ -9692,16 +9692,22 @@ impl AppState {
         if !edited && self.undo_store.is_empty() && !self.undo_read {
             return None;
         }
-        // What the tabs that came back and were never touched still have,
-        // when nothing this session has opened the file to find out.
-        let kept = match self.undo_read {
-            true => Store::default(),
-            false => Store::load(),
-        };
         // Every tab closed on the way here, and the histories from last time
         // that nothing has claimed. Both are already trimmed to what one
         // document may write.
         let mut out = self.undo_store.clone();
+        // And what is in the file, when nothing this session has opened it: it
+        // holds the tabs that came back and were never touched, and losing
+        // them because nobody pressed Ctrl+Z would be this file forgetting
+        // across two quiet restarts in a row.
+        //
+        // *Under* what is in hand, which is the whole reason it is `absorb`
+        // and not a loop of inserts: a tab closed an hour ago is newer than
+        // the file by a session, and writing the file's answer over it would
+        // hand the next run a history the user has already moved past.
+        if !self.undo_read {
+            out.absorb(Store::load());
+        }
         for doc in self.docs.values() {
             // Composed text a server sent is not a file and cannot be undone
             // back into one.
@@ -9710,7 +9716,7 @@ impl AppState {
             }
             let Some(path) = doc.path.clone() else { continue };
             if doc.history.is_empty() {
-                // Untouched this session, so what was kept for it still
+                // Untouched this session, so whatever is held for it still
                 // describes it — including the stamp, which is why it is
                 // carried whole rather than re-stamped.
                 //
@@ -9718,13 +9724,8 @@ impl AppState {
                 // reloaded or reverted is not what any kept entry describes,
                 // and writing one out again would leave the next run to work
                 // that out from a stamp. It is known here, so it goes here.
-                match doc.replaced {
-                    true => drop(out.take(&path)),
-                    false => {
-                        if let Some(entry) = kept.get(&path) {
-                            out.insert(path, entry.clone());
-                        }
-                    }
+                if doc.replaced {
+                    out.take(&path);
                 }
                 continue;
             }
@@ -14367,6 +14368,48 @@ mod tests {
             "what the tab that was closed had done"
         );
         assert!(!state.undo_asked, "and no disk was asked about any of it");
+    }
+
+    /// A tab closed and opened again, and then left alone, keeps the history
+    /// of the tab that was closed — the buffer in front of the user is what it
+    /// describes, so it is what the next run should be given. What is in the
+    /// file from last time is a session older and goes underneath, never over
+    /// the top.
+    #[test]
+    fn a_reopened_tab_writes_out_the_history_it_was_closed_with() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-reopened-exit.rs");
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        let doc = state.view(tab).unwrap().doc;
+        state.docs[doc].history.mark_saved();
+        state.docs[doc].disk = Some(12);
+        state.apply(Action::CloseTab(0), &w);
+
+        // Opened again and not touched: nothing claimed the entry, and the
+        // buffer is still the text it describes.
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "xhello\n".into(), disk: Some(12) },
+            &w,
+        );
+        let doc = state.doc_by_path(&path).unwrap();
+        assert!(state.docs[doc].history.is_empty(), "untouched since it came back");
+
+        let out = state.undo_histories().expect("a tab was closed with a history");
+        let entry = out.get(&path).expect("kept for the file that is open");
+        assert_eq!(
+            entry.undo.len(),
+            1,
+            "the step the tab that was closed had taken"
+        );
+        assert_eq!(entry.undo[0].edits[0].inserted, "x");
+        assert_eq!(entry.stamp.mark, 12, "and it describes the text that is here");
     }
 
     /// A tab closed with unsaved work in it is the user throwing that text

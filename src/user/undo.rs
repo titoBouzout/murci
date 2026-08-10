@@ -163,6 +163,11 @@ impl Store {
         }
     }
 
+    /// What is held for a path, without claiming it — which is a question
+    /// only a test asks. A history is *taken*: the buffer that gets one owns
+    /// it from then on, and reading one without claiming it is how the same
+    /// absolute offsets end up offered twice.
+    #[cfg(test)]
     pub fn get(&self, path: &Path) -> Option<&Entry> {
         self.at.get(path)
     }

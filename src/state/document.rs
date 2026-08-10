@@ -1294,6 +1294,66 @@ mod tests {
         assert!(d.link_at(100_000).is_none());
     }
 
+    /// The splice a reload comes to *is* the difference between the two
+    /// texts, and everything a recorded reload promises rests on it: applying
+    /// it to what was here has to give exactly what the file holds, and
+    /// undoing it has to give exactly what was here. If it is a character out
+    /// at either end, one Ctrl+Z writes rubbish into the middle of the user's
+    /// file — which is the failure the whole guard around histories exists to
+    /// make impossible, arrived at from the inside.
+    #[test]
+    fn the_splice_between_two_texts_is_the_difference_between_them() {
+        let cases = [
+            // Nothing in common at either end.
+            ("hello\n", "goodbye\n"),
+            // A change in the middle, with both ends shared.
+            ("a { color: #f80; }\n", "a { color: #010203; }\n"),
+            // One character shorter above everything else — the rewrite the
+            // editor does to its own settings.
+            ("\"word_wrap\": false,\n1\n2\n", "\"word_wrap\": true,\n1\n2\n"),
+            // Inserted at the very start, and at the very end.
+            ("body\n", "head\nbody\n"),
+            ("body\n", "body\ntail\n"),
+            // Taken away at each end.
+            ("head\nbody\n", "body\n"),
+            ("body\ntail\n", "body\n"),
+            // The whole file arriving, and the whole file going.
+            ("", "everything\n"),
+            ("everything\n", ""),
+            // Where the shared prefix and the shared suffix want to overlap:
+            // "ab" is a prefix of "abab" and also a suffix of it, and a splice
+            // that counted both would remove text that is not there.
+            ("ab", "abab"),
+            ("abab", "ab"),
+            ("aaa", "aaaa"),
+            ("aaaa", "aaa"),
+            // Not bytes: a char index into a rope, over text that is not one
+            // byte per character.
+            ("héllo wörld\n", "héllo, wörld\n"),
+            ("𝔘𝔫𝔦\n", "𝔘𝔫𝔦𝔠𝔬𝔡𝔢\n"),
+        ];
+        for (old, new) in cases {
+            let (from, to) = (Rope::from_str(old), Rope::from_str(new));
+            let moved = Reload::new(&from, &to);
+            assert!(!moved.unchanged(), "{old:?} and {new:?} differ");
+            let splice = moved.edit(&from, &to);
+
+            // Forwards: what was here, spliced, is what the file holds.
+            let mut doc = Document::new(None, from.clone());
+            doc.apply_edit(&splice);
+            assert_eq!(doc.text.to_string(), new, "{old:?} -> {new:?}");
+
+            // And backwards: the inverse of it is what was here, exactly.
+            doc.apply_edit(&splice.inverse());
+            assert_eq!(doc.text.to_string(), old, "{new:?} -> {old:?}");
+        }
+
+        // And a file that came back byte for byte has no splice at all: the
+        // question is answered before one is asked for.
+        let same = Rope::from_str("unchanged\n");
+        assert!(Reload::new(&same, &same).unchanged());
+    }
+
     /// Where a caret lands when the file is rewritten under it. The ends of
     /// the two texts say everything: what is above the change does not move,
     /// what is below it moves by the difference, and what is inside it keeps
