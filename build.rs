@@ -131,13 +131,25 @@ fn main() {
         report.push(format!("unlinked: {one}"));
     }
     let unlinked = unlinked.len();
-    report.push(format!(
+    let summary = format!(
         "{loaded} definitions, {skipped} skipped, {extra} from two-face, \
          {unlinked} unlinked contexts"
-    ));
+    );
     if skipped > 0 || unlinked > 0 {
-        println!("cargo:warning=syntaxes: {}", report[report.len() - 1]);
+        println!("cargo:warning=syntaxes: {summary}");
     }
+    report.push(summary);
+    // The same numbers again, in the one shape that is not prose. The tests
+    // read this line and the person reading the report reads the one above it,
+    // so rewording a sentence cannot break a test and a test cannot hold a
+    // sentence still. It also says, to anything that asks, whether upstream
+    // arrived at all: a machine with no network and no cache builds a set out
+    // of `two-face` alone, and `definitions=0` is how the tests that are about
+    // Sublime's definitions know there are none to be about.
+    report.push(format!(
+        "counts: definitions={loaded} skipped={skipped} from-two-face={extra} \
+         unlinked={unlinked}"
+    ));
 
     syntect::dumps::dump_to_uncompressed_file(&set, out.join("sublimehq.packdump"))
         .expect("writing the syntax dump");

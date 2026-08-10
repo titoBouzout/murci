@@ -376,10 +376,19 @@ mod tests {
         let mut builder = crate::syntax::sublime::compiled_set().into_builder();
         builder.add_from_folder(&dir, true).expect("the folder loads");
         let set = builder.build();
+        // The ones the build already reports are Ruby, Ruby (Rails) and Ruby
+        // (for HAML) asking for a `text.html` no definition declares —
+        // Sublime's HTML is `text.html.basic`. A *new* one is what this is
+        // watching for, so it is the unresolved scope that is asserted and not
+        // a count: upstream adding a fourth `text.html` reference is not a
+        // regression, and one definition losing a reference to another is,
+        // however the two happen to add up.
         let unlinked = set.find_unlinked_contexts();
-        // The three the build already reports: Ruby asking for a `text.html`
-        // that nothing defines. New ones are what this is watching for.
-        assert!(unlinked.len() <= 3, "unlinked contexts: {unlinked:?}");
+        let strays: Vec<&String> = unlinked
+            .iter()
+            .filter(|one| !one.contains("<text.html>"))
+            .collect();
+        assert!(strays.is_empty(), "unlinked contexts: {strays:?}");
 
         // And the editor still knows every language it names.
         for language in crate::syntax::Language::ALL {

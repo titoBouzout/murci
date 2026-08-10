@@ -1040,6 +1040,9 @@ mod tests {
     /// and it is the wrong one.
     #[test]
     fn a_definition_may_read_the_same_text_two_ways() {
+        if crate::syntax::sublime::without_sublimes_definitions("a_definition_may_read_the_same_text_two_ways") {
+            return;
+        }
         let map = map_of("const f = (a: number) => a;\n", Language::TypeScript, (0, 1));
         assert!(
             has(&map, 0, "meta.function.parameters"),
@@ -1208,6 +1211,9 @@ mod tests {
     /// segments, no injection machinery of ours.
     #[test]
     fn markdown_colours_the_code_it_fences() {
+        if crate::syntax::sublime::without_sublimes_definitions("markdown_colours_the_code_it_fences") {
+            return;
+        }
         let source = "text\n\n```rust\nfn main() {}\n```\n";
         let map = map_of(source, Language::Markdown, (0, 6));
         assert!(
@@ -1381,6 +1387,9 @@ mod tests {
     /// while the two halves disagree about what an index means.
     #[test]
     fn a_line_of_rust_comes_out_in_more_than_one_colour() {
+        if crate::syntax::sublime::without_sublimes_definitions("a_line_of_rust_comes_out_in_more_than_one_colour") {
+            return;
+        }
         use crate::user::syntax_colors::SyntaxColors;
         let map = map_of("let s = \"x\"; // why\n", Language::Rust, (0, 1));
         let colors = SyntaxColors::default().palette(&map.stacks);
