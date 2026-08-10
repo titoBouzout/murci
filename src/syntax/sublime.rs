@@ -2125,6 +2125,64 @@ contexts:
         }
     }
 
+    /// What upstream's own tests say this editor gets right.
+    ///
+    /// The corpus is `.syntaxes/Tests/`, and `syntax::conformance` reads its
+    /// assertions the way Sublime does. This is the only oracle there is for
+    /// what a definition is *supposed* to colour — every other test here was
+    /// written by somebody who already believed what the code does.
+    ///
+    /// **A number to move, not a bar that is met.** The floor is set below
+    /// where it stands, because the point is to notice a change: some of what
+    /// fails is a definition the build skipped, some is `two-face` answering
+    /// for a language Sublime ships tests for, and some is real work not done.
+    /// Raise the floor when the number goes up, and never lower it to make a
+    /// change pass.
+    ///
+    /// `#[ignore]`d and named with the one below, for the same reason: it
+    /// reads eight megabytes.
+    #[test]
+    #[ignore = "reads upstream's whole corpus; make conformance"]
+    fn upstreams_own_tests_say_what_this_colours_correctly() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".syntaxes/Tests");
+        if !root.is_dir() {
+            eprintln!("no corpus at {}: `make syntaxes` fetches it", root.display());
+            return;
+        }
+        let syntaxes = super::Syntaxes::load();
+        let report = crate::syntax::conformance::run(&root, syntaxes.set());
+        eprintln!(
+            "{} files ({} skipped), {} assertions, {} failed — {:.1}% pass",
+            report.files,
+            report.skipped,
+            report.assertions,
+            report.failures,
+            report.rate()
+        );
+        eprintln!(
+            "{} files pass every assertion; {} do not",
+            report.files - report.worst.len(),
+            report.worst.len()
+        );
+        for (name, failed, total) in report.worst.iter().take(12) {
+            eprintln!("  {name}: {failed} of {total}");
+        }
+        for example in report.examples.iter().take(6) {
+            eprintln!("    {example}");
+        }
+        assert!(report.files > 150, "only {} files ran", report.files);
+        assert!(
+            report.rate() >= FLOOR,
+            "conformance fell to {:.1}%, from a floor of {FLOOR}%",
+            report.rate()
+        );
+    }
+
+    /// Where conformance stood when it was last measured — 71.9%, with 132 of
+    /// the 207 files passing every assertion — less a little room for upstream
+    /// adding tests faster than this passes them.
+    const FLOOR: f64 = 71.0;
+
     /// Every line of upstream's own test corpus, through the parser, with the
     /// prefilter checking itself against the engine on every search it skips.
     ///

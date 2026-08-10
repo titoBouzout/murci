@@ -77,13 +77,17 @@ syntaxes:
 bench:
 	$(CARGO) test --release -- --ignored --nocapture what_a_line_costs
 
-# The parser over upstream's own test corpus: 8 MB of sample code in a couple
-# of hundred languages, written by the people who write the definitions. Debug,
-# because the point is the `debug_assert` that puts every search the prefilter
-# skipped to the engine it skipped — a release build has no assertion in it.
-# `#[ignore]`d and named, because half a minute is too long to spend on every
-# `cargo test`.
+# Upstream's own test corpus: 8 MB of sample code in a couple of hundred
+# languages, with the scopes each line should come out with written in its
+# comments. Two questions, one after the other — what this editor colours the
+# way Sublime says it should, and whether the parser and the prefilter ever
+# disagree about a search that was skipped.
+#
+# Debug on purpose: the prefilter's self-check is a `debug_assert`, and a
+# release build has no assertion in it. `#[ignore]`d and named, because a
+# minute is too long to spend on every `cargo test`.
 conformance:
+	$(CARGO) test -- --ignored --nocapture upstreams_own_tests_say_what_this_colours
 	$(CARGO) test -- --ignored --nocapture the_parser_agrees_with_the_engine
 
 clean:

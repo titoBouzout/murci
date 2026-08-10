@@ -12,6 +12,11 @@
 /// implementation, so the two cannot come to different definitions of the
 /// same file.
 pub mod desugar;
+/// Upstream's own syntax tests, which are the only thing that says what these
+/// definitions are *supposed* to produce. Tests only — the corpus is not
+/// compiled into anything and the editor never reads it.
+#[cfg(test)]
+pub mod conformance;
 pub mod color;
 pub mod markdown;
 pub mod sublime;

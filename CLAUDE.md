@@ -392,12 +392,16 @@ what is active, so the same name works from a chord and from a right-click.
      what a line costs before and after. The parser is the frame loop's
      supplier, and a change there that quietly doubles it is the kind nothing
      else notices.
-   - **`make conformance` too**, which parses upstream's own test corpus — 8 MB
-     of sample code in a couple of hundred languages — with the prefilter
-     checking every search it skips against the engine it skipped. The tests
-     here are written against definitions somebody chose; that is written
-     against all of them, and it is what caught a prefilter that skipped a
-     search it should not have, in OCaml, after everything else passed.
+   - **`make conformance` too.** It runs upstream's own test corpus — 8 MB of
+     sample code in a couple of hundred languages, with the scopes each line
+     should come out with written in its comments. That is the only thing that
+     says what a definition is *supposed* to produce, rather than what this
+     code currently does: 71.9% of its assertions pass and 132 of 207 files
+     pass every one, so it is a number to move and not a bar that is met.
+     Never lower the floor to make a change pass. It also runs the prefilter
+     against the engine on every search it skips, which is what caught a
+     prefilter skipping a search it should not have, in OCaml, after
+     everything else passed.
    - **Run `make clipboard` afterwards.** The patch exists so a clipboard
      holding files and no text can be pasted at all, and those tests are the
      only ones that touch a real clipboard — the guard proves the lines are
@@ -628,7 +632,8 @@ make            # release build
 make run        # build, then open this folder in the editor
 make check      # debug build + clippy
 make bench      # what a line of colouring costs, in microseconds
-make conformance # the parser over upstream's own test corpus, prefilter checked
+make conformance # upstream's own test corpus: what this colours the way
+                # Sublime says, and the prefilter checked against the engine
 make clipboard  # the clipboard tests: they take the clipboard, so they are
                 # `#[ignore]`d and never run by `cargo test` or `make check`
 make install    # -> $INSTALL_DIR (one portable folder) plus a .desktop entry
