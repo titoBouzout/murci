@@ -267,14 +267,13 @@ impl Panel for FileTreePanel {
                             now
                         }
                     };
-                    let fade = match state.settings().tree_animation {
-                        true => FADE,
-                        false => 0.0,
-                    };
-                    let gone = match fade > 0.0 {
-                        true => ((now - at - HOLD) / fade).clamp(0.0, 1.0),
-                        false => f64::from(now - at >= HOLD),
-                    };
+                    // Not `tree_animation`: that is about rows sliding to
+                    // where they belong, which is the interface being pleasant.
+                    // This is the editor answering a question the user asked —
+                    // it has to be *seen*, and a mark that blinks out between
+                    // two frames is the one that is missed. Turning motion off
+                    // is not asking to be told less.
+                    let gone = ((now - at - HOLD) / FADE).clamp(0.0, 1.0);
                     lit = 1.0 - gone as f32;
                     tinted = Some(wanted.to_path_buf());
                     match lit <= 0.0 {
@@ -473,6 +472,7 @@ impl Panel for FileTreePanel {
                     row,
                     selected,
                     lit_row(row, response.hovered()),
+                    state.is_cut(&row.entry.path),
                     metrics,
                     theme,
                 );
@@ -650,6 +650,7 @@ impl Panel for FileTreePanel {
                         row,
                         selected,
                         lit_row(row, false),
+                        state.is_cut(&row.entry.path),
                         metrics,
                         theme,
                     );
@@ -690,6 +691,7 @@ impl Panel for FileTreePanel {
                         row,
                         selected,
                         lit_row(row, response.hovered()),
+                        state.is_cut(&row.entry.path),
                         metrics,
                         theme,
                     );
@@ -949,6 +951,7 @@ fn paint_row(
     row: &crate::state::filetree::Row<'_>,
     selected: bool,
     lit: f32,
+    cut: bool,
     metrics: &crate::user::theme::Metrics,
     theme: &crate::ui::theme::Theme,
 ) {
@@ -971,22 +974,31 @@ fn paint_row(
     // the selection paints the row in `chrome_active`, and dim text on it is
     // the one combination here with nothing between the letters and their
     // background. A chosen file says so at the folders' weight.
-    let color: Color32 = if row.entry.is_dir || selected {
+    let mut color: Color32 = if row.entry.is_dir || selected {
         theme.text
     } else {
         theme.text_dim
     };
+    // A row that has been cut is on its way somewhere else, and says so by
+    // going faint — the same thing a file manager does, and the only sign the
+    // user has of what a paste is about to move. A shade of the colour it
+    // would have been, so it follows the theme rather than naming one.
+    let mut icon = theme.text_dim;
+    if cut {
+        color = color.gamma_multiply(0.45);
+        icon = icon.gamma_multiply(0.45);
+    }
     let offset = name_offset(metrics);
     let icon_at = rect.left_center() + Vec2::new(indent + offset * 0.5, 0.0);
     if row.loading {
-        painter.circle_stroke(icon_at, 3.5, egui::Stroke::new(1.2, theme.text_dim));
+        painter.circle_stroke(icon_at, 3.5, egui::Stroke::new(1.2, icon));
     } else {
         painter.text(
             icon_at,
             egui::Align2::CENTER_CENTER,
             glyph(&row.entry, row.expanded),
             egui::FontId::proportional(metrics.icon_size),
-            theme.text_dim,
+            icon,
         );
     }
     painter.text(

@@ -406,6 +406,20 @@ pub struct AppState {
     /// four times is four modal dialogs to dismiss; the path stays here until
     /// the question is answered one way or the other.
     conflicts: HashSet<PathBuf>,
+    /// What was cut and is waiting to be pasted, sorted, so the rows it is
+    /// about can be drawn as what they are: on their way somewhere else.
+    ///
+    /// Not per window — the clipboard is the desktop's, one of it — and not the
+    /// clipboard's own memory either: the desktop holds the paths, and asking
+    /// it what it is holding is a round trip through another process for
+    /// something the sidebar wants for every visible row of every frame. This
+    /// is what *this editor* last cut, which is the only cut it can dim rows
+    /// for anyway; a cut made in a file manager is not ours to know about.
+    ///
+    /// Emptied when the cut is spent (pasted), when a copy replaces it, and
+    /// when the files it names move — a path that has gone somewhere else is
+    /// not still on its way there.
+    cut: Vec<PathBuf>,
     /// What each watch scope last asked the fs worker for, so a resync that
     /// changes nothing costs one comparison instead of a message and a diff.
     watching: HashMap<WatchScope, (Vec<PathBuf>, Vec<PathBuf>)>,
@@ -585,6 +599,7 @@ impl Default for AppState {
             theme_defaults: crate::user::theme::Metrics::default(),
             metrics_touched: None,
             conflicts: HashSet::new(),
+            cut: Vec::new(),
             watching: HashMap::new(),
             undo_store: None,
             undo_asked: false,
@@ -1618,6 +1633,23 @@ impl AppState {
                 self.clipboard.push(ClipboardJob::Text(text));
             }
             Action::FileClipboard { op, paths } => {
+                // What the rows are to be drawn as, taken here rather than
+                // from the reply: the worker talks to the desktop, which may
+                // have no clipboard tool at all, and the editor's own idea of
+                // what was cut is what the fallback pastes either way.
+                match op {
+                    ClipOp::Cut => {
+                        self.cut = paths.clone();
+                        self.cut.sort();
+                    }
+                    // A copy is not a move, and it replaces whatever the last
+                    // cut was: the clipboard holds one thing.
+                    ClipOp::Copy => self.cut.clear(),
+                    // A cut is spent once it is pasted, exactly as in a file
+                    // manager. The rows it named are about to be somewhere
+                    // else, and `PathMoved` is what says they got there.
+                    ClipOp::Paste => self.cut.clear(),
+                }
                 crate::workers::os::clipboard(&w.actions, op, paths)
             }
             Action::Status(msg) => self.set_status(msg),
@@ -4306,6 +4338,22 @@ impl AppState {
     /// the sidebar. So: what the sidebar is pointing at when that is the half
     /// being worked in, else the folder of the last file on disk the editor
     /// showed, and only then the workspace.
+    /// Whether this row is on its way somewhere else: it was cut, or a folder
+    /// that was cut holds it. Drawn faded, the way a file manager does it, so
+    /// what a paste will move is on screen rather than remembered.
+    ///
+    /// One binary search per visible row, over the handful of paths that were
+    /// cut — the sorted order puts a folder immediately before everything under
+    /// it, so the nearest entry at or before the path is the only one that can
+    /// contain it. The same trick [`crate::state::filetree::FileTree::targets`]
+    /// is sorted for.
+    pub fn is_cut(&self, path: &Path) -> bool {
+        let at = self.cut.partition_point(|cut| cut.as_path() <= path);
+        self.cut
+            .get(at.wrapping_sub(1))
+            .is_some_and(|cut| path.starts_with(cut))
+    }
+
     /// Whether a keystroke means the file tree.
     ///
     /// The one question the sidebar's map is dispatched on, and the one every
@@ -7988,6 +8036,18 @@ impl AppState {
                 }
             }
             tree.moved(&moved_path);
+        }
+        // And what was cut is still cut, at the name it has now: the rows to
+        // draw as leaving are the rows that are leaving, wherever the file
+        // itself has got to in the meantime. Sorted after, because the order is
+        // what makes a folder swallow what is under it.
+        if !self.cut.is_empty() {
+            for path in self.cut.iter_mut() {
+                if let Some(new) = moved_path(path) {
+                    *path = new;
+                }
+            }
+            self.cut.sort();
         }
         // Every window's project, not one: a folder renamed above two windows
         // moves both, and a window rooted elsewhere is untouched.
@@ -17346,6 +17406,58 @@ mod tests {
         state.apply(Action::FocusPane(Pane::Editor), &w);
         assert!(!state.tree_has_keyboard());
         assert!(down.to_action(&state).is_none());
+    }
+
+    /// What was cut is drawn as leaving — the rows named, and everything a cut
+    /// folder holds, since those are going with it. A copy replaces the cut, a
+    /// paste spends it, and a file that moves takes its mark along.
+    #[test]
+    fn what_was_cut_is_marked_until_it_is_pasted() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let cut = |state: &mut AppState, op: ClipOp, paths: &[&str]| {
+            state.apply(
+                Action::FileClipboard {
+                    op,
+                    paths: paths.iter().map(PathBuf::from).collect(),
+                },
+                &w,
+            );
+        };
+
+        cut(&mut state, ClipOp::Cut, &["/p/src", "/p/z.rs"]);
+        assert!(state.is_cut(Path::new("/p/src")));
+        assert!(state.is_cut(Path::new("/p/z.rs")));
+        // A folder takes what is under it, however deep.
+        assert!(state.is_cut(Path::new("/p/src/deep/a.rs")));
+        // And nothing else, including a name that merely starts the same way.
+        assert!(!state.is_cut(Path::new("/p/srcs.rs")));
+        assert!(!state.is_cut(Path::new("/p")));
+        assert!(!state.is_cut(Path::new("/p/a.rs")));
+
+        // A file that moves keeps its mark, at the name it has now — the row
+        // that is leaving is the same row wherever it got to.
+        state.apply(
+            Action::PathMoved {
+                from: PathBuf::from("/p/src"),
+                to: PathBuf::from("/p/lib"),
+            },
+            &w,
+        );
+        assert!(state.is_cut(Path::new("/p/lib/deep/a.rs")));
+        assert!(!state.is_cut(Path::new("/p/src/deep/a.rs")));
+
+        // A copy is not a move: the clipboard holds one thing, and the rows
+        // that were leaving are not any more.
+        cut(&mut state, ClipOp::Copy, &["/p/a.rs"]);
+        assert!(!state.is_cut(Path::new("/p/lib")));
+        assert!(!state.is_cut(Path::new("/p/a.rs")));
+
+        // And a paste spends a cut, as it does in a file manager.
+        cut(&mut state, ClipOp::Cut, &["/p/z.rs"]);
+        assert!(state.is_cut(Path::new("/p/z.rs")));
+        cut(&mut state, ClipOp::Paste, &["/p/elsewhere"]);
+        assert!(!state.is_cut(Path::new("/p/z.rs")));
     }
 
     /// Something in front of the tree has the keyboard before the tree does.
