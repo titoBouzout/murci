@@ -344,3 +344,164 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
         }
     }
 }
+
+/// The reader of the assertion format, on files written for it.
+///
+/// This module is what a headline number rests on — "71.9% of upstream's
+/// assertions pass" is only worth what its parsing of `^^^` and `<-` is worth,
+/// and a harness that quietly mis-reads the format produces a number that
+/// looks like a measurement. Every one of these is a file in the shape
+/// Sublime's are, small enough to reason about in full.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syntect::parsing::{SyntaxDefinition, SyntaxSetBuilder};
+
+    /// A definition that scopes `a` and `b` differently, so an assertion can
+    /// be right about one column and wrong about the next.
+    fn set() -> SyntaxSet {
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add_plain_text_syntax();
+        builder.add(
+            SyntaxDefinition::load_from_str(
+                "%YAML 1.2\n---\nname: Tiny\nscope: source.tiny\nfile_extensions: [tiny]\ncontexts:\n  main:\n    - match: 'a+'\n      scope: keyword.a\n    - match: 'b+'\n      scope: keyword.b\n",
+                true,
+                None,
+            )
+            .expect("the definition loads"),
+        );
+        builder.build()
+    }
+
+    fn outcome(text: &str) -> FileOutcome {
+        check(text, &set(), "test", true).expect("the header is read")
+    }
+
+    /// The header says which definition and which comment token, and a
+    /// modifier means the file is not a scope test at all.
+    #[test]
+    fn the_header_says_what_kind_of_file_this_is() {
+        let one = header("// SYNTAX TEST \"Packages/Tiny/Tiny.sublime-syntax\"").expect("read");
+        assert_eq!(one.token, "//");
+        assert_eq!(one.syntax, "Packages/Tiny/Tiny.sublime-syntax");
+        assert!(one.close.is_none());
+
+        // A closing comment token, and a shebang tail that is not one.
+        let two = header("<!-- SYNTAX TEST \"Tiny.sublime-syntax\" -->").expect("read");
+        assert_eq!((two.token, two.close), ("<!--", Some("-->")));
+        let three = header("#! SYNTAX TEST \"Tiny.sublime-syntax\" dotnet run").expect("read");
+        assert_eq!(three.close, None, "a word is not a closing comment token");
+        // No space needed before SYNTAX TEST — MultiMarkdown writes `T:`.
+        assert_eq!(header("T:SYNTAX TEST \"x\"").expect("read").token, "T:");
+
+        // `reindent` and friends are a different kind of test entirely.
+        assert!(header("// SYNTAX TEST reindent \"x.sublime-syntax\"").is_none());
+        assert!(header("nothing here").is_none());
+    }
+
+    /// A `^^^` run tests the columns above it, wherever the comment token
+    /// sits — literally above, which is why upstream's files line the carets
+    /// up by eye and why the first columns of a line can only be reached with
+    /// `<-`.
+    #[test]
+    fn carets_test_the_columns_above_them() {
+        // `aaaabbbb`: a at 0-3, b at 4-7. `//` covers 0-1, so these carets are
+        // at 2 and 3.
+        let passing = outcome(
+            "// SYNTAX TEST \"Tiny.sublime-syntax\"\naaaabbbb\n//^^ keyword.a\n",
+        );
+        assert_eq!((passing.assertions, passing.failures), (2, 0));
+
+        // The same columns, asserted to be the other scope.
+        let failing = outcome(
+            "// SYNTAX TEST \"Tiny.sublime-syntax\"\naaaabbbb\n//^^ keyword.b\n",
+        );
+        assert_eq!((failing.assertions, failing.failures), (2, 2));
+
+        // Four spaces after the token puts these at 6 and 7.
+        let further = outcome(
+            "// SYNTAX TEST \"Tiny.sublime-syntax\"\naaaabbbb\n//    ^^ keyword.b\n",
+        );
+        assert_eq!((further.assertions, further.failures), (2, 0));
+
+        // Indented, which is how upstream writes them inside a block: two
+        // spaces, then the token at 2-3, so these are at 4 and 5.
+        let indented = outcome(
+            "// SYNTAX TEST \"Tiny.sublime-syntax\"\n  aabb\n  //^^ keyword.b\n",
+        );
+        assert_eq!((indented.assertions, indented.failures), (2, 0));
+    }
+
+    /// `<-` is about the column the comment token itself starts at.
+    #[test]
+    fn the_arrow_tests_the_column_the_token_starts_at() {
+        let passing = outcome("// SYNTAX TEST \"Tiny.sublime-syntax\"\nab\n// <- keyword.a\n");
+        assert_eq!((passing.assertions, passing.failures), (1, 0));
+        let failing = outcome("// SYNTAX TEST \"Tiny.sublime-syntax\"\nab\n// <- keyword.b\n");
+        assert_eq!(failing.failures, 1);
+    }
+
+    /// A selector is several scopes, and `-` excludes — written with or
+    /// without a space, which is why the selector is parsed with one in front.
+    #[test]
+    fn a_selector_can_exclude() {
+        let spaced = outcome(
+            "// SYNTAX TEST \"Tiny.sublime-syntax\"\nab\n// <- keyword.a - keyword.b\n",
+        );
+        assert_eq!(spaced.failures, 0);
+        let tight = outcome("// SYNTAX TEST \"Tiny.sublime-syntax\"\nab\n// <- -keyword.b\n");
+        assert_eq!(tight.failures, 0, "`-keyword.b` is an exclusion too");
+        let wrong = outcome("// SYNTAX TEST \"Tiny.sublime-syntax\"\nab\n// <- -keyword.a\n");
+        assert_eq!(wrong.failures, 1);
+    }
+
+    /// `@` labels and `>` references are recognised and not checked — and
+    /// recognising them is the point: a line holding one is not source, and
+    /// taking it for source measures the next assertion against the wrong
+    /// line.
+    #[test]
+    fn a_reference_marker_is_not_a_line_of_source() {
+        let seen = outcome(
+            "// SYNTAX TEST \"Tiny.sublime-syntax\"\naaaa\n// @@@ label\n//^^ keyword.a\n",
+        );
+        assert_eq!(
+            (seen.assertions, seen.failures),
+            (2, 0),
+            "the caret line was measured against the label line, not `aaaa`"
+        );
+        // And a `@` that is part of the language is not a marker: `#@var` in
+        // Ruby, `// @param` in JSDoc. The rule is what follows it.
+        assert!(
+            assertion(
+                &header("// SYNTAX TEST \"x\"").unwrap(),
+                "// @param the thing"
+            )
+            .is_none()
+        );
+    }
+
+    /// A line with code on it *and* an assertion is both: the code is parsed
+    /// as source, and the next assertion is about that line.
+    #[test]
+    fn a_line_can_be_source_and_an_assertion_at_once() {
+        // Line 3 is both: its `<-` is about line 2 — at the column the token
+        // starts at, which is 5 — and line 3 is itself what the carets on
+        // line 4 are about. Taken for a pure assertion line, those carets
+        // would land on the `a`s and want `keyword.b`, so this fails loudly
+        // either way round.
+        let seen = outcome(
+            "// SYNTAX TEST \"Tiny.sublime-syntax\"\naaaaaaaa\nbbbb // <- keyword.a\n//^^ keyword.b\n",
+        );
+        assert_eq!(
+            (seen.assertions, seen.failures),
+            (3, 0),
+            "{seen:?} — the code on the assertion line was not parsed as source"
+        );
+    }
+
+    impl std::fmt::Debug for FileOutcome {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{} of {} failed", self.failures, self.assertions)
+        }
+    }
+}

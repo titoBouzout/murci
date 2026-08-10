@@ -1311,6 +1311,55 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&root);
     }
 
+    /// A definition of the user's that does not load costs them that file and
+    /// nothing else.
+    ///
+    /// `add_from_folder` gives up on the whole folder at the first file it
+    /// cannot read, so a typo in one of the user's definitions would otherwise
+    /// take every definition with it — an editor that colours nothing at all
+    /// because of a stray tab character. The fallback is the compiled set,
+    /// which is every language except theirs.
+    ///
+    /// Untested until now, and it is the path a user actually meets: the
+    /// common case for that folder is somebody writing a definition, which
+    /// means getting it wrong at least once.
+    #[test]
+    fn a_user_definition_that_does_not_load_costs_only_itself() {
+        let root = std::env::temp_dir().join(format!(
+            "text-editor-syntax-broken-{}",
+            std::process::id()
+        ));
+        let _ = crate::workers::delete::dir_all(&root);
+        std::fs::create_dir_all(root.join("syntaxes")).unwrap();
+        std::fs::write(
+            root.join("syntaxes/Broken.sublime-syntax"),
+            "%YAML 1.2\n---\nname: Broken\nscope: source.broken\ncontexts:\n  not_main:\n    - match: 'x'\n",
+        )
+        .unwrap();
+
+        let syntaxes = Syntaxes::load_from(Some(&root));
+        assert!(
+            syntaxes.count() > 300,
+            "one bad file cost the whole set: {} definitions left",
+            syntaxes.count()
+        );
+        let rust = syntaxes.resolve(None, Language::PlainText, Some(Path::new("a.rs")), "");
+        assert_eq!(rust.syntax.name, "Rust", "and the set still answers");
+        assert!(
+            syntaxes.set().find_syntax_by_name("Broken").is_none(),
+            "a definition with no main context was loaded anyway"
+        );
+
+        // And nothing was written down: a cache of a set that was never merged
+        // would be read back on the next start as though it had been.
+        assert!(
+            !root.join("session/syntaxes.bin").exists(),
+            "the failed merge was cached"
+        );
+
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
     /// A definition of the user's stands in for the one we ship.
     ///
     /// The first tier, and the one nothing checked. The other user-folder test
