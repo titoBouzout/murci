@@ -6337,8 +6337,11 @@ impl AppState {
                 *line,
             ),
         };
-        let mark = if place.edited { "edited" } else { "read" };
-        self.set_status(format!("{name}:{} — {mark} here", line + 1));
+        // The word only when it says something: everywhere on the trail was
+        // somewhere you were, and which of them you *worked* in is the part
+        // worth a word. A note on every one of them is noise on every one.
+        let mark = if place.edited { " — edited here" } else { "" };
+        self.set_status(format!("{name}:{}{mark}", line + 1));
     }
 
     /// Go to the next problem in this view's document, wrapping at the end.

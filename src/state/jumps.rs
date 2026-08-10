@@ -275,7 +275,10 @@ impl Trail {
             index += 1;
             kept
         });
-        self.cursor = cursor.min(self.entries.len().saturating_sub(1));
+        // Clamped to the length, not to the last index: a cursor *past* the
+        // end is the trail being entirely behind us, which closing a tab is
+        // not news about.
+        self.cursor = cursor.min(self.entries.len());
     }
 
     /// The trail as a session keeps it: the file and the line of every place
@@ -522,6 +525,19 @@ mod tests {
         trail.note(at(900), &near(900), true, true, NEVER);
         assert_eq!(trail.entries.len(), 2);
         assert_eq!(trail.back().map(line_of), Some(10));
+    }
+
+    /// Closing a tab must not shuffle a cursor that is past the end: the
+    /// trail being entirely behind you is not something a close is news
+    /// about, and moving it would step over the newest place.
+    #[test]
+    fn settling_a_view_leaves_a_cursor_past_the_end_where_it_is() {
+        let mut trail = Trail::restored(vec![
+            (PathBuf::from("/f"), 10, true),
+            (PathBuf::from("/g"), 200, false),
+        ]);
+        trail.settle(TabId(7), |_| None);
+        assert_eq!(trail.back().map(line_of), Some(200));
     }
 
     #[test]
