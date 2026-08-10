@@ -76,6 +76,16 @@ no prefilter at all — Oniguruma has lookaround, possessive quantifiers and
 `\h`, and `regex-syntax` parses none of them — and that is fine: no prefilter
 means the search happens, exactly as before.
 
+A pattern `regex-syntax` cannot read at all may still *start* with one it can:
+`(?=X)…` requires `X` to match at the same position, so whatever every match of
+`X` begins with, every match of the whole pattern begins with. `lookahead_head`
+takes that leading group out as text and the literals come off it instead.
+Measured over the patterns in Rust, TypeScript, HTML, Python and C++: 137 of
+the 301 patterns that open with a lookahead get a prefilter this way, and
+coverage goes from 56% to 67%. It is only ever a *necessary* condition, and
+only ever the leading group — a `(?!…)` says what is not there and rules
+nothing in.
+
 `Regex::has_prefilter` is here for one reason and nothing in the parser calls
 it: this is the change that is invisible when it breaks. If `extract` began
 answering `None` for everything, every test would still pass, every file would

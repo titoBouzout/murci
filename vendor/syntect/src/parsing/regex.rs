@@ -67,7 +67,25 @@ impl Prefilter {
     fn extract(pattern: &str) -> Option<Prefilter> {
         use regex_syntax::hir::literal::{ExtractKind, Extractor};
 
-        let hir = regex_syntax::Parser::new().parse(pattern).ok()?;
+        let hir = match regex_syntax::Parser::new().parse(pattern) {
+            Ok(hir) => hir,
+            // TEXT-EDITOR FORK: a pattern `regex-syntax` will not read may
+            // still *start* with one it will. `(?=X)…` says that a match here
+            // requires `X` to match here too, so whatever every match of `X`
+            // has to begin with, every match of the whole pattern has to begin
+            // with. Around half of Sublime's patterns get no prefilter because
+            // of lookaround, and a good few of those are lookaround at the
+            // front — this is the half of that half which is nearly free.
+            //
+            // Still a necessary condition and nothing more: the literals are
+            // required *at the match position*, so requiring them anywhere in
+            // the rest of the line is weaker than the truth, which is the safe
+            // direction. And it is checked either way — every rejection goes
+            // to the engine it skipped under the `debug_assert` in `search`.
+            Err(_) => regex_syntax::Parser::new()
+                .parse(lookahead_head(pattern)?)
+                .ok()?,
+        };
         let seq = Extractor::new().kind(ExtractKind::Prefix).extract(&hir);
         let literals = seq.literals()?;
         // An empty literal is a prefix of everything and rules nothing out;
@@ -88,6 +106,44 @@ impl Prefilter {
         let set = aho_corasick::AhoCorasick::new(literals.iter().map(|l| l.as_bytes())).ok()?;
         Some(Prefilter::Any(Box::new(set)))
     }
+}
+
+/// TEXT-EDITOR FORK: what is inside a leading `(?=…)`, if the pattern opens
+/// with one.
+///
+/// Text rather than a parse, because the point is to hand a *smaller string*
+/// to the parser that could not read the whole one. Only a positive lookahead
+/// at the very front: `(?!…)` says what is not there and rules nothing in, and
+/// one anywhere else in the pattern is a condition on a position this cannot
+/// know.
+///
+/// The scan has to know about escapes and character classes, or `(?=[)])`
+/// ends at the wrong place — and a lookahead cut short is a *different*
+/// expression, which is the one way this could produce literals that are not
+/// required.
+fn lookahead_head(pattern: &str) -> Option<&str> {
+    let rest = pattern.strip_prefix("(?=")?;
+    let (mut depth, mut escaped, mut in_class) = (1usize, false, false);
+    for (at, c) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            '(' if !in_class => depth += 1,
+            ')' if !in_class => {
+                depth -= 1;
+                if depth == 0 {
+                    return (at > 0).then(|| &rest[..at]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A region contains text positions for capture groups in a match result.
