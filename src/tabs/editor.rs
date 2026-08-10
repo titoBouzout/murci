@@ -833,7 +833,7 @@ fn draw(
         // What those spans come to in colour, under this window's syntax
         // scheme. Worked out when the map arrived, never here: a frame is not
         // the place to run a scheme's seventy selectors over a scope stack.
-        let palette = highlights.and_then(|h| h.palette(theme.syntax.key));
+        let palette = highlights.and_then(|h| h.palette(state.syntax().key));
         // A scheme colours the code it recognises; everything else — text it
         // says nothing about, and text on a frame where the column has not
         // been worked out yet — is the editor's own colour for ordinary text.
@@ -1540,6 +1540,7 @@ fn draw(
             visible_count,
             carets,
             banding,
+            doc.highlights.get().and_then(|h| h.palette(state.syntax().key)),
         );
     }
     if let Some(rail) = &bar {
@@ -3661,6 +3662,10 @@ fn draw_minimap(
     visible_count: usize,
     carets: &[Caret],
     current_line: bool,
+    // What this window's scheme makes of the map's scopes, worked out where
+    // the map arrived. The diagram is the same colours as the text it is a
+    // diagram of, so it is handed the same column rather than looking one up.
+    palette: Option<&[Option<Color32>]>,
 ) {
     painter.rect_filled(rail.rect, 0.0, theme.bg);
     // The strip is the same colour as the document, so something has to divide
@@ -3692,7 +3697,6 @@ fn draw_minimap(
     let last = (map_first + map_rows + 1).min(visible_count);
     let y_of = |row: usize| rail.rect.top() + (row as f32 - rail.map_top) * rail.row;
     let highlights = doc.highlights.get();
-    let palette = highlights.and_then(|h| h.palette(theme.syntax.key));
 
     // The caret's line, banded here as it is in the text — the minimap is a
     // map, and a map that does not say where you are is half of one. Only the

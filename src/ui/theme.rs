@@ -1,9 +1,11 @@
-//! What a window looks like: the colours of the interface and the geometry it
-//! is laid out with, together, because a look is the two of them at once.
+//! What the *editor* looks like: the colours of the interface and the geometry
+//! it is laid out with, together, because a look is the two of them at once.
 //!
-//! The colours of the *code* are not here — they are a scheme in
-//! `syntaxes-colors/`, held beside this on the window, and swapping one is not
-//! a statement about the sidebar.
+//! The colours of the **code** are not here and are deliberately not reachable
+//! from here — they are a scheme in `syntaxes-colors/`, held beside this on the
+//! window as `Window::syntax`, and swapping one is not a statement about the
+//! sidebar. A widget that has a `Theme` cannot accidentally paint a menu in a
+//! scheme's colour, because it has no scheme.
 
 use std::ops::Deref;
 
@@ -11,7 +13,6 @@ use egui::Color32;
 
 use crate::state::document::Severity;
 use crate::user::colors::Colors;
-use crate::user::syntax_colors::SyntaxColors;
 use crate::user::theme::Metrics;
 
 /// How a window is dressed: the colours of the interface, from
@@ -21,11 +22,6 @@ use crate::user::theme::Metrics;
 #[derive(Clone, Default)]
 pub struct Theme {
     pub colors: Colors,
-    /// The colours of the code, which are a scheme of their own and a
-    /// different question — but they are part of how *this* window is dressed,
-    /// and they are what the interface asks when it has to draw something in
-    /// the colour of the thing it stands for.
-    pub syntax: SyntaxColors,
     pub metrics: Metrics,
 }
 

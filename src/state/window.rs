@@ -19,6 +19,7 @@ use crate::state::palette::Palette;
 use crate::state::popup::{Popup, Report};
 use crate::state::tab::Tab;
 use crate::ui::theme::Theme;
+use crate::user::syntax_colors::SyntaxColors;
 use crate::user::settings::Settings;
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -54,16 +55,16 @@ pub struct Window {
     /// they follow the file, so an edit to `settings.json` still reaches every
     /// window that never disagreed with it.
     pub settings: Settings,
-    /// How this window is dressed: the geometry from `theme.json`, the
-    /// interface's colours from `colors.json`, and the syntax colours its
-    /// `syntax_colors` names.
-    ///
-    /// Here rather than on `AppState` because each of the three is a window's
-    /// answer: the scheme is a preference like any other, a sidebar dragged
-    /// wider here is not the other window saying anything, and the colours
-    /// follow from the scheme. A scheme picked in one window is not the other
-    /// window being asked anything.
+    /// How this window is dressed: the geometry from `theme.json` and the
+    /// interface's colours from `colors.json`. Here rather than on `AppState`
+    /// because both are a window's answer — a sidebar dragged wider here is
+    /// not the other window saying anything.
     pub theme: Theme,
+    /// And what its *code* is coloured with, which is a different question and
+    /// so a different field: nothing that draws the window can reach it. Per
+    /// window because the scheme is a preference like any other, and one
+    /// picked here is not the other window being asked anything.
+    pub syntax: SyntaxColors,
     /// Which folders this window shows, which of them are open, and what is
     /// picked. Per window like the tabs: two windows are two places you are
     /// working, and one of them opening a folder is not the other one saying
@@ -165,7 +166,7 @@ pub struct Window {
 impl Window {
     /// A window opens wearing what it was given: the file's preferences for
     /// the first one, and the parent window's for every one after it.
-    pub fn new(id: WindowId, settings: Settings, theme: Theme) -> Self {
+    pub fn new(id: WindowId, settings: Settings, theme: Theme, syntax: SyntaxColors) -> Self {
         Window {
             id,
             tabs: Vec::new(),
@@ -173,6 +174,7 @@ impl Window {
             popups: Vec::new(),
             settings,
             theme,
+            syntax,
             tree: FileTree::default(),
             workspace: None,
             status: String::new(),

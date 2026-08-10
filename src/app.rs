@@ -254,10 +254,12 @@ fn claim_drop(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: 
 /// the editor paints itself already reads `state.theme()`, which is this
 /// window's; this is for the parts egui draws.
 fn dress(ctx: &egui::Context, state: &AppState, applied: &mut u64) {
-    // The key is which scheme and when it was read, which is the whole of what
-    // can have changed here — and it is a number, so this costs a comparison
-    // per window per frame rather than a name copied out to compare against.
-    let now = state.theme().syntax.key;
+    // Keyed on the syntax scheme's revision, which is not what is applied here
+    // — what is applied is the *interface's* colours and geometry — but is
+    // bumped by the same read: `reload_colors` is what re-reads `colors.json`,
+    // `theme.json` and the scheme together, and it is a number, so this costs
+    // a comparison per window per frame rather than a name copied to compare.
+    let now = state.syntax().key;
     if *applied == now {
         return;
     }

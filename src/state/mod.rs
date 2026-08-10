@@ -531,6 +531,7 @@ impl Default for AppState {
                 WindowId(1),
                 Settings::default(),
                 Theme::default(),
+                SyntaxColors::default(),
             )],
             window: WindowId(1),
             next_window_id: 2,
@@ -640,6 +641,13 @@ impl AppState {
     /// The colours this window draws with.
     pub fn theme(&self) -> &Theme {
         &self.win().theme
+    }
+
+    /// What this window colours *code* with. A separate answer from the theme
+    /// on purpose: the two are different questions, and a widget drawing the
+    /// window cannot reach this one.
+    pub fn syntax(&self) -> &SyntaxColors {
+        &self.win().syntax
     }
 
     /// The geometry this window lays itself out with. Read it rather than
@@ -1394,7 +1402,7 @@ impl AppState {
                 self.reload_window_colors();
                 let message = match self.theme_errors.first() {
                     Some(first) => format!("syntax colours: {first}"),
-                    None => format!("syntax colours: {}", self.win().theme.syntax.name),
+                    None => format!("syntax colours: {}", self.win().syntax.name),
                 };
                 self.set_status(message);
             }
@@ -3860,7 +3868,7 @@ impl AppState {
             let mut colors = crate::user::colors::Colors::default();
             colors.with(&rules);
             self.windows[i].theme.colors = colors;
-            self.windows[i].theme.syntax = syntax;
+            self.windows[i].syntax = syntax;
         }
         self.theme_errors = errors;
         self.repaint_highlights();
@@ -3873,7 +3881,7 @@ impl AppState {
         self.theme_rev += 1;
         let (syntax, errors) =
             SyntaxColors::load(&self.settings().syntax_colors, self.theme_rev);
-        self.win_mut().theme.syntax = syntax;
+        self.win_mut().syntax = syntax;
         self.theme_errors = errors;
         self.repaint_highlights();
     }
@@ -3927,9 +3935,9 @@ impl AppState {
     fn palettes(&self) -> Vec<(u64, SyntaxColors)> {
         let mut out: Vec<(u64, SyntaxColors)> = Vec::new();
         for window in &self.windows {
-            let key = window.theme.syntax.key;
+            let key = window.syntax.key;
             if !out.iter().any(|(k, _)| *k == key) {
-                out.push((key, window.theme.syntax.clone()));
+                out.push((key, window.syntax.clone()));
             }
         }
         out
@@ -5721,7 +5729,12 @@ impl AppState {
         // file: a second window onto what you are doing should look like the
         // one you are doing it in. From here it is its own, and changing a
         // preference in one of them says nothing about the other.
-        let mut window = Window::new(id, self.settings().clone(), self.theme().clone());
+        let mut window = Window::new(
+            id,
+            self.settings().clone(),
+            self.theme().clone(),
+            self.syntax().clone(),
+        );
         // And working in the same project, for the same reason: a second
         // window onto what you are doing is the common case, and it talks to
         // the servers already running rather than starting a second set.
@@ -15097,7 +15110,7 @@ mod tests {
             &w,
         );
 
-        let key = state.win().theme.syntax.key;
+        let key = state.win().syntax.key;
         let colors = state.docs[doc]
             .highlights
             .get()
@@ -15110,7 +15123,7 @@ mod tests {
         // And picking a different scheme is a different set of colours for
         // the same map: the text did not change, so it is not read again.
         state.apply(Action::SetSyntaxColors("Nord".to_string()), &w);
-        let nord = state.win().theme.syntax.key;
+        let nord = state.win().syntax.key;
         assert_ne!(nord, key, "a different scheme is a different palette");
         let after = state.docs[doc]
             .highlights
