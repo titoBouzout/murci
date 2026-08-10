@@ -391,7 +391,7 @@ impl Default for Metrics {
             diagnostic_scale: 0.875,
             line_spacing: 0.0,
             scrollbar_width: 9.0,
-            minimap_width: 90.0,
+            minimap_width: 60.0,
             minimap_row: 3.0,
             minimap_column: 1.5,
 

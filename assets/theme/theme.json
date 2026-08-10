@@ -108,7 +108,7 @@
   "scrollbar_width": 9.0,
 
   // How wide the miniature of the document is, in points. Dragged by its left edge.
-  "minimap_width": 90.0,
+  "minimap_width": 60.0,
 
   // How tall one line of the minimap is, in points. It is a diagram of the text rather than a rendering of it, so this and the column below are the whole of its scale.
   "minimap_row": 3.0,
