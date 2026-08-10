@@ -256,18 +256,12 @@ impl Panel for FileTreePanel {
                 false => 0.0,
             },
         };
-        // Where the keyboard is, drawn only while the keyboard is here: a ring
-        // on a sidebar nobody is typing into would be a second thing claiming
-        // to be focused, and the editor's caret is the first.
-        let cursor = state
-            .tree_has_keyboard()
-            .then(|| state.tree().cursor().cloned())
-            .flatten();
-        let is_cursor = |row: &crate::state::filetree::Row<'_>, root: Option<&std::path::Path>| {
-            cursor.as_ref().is_some_and(|at| {
-                at.path == row.entry.path && Some(at.root.as_path()) == root
-            })
-        };
+        // Nothing is drawn for the keyboard's own row. It is the row that is
+        // picked in every case but one — a plain arrow key selects what it
+        // lands on, and only the far end of a shift-run is a cursor that is not
+        // also the selection — so a second mark on top of the fill would be a
+        // ring around almost every selected row, saying what the fill already
+        // says.
 
         let modifiers = ui.input(|i| i.modifiers);
 
@@ -376,7 +370,6 @@ impl Panel for FileTreePanel {
                     row,
                     selected,
                     lit_row(row, response.hovered()),
-                    is_cursor(row, root.as_deref()),
                     metrics,
                     theme,
                 );
@@ -554,7 +547,6 @@ impl Panel for FileTreePanel {
                         row,
                         selected,
                         lit_row(row, false),
-                        is_cursor(row, root.as_deref()),
                         metrics,
                         theme,
                     );
@@ -595,7 +587,6 @@ impl Panel for FileTreePanel {
                         row,
                         selected,
                         lit_row(row, response.hovered()),
-                        is_cursor(row, root.as_deref()),
                         metrics,
                         theme,
                     );
@@ -855,7 +846,6 @@ fn paint_row(
     row: &crate::state::filetree::Row<'_>,
     selected: bool,
     lit: f32,
-    cursor: bool,
     metrics: &crate::user::theme::Metrics,
     theme: &crate::ui::theme::Theme,
 ) {
@@ -868,17 +858,6 @@ fn paint_row(
         painter.rect_filled(rect, rounding, theme.chrome_active);
     } else if lit > 0.0 {
         painter.rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(0.6 * lit));
-    }
-    // And the ring, which is where the keyboard is. Drawn over whichever of
-    // those the row has, because it is a different fact about it: this is the
-    // row an arrow key moves from, picked or not.
-    if cursor {
-        painter.rect_stroke(
-            rect,
-            rounding,
-            egui::Stroke::new(metrics.border, theme.accent),
-            egui::StrokeKind::Inside,
-        );
     }
 
     // The icon column. A folder's icon *is* its disclosure control — open or

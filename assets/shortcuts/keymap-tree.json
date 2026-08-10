@@ -26,11 +26,17 @@
   { "keys": "ctrl+x", "command": "cut_files" },
   { "keys": "ctrl+c", "command": "copy_files" },
   { "keys": "ctrl+v", "command": "paste_files" },
-  { "keys": "ctrl+d", "command": "duplicate" }
+  { "keys": "ctrl+d", "command": "duplicate" },
 
-  // Not `new_file_here` on Ctrl+N, nor `new_folder_here` on Ctrl+Shift+N: this
-  // map wins over `keymap.json` while the tree has the keyboard, and quietly
-  // redefining two chords that mean something everywhere else in the editor is
-  // worth more than the keystroke saves. Both are in the right-click menu, and
-  // in the palette by name.
+  // New file *here*, with shift making it a folder — and only when the sidebar
+  // has picked exactly one row, which is the only time there is a "here" to
+  // mean: the folder itself, or the folder holding the file. With nothing
+  // picked, or several, the command resolves to nothing and the chord is not
+  // eaten, so Ctrl+N goes on making a new buffer the way it does everywhere
+  // else. Ctrl+T is the same key as Ctrl+N in `keymap.json` and stays the same
+  // key here.
+  { "keys": "ctrl+n", "command": "new_file_here" },
+  { "keys": "ctrl+t", "command": "new_file_here" },
+  { "keys": "ctrl+shift+n", "command": "new_folder_here" },
+  { "keys": "ctrl+shift+t", "command": "new_folder_here" }
 ]

@@ -1360,6 +1360,28 @@ impl Command {
                 path.parent().map(|p| p.to_path_buf())
             }
         };
+        // The same asked by a chord in the sidebar, where nothing was pointed
+        // at: *one* row, or there is no "here" and the chord is not ours. With
+        // nothing picked there is no folder to mean, and with several there is
+        // no saying which — Ctrl+N falls through to making a new buffer, which
+        // is what it does everywhere else in the editor.
+        //
+        // Asked of the listing rather than of the disk: the row is on screen,
+        // so the folder that put it there has already answered this, and the
+        // UI thread does not stat.
+        let dir_here = || -> Option<PathBuf> {
+            let Target::Selection = target else {
+                return dir();
+            };
+            let picked = state.tree().targets();
+            let [path] = picked.as_slice() else {
+                return None;
+            };
+            match state.tree_cache.is_dir(path) {
+                true => Some(path.clone()),
+                false => path.parent().map(|parent| parent.to_path_buf()),
+            }
+        };
 
         Some(match self {
             Command::None => return None,
@@ -1460,8 +1482,8 @@ impl Command {
                     .map(|n| n.to_string_lossy().into_owned()),
             )),
             Command::Locate => Action::RevealInTree(path()?),
-            Command::NewFileHere => Action::NewFileIn(dir()?),
-            Command::NewFolderHere => Action::NewFolderIn(dir()?),
+            Command::NewFileHere => Action::NewFileIn(dir_here()?),
+            Command::NewFolderHere => Action::NewFolderIn(dir_here()?),
             Command::Rename => Action::RenamePath(path()?),
             Command::Duplicate => Action::DuplicatePath(path()?),
             Command::Delete => Action::DeletePaths(some_paths()?),

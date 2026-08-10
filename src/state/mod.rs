@@ -17396,6 +17396,65 @@ mod tests {
         ));
     }
 
+    /// "New file here" from a chord needs a *here*: one picked row, which is
+    /// the folder itself or the folder holding the file. With nothing picked or
+    /// with several there is nothing to mean, so the command resolves to
+    /// nothing — and a chord that resolves to nothing is not eaten, which is
+    /// how Ctrl+N goes on making a new buffer.
+    #[test]
+    fn new_file_here_needs_one_row_to_mean_here() {
+        use crate::keymap::command::Target;
+        use crate::keymap::Command;
+        use crate::state::filetree::{DirListing, FsEntry};
+        let mut state = AppState::default();
+        let root = PathBuf::from("/p");
+        state.win_mut().tree.reset(root.clone());
+        state.tree_cache.listings.insert(
+            root.clone(),
+            DirListing {
+                entries: [("src", true), ("a.rs", false), ("b.rs", false)]
+                    .into_iter()
+                    .map(|(name, is_dir)| FsEntry {
+                        path: root.join(name),
+                        name: name.into(),
+                        is_dir,
+                        is_link: false,
+                    })
+                    .collect(),
+                error: None,
+            },
+        );
+        let pick = |state: &mut AppState, names: &[&str]| {
+            let places = names
+                .iter()
+                .map(|name| Place::new(root.clone(), root.join(name)))
+                .collect();
+            state.win_mut().tree.set_selection(places);
+        };
+        let here = |state: &AppState| {
+            Command::NewFileHere.to_action_for(state, &Target::Selection)
+        };
+
+        // Nothing picked: nothing to mean.
+        assert!(here(&state).is_none());
+
+        // A folder is itself…
+        pick(&mut state, &["src"]);
+        assert!(matches!(here(&state), Some(Action::NewFileIn(dir)) if dir == root.join("src")));
+
+        // …and a file is the folder it is in. Answered from the listing that
+        // put the row on screen, so the UI thread never stats a path.
+        pick(&mut state, &["a.rs"]);
+        assert!(matches!(here(&state), Some(Action::NewFileIn(dir)) if dir == root));
+
+        // Several rows: no saying which, so the chord is left alone.
+        pick(&mut state, &["a.rs", "b.rs"]);
+        assert!(here(&state).is_none());
+        assert!(Command::NewFolderHere
+            .to_action_for(&state, &Target::Selection)
+            .is_none());
+    }
+
     /// A preference belongs to the window it was changed in. A second window
     /// opens wearing the first one's, and from then on the two disagree
     /// freely — the sidebar on the right here and on the left there.
