@@ -253,8 +253,18 @@ fn annotation(pieces: &[Piece]) -> Vec<Value> {
 /// handed `emojisidentity` and offers `emojis-identity` as the correction. So
 /// the line structure the markup was hiding is handed over with it:
 ///
-/// - **Nothing without a newline.** Markup inside a line is a marker between
-///   words, and standing zero characters wide is what keeps the sentence whole.
+/// - **Nothing inside a word.** Markup that is only what a word is wrapped in —
+///   a backtick, a quote, a `<b>` around the middle of one — stands zero
+///   characters wide, which is what keeps `wo<b>rd</b>` one word.
+/// - **A space between two words** (`separates_words`), which is the same
+///   mistake one line down. A JSON line is the case that gives *that* away:
+///
+///   ```text
+///   { "caption": "Fold", "command": "fold" },
+///   ```
+///
+///   where the two values are prose and everything between them is markup, so
+///   the server was handed `Foldfold` and squiggled the lot as one misspelling.
 /// - **A single newline and only whitespace around it** is a wrapped line:
 ///   the server joins it back up, which is what a paragraph broken across two
 ///   lines wants, and it is what a plain `\n` in the text would have done.
@@ -264,10 +274,27 @@ fn annotation(pieces: &[Piece]) -> Vec<Value> {
 fn interpret_as(markup: &str) -> Option<&'static str> {
     let breaks = markup.bytes().filter(|b| *b == b'\n').count();
     match breaks {
+        0 if separates_words(markup) => Some(" "),
         0 => None,
         1 if markup.chars().all(char::is_whitespace) => Some("\n"),
         _ => Some("\n\n"),
     }
+}
+
+/// Did this run of markup stand between two words rather than inside one?
+///
+/// What decides it is whether the markup holds a character that *ends* a word:
+/// a space, the punctuation that closes a clause, a bracket, or a backslash —
+/// the escape in `"one\ntwo"` being two words in the file and one to a server
+/// that reads the markup as nothing. A run with none of those is the quoting a
+/// word is wrapped in, and reads as nothing so the word survives it.
+///
+/// The cost is the escape that really is inside a word: `'don\'t'` goes over as
+/// `don t`. That is one apostrophe in one flavour of string literal against
+/// every comma-separated pair of strings in every JSON file, which is what the
+/// bug this exists for actually looked like.
+fn separates_words(markup: &str) -> bool {
+    markup.chars().any(|c| c.is_whitespace() || ",;:.!?()[]{}\\".contains(c))
 }
 
 /// A connection error as one line a status bar can hold.
@@ -714,13 +741,19 @@ mod tests {
     }
 
     /// Markup is invisible to the server, so what it hides has to be said:
-    /// two list items are two lines, not one word with a hyphen missing.
+    /// two list items are two lines, not one word with a hyphen missing, and
+    /// two strings on a line are two words, not one misspelling.
     #[test]
-    fn markup_that_ends_a_line_says_so() {
-        // Inside a line: still nothing, or the sentence would be cut in two
-        // by its own backticks.
+    fn markup_says_what_it_hid() {
+        // Inside a word: still nothing, or the word would be cut in two by its
+        // own quoting.
         assert_eq!(interpret_as("`"), None);
-        assert_eq!(interpret_as("// "), None);
+        assert_eq!(interpret_as("<b>"), None);
+        // Between two words on one line: a space, or the two are read as one.
+        // The JSON pair is the case this is for.
+        assert_eq!(interpret_as("// "), Some(" "));
+        assert_eq!(interpret_as("\", \"command\": \""), Some(" "));
+        assert_eq!(interpret_as("\\n"), Some(" "));
         // A wrapped paragraph is one sentence: the server joins it back.
         assert_eq!(interpret_as("\n"), Some("\n"));
         assert_eq!(interpret_as("\n   "), Some("\n"));
