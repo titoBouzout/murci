@@ -3402,7 +3402,7 @@ impl AppState {
                     // which is right: what was ahead of the caret was recorded
                     // against the text that has just gone.
                     true => doc.record_as(
-                        document::Transaction::new(vec![splice], Vec::new(), Vec::new()),
+                        document::Transaction::new(None, vec![splice], Vec::new(), Vec::new()),
                         document::Grouping::Alone,
                     ),
                     false => {
@@ -7192,7 +7192,7 @@ impl AppState {
         }
         self.follow_edits(tab, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.record(Transaction::new(edits, before, after));
+            doc.record(Transaction::new(Some(tab), edits, before, after));
         }
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
@@ -8229,7 +8229,7 @@ impl AppState {
         }
         self.follow_edits(view, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.record(Transaction::new(edits, before, after));
+            doc.record(Transaction::new(Some(view), edits, before, after));
         }
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
@@ -9511,20 +9511,24 @@ impl AppState {
                 doc.redo()
             }
         };
-        let Some((carets, edits)) = carets else { return };
+        let Some((owner, carets, edits)) = carets else { return };
         let len = self.docs.get(doc_id).map(|d| d.len_chars()).unwrap_or(0);
+        // Whether the carets in the transaction are this view's to be given
+        // back. They are when this view recorded them, and when nobody living
+        // owns them — a history read back from `undo.bin` was recorded by a
+        // view that no longer exists, and its carets are the only surviving
+        // clue about where in the file the step was. They are *not* when
+        // another view of this document made the edit: taking them would move
+        // this view's caret to where somebody else was typing.
+        let mine = owner.is_none_or(|at| at == tab) && !carets.is_empty();
         if let Some(view) = self.views.get_mut(&tab) {
-            match carets.is_empty() {
+            match mine {
                 // Undo puts the carets back where they were, all of them: a
                 // multi-caret edit is undone as the one action it was.
-                false => view.set_carets(carets.iter().map(|c| c.clamped(len)).collect()),
-                // A transaction nobody's carets belong to: a reload, recorded
-                // as the edit it is. There is no "where they were" to put back
-                // — the text moved under every view of this document at once —
-                // so the view that pressed the key follows the text the way
-                // `follow_edits` moves all the others, rather than being
-                // handed some other view's carets.
-                true => {
+                true => view.set_carets(carets.iter().map(|c| c.clamped(len)).collect()),
+                // Otherwise this view follows the text, exactly the way
+                // `follow_edits` moves every other view of the document.
+                false => {
                     let moved = view
                         .carets()
                         .iter()
@@ -9782,7 +9786,7 @@ impl AppState {
         }
         self.follow_edits(tab, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.record_as(Transaction::new(edits, before, after), grouping(&op));
+            doc.record_as(Transaction::new(Some(tab), edits, before, after), grouping(&op));
         }
 
         self.request_highlight(doc_id, w);
@@ -9889,7 +9893,7 @@ impl AppState {
         self.follow_edits(tab, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
             doc.record_as(
-                Transaction::new(edits, before, after),
+                Transaction::new(Some(tab), edits, before, after),
                 document::Grouping::Picking,
             );
         }
@@ -12411,7 +12415,7 @@ mod tests {
         let (edits, after) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS, NO_TAGS).unwrap();
         let out = doc.text.to_string();
         // And it undoes as the one action it was.
-        doc.record(Transaction::new(edits, carets, after.clone()));
+        doc.record(Transaction::new(None, edits, carets, after.clone()));
         assert!(doc.undo().is_some());
         assert_eq!(doc.text.to_string(), text, "undo did not restore the text");
         (out, after.iter().map(|c| c.range()).collect())
@@ -14255,6 +14259,7 @@ mod tests {
             crate::user::undo::Entry {
                 stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
                 undo: vec![crate::state::document::Transaction::new(
+                    None,
                     vec![crate::state::document::Edit {
                         start: 0,
                         removed: String::new(),
@@ -14308,6 +14313,7 @@ mod tests {
             crate::user::undo::Entry {
                 stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
                 undo: vec![crate::state::document::Transaction::new(
+                    None,
                     vec![crate::state::document::Edit {
                         start: 0,
                         removed: String::new(),
@@ -14374,6 +14380,7 @@ mod tests {
                     ..Default::default()
                 },
                 undo: vec![crate::state::document::Transaction::new(
+                    None,
                     vec![crate::state::document::Edit {
                         start: 0,
                         removed: String::new(),
@@ -14551,6 +14558,103 @@ mod tests {
             state.apply(Action::Redo { tab }, &w);
         }
         assert_eq!(state.docs[doc].text.to_string(), "fn main() {}\n", "the reload, redone");
+    }
+
+    /// The carets in a transaction are one view's — the view that made the
+    /// edit. Handing them to whichever view happens to press Ctrl+Z moved that
+    /// view's caret to wherever somebody else was typing, in a split, a second
+    /// window or a peek popup on the same file.
+    #[test]
+    fn undoing_someone_elses_edit_leaves_your_own_carets_alone() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.apply(Action::CloneTab(0), &w);
+        let other = state.win().tabs[1].id;
+        assert_eq!(state.views[&other].doc, doc, "one file, two views");
+
+        // The first view types at the end of the file; the second is reading
+        // the top of it.
+        let end = state.docs[doc].len_chars();
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(end)]);
+        state.views.get_mut(&other).unwrap().set_carets(vec![Caret::at(0)]);
+        state.apply(Action::Edit { tab, op: EditOp::Paste("// tail\n".into()) }, &w);
+        assert_eq!(state.views[&other].carets()[0].cursor, 0, "nothing moved above it");
+
+        // The second view takes it back. The text goes, and its caret stays
+        // where its reader left it.
+        state.apply(Action::Undo { tab: other }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "fn main() {}\n");
+        assert_eq!(
+            state.views[&other].carets()[0].cursor,
+            0,
+            "the view that undid kept its own caret"
+        );
+        // And the view that made the edit is where the edit was, because it is
+        // followed through the text like any other view of it.
+        assert_eq!(state.views[&tab].carets()[0].cursor, end);
+
+        // The view that *did* record it gets its carets back, as always.
+        state.apply(Action::Redo { tab }, &w);
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(0)]);
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(
+            state.views[&tab].carets()[0].cursor,
+            end,
+            "back where this view was standing when it typed"
+        );
+    }
+
+    /// A history read back from `undo.bin` was recorded by a view that no
+    /// longer exists, and its carets are the only surviving clue about where
+    /// in the file the step was — so they are given to whoever asks, rather
+    /// than leaving the caret at the top of the file while the text changes
+    /// nine hundred lines below.
+    #[test]
+    fn a_history_from_last_time_still_puts_the_caret_where_the_step_was() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-orphan-carets.rs");
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        let mut store = crate::user::undo::Store::default();
+        store.insert(
+            path.clone(),
+            crate::user::undo::Entry {
+                stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
+                undo: vec![crate::state::document::Transaction::new(
+                    None,
+                    vec![crate::state::document::Edit {
+                        start: 0,
+                        removed: String::new(),
+                        inserted: "hello".into(),
+                    }],
+                    vec![Caret::at(3)],
+                    vec![Caret::at(5)],
+                )],
+                redo: Vec::new(),
+            },
+        );
+        state.undo_store = store;
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret::at(0)]);
+
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "\n");
+        assert_eq!(
+            state.views[&tab].carets()[0].cursor,
+            1,
+            "where last time's step started, clamped into what is left of the text"
+        );
+        state.apply(Action::Redo { tab }, &w);
+        assert_eq!(
+            state.views[&tab].carets()[0].cursor,
+            5,
+            "and forward again is where last time left it"
+        );
     }
 
     /// The carets of a reload belong to no view — nobody typed it — so undoing

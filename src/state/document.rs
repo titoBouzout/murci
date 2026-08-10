@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use ropey::Rope;
 
 use super::derived::Derived;
-use super::tab::Caret;
+use super::tab::{Caret, TabId};
 use crate::syntax::{HighlightMap, Language};
 
 slotmap::new_key_type! {
@@ -50,13 +50,31 @@ pub struct Transaction {
     /// Belongs to this run and is never written down — a history read back
     /// from `undo.bin` is renumbered as it is adopted.
     pub id: u64,
+    /// The view whose carets these are: the one that made the edit.
+    ///
+    /// A document can be open in several views, and the carets in a
+    /// transaction are one view's. Handing them to whichever view happens to
+    /// press Ctrl+Z moved that view's caret to where somebody else was typing
+    /// — so they are given back only to the view that recorded them, and every
+    /// other view follows the text like it does for any other edit.
+    ///
+    /// `None` is a transaction no live view owns: one a reload recorded, which
+    /// nobody typed and which carries no carets at all, and one read back from
+    /// `undo.bin`, whose carets are the only surviving clue about where in the
+    /// file the change was — so those are given to whoever asks.
+    pub view: Option<TabId>,
 }
 
 impl Transaction {
     /// A transaction of edits already applied. The id is minted when it is
     /// recorded — until then it is not a state the buffer has been in.
-    pub fn new(edits: Vec<Edit>, before: Vec<Caret>, after: Vec<Caret>) -> Transaction {
-        Transaction { edits, before, after, id: 0 }
+    pub fn new(
+        view: Option<TabId>,
+        edits: Vec<Edit>,
+        before: Vec<Caret>,
+        after: Vec<Caret>,
+    ) -> Transaction {
+        Transaction { edits, before, after, id: 0, view }
     }
 }
 
@@ -1274,10 +1292,10 @@ impl Document {
         }
     }
 
-    /// Returns the carets to restore and the edits that were applied, in the
-    /// order they ran — other views onto this document map their own carets
-    /// through them.
-    pub fn undo(&mut self) -> Option<(Vec<Caret>, Vec<Edit>)> {
+    /// Returns the view the carets belong to, those carets, and the edits
+    /// that were applied in the order they ran — every other view onto this
+    /// document maps its own carets through them.
+    pub fn undo(&mut self) -> Option<(Option<TabId>, Vec<Caret>, Vec<Edit>)> {
         // Undoing ends the run being typed: the next character starts a
         // transaction of its own rather than joining the one just taken back.
         self.open_group = None;
@@ -1289,11 +1307,12 @@ impl Document {
             self.apply_edit(edit);
         }
         let carets = tx.before.clone();
+        let view = tx.view;
         self.redo.push(tx);
-        Some((carets, undone))
+        Some((view, carets, undone))
     }
 
-    pub fn redo(&mut self) -> Option<(Vec<Caret>, Vec<Edit>)> {
+    pub fn redo(&mut self) -> Option<(Option<TabId>, Vec<Caret>, Vec<Edit>)> {
         self.open_group = None;
         let tx = self.redo.pop()?;
         for edit in &tx.edits {
@@ -1301,8 +1320,9 @@ impl Document {
         }
         let carets = tx.after.clone();
         let edits = tx.edits.clone();
+        let view = tx.view;
         self.undo.push(tx);
-        Some((carets, edits))
+        Some((view, carets, edits))
     }
 }
 

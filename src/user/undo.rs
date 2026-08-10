@@ -450,7 +450,7 @@ fn decode_tx(r: &mut Reader<'_>) -> Option<Transaction> {
     }
     // No id: a state of a buffer belongs to the run it happened in, and this
     // one is renumbered when a document adopts it.
-    Some(Transaction::new(edits, decode_carets(r)?, decode_carets(r)?))
+    Some(Transaction::new(None, edits, decode_carets(r)?, decode_carets(r)?))
 }
 
 fn decode_carets(r: &mut Reader<'_>) -> Option<Vec<Caret>> {
@@ -549,6 +549,7 @@ mod tests {
 
     fn tx(start: usize, removed: &str, inserted: &str) -> Transaction {
         Transaction::new(
+            None,
             vec![Edit {
                 start,
                 removed: removed.to_string(),
