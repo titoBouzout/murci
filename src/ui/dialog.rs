@@ -13,7 +13,7 @@
 //!
 //! Cost is the question: a title, a message and a handful of buttons.
 
-use egui::{Key, Modifiers};
+use egui::{FocusDirection, Key, Modifiers};
 
 use crate::state::AppState;
 use crate::state::action::Action;
@@ -36,6 +36,23 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     if ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         actions.push(Action::AnswerDialog(dialog.cancel));
     }
+
+    // Left and Right are the dialog's own too, and they are answered here
+    // rather than left to egui. egui moves the focus by direction at the *end*
+    // of the pass, picking the best-scoring widget from every rect it has seen
+    // interested in focus — including the ones the dialog is covering, which
+    // are still drawn behind it and so keep their entry in that cache. Left
+    // could therefore land on a row in the sidebar or in the text instead of
+    // the button beside it; the next frame that widget is behind the modal, so
+    // it surrenders the focus, nothing in the dialog has it, and the safe
+    // answer takes it back below. From the user's side the ring simply jumps
+    // back to where it started, and only when the layout happens to put
+    // something closer to the left of the button than the button's neighbour —
+    // which is why it came and went.
+    let step = ui.ctx().input_mut(|i| {
+        i32::from(i.consume_key(Modifiers::NONE, Key::ArrowRight))
+            - i32::from(i.consume_key(Modifiers::NONE, Key::ArrowLeft))
+    });
 
     egui::Modal::new(egui::Id::new(("dialog", state.win().id.0)))
         .frame(
@@ -71,8 +88,12 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
             // a focused button for us (`widgets.active`); the ring is ours,
             // because "which button" has to be obvious at a glance rather than
             // findable on inspection.
-            let mut focused = false;
+            let mut focused = None;
             let mut fallback = None;
+            // The buttons in the order they are drawn: the row is laid out
+            // right to left from the last of them, so index 0 is the leftmost
+            // and Left is one index down.
+            let mut ids = vec![egui::Id::NULL; dialog.buttons.len()];
             ui.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
@@ -81,11 +102,12 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                             egui::Button::new(egui::RichText::new(&button.caption))
                                 .min_size(egui::vec2(metrics.dialog_button_width, 0.0)),
                         );
+                        ids[index] = response.id;
                         if index == dialog.default {
                             fallback = Some(response.id);
                         }
                         if response.has_focus() {
-                            focused = true;
+                            focused = Some(index);
                             let ring = metrics.dialog_focus_ring;
                             ui.painter().rect_stroke(
                                 response.rect.expand(ring * 0.5),
@@ -106,13 +128,22 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
             // until the user pressed Tab, and no button would look like the one
             // it meant. Asked for once — after this the focus is the user's,
             // and Tab moves it where they like.
-            if !focused && let Some(id) = fallback {
+            let moved = focused.filter(|_| step != 0).map(|index| {
+                ids[(index as i32 + step).clamp(0, ids.len() as i32 - 1) as usize]
+            });
+
+            if let Some(id) = moved.or(fallback.filter(|_| focused.is_none())) {
                 ui.ctx().memory_mut(|m| m.request_focus(id));
                 // The ring is painted from the focus, which only exists from
                 // the next frame: without this it would appear on whatever
                 // repaint happened to come next.
                 ui.ctx().request_repaint();
             }
+
+            // Whatever the arrows were, they end here: egui resolves a
+            // direction against every widget it knows, and the dialog is the
+            // only thing the keyboard may reach while it is up.
+            ui.ctx().memory_mut(|m| m.move_focus(FocusDirection::None));
         });
 
     actions
