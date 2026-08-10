@@ -36,6 +36,7 @@ pub fn attach(
     actions: &mut Vec<Action>,
 ) {
     egui::Popup::context_menu(response)
+        .id(moved_id(response))
         .align(egui::RectAlign {
             parent: egui::Align2::LEFT_CENTER,
             child: egui::Align2::LEFT_CENTER,
@@ -47,6 +48,39 @@ pub fn attach(
                 entries(state, ui, list, actions);
             });
         });
+}
+
+/// The id this widget's menu is shown under — a *different* one each time the
+/// menu is opened somewhere else on the same widget.
+///
+/// A right-click while this widget's menu is already up means "that menu, but
+/// here": the second click moves it to the new pointer position. egui does move
+/// it, and then closes it again on the same frame. Its guard against a menu
+/// being shut by the very click that opened it is `was_open_last_frame` —
+/// whether the popup's `Area` had a response last frame — and a menu that is
+/// *moving* did: it is the same id it was a frame ago, so the click that
+/// reopened it is counted as a click on an already-open menu and
+/// `CloseOnClick` shuts it. The menu appears at the new position for one frame
+/// and vanishes.
+///
+/// So a menu that moves is a new popup: one number further on, which was not on
+/// screen last frame and is therefore not closed by the click that opened it.
+/// The one it replaces is simply no longer shown — egui keeps at most one popup
+/// open, and opening this one closed that one.
+///
+/// The number lives in egui's per-frame memory beside the widget's own id, and
+/// only advances while the menu is actually open, so a widget right-clicked
+/// twice in a row with nothing in between keeps one id and one lot of state.
+fn moved_id(response: &egui::Response) -> egui::Id {
+    let base = egui::Popup::default_response_id(response);
+    let counter = base.with("generation");
+    let ctx = &response.ctx;
+    let mut generation = ctx.data(|d| d.get_temp::<u64>(counter)).unwrap_or(0);
+    if response.secondary_clicked() && egui::Popup::is_id_open(ctx, base.with(generation)) {
+        generation = generation.wrapping_add(1);
+        ctx.data_mut(|d| d.insert_temp(counter, generation));
+    }
+    base.with(generation)
 }
 
 /// One entry of a menu as it will actually be drawn: the ones that resolve to
