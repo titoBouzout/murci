@@ -60,13 +60,6 @@ impl EditorTab {
 /// Rows per mouse-wheel notch.
 const LINES_PER_NOTCH: f32 = 3.0;
 
-/// Width of the plain scrollbar strip, when the minimap is off.
-pub const SCROLLBAR_W: f32 = 9.0;
-
-/// One minimap row and one minimap column, in points. The minimap is a
-/// *diagram* of the text, not a rendering of it: no glyphs, one rect per run.
-const MAP_ROW_H: f32 = 3.0;
-const MAP_COL_W: f32 = 1.5;
 /// How much of a severity's colour a band behind a complaint keeps. The text
 /// on top of it still has to be read, so it is a wash rather than a fill.
 const BAND_WASH: f32 = 0.16;
@@ -86,10 +79,6 @@ const MAP_MAX_CHARS: usize = 400;
 /// deepest rows drawn in the plain colour until the view is scrolled, never a
 /// map of the whole document built for one screenful.
 const MAX_COLOURED: usize = 4096;
-/// The strip of the minimap's left edge that resizes it, in points. The same
-/// gesture the sidebar's edge offers, and the same width, so the two feel like
-/// one idea.
-const MAP_GRIP: f32 = 5.0;
 
 impl TabContent for EditorTab {
     fn chrome(&self) -> Chrome {
@@ -287,6 +276,11 @@ struct Metrics {
     /// much, so hit testing has to shift back down by it — smooth scrolling
     /// almost never leaves it at zero.
     frac: f32,
+    /// The two numbers the strip down the right edge is laid out from, carried
+    /// here because `Rail` is worked out from this and not from the theme:
+    /// how tall one minimap row is, and how wide the plain scrollbar is.
+    map_row: f32,
+    scrollbar: f32,
 }
 
 fn draw(
@@ -422,6 +416,8 @@ fn draw(
         text_x0,
         first_line,
         frac,
+        map_row: metrics.minimap_row,
+        scrollbar: metrics.scrollbar_width,
     };
 
     full_painter.rect_filled(rect, 0.0, theme.bg);
@@ -535,7 +531,7 @@ fn draw(
             folds.to_doc(first_row + visible_rows + 1).min(line_count),
         );
         if let Some(rail) = map.as_ref() {
-            let map_rows = (rail.rect.height() / MAP_ROW_H).floor().max(1.0) as usize;
+            let map_rows = (rail.rect.height() / rail.row).floor().max(1.0) as usize;
             let map_first = folds.to_doc(rail.map_top.floor() as usize);
             first = first.min(map_first);
             last = last.max(folds.to_doc(rail.map_top.floor() as usize + map_rows + 1));
@@ -1644,9 +1640,10 @@ fn draw(
     // first and a piece of the diagram second.
     let mut on_rail = false;
     if let Some(rail) = map.as_ref() {
+        let grip_w = state.metrics().grip;
         let grip = Rect::from_min_max(
-            Pos2::new(rail.rect.left() - MAP_GRIP * 0.5, rail.rect.top()),
-            Pos2::new(rail.rect.left() + MAP_GRIP * 0.5, rail.rect.bottom()),
+            Pos2::new(rail.rect.left() - grip_w * 0.5, rail.rect.top()),
+            Pos2::new(rail.rect.left() + grip_w * 0.5, rail.rect.bottom()),
         );
         let handle = ui.interact(
             grip,
@@ -3480,6 +3477,10 @@ struct Rail {
     /// screen at every scroll position rather than at every third one.
     /// Unused by the plain scrollbar.
     map_top: f32,
+    /// One row of the minimap, in points — `minimap_row`, carried rather than
+    /// read again because every one of the sums below is in map rows and the
+    /// rail is passed around without the metrics beside it.
+    row: f32,
     /// Rows of text the viewport shows — what the thumb is worth. Kept apart
     /// from `thumb.height()`, which is clipped to the strip.
     view_rows: f32,
@@ -3515,7 +3516,7 @@ impl Rail {
         if minimap.is_none() && (line_count as f32 <= rows || max_scroll <= 0.0) {
             return None;
         }
-        let width = minimap.unwrap_or(SCROLLBAR_W);
+        let width = minimap.unwrap_or(m.scrollbar);
         let rect = Rect::from_min_size(
             Pos2::new(m.rect.right() - right_inset - width, m.rect.top()),
             Vec2::new(width, m.rect.height()),
@@ -3523,7 +3524,7 @@ impl Rail {
         let thumb_h = if minimap.is_some() {
             // The thumb covers the lines the viewport shows, drawn at the map's
             // own scale — so it sits over exactly the code it is showing.
-            rows * MAP_ROW_H
+            rows * m.map_row
         } else {
             (rect.height() * (rows / line_count as f32).clamp(0.02, 1.0)).max(24.0)
         };
@@ -3546,7 +3547,7 @@ impl Rail {
             // stops at the last of them — the bottom of the strip is not the
             // end of a file that ends halfway up it.
             (
-                (content_max * MAP_ROW_H).min(rect.height() - thumb_h),
+                (content_max * m.map_row).min(rect.height() - thumb_h),
                 content_max,
             )
         } else {
@@ -3567,6 +3568,7 @@ impl Rail {
 
         let mut rail = Rail {
             rect,
+            row: m.map_row,
             thumb: Rect::NOTHING,
             span: span.max(1.0),
             travel,
@@ -3585,7 +3587,7 @@ impl Rail {
         // scroll position — and past the end of the text, where the thumb has
         // stopped, the map keeps sliding under it, ending on the blank rows
         // after the last line the way the screen does.
-        rail.map_top = (view.scroll_y - (top - rect.top()) / MAP_ROW_H).max(0.0);
+        rail.map_top = (view.scroll_y - (top - rect.top()) / m.map_row).max(0.0);
         rail.thumb = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), thumb_h));
         Some(rail)
     }
@@ -3599,7 +3601,7 @@ impl Rail {
         } else {
             0.0
         };
-        let past = ((scroll - self.travel).max(0.0) * MAP_ROW_H).min(self.overrun);
+        let past = ((scroll - self.travel).max(0.0) * self.row).min(self.overrun);
         self.rect.top() + t * self.span + past
     }
 
@@ -3612,11 +3614,11 @@ impl Rail {
             // go, so a drag there says nothing about how far past the end of
             // the text the view is. Hold what it has rather than yanking it
             // back the moment the thumb is touched.
-            let least = self.travel + self.overrun / MAP_ROW_H;
+            let least = self.travel + self.overrun / self.row;
             return self.scroll.max(least).min(self.max_scroll);
         }
         if dy > self.span {
-            return self.travel + (dy - self.span) / MAP_ROW_H;
+            return self.travel + (dy - self.span) / self.row;
         }
         (dy / self.span).clamp(0.0, 1.0) * self.travel
     }
@@ -3630,7 +3632,7 @@ impl Rail {
         if !self.minimap {
             return self.scroll_at(y - self.thumb.height() * 0.5);
         }
-        let line = self.map_top + (y - self.rect.top()) / MAP_ROW_H;
+        let line = self.map_top + (y - self.rect.top()) / self.row;
         (line - self.view_rows * 0.5).clamp(0.0, self.max_scroll)
     }
 }
@@ -3676,9 +3678,10 @@ fn draw_minimap(
     let x0 = rail.rect.left() + 2.0;
     // Columns the strip is worth. Past them a line is simply cut: a minimap is
     // a shape, and the shape of a line wider than the strip is "long".
-    let cols = (((rail.rect.width() - 2.0) / MAP_COL_W).floor().max(1.0) as usize)
+    let col_w = theme.metrics.minimap_column;
+    let cols = (((rail.rect.width() - 2.0) / col_w).floor().max(1.0) as usize)
         .min(MAP_MAX_CHARS);
-    let map_rows = (rail.rect.height() / MAP_ROW_H).floor().max(1.0) as usize;
+    let map_rows = (rail.rect.height() / rail.row).floor().max(1.0) as usize;
     // The strip slides by pixels, so the first row drawn is the line above the
     // fractional one the rail is at, and one extra row fills the gap at the
     // bottom that the part-row at the top leaves.
@@ -3687,7 +3690,7 @@ fn draw_minimap(
     // is drawn, and nothing hidden is read.
     let map_first = rail.map_top.floor() as usize;
     let last = (map_first + map_rows + 1).min(visible_count);
-    let y_of = |row: usize| rail.rect.top() + (row as f32 - rail.map_top) * MAP_ROW_H;
+    let y_of = |row: usize| rail.rect.top() + (row as f32 - rail.map_top) * rail.row;
     let highlights = doc.highlights.get();
     let palette = highlights.and_then(|h| h.palette(theme.syntax.key));
 
@@ -3707,7 +3710,7 @@ fn draw_minimap(
             painter.rect_filled(
                 Rect::from_min_size(
                     Pos2::new(rail.rect.left() + 1.0, y),
-                    Vec2::new(rail.rect.width() - 2.0, MAP_ROW_H),
+                    Vec2::new(rail.rect.width() - 2.0, rail.row),
                 ),
                 0.0,
                 theme.current_line,
@@ -3733,8 +3736,8 @@ fn draw_minimap(
             }
             painter.rect_filled(
                 Rect::from_min_size(
-                    Pos2::new(x0 + start as f32 * MAP_COL_W, y),
-                    Vec2::new((col - start) as f32 * MAP_COL_W, MAP_ROW_H - 1.0),
+                    Pos2::new(x0 + start as f32 * col_w, y),
+                    Vec2::new((col - start) as f32 * col_w, rail.row - 1.0),
                 ),
                 0.0,
                 color,
@@ -4412,6 +4415,8 @@ mod tests {
             text_x0: 40.0,
             first_line,
             frac,
+            map_row: 3.0,
+            scrollbar: 9.0,
         }
     }
 
@@ -4676,7 +4681,7 @@ mod tests {
                 view.scroll_y = tail;
                 let rail =
                     Rail::layout(&m, &view, line_count, max_scroll, tail, Some(120.0), 0.0).unwrap();
-                let map_rows = (rail.rect.height() / MAP_ROW_H).floor();
+                let map_rows = (rail.rect.height() / rail.row).floor();
                 // The last row the map draws is the last line of the file.
                 let last_drawn = rail.map_top + map_rows;
                 assert!(
@@ -4685,12 +4690,12 @@ mod tests {
                 );
                 // And the thumb ends where the strip does.
                 let bottom = if (line_count as f32) < map_rows {
-                    rail.rect.top() + line_count as f32 * MAP_ROW_H
+                    rail.rect.top() + line_count as f32 * rail.row
                 } else {
                     rail.rect.bottom()
                 };
                 assert!(
-                    (rail.thumb.bottom() - bottom).abs() <= MAP_ROW_H,
+                    (rail.thumb.bottom() - bottom).abs() <= rail.row,
                     "past_end {past_end}, {line_count} lines: thumb ends at {}, strip at {bottom}",
                     rail.thumb.bottom()
                 );
@@ -4722,14 +4727,14 @@ mod tests {
             )
             .unwrap();
             assert!(
-                (rail.thumb.bottom() - rail.rect.bottom()).abs() <= MAP_ROW_H,
+                (rail.thumb.bottom() - rail.rect.bottom()).abs() <= rail.row,
                 "{line_count} lines: thumb ends at {}, strip at {}",
                 rail.thumb.bottom(),
                 rail.rect.bottom()
             );
             // The line drawn at the thumb's top edge is the one at the top of
             // the screen: the last line of the file.
-            let at_top = rail.map_top + (rail.thumb.top() - rail.rect.top()) / MAP_ROW_H;
+            let at_top = rail.map_top + (rail.thumb.top() - rail.rect.top()) / rail.row;
             assert!(
                 (at_top - max_scroll).abs() <= 1.0,
                 "{line_count} lines: the thumb starts on line {at_top}, screen on {max_scroll}"
@@ -4762,7 +4767,7 @@ mod tests {
                     if line >= line_count as f32 {
                         continue;
                     }
-                    let target = rail.jump_to(rail.rect.top() + row as f32 * MAP_ROW_H);
+                    let target = rail.jump_to(rail.rect.top() + row as f32 * rail.row);
                     assert!(
                         target <= line && line < target + rows,
                         "{line_count} lines at {scroll}: pressing line {line} scrolled to {target}"

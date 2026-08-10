@@ -28,13 +28,6 @@ use crate::state::AppState;
 /// rather than answers, and a box of forty buttons is not a box you read.
 pub const SUGGESTIONS: usize = 3;
 
-/// How far above the pointer the first suggestion's lower edge sits, in
-/// points. Clear of the pointer rather than under it — a box that opens with a
-/// button already beneath the cursor is a box you can press by accident, and
-/// it hides the word it is about — but close enough that the answer is one
-/// twitch upwards rather than a diagonal across the box.
-const AIM_GAP: f32 = 14.0;
-
 /// Draw the report.
 ///
 /// Two ways of placing it, because there are two ways of asking. A chord asks
@@ -91,10 +84,10 @@ pub fn show(
             // Above the pointer where there is room for it, and below when
             // there is not: pushed back down by `constrain_to` it would end up
             // under the cursor again, which is the one place it must not be.
-            let above = Pos2::new(p.x - aim.x, p.y - AIM_GAP - aim.y);
+            let above = Pos2::new(p.x - aim.x, p.y - metrics.aim_gap - aim.y);
             match above.y >= screen.top() {
                 true => above,
-                false => Pos2::new(above.x, p.y + AIM_GAP),
+                false => Pos2::new(above.x, p.y + metrics.aim_gap),
             }
         }
         // Laid out to be measured, not to be looked at.
@@ -154,7 +147,7 @@ pub fn show(
         // gap that was asked for rather than half a button less.
         let aim = match first_button {
             Some(button) => Vec2::new(button.center().x - corner.x, button.max.y - corner.y),
-            None => Vec2::new(AIM_GAP * 2.0, response.rect.height()),
+            None => Vec2::new(metrics.aim_gap * 2.0, response.rect.height()),
         };
         ui.ctx().data_mut(|d| d.insert_temp(aim_id, (view, at, aim)));
         ui.ctx().request_repaint();

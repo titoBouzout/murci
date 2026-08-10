@@ -109,6 +109,11 @@ impl Theme {
         ctx.set_visuals(visuals);
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(m.item_spacing, m.item_spacing * 0.65);
+            // The sidebar is egui's panel, and the strip you grab to drag it
+            // was egui's number — three points, where everything the editor
+            // draws itself offers five. One `grip` for all of them.
+            style.interaction.resize_grab_radius_side = m.grip;
+            style.interaction.resize_grab_radius_corner = m.grip * 2.0;
             style.spacing.button_padding =
                 egui::vec2(m.button_padding.left, m.button_padding.top);
             style.spacing.menu_margin = m.menu_item_padding.margin();

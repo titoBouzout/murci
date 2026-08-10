@@ -125,6 +125,16 @@ pub struct Metrics {
     /// gutter and *under* the map. Zero turns it off, and then the two meet
     /// with nothing between them.
     pub shadow_width: f32,
+    /// How wide the strip you can grab to drag an edge is: the sidebar's, the
+    /// minimap's, a popup's, the picker's, and the window's own corners. One
+    /// number, so the gesture feels like one idea wherever it is offered.
+    pub grip: f32,
+    /// How far a box that the *pointer* opened sits from the pointer, in
+    /// points — the colour wheel, the report under a squiggle. Clear of the
+    /// cursor, so it does not open with the hand already on a button and does
+    /// not cover the word it is about, and close enough that the answer is one
+    /// twitch away rather than a diagonal across the screen.
+    pub aim_gap: f32,
     /// Space between two things laid out side by side anywhere in the chrome.
     pub item_spacing: f32,
     /// Air inside an ordinary button.
@@ -216,9 +226,16 @@ pub struct Metrics {
     pub diagnostic_scale: f32,
     /// Extra height given to every line of text, on top of the font's own.
     pub line_spacing: f32,
+    /// How wide the plain scrollbar down the right of a view is.
+    pub scrollbar_width: f32,
     /// How wide the minimap strip is. Dragged by its left edge, like the
     /// sidebar's, and kept here for the same reason.
     pub minimap_width: f32,
+    /// One row and one column of the minimap, in points. It is a *diagram* of
+    /// the text rather than a rendering of it — no glyphs, one rectangle per
+    /// run of colour — so these are the whole of its scale.
+    pub minimap_row: f32,
+    pub minimap_column: f32,
 
     // ---- popups, the palette, menus, dialogs -----------------------------
     pub popup_rounding: f32,
@@ -234,10 +251,25 @@ pub struct Metrics {
     /// back by whatever is left of the screen below the word it points at, and
     /// past that it scrolls.
     pub popup_width: Option<f32>,
+    /// The ceiling when nothing has been dragged: a popup is a glance at
+    /// something, not a second window, and past this it wraps exactly as a tab
+    /// does.
+    pub popup_max_width: f32,
+    /// Floors. A popup with a title bar has to be wide enough for the bar — a
+    /// caption and a close button in eight points of space is unreadable
+    /// chrome around readable text. One with no bar has nothing to be wide
+    /// enough for, so it is as wide as the words in it and no wider.
+    pub popup_min_width: f32,
+    pub popup_min_width_bare: f32,
+    /// Air between a popup and the edge of the screen it is nearest.
+    pub popup_margin: f32,
     pub palette_width: f32,
     pub palette_rows: usize,
     pub palette_row_height: f32,
     pub palette_padding: Edges,
+    /// The column a symbol's icon occupies, left of its name. The same on
+    /// every row, so the names line up whatever they are marked with.
+    pub palette_icon_width: f32,
     pub palette_row_rounding: f32,
     pub menu_item_padding: Edges,
     pub menu_max_height: f32,
@@ -285,6 +317,8 @@ impl Default for Metrics {
         Metrics {
             rounded_corners: true,
             border: 1.0,
+            grip: 5.0,
+            aim_gap: 14.0,
             // Wide enough to read as depth rather than as a thick line, narrow
             // enough that it never reaches the first column of code.
             shadow_width: 6.0,
@@ -344,12 +378,20 @@ impl Default for Metrics {
             fold_scale: 0.75,
             diagnostic_scale: 0.875,
             line_spacing: 0.0,
+            scrollbar_width: 9.0,
             minimap_width: 90.0,
+            minimap_row: 3.0,
+            minimap_column: 1.5,
 
             popup_rounding: 4.0,
             popup_padding: Edges::all(6.0),
             popup_width: None,
+            popup_max_width: 760.0,
+            popup_min_width: 260.0,
+            popup_min_width_bare: 80.0,
+            popup_margin: 4.0,
             palette_width: 560.0,
+            palette_icon_width: 16.0,
             palette_rows: 12,
             palette_row_height: 22.0,
             palette_padding: Edges::all(6.0),
@@ -488,6 +530,20 @@ impl Metrics {
         self.tab_max_width = self.tab_max_width.max(self.tab_min_width).clamp(20.0, 900.0);
         self.tab_rounding = self.tab_rounding.clamp(0.0, 20.0);
         self.tabbar_grip = self.tabbar_grip.clamp(0.0, 400.0);
+        // A grip nobody can hit is an edge nobody can drag, and one the width
+        // of the sidebar is an edge you cannot click past.
+        self.grip = self.grip.clamp(1.0, 40.0);
+        self.aim_gap = self.aim_gap.clamp(0.0, 200.0);
+        self.scrollbar_width = self.scrollbar_width.clamp(2.0, 80.0);
+        // A minimap row of zero would divide by nothing, and a document is
+        // read out of the corner of the eye at these sizes or not at all.
+        self.minimap_row = self.minimap_row.clamp(1.0, 20.0);
+        self.minimap_column = self.minimap_column.clamp(0.5, 12.0);
+        self.popup_min_width = self.popup_min_width.clamp(40.0, 2400.0);
+        self.popup_min_width_bare = self.popup_min_width_bare.clamp(20.0, self.popup_min_width);
+        self.popup_max_width = self.popup_max_width.clamp(self.popup_min_width, 4000.0);
+        self.popup_margin = self.popup_margin.clamp(0.0, 200.0);
+        self.palette_icon_width = self.palette_icon_width.clamp(0.0, 120.0);
 
         self.icon_button = self.icon_button.clamp(10.0, 80.0);
         self.icon_size = self.icon_size.clamp(6.0, 60.0);
@@ -610,6 +666,8 @@ pub fn rebase(mine: &Metrics, was: &Metrics, now: &Metrics) -> Metrics {
 pub const DOCS: &[(&str, &str)] = &[
     ("rounded_corners", "Whether anything is drawn with rounded corners at all. false squares off everything at once — tabs, rows, popups, dialogs, the palette, and egui's own buttons and menus — whatever the radii below say, and they are left alone so turning it back on restores them."),
     ("border", "Thickness of the hairline between one section of the shell and the next."),
+    ("grip", "How wide the strip you can grab to drag an edge is, in points: the sidebar's, the minimap's, a popup's, the picker's, and the window's own corners. One number, so the gesture is the same wherever it is offered."),
+    ("aim_gap", "How far a box the pointer opened sits from the pointer, in points — the colour wheel, the report under a squiggle. Clear of the cursor, so it does not open with the hand already on a button, and close enough that the answer is one twitch away."),
     ("shadow_width", "How far the gutter and the minimap shade the text they are drawn over, in place of a rule between them. 0 leaves them meeting with nothing between."),
     ("item_spacing", "Space between two things laid out side by side anywhere in the chrome."),
     ("button_padding", "Air inside an ordinary button."),
@@ -640,13 +698,21 @@ pub const DOCS: &[(&str, &str)] = &[
     ("fold_scale", "How big a fold arrow is drawn, as a fraction of the editor's font_size — so it stays the size of the line numbers beside it at any font. Its column is exactly that wide, with the gutter's own air on each side. Whether folding happens at all is `folding` in settings.json."),
     ("diagnostic_scale", "How big the mark for a line the language server complained about is drawn, as a fraction of the editor's font_size, so it stays the size of the line numbers beside it at any font. A little under one, because an icon fills its em box where a digit does not. Its column at the gutter's left edge is exactly that wide, with the gutter's own air on each side. Whether it is drawn at all is `gutter_diagnostics` in settings.json."),
     ("line_spacing", "Extra height given to every line of text, on top of the font's own."),
+    ("scrollbar_width", "How wide the plain scrollbar down the right of a view is, in points."),
     ("minimap_width", "How wide the miniature of the document is, in points. Dragged by its left edge."),
+    ("minimap_row", "How tall one line of the minimap is, in points. It is a diagram of the text rather than a rendering of it, so this and the column below are the whole of its scale."),
+    ("minimap_column", "How wide one character of the minimap is, in points."),
     ("popup_rounding", "Corner radius of a popup's frame."),
     ("popup_padding", "Air between a popup's frame and the text inside it."),
     ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
+    ("popup_max_width", "The widest a popup opens when nothing has been dragged, in points. A popup is a glance at something, not a second window: past this it wraps, exactly as a tab does."),
+    ("popup_min_width", "The narrowest a popup with a title bar may be, in points: a caption and a close button need room, or the chrome is unreadable around readable text."),
+    ("popup_min_width_bare", "The same for one with no title bar, which has nothing to be wide enough for and is as wide as the words in it."),
+    ("popup_margin", "Air between a popup and the edge of the screen it is nearest, in points."),
     ("palette_width", "How wide the command palette opens."),
     ("palette_rows", "How many rows of it are on screen at once."),
     ("palette_row_height", "Height of one of those rows."),
+    ("palette_icon_width", "The column a symbol's icon occupies in the palette, left of its name. The same on every row, so the names line up whatever they are marked with."),
     ("palette_padding", "Air inside the palette's frame."),
     ("palette_row_rounding", "Corner radius of the picked row's highlight."),
     ("menu_item_padding", "Air inside one context-menu entry."),

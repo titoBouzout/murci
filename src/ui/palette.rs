@@ -17,11 +17,6 @@ use egui::{Id, Key, Order, Pos2, Stroke, Vec2};
 use crate::state::AppState;
 use crate::state::action::Action;
 
-/// The column a symbol's icon occupies, left of its name. Wide enough for the
-/// widest glyph in the set and the same on every row, so the names line up
-/// whatever they are marked with.
-const ICON_W: f32 = 16.0;
-
 /// Draw the palette over this window, if it has one up.
 pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     let Some(palette) = state.win().palette.as_ref() else {
@@ -200,13 +195,13 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                         if let Some(kind) = row.symbol {
                             let (glyph, scope) = crate::ui::icon::symbol(kind);
                             ui.painter().text(
-                                left + Vec2::new(ICON_W * 0.5, 0.0),
+                                left + Vec2::new(metrics.palette_icon_width * 0.5, 0.0),
                                 egui::Align2::CENTER_CENTER,
                                 glyph,
                                 egui::FontId::proportional(metrics.icon_size),
                                 theme.syntax.of_named(scope).unwrap_or(theme.text),
                             );
-                            left.x += ICON_W + 4.0;
+                            left.x += metrics.palette_icon_width + 4.0;
                         }
                         ui.painter().text(
                             left,

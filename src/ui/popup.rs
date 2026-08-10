@@ -10,25 +10,9 @@ use egui::{Id, Order, Pos2, Rect, Stroke, Vec2};
 
 use crate::state::action::Action;
 use crate::state::popup::{Popup, PopupKind};
-use crate::tabs::editor::{digits, SCROLLBAR_W};
+use crate::tabs::editor::digits;
 use crate::ui::Ctx;
 
-/// Cap. A popup is a glance at something, not a second window: past this it
-/// wraps, exactly as a tab does. There is no matching height — that is decided
-/// by what is left of the screen, and past *that* the popup scrolls.
-const MAX_W: f32 = 760.0;
-/// Air between a popup and the edge of the screen it is nearest.
-const MARGIN: f32 = 4.0;
-/// Floors. A popup with a title bar has to be wide enough for the bar — a
-/// caption and a close button in eight points of space is unreadable chrome
-/// around readable text. One with no bar has nothing to be wide enough for, so
-/// it is as wide as the words in it and no wider: a two-word hover in a box
-/// sized for a paragraph is mostly blank, which is the thing to avoid.
-const MIN_W: f32 = 260.0;
-const MIN_W_BARE: f32 = 80.0;
-/// How wide the draggable edge is, in points. The sidebar's and the minimap's
-/// number, so the three feel like one idea.
-const GRIP: f32 = 5.0;
 /// Lines measured to size the box. A constant, not the document: the width of
 /// a popup must not cost a walk of what is in it.
 const MEASURED: usize = 40;
@@ -89,7 +73,8 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         }
         None => (1, 0),
     };
-    let pad = state.metrics().popup_padding;
+    let m = state.metrics().clone();
+    let pad = m.popup_padding;
     let title_h = row_h + 8.0;
     // Hover text carries no title bar: it says what is under the pointer, and
     // a strip saying "hover" over the top of that is a label on a label. The
@@ -113,33 +98,33 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let chrome = popup.content.chrome();
     // The same two numbers the editor lays itself out with: the gutter's own
     // width, plus the air between it and the first character.
-    let gutter_w = state.theme().metrics.editor_padding.left
+    let gutter_w = m.editor_padding.left
         + if chrome.gutter {
-            digits(lines) as f32 * char_w + state.theme().metrics.gutter_padding.horizontal() + 2.0
+            digits(lines) as f32 * char_w + m.gutter_padding.horizontal() + 2.0
         } else {
             0.0
         };
-    let floor = if titled { MIN_W } else { MIN_W_BARE };
+    let floor = if titled { m.popup_min_width } else { m.popup_min_width_bare };
     let wanted_h = lines as f32 * row_h + chrome_h + pad.vertical()
-        + state.theme().metrics.editor_padding.top;
+        + m.editor_padding.top;
 
     // How tall it gets is not a choice and never was: below the character it
     // points at, or above when there is more room there, and as much of that
     // room as the answer needs. What does not fit is not cut off — the editor
     // inside grows the same rail it grows for any document taller than its
     // window, and the popup scrolls.
-    let below = (screen.bottom() - anchor.y - MARGIN).max(0.0);
-    let above = (anchor.y - row_h - screen.top() - MARGIN).max(0.0);
+    let below = (screen.bottom() - anchor.y - m.popup_margin).max(0.0);
+    let above = (anchor.y - row_h - screen.top() - m.popup_margin).max(0.0);
     let flip = wanted_h > below && above > below;
     let room = if flip { above } else { below };
     let h = wanted_h.min(room).max((row_h + chrome_h).min(room.max(row_h)));
-    let rail_w = if wanted_h > h { SCROLLBAR_W } else { 0.0 };
+    let rail_w = if wanted_h > h { m.scrollbar_width } else { 0.0 };
     // The width is the one thing a drag decides, because it is the one thing
     // the content cannot: how wide prose wants to be is a matter of taste.
     let w = match popup.width {
         Some(w) => w.clamp(floor, screen.width()),
         None => (cols as f32 * char_w + gutter_w + rail_w + pad.horizontal() + 2.0)
-            .min(state.metrics().popup_width.unwrap_or(MAX_W))
+            .min(m.popup_width.unwrap_or(m.popup_max_width))
             .clamp(floor, screen.width()),
     };
     let size = Vec2::new(w, h);
@@ -152,7 +137,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     pos.y = pos
         .y
         .clamp(screen.top(), (screen.bottom() - size.y).max(screen.top()));
-    pos.x = pos.x.min(screen.right() - size.x - MARGIN).max(screen.left());
+    pos.x = pos.x.min(screen.right() - size.x - m.popup_margin).max(screen.left());
 
     let border = if focused { theme.accent } else { theme.border };
     egui::Area::new(Id::new(("popup", popup.id)))
@@ -204,7 +189,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                             });
                     });
                 });
-            actions.extend(resize_grip(ui, popup, size));
+            actions.extend(resize_grip(ui, popup, size, m.grip));
         });
 
     // Enter runs the install the popup is showing — the same command the
@@ -283,12 +268,12 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
 /// from `AppState` every frame like everything else, so a width kept in egui
 /// would be forgotten the moment the popup was reopened — and a width the frame
 /// measured would undo the drag as fast as it was made.
-fn resize_grip(ui: &egui::Ui, popup: &Popup, size: Vec2) -> Vec<Action> {
+fn resize_grip(ui: &egui::Ui, popup: &Popup, size: Vec2, grip_width: f32) -> Vec<Action> {
     let mut actions = Vec::new();
     let frame = ui.min_rect();
     let grip = Rect::from_min_max(
-        Pos2::new(frame.right() - GRIP * 0.5, frame.top()),
-        Pos2::new(frame.right() + GRIP * 0.5, frame.bottom()),
+        Pos2::new(frame.right() - grip_width * 0.5, frame.top()),
+        Pos2::new(frame.right() + grip_width * 0.5, frame.bottom()),
     );
     let response = ui.interact(
         grip,

@@ -295,9 +295,6 @@ fn fills_screen(ui: &egui::Ui) -> bool {
     })
 }
 
-/// How far in from the window's own edge the resize handles reach.
-const EDGE: f32 = 5.0;
-
 /// The window's frame, for a window that has none.
 ///
 /// With `window_decorations` off there is no title bar to drag and no border
@@ -326,17 +323,21 @@ fn edges(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let rect = ui.ctx().content_rect();
     let id = state.win().id;
+    // The same strip you grab to drag the sidebar or a popup's edge: pulling
+    // the window out by its own edge is the same gesture, so it is the same
+    // number of points to aim at.
+    let edge = state.metrics().grip;
     // Corners first, so the twelve points where two edges meet resize both
     // ways rather than whichever edge happened to be tested first.
     let handles = [
-        (Rect::from_min_max(rect.min, rect.min + Vec2::splat(EDGE * 2.0)), Dir::NorthWest, egui::CursorIcon::ResizeNwSe),
-        (Rect::from_min_max(rect.max - Vec2::splat(EDGE * 2.0), rect.max), Dir::SouthEast, egui::CursorIcon::ResizeNwSe),
-        (Rect::from_min_max(egui::pos2(rect.right() - EDGE * 2.0, rect.top()), egui::pos2(rect.right(), rect.top() + EDGE * 2.0)), Dir::NorthEast, egui::CursorIcon::ResizeNeSw),
-        (Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - EDGE * 2.0), egui::pos2(rect.left() + EDGE * 2.0, rect.bottom())), Dir::SouthWest, egui::CursorIcon::ResizeNeSw),
-        (Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + EDGE)), Dir::North, egui::CursorIcon::ResizeVertical),
-        (Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - EDGE), rect.max), Dir::South, egui::CursorIcon::ResizeVertical),
-        (Rect::from_min_max(rect.min, egui::pos2(rect.left() + EDGE, rect.bottom())), Dir::West, egui::CursorIcon::ResizeHorizontal),
-        (Rect::from_min_max(egui::pos2(rect.right() - EDGE, rect.top()), rect.max), Dir::East, egui::CursorIcon::ResizeHorizontal),
+        (Rect::from_min_max(rect.min, rect.min + Vec2::splat(edge * 2.0)), Dir::NorthWest, egui::CursorIcon::ResizeNwSe),
+        (Rect::from_min_max(rect.max - Vec2::splat(edge * 2.0), rect.max), Dir::SouthEast, egui::CursorIcon::ResizeNwSe),
+        (Rect::from_min_max(egui::pos2(rect.right() - edge * 2.0, rect.top()), egui::pos2(rect.right(), rect.top() + edge * 2.0)), Dir::NorthEast, egui::CursorIcon::ResizeNeSw),
+        (Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - edge * 2.0), egui::pos2(rect.left() + edge * 2.0, rect.bottom())), Dir::SouthWest, egui::CursorIcon::ResizeNeSw),
+        (Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + edge)), Dir::North, egui::CursorIcon::ResizeVertical),
+        (Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - edge), rect.max), Dir::South, egui::CursorIcon::ResizeVertical),
+        (Rect::from_min_max(rect.min, egui::pos2(rect.left() + edge, rect.bottom())), Dir::West, egui::CursorIcon::ResizeHorizontal),
+        (Rect::from_min_max(egui::pos2(rect.right() - edge, rect.top()), rect.max), Dir::East, egui::CursorIcon::ResizeHorizontal),
     ];
     // Registered last in the frame, which is what puts them on top: egui gives
     // an overlap to whichever widget claimed it most recently, so the five

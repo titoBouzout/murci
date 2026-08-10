@@ -17,16 +17,6 @@ use crate::state::action::Action;
 use crate::state::popup::ColorPick;
 use crate::state::AppState;
 
-/// How far above the pointer the box sits when the pointer opened it, in
-/// points. Clear of the cursor, so the wheel does not open with the hand
-/// already on it and the value it is about is not covered by its own picker.
-const AIM_GAP: f32 = 14.0;
-
-/// How wide the handles you drag the picker by are, in points. The sidebar's
-/// and the minimap's number, so the three feel like one idea; the corner is
-/// this square.
-const GRIP: f32 = 5.0;
-
 pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> Vec<Action> {
     let mut actions: Vec<Action> = Vec::new();
     let theme = state.theme();
@@ -54,12 +44,12 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
     // flip a popup does. A pointer-opened one is placed around the pointer
     // instead, which is where the hand already is.
     let mut pos = match pick.pointer {
-        Some((x, y)) => Pos2::new(x - width * 0.5, y + AIM_GAP),
+        Some((x, y)) => Pos2::new(x - width * 0.5, y + metrics.aim_gap),
         None => anchor,
     };
     if screen.bottom() - pos.y < height && pos.y - screen.top() > screen.bottom() - pos.y {
         let over = match pick.pointer {
-            Some((_, y)) => y - AIM_GAP,
+            Some((_, y)) => y - metrics.aim_gap,
             None => anchor.y - state.ui_font_size(),
         };
         pos.y = (over - height).max(screen.top());
@@ -153,7 +143,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
                         actions.push(Action::ColorPicked { rgba });
                     }
                 });
-            actions.extend(grip(ui, width));
+            actions.extend(grip(ui, width, metrics.grip));
         })
         .response;
 
@@ -165,7 +155,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
     // closing the box out from under it would be the interface taking away the
     // thing being dragged.
     let clicked_out = ui.ctx().input(|i| i.pointer.any_pressed())
-        && !response.rect.expand(GRIP).contains(
+        && !response.rect.expand(metrics.grip).contains(
             ui.ctx()
                 .pointer_interact_pos()
                 .unwrap_or(Pos2::new(f32::MIN, f32::MIN)),
@@ -194,12 +184,12 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
 ///
 /// What the drag leaves behind is `picker_width` in this window's `theme.json`
 /// numbers, so the next colour opens at the size the last one was left at.
-fn grip(ui: &egui::Ui, width: f32) -> Vec<Action> {
+fn grip(ui: &egui::Ui, width: f32, size: f32) -> Vec<Action> {
     let mut actions = Vec::new();
     let frame = ui.min_rect();
     let corner = egui::Rect::from_min_max(
-        Pos2::new(frame.right() - GRIP * 2.0, frame.bottom() - GRIP * 2.0),
-        Pos2::new(frame.right() + GRIP * 0.5, frame.bottom() + GRIP * 0.5),
+        Pos2::new(frame.right() - size * 2.0, frame.bottom() - size * 2.0),
+        Pos2::new(frame.right() + size * 0.5, frame.bottom() + size * 0.5),
     );
     let response = ui.interact(corner, ui.id().with("picker_corner"), egui::Sense::drag());
     if response.hovered() || response.dragged() {
@@ -220,8 +210,8 @@ fn grip(ui: &egui::Ui, width: f32) -> Vec<Action> {
     // The edge above the corner. Stops where the corner starts, so the two
     // never argue over a press.
     let edge = egui::Rect::from_min_max(
-        Pos2::new(frame.right() - GRIP * 0.5, frame.top()),
-        Pos2::new(frame.right() + GRIP * 0.5, corner.top()),
+        Pos2::new(frame.right() - size * 0.5, frame.top()),
+        Pos2::new(frame.right() + size * 0.5, corner.top()),
     );
     let response = ui.interact(edge, ui.id().with("picker_grip"), egui::Sense::drag());
     if response.hovered() || response.dragged() {
