@@ -14946,6 +14946,73 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&dir);
     }
 
+    /// The whole of it, through the question the user actually answers: a file
+    /// changed by something else under unsaved work, the dialog, "Reload", the
+    /// worker reading the file — and then one Ctrl+Z, which is the user
+    /// deciding they wanted their version after all.
+    ///
+    /// This is the failure the recorded reload exists for. Answering the
+    /// question used to be the one thing in the editor that destroyed the
+    /// user's text with no way back at all, and the answer is one keystroke
+    /// away from the one that keeps it.
+    #[test]
+    fn work_lost_to_a_reload_is_one_keystroke_away() {
+        let (w, rx) = Workers::new();
+        let dir = std::env::temp_dir().join(format!("te-undo-conflict-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.canonicalize().unwrap();
+        let path = dir.join("a.rs");
+        std::fs::write(&path, "hello\n").unwrap();
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded {
+                path: path.clone(),
+                text: "hello\n".into(),
+                disk: Some(crate::workers::fs::mark("hello\n")),
+            },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.apply(Action::Edit { tab, op: EditOp::Paste("// mine\n".into()) }, &w);
+        let mine = state.docs[doc].text.to_string();
+        assert!(state.docs[doc].is_dirty(), "unsaved work to lose");
+
+        // Something else writes the file, and the watcher's read says so.
+        let theirs = "// theirs\nhello\n";
+        std::fs::write(&path, theirs).unwrap();
+        state.apply(
+            Action::FileDiffers {
+                path: path.clone(),
+                disk: Some(crate::workers::fs::mark(theirs)),
+            },
+            &w,
+        );
+        let dialog = state.win().dialog.as_ref().expect("a question about unsaved work");
+        assert_eq!(dialog.buttons[0].caption, "Reload");
+        assert_eq!(dialog.default, 1, "and Enter keeps the work, not this");
+
+        // Answered "Reload": the file is read on the worker and lands here.
+        state.apply(Action::AnswerDialog(0), &w);
+        assert!(pump(&mut state, &w, &rx, |state| state.docs[doc]
+            .text
+            .to_string()
+            == theirs));
+        assert!(!state.docs[doc].is_dirty(), "the buffer is the file now");
+
+        // And the work that was lost is one keystroke away.
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), mine, "what the user had typed");
+        assert!(state.docs[doc].is_dirty(), "which the file does not hold");
+        // Forward again to what the file holds, because the step is a step.
+        state.apply(Action::Redo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), theirs);
+        assert!(!state.docs[doc].is_dirty());
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
     /// A reload with something to lose is recorded, not wiped. Reverting a
     /// buffer, or following a file something else rewrote under unsaved work,
     /// used to be the one way the editor could destroy text with no way back.
