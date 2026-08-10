@@ -146,6 +146,14 @@ impl Carets {
         (!before.is_empty() && !after.is_empty()).then_some((before, after))
     }
 
+    /// Which view left them, when one did.
+    fn owner(&self) -> Option<TabId> {
+        match self {
+            Carets::Of(view, _, _) => Some(*view),
+            _ => None,
+        }
+    }
+
     fn set_after(&mut self, carets: Vec<Caret>) {
         match self {
             Carets::Of(_, _, after) | Carets::Anyones(_, after) => *after = carets,
@@ -332,7 +340,16 @@ impl History {
                 // for ever is a step that grows for ever and can never be let
                 // go of. Ending it here leaves an ordinary step behind, which
                 // the ceiling can then drop like any other.
-                last.bytes <= MAX_HISTORY_BYTES && last.carets.after() == tx.carets.before()
+                last.bytes <= MAX_HISTORY_BYTES
+                    // And a run belongs to one view. Two views of a file start
+                    // with the same carets — a cloned tab does exactly that —
+                    // so typing in one and then in the other can leave the
+                    // carets agreeing across the two, and without this the
+                    // second view's edit would join a transaction that says it
+                    // is the first view's. One step, two typists, and undo
+                    // owed to somebody who did not press the key.
+                    && last.carets.owner() == tx.carets.owner()
+                    && last.carets.after() == tx.carets.before()
             });
         self.open_group = Some((group, now));
         self.redo.clear();
@@ -589,6 +606,31 @@ mod tests {
         let empty = Transaction::new(Carets::Anyones(Vec::new(), Vec::new()), vec![insert(0, "x")]);
         assert_eq!(empty.carets.before_for(view), None);
         assert_eq!(empty.carets.after_for(view), None);
+    }
+
+    /// A run belongs to one view. Two views of a file can be standing in the
+    /// same place — a cloned tab starts that way — and typing in one and then
+    /// the other would otherwise join into a step that says it belongs to
+    /// whichever of them typed first.
+    #[test]
+    fn a_run_belongs_to_one_view() {
+        let (here, there) = (TabId(1), TabId(2));
+        let mut h = History::default();
+        h.record_as(typed(here, 0, "a"), Grouping::Typing);
+        assert_eq!(h.steps().len(), 1);
+
+        // The other view is standing exactly where this one left off, and
+        // types the same kind of character within the same run of time.
+        h.record_as(typed(there, 1, "b"), Grouping::Typing);
+        assert_eq!(h.steps().len(), 2, "two views, two steps");
+        assert_eq!(h.steps()[0].carets.before_for(here), Some(&[caret(0)][..]));
+        assert_eq!(h.steps()[1].carets.before_for(there), Some(&[caret(1)][..]));
+        assert_eq!(h.steps()[1].carets.before_for(here), None);
+
+        // And the first view carrying on with its own run still joins it.
+        h.record_as(typed(here, 1, "c"), Grouping::Typing);
+        h.record_as(typed(here, 2, "d"), Grouping::Typing);
+        assert_eq!(h.steps().len(), 3, "one view, one run");
     }
 
     /// A history is bounded by what it weighs, not only by how many steps it
