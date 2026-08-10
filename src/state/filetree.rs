@@ -105,8 +105,8 @@ pub struct FileTree {
     /// Where a shift-click measures its run from: the row the last plain or
     /// ctrl-click landed on — the row, so the place and not just the path.
     anchor: Option<Place>,
-    /// Where the keyboard is: the row an arrow key moves from, and the row the
-    /// ring is drawn around while the sidebar has the keyboard.
+    /// Where the keyboard is: the row an arrow key moves from, and the row a
+    /// letter typed at the tree starts looking from.
     ///
     /// Not the same question as the anchor, which is why it is not the same
     /// field: shift+down has to move the cursor while leaving the end the run
@@ -115,24 +115,34 @@ pub struct FileTree {
     /// and the keyboard are always talking about the same list, and arrowing
     /// after a click carries on from the row that was clicked.
     cursor: Option<Place>,
-    /// A path the panel should scroll into view. Set by a locate and cleared by
-    /// the panel once the row exists — the ancestors are still being listed
-    /// when the request is made, so there is nothing to scroll to yet.
-    pub reveal: Option<PathBuf>,
-    /// The row a locate landed on, for as long as it is worth pointing at.
+    /// What the panel has been asked to do about a row, and which row.
     ///
-    /// A locate answers "where is this file", and the answer used to be given
-    /// by *selecting* the row — which threw away whatever the user had picked
-    /// to say something they only needed told once. So it is a tint instead,
-    /// in the hover colour so it cannot be read as chosen, held while the eye
-    /// arrives and then faded out; the panel says when it has gone
-    /// ([`crate::state::Action::TreeLocateFaded`]) and this goes with it.
-    pub located: Option<PathBuf>,
-    /// A path the panel should bring into view with the *least* scroll, rather
-    /// than centre the way a locate does. Set by the keyboard: arrowing down a
-    /// long list must not jump the list under the user every row, it must move
-    /// the list only when the row it is on has reached the edge.
-    pub follow: Option<PathBuf>,
+    /// One field for every "the state wants something of the screen", because
+    /// they are one thing: the request is made where the row may not exist yet
+    /// — the folders holding it are still being listed — so it stands until the
+    /// panel fills it and says so ([`crate::state::Action::TreeAskDone`]), or
+    /// until nothing is left to list and the row is simply not there. Kept
+    /// apart, they were three fields, three clearing actions and three places
+    /// to remember that the pinned folders cover the top of the list.
+    ask: Option<(Ask, PathBuf)>,
+}
+
+/// What the panel is being asked for. Both put a row on screen; they disagree
+/// about what that is worth moving the list for.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Ask {
+    /// Put it in the middle of the list and tint it while the eye arrives: the
+    /// user asked *where* a file is (a locate) and has to be able to find the
+    /// answer. The tint is the hover colour, never the selection's — locating a
+    /// file says where it is, it does not pick it — and it fades out, which is
+    /// what ends the ask.
+    Locate,
+    /// Bring it into view with the least scroll that does, and no tint: the
+    /// keyboard moved there, and the row it moved to says everything a mark
+    /// could. Arrowing down a long list must not jump the list under the hand
+    /// every row — it moves only when the row has reached an edge, and the edge
+    /// at the top is under the pinned folders standing there.
+    Show,
 }
 
 /// A row's identity: a path, and the root it was reached through.
@@ -200,8 +210,7 @@ impl FileTree {
     /// going and keeps the ones this root still shows. Loading the folder you
     /// are already in is not the user saying to forget what they had picked.
     pub fn reset(&mut self, root: PathBuf) {
-        self.reveal = None;
-        self.located = None;
+        self.ask = None;
         self.roots = vec![root.clone()];
         self.prune();
         self.expand(&Place::root(root));
@@ -326,6 +335,23 @@ impl FileTree {
     /// Where the keyboard is, if anywhere. `None` until something has been
     /// pointed at — an arrow key then starts at the top of the list rather
     /// than at a row nobody chose.
+    /// Ask the panel to put a row on screen. One at a time: a second request
+    /// is a newer answer to the same question, and scrolling to the older one
+    /// first would only be a list moving twice.
+    pub fn ask_for(&mut self, ask: Ask, path: PathBuf) {
+        self.ask = Some((ask, path));
+    }
+
+    /// What the panel has been asked for, if anything.
+    pub fn asked(&self) -> Option<(Ask, &Path)> {
+        self.ask.as_ref().map(|(ask, path)| (*ask, path.as_path()))
+    }
+
+    /// Filled, or not fillable: either way it is no longer standing.
+    pub fn ask_done(&mut self) {
+        self.ask = None;
+    }
+
     pub fn cursor(&self) -> Option<&Place> {
         self.cursor.as_ref()
     }
@@ -387,6 +413,57 @@ impl FileTree {
             }
             // The first row inside a folder: the row above it is the folder.
             None => Some(Place::new(from.root.clone(), parent)),
+        }
+    }
+
+    /// The next row whose name begins with `prefix`, walking down from `from`
+    /// and round the end of the list back to it — what typing letters at the
+    /// tree means, the way it does in every file manager.
+    ///
+    /// `after` starts the search at the row below `from` rather than at it, so
+    /// pressing the same letter again steps to the next match while typing a
+    /// second letter refines the one you are on.
+    ///
+    /// Walked with [`FileTree::next_row`], so it costs what it finds: one
+    /// directory's entries per step, stopping at the first match. Only a
+    /// prefix nothing answers to pays for the whole list, and that is the one
+    /// case where there is no answer to stop at.
+    pub fn seek(
+        &self,
+        from: &Place,
+        prefix: &str,
+        after: bool,
+        cache: &TreeCache,
+    ) -> Option<Place> {
+        if prefix.is_empty() {
+            return None;
+        }
+        let matches = |place: &Place| {
+            let name = match place.path == place.root {
+                // A root's row says as much of its path as it takes to tell it
+                // from the others, and that is the word on screen to type at.
+                true => self.root_label(&place.root),
+                false => place.path.file_name()?.to_string_lossy().into_owned(),
+            };
+            name.to_lowercase().starts_with(prefix).then(|| ())
+        };
+        let mut at = match after {
+            true => self.next_row(from, cache).or_else(|| self.first_row())?,
+            false => from.clone(),
+        };
+        // Round the list once and no more: the row started from is the last one
+        // tried, so a prefix only it answers to still finds it.
+        loop {
+            if matches(&at).is_some() {
+                return Some(at);
+            }
+            at = match self.next_row(&at, cache) {
+                Some(next) => next,
+                None => self.first_row()?,
+            };
+            if at == *from {
+                return matches(&at).map(|()| at);
+            }
         }
     }
 
@@ -622,12 +699,9 @@ impl FileTree {
             })
             .collect();
         rekey(&mut self.selected);
-        // The row a locate pointed at is that row wherever it has gone to.
-        if let Some(path) = self.located.take() {
-            self.located = Some(moved(&path).unwrap_or(path));
-        }
-        if let Some(path) = self.reveal.take() {
-            self.reveal = Some(moved(&path).unwrap_or(path));
+        // The row the panel was asked about is that row wherever it has gone to.
+        if let Some((ask, path)) = self.ask.take() {
+            self.ask = Some((ask, moved(&path).unwrap_or(path)));
         }
         let rekey_place = |place: Option<Place>| {
             place.map(|place| Place {
@@ -1054,6 +1128,88 @@ mod tests {
                 place.path.display()
             );
         }
+    }
+
+    /// Typing letters at the tree goes to the next row that starts with them,
+    /// round the end of the list and back — and the same letter again is "the
+    /// next one of those" rather than a longer word.
+    #[test]
+    fn typing_at_the_tree_walks_to_the_next_row_that_starts_with_it() {
+        let mut tree = FileTree::default();
+        let mut cache = TreeCache::default();
+        let (root, root_listing) = listing(
+            "/p",
+            &[
+                ("src", true),
+                ("Cargo.toml", false),
+                ("readme.md", false),
+                ("run.sh", false),
+            ],
+        );
+        tree.reset(root.clone());
+        cache.listings.insert(root, root_listing);
+
+        let at = |path: &str| Place::new("/p", path);
+        fn seek(
+            tree: &FileTree,
+            cache: &TreeCache,
+            from: &Place,
+            prefix: &str,
+            after: bool,
+        ) -> Option<PathBuf> {
+            tree.seek(from, prefix, after, cache).map(|place| place.path)
+        }
+        macro_rules! seek {
+            ($from:expr, $prefix:expr, $after:expr) => {
+                seek(&tree, &cache, &$from, $prefix, $after)
+            };
+        }
+
+        // From the root's own row, `r` finds the first row below it that
+        // starts with one — the search begins *after* where you are, so the
+        // same letter again steps on.
+        let first = seek!(at("/p"), "r", true).unwrap();
+        assert_eq!(first, PathBuf::from("/p/readme.md"));
+        assert_eq!(
+            seek!(at("/p/readme.md"), "r", true),
+            Some(PathBuf::from("/p/run.sh"))
+        );
+        // And round the end of the list back to the first one.
+        assert_eq!(
+            seek!(at("/p/run.sh"), "r", true),
+            Some(PathBuf::from("/p/readme.md"))
+        );
+
+        // A second letter refines the row you are on rather than stepping off
+        // it: `re` typed at `readme.md` is still `readme.md`.
+        assert_eq!(
+            seek!(at("/p/readme.md"), "re", false),
+            Some(PathBuf::from("/p/readme.md"))
+        );
+
+        // Case is not something anybody types deliberately.
+        assert_eq!(
+            seek!(at("/p"), "c", true),
+            Some(PathBuf::from("/p/Cargo.toml"))
+        );
+
+        // A prefix nothing answers to finds nothing, having tried every row
+        // exactly once.
+        assert_eq!(seek!(at("/p"), "zz", true), None);
+
+        // A folder that is shut has nothing under it to find: the rows are the
+        // rows on screen, which is what typing is aimed at.
+        assert_eq!(seek!(at("/p"), "s", true), Some(PathBuf::from("/p/src")));
+        cache.listings.insert(
+            PathBuf::from("/p/src"),
+            listing("/p/src", &[("stray.rs", false)]).1,
+        );
+        assert_eq!(seek!(at("/p/src"), "s", true), Some(PathBuf::from("/p/src")));
+        tree.expand(&at("/p/src"));
+        assert_eq!(
+            seek!(at("/p/src"), "s", true),
+            Some(PathBuf::from("/p/src/stray.rs"))
+        );
     }
 
     /// The three click gestures, against the rows actually on screen.

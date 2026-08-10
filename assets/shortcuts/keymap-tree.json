@@ -6,6 +6,11 @@
 // The tree has the keyboard when the sidebar is showing the files, you last
 // acted in it, and nothing is over the top of it. Clicking a row puts you
 // there; `focus_editor` — or clicking in the text — takes you back.
+//
+// Letters are not in here and cannot be: typing at the tree goes to the next
+// row that starts with what you typed, which is *every* letter rather than any
+// chord. A pause ends the word; the same letter again steps to the next row
+// beginning with it.
 [
   { "keys": "down", "command": "tree_move", "args": { "by": 1 } },
   { "keys": "up", "command": "tree_move", "args": { "by": -1 } },

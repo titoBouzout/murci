@@ -1,6 +1,7 @@
 use egui::{Color32, Sense, Vec2};
 
 use crate::keymap::command::Target;
+use crate::state::filetree::Ask;
 use crate::state::action::Action;
 use crate::ui::Ctx;
 use crate::user::menus::MenuId;
@@ -34,6 +35,61 @@ fn glyph(entry: &crate::state::filetree::FsEntry, expanded: bool) -> &'static st
         (true, false, false) => icon::FOLDER,
         (false, true, _) => icon::LINK,
         (false, false, _) => icon::FILE,
+    }
+}
+
+/// The list as a thing to scroll: how tall a row is, how far apart they are,
+/// how much of it can be seen, and whether the folders above a row are pinned
+/// over the top of it.
+///
+/// Here, as numbers, so where the list has to go for a row to be *seen* is a
+/// function that can be asked rather than three lines in the middle of a render
+/// pass. It is the one piece of this that cannot be checked by reading — the
+/// pinned stack covers the top of the list, the offset it measures against is
+/// the one the list ended last frame, and neither is visible from the code that
+/// draws a row.
+struct Viewport {
+    /// Top of one row to the top of the next: the row plus the gap under it.
+    pitch: f32,
+    row_h: f32,
+    /// How tall the list is on screen.
+    seen: f32,
+    /// Whether a row's open ancestors are pinned to the top of the list.
+    sticky: bool,
+}
+
+impl Viewport {
+    /// Where the list has to be scrolled to for the row at `index` to be seen,
+    /// given where it is now (`was`) and how deep the row is.
+    ///
+    /// [`Ask::Locate`] puts it in the middle: the user has lost the file, and
+    /// the middle is where the eye goes. [`Ask::Show`] moves the list as little
+    /// as it can — the row is already on screen most of the time, and a list
+    /// that jumped under the hand every arrow key would be unreadable.
+    fn offset_for(&self, ask: Ask, was: f32, index: usize, depth: usize) -> f32 {
+        let top = index as f32 * self.pitch;
+        match ask {
+            Ask::Locate => (top - (self.seen - self.row_h) * 0.5).max(0.0),
+            Ask::Show => {
+                // The top of the list is not the top of what can be seen: the
+                // pinned folders stand there, one per level above this row, and
+                // a row scrolled to the very top lands *behind* them. So the
+                // edge measured against is under the stack — as many rows down
+                // as the row is deep, which is the chain that will be pinned by
+                // the time it gets there. Never more than the list is tall, or
+                // a deep row would push itself off the bottom to clear a stack
+                // that could not fit anyway.
+                let under = match self.sticky {
+                    true => (depth as f32 * self.pitch).min((self.seen - self.row_h).max(0.0)),
+                    false => 0.0,
+                };
+                // Above that edge: scroll up to it. Below the bottom: scroll
+                // down to it. Between them: leave the list where it is.
+                was.min(top - under)
+                    .max(top + self.row_h - self.seen)
+                    .max(0.0)
+            }
+        }
     }
 }
 
@@ -151,121 +207,150 @@ impl Panel for FileTreePanel {
         let fade = ui.spacing().scroll.fade;
         ui.spacing_mut().scroll.fade.strength = 0.0;
 
-        // A locate asks for a row that may not have existed yet when it was
-        // asked for. Fill the request the frame the row turns up, and say so,
-        // so it is not re-scrolled on every frame after.
-        if let Some(wanted) = &state.tree().reveal {
-            match rows.iter().position(|row| &row.entry.path == wanted) {
-                Some(index) => {
-                    let middle = (ui.available_height() - row_h) * 0.5;
-                    area = area.vertical_scroll_offset((index as f32 * pitch - middle).max(0.0));
-                    actions.push(Action::TreeRevealed);
-                }
-                // Nothing left to list and still no row: the path is not in the
-                // tree at all, so stop looking rather than scan for it forever.
-                None if state.tree_cache.loading.is_empty() => {
-                    actions.push(Action::TreeRevealed);
-                }
-                None => {}
-            }
-        }
-
-        // The keyboard asks for less: bring the row it moved to into view, and
-        // no further. A locate centres because the user has lost the file and
-        // the middle of the list is where the eye goes; arrowing down a long
-        // list must not jump the list a row at a time under the hand, so this
-        // moves only when the cursor has reached an edge.
+        // What the tree has asked of the screen: put a row where it can be
+        // seen, and — when the user asked *where* a file is — say which row
+        // that was. The row may not exist yet when the request is made, since
+        // the folders holding it are still being listed, so it stands until it
+        // can be filled or until nothing is left to list.
         //
-        // The offset it measures against is the one this list ended last frame,
-        // kept in egui's scratch memory: a scroll area can only be *given* an
-        // offset before it is built, and the one it is at is a thing it says
-        // afterwards.
+        // One block for both kinds, because they are one question asked twice
+        // over: which row, and how much moving the list is worth.
         let offset_id = ui.id().with("tree-offset");
-        if let Some(wanted) = &state.tree().follow {
-            match rows.iter().position(|row| &row.entry.path == wanted) {
-                Some(index) => {
-                    let at: f32 = ui.ctx().data(|d| d.get_temp(offset_id)).unwrap_or(0.0);
-                    let top = index as f32 * pitch;
-                    let bottom = top + row_h;
-                    // The top of the list is not the top of what can be seen:
-                    // the pinned folders stand there, one per level above this
-                    // row, and a row scrolled to the very top lands *behind*
-                    // them. So the edge this measures against is under the
-                    // stack — as many rows down as the row is deep — which is
-                    // exactly the depth of the chain that would be pinned when
-                    // it gets there. Never more than the list is tall, or a
-                    // deep row would push itself off the bottom to clear a
-                    // stack that cannot fit anyway.
-                    let seen = ui.available_height();
-                    let under = match state.settings().tree_sticky_parents {
-                        true => (rows[index].depth as f32 * pitch).min((seen - row_h).max(0.0)),
-                        false => 0.0,
-                    };
-                    // Above that edge: scroll up to it. Below the bottom:
-                    // scroll down to it. Between them: leave the list alone.
-                    let want = at.min(top - under).max(bottom - seen).max(0.0);
-                    area = area.vertical_scroll_offset(want);
-                    actions.push(Action::TreeFollowed);
-                }
-                // The row is not there — a folder still listing, or a path the
-                // tree does not show. Stop looking rather than scan every frame.
-                None if state.tree_cache.loading.is_empty() => {
-                    actions.push(Action::TreeFollowed);
-                }
-                None => {}
-            }
-        }
-
-        // And says which row it landed on, by tinting it — the hover colour, so
-        // it reads as "here it is" and never as picked, and the selection the
-        // user had is still theirs. It holds while the eye travels there and
-        // then fades out, and the tree forgets the row as the tint goes.
-        //
-        // The clock starts when the row is on screen, not when the locate was
-        // asked for: the ancestors may still be listing, and a tint that spent
-        // its life on a row that did not exist yet would say nothing. Timed
-        // from the frame rather than from an instant in `AppState`, because
-        // nothing in the state ticks — a window that is not drawing is not
-        // fading anything.
-        let located = state.tree().located.clone();
+        let since_id = ui.id().with("tree-ask-since");
         let mut lit = 0.0f32;
-        if let Some(path) = &located {
-            // Long enough to find with the eye, short enough not to be taken
-            // for a mode the tree is now in.
-            const HOLD: f64 = 1.0;
-            const FADE: f64 = 0.5;
-            let fade = if state.settings().tree_animation { FADE } else { 0.0 };
+        let mut tinted: Option<std::path::PathBuf> = None;
+        if let Some((ask, wanted)) = state.tree().asked() {
+            let found = rows.iter().position(|row| row.entry.path == wanted);
+            // The clock starts when the row is on screen, not when the request
+            // was made: the ancestors may still be listing, and a tint that
+            // spent its life on a row that did not exist yet would say nothing.
+            // Timed from the frame rather than from an instant in `AppState`,
+            // because nothing in the state ticks — a window that is not drawing
+            // is not fading anything.
             let now = ui.input(|i| i.time);
-            let since_id = ui.id().with("locate-since");
             let since = match ui.ctx().data(|d| d.get_temp::<(std::path::PathBuf, f64)>(since_id)) {
-                Some((was, at)) if &was == path => Some(at),
-                // Not started yet, or started on the row of an older locate.
-                _ => rows.iter().any(|row| &row.entry.path == path).then(|| {
+                Some((was, at)) if was == wanted => Some(at),
+                // Not started yet, or started on the row of an older ask.
+                _ => found.map(|_| {
                     ui.ctx()
-                        .data_mut(|d| d.insert_temp(since_id, (path.clone(), now)));
+                        .data_mut(|d| d.insert_temp(since_id, (wanted.to_path_buf(), now)));
                     now
                 }),
             };
-            let gone = match since {
-                Some(since) if fade > 0.0 => ((now - since - HOLD) / fade).clamp(0.0, 1.0),
-                Some(since) => f64::from(now - since >= HOLD),
-                // Still waiting for the row: full tint, and no clock running.
-                None => 0.0,
-            };
-            lit = 1.0 - gone as f32;
-            if lit <= 0.0 {
-                actions.push(Action::TreeLocateFaded);
-            } else if since.is_some() {
-                // Nothing else on screen is moving while it fades, so the
-                // frames it needs have to be asked for.
-                ui.ctx().request_repaint();
+            match (found, since) {
+                // The frame the row turns up: move the list to it. Once only —
+                // `since` is set from here on, and a list that re-scrolled every
+                // frame could not be scrolled away from.
+                (Some(index), Some(at)) => {
+                    if at == now {
+                        let view = Viewport {
+                            pitch,
+                            row_h,
+                            seen: ui.available_height(),
+                            sticky: state.settings().tree_sticky_parents,
+                        };
+                        let was = ui.ctx().data(|d| d.get_temp(offset_id)).unwrap_or(0.0);
+                        area = area.vertical_scroll_offset(view.offset_for(
+                            ask,
+                            was,
+                            index,
+                            rows[index].depth,
+                        ));
+                    }
+                    match ask {
+                        // A locate says which row as well: the hover colour, so
+                        // it reads as "here it is" and never as picked, held
+                        // while the eye arrives and then faded out. The fade is
+                        // what ends the ask.
+                        Ask::Locate => {
+                            // Long enough to find with the eye, short enough
+                            // not to be taken for a mode the tree is now in.
+                            const HOLD: f64 = 1.0;
+                            const FADE: f64 = 0.5;
+                            let fade = match state.settings().tree_animation {
+                                true => FADE,
+                                false => 0.0,
+                            };
+                            let gone = match fade > 0.0 {
+                                true => ((now - at - HOLD) / fade).clamp(0.0, 1.0),
+                                false => f64::from(now - at >= HOLD),
+                            };
+                            lit = 1.0 - gone as f32;
+                            tinted = Some(wanted.to_path_buf());
+                            match lit <= 0.0 {
+                                true => actions.push(Action::TreeAskDone),
+                                // Nothing else on screen is moving while it
+                                // fades, so the frames it needs are asked for.
+                                false => ui.ctx().request_repaint(),
+                            }
+                        }
+                        Ask::Show => actions.push(Action::TreeAskDone),
+                    }
+                }
+                // Nothing left to list and still no row: the path is not in the
+                // tree at all, so stop looking rather than scan for it forever.
+                (None, _) if state.tree_cache.loading.is_empty() => {
+                    actions.push(Action::TreeAskDone)
+                }
+                _ => {}
             }
         }
+        // Typing at the tree goes to the row that starts with it — the reflex
+        // everyone has in a file manager, and the one thing here that cannot be
+        // a binding, because it is *every* letter rather than a chord. So it is
+        // read here, from the text the maps did not claim: dispatch has already
+        // taken the chords it wanted, and the editor gives up the keyboard
+        // while the sidebar has it, so what is left is what was typed at the
+        // tree.
+        //
+        // The word being typed is a gesture in progress, so it lives in egui's
+        // scratch memory beside the drags rather than in `AppState`: a pause
+        // ends it, and nothing outside this list ever asks what it was.
+        if state.tree_has_keyboard() {
+            // Long enough to spell a word at typing speed, short enough that
+            // coming back to the keyboard starts a new one.
+            const PAUSE: f64 = 1.0;
+            let typed: String = ui.input_mut(|i| {
+                let mut typed = String::new();
+                i.events.retain(|event| match event {
+                    // Only what a letter is: the modifiers are the maps' and
+                    // the control characters are nobody's.
+                    egui::Event::Text(text)
+                        if !text.is_empty() && !text.chars().any(char::is_control) =>
+                    {
+                        typed.push_str(text);
+                        false
+                    }
+                    _ => true,
+                });
+                typed
+            });
+            if !typed.is_empty() {
+                let now = ui.input(|i| i.time);
+                let word_id = ui.id().with("tree-typed");
+                let typed = typed.to_lowercase();
+                let was: Option<(String, f64)> = ui.ctx().data(|d| d.get_temp(word_id));
+                let word = was
+                    .filter(|(_, at)| now - at < PAUSE)
+                    .map(|(word, _)| word)
+                    // The same letter again is not a longer word, it is "the
+                    // next one of those": `ss` matches nothing anybody named a
+                    // file, and cycling through the files beginning with `s` is
+                    // what the second press meant.
+                    .filter(|word| *word != typed);
+                let restart = word.is_none();
+                let prefix = word.unwrap_or_default() + &typed;
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(word_id, (prefix.clone(), now)));
+                actions.push(Action::TreeSeek { prefix, restart });
+            }
+        }
+
         // How lit a row is short of being picked: the pointer on it, or a
         // locate fading off it.
         let lit_row = |row: &crate::state::filetree::Row<'_>, hovered: bool| match hovered {
             true => 1.0,
-            false => match located.as_deref() == Some(row.entry.path.as_path()) {
+            false => match tinted.as_deref() == Some(row.entry.path.as_path()) {
                 true => lit,
                 false => 0.0,
             },
@@ -1033,4 +1118,75 @@ fn end_drag(ctx: &egui::Context, drag_id: egui::Id, scroll_id: egui::Id) {
         d.remove::<RootDrag>(drag_id);
         d.remove::<f32>(scroll_id);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ten rows of 20 in a list 100 tall: five rows fit at a time.
+    fn list(sticky: bool) -> Viewport {
+        Viewport { pitch: 20.0, row_h: 20.0, seen: 100.0, sticky }
+    }
+
+    /// A locate puts the row in the middle, because the user has lost it and
+    /// the middle is where the eye goes — clamped at the top, where there is
+    /// no list above the row to show.
+    #[test]
+    fn a_locate_centres_the_row() {
+        let view = list(true);
+        // Row 10 sits at y=200; the middle of a 100-tall list is 40 above it.
+        assert_eq!(view.offset_for(Ask::Locate, 0.0, 10, 0), 160.0);
+        // And the first rows cannot be centred, so they sit where they are.
+        assert_eq!(view.offset_for(Ask::Locate, 0.0, 1, 0), 0.0);
+        // Where the list is now says nothing: a locate is not a nudge.
+        assert_eq!(view.offset_for(Ask::Locate, 500.0, 10, 0), 160.0);
+    }
+
+    /// The keyboard moves the list as little as it can. A row already on
+    /// screen leaves it exactly where it was — otherwise arrowing down a long
+    /// list would jump the list under the hand at every row.
+    #[test]
+    fn showing_a_row_already_on_screen_moves_nothing() {
+        let view = list(false);
+        // Scrolled to row 10, showing rows 10..15. Rows 11 and 14 are there.
+        assert_eq!(view.offset_for(Ask::Show, 200.0, 11, 0), 200.0);
+        assert_eq!(view.offset_for(Ask::Show, 200.0, 14, 0), 200.0);
+    }
+
+    /// And when it has to move, it moves to the edge the row went past and no
+    /// further.
+    #[test]
+    fn showing_a_row_off_screen_moves_to_the_edge() {
+        let view = list(false);
+        // One past the bottom: the list moves down by exactly one row.
+        assert_eq!(view.offset_for(Ask::Show, 200.0, 15, 0), 220.0);
+        // One above the top: up by exactly one row.
+        assert_eq!(view.offset_for(Ask::Show, 200.0, 9, 0), 180.0);
+        // Far away: the row lands on the edge it came in from, not in the
+        // middle — a jump the user did not ask for is a place to be lost in.
+        assert_eq!(view.offset_for(Ask::Show, 200.0, 40, 0), 720.0);
+        assert_eq!(view.offset_for(Ask::Show, 200.0, 0, 0), 0.0);
+    }
+
+    /// The pinned folders stand at the top of the list, so a row scrolled to
+    /// the very top lands behind them. The edge it measures against is under
+    /// the stack: as many rows down as the row is deep.
+    #[test]
+    fn a_row_arrives_under_the_pinned_folders_not_behind_them() {
+        let view = list(true);
+        // Row 9 at depth 3: three pinned folders above it, so it has to sit
+        // 60 points down — the list scrolls to 120 rather than to 180.
+        assert_eq!(view.offset_for(Ask::Show, 200.0, 9, 3), 120.0);
+        // A root has nothing pinned above it and goes to the top edge itself.
+        assert_eq!(view.offset_for(Ask::Show, 200.0, 9, 0), 180.0);
+        // With the parents unpinned there is no stack to clear, however deep.
+        assert_eq!(list(false).offset_for(Ask::Show, 200.0, 9, 3), 180.0);
+        // A stack taller than the list cannot be cleared, and the row must not
+        // push itself off the bottom trying: it stops with one row's worth of
+        // list left to stand in.
+        assert_eq!(view.offset_for(Ask::Show, 400.0, 9, 20), 100.0);
+        // Coming from below is the bottom edge as before — the stack is above.
+        assert_eq!(view.offset_for(Ask::Show, 0.0, 9, 3), 100.0);
+    }
 }

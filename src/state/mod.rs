@@ -800,7 +800,9 @@ impl AppState {
         self.windows[index]
             .tree
             .select(place.clone(), mode, &self.tree_cache);
-        self.windows[index].tree.follow = Some(place.path);
+        self.windows[index]
+            .tree
+            .ask_for(crate::state::filetree::Ask::Show, place.path);
     }
 
     pub fn win_by(&self, id: WindowId) -> Option<&Window> {
@@ -2604,9 +2606,7 @@ impl AppState {
                 self.sync_tree_watches(w);
             }
             Action::SelectPath { root, path, mode } => self.select_path(root, path, mode),
-            Action::TreeRevealed => self.tree_mut().reveal = None,
-            Action::TreeLocateFaded => self.tree_mut().located = None,
-            Action::TreeFollowed => self.tree_mut().follow = None,
+            Action::TreeAskDone => self.tree_mut().ask_done(),
             // The keyboard's three gestures, which are the pointer's three
             // gestures: the cursor moves and then clicks where it landed, with
             // shift making it a shift-click. So `select` stays the one place a
@@ -2701,6 +2701,19 @@ impl AppState {
                     self.win_mut().pane = Pane::Editor;
                 }
             }
+            Action::TreeSeek { prefix, restart } => {
+                let from = match self.tree_cursor() {
+                    Some(from) => from,
+                    None => return,
+                };
+                match self.tree().seek(&from, &prefix, restart, &self.tree_cache) {
+                    Some(found) => self.select_place(found, SelectMode::Replace),
+                    // Say so rather than sit there: the letters went somewhere,
+                    // and a tree that does not move looks like one that is not
+                    // listening.
+                    None => self.set_status(format!("no row starting with \"{prefix}\"")),
+                }
+            }
             Action::TreeSelectAll => {
                 let all: Vec<Place> = self
                     .tree()
@@ -2755,11 +2768,11 @@ impl AppState {
                 self.sync_tree_watches(w);
                 // Tinted, not selected: the user asked where a file is, not to
                 // throw away the rows they had picked. The row does not exist
-                // until the listings arrive, so the scroll is a standing
-                // request the panel fills when it can, and the tint waits with
-                // it — it is what says *which* row the scroll landed on.
-                self.tree_mut().located = Some(path.clone());
-                self.tree_mut().reveal = Some(path);
+                // until the listings arrive, so this is a standing request the
+                // panel fills when it can — it centres the row and tints it,
+                // which is what says *which* row the list moved to.
+                self.tree_mut()
+                    .ask_for(crate::state::filetree::Ask::Locate, path);
             }
             Action::NewFileIn(dir) => self.ask_for_name(w, dir, false),
             Action::NewFolderIn(dir) => self.ask_for_name(w, dir, true),
@@ -4629,7 +4642,8 @@ impl AppState {
                 // The row is already there — a root is synthesised rather than
                 // listed — so this is filled on the next frame, and it is row
                 // zero, which is the top of the list.
-                self.tree_mut().reveal = Some(path.clone());
+                self.tree_mut()
+                    .ask_for(crate::state::filetree::Ask::Show, path.clone());
             }
         }
         // A root's own row, which is the one place a root and a path are the
@@ -5945,8 +5959,7 @@ impl AppState {
         window.tree.set_selection(Vec::new());
         window.tree.set_anchor(None);
         window.tree.set_cursor(None);
-        window.tree.reveal = None;
-        window.tree.located = None;
+        window.tree.ask_done();
         self.windows.push(window);
         id
     }
@@ -9663,7 +9676,8 @@ fn pane_of(action: &Action) -> Option<Pane> {
         | Action::TreeMove { .. }
         | Action::TreeExpand
         | Action::TreeCollapse
-        | Action::TreeSelectAll => Some(Pane::Sidebar),
+        | Action::TreeSelectAll
+        | Action::TreeSeek { .. } => Some(Pane::Sidebar),
         Action::SelectTab(_)
         | Action::PlaceCursor { .. }
         | Action::ExtendCursor { .. }
@@ -17238,14 +17252,16 @@ mod tests {
             [Place::new(here.clone(), picked)],
             "the selection is untouched"
         );
-        assert_eq!(state.win().tree.located.as_deref(), Some(wanted.as_path()));
-        assert_eq!(state.win().tree.reveal.as_deref(), Some(wanted.as_path()));
+        // The panel is asked to centre that row and point at it — one
+        // request, which is also what says the answer is on screen.
+        assert_eq!(
+            state.win().tree.asked(),
+            Some((crate::state::filetree::Ask::Locate, wanted.as_path()))
+        );
 
-        // And the tint goes when the panel says it has faded, leaving the
-        // scroll request to be answered on its own terms.
-        state.apply(Action::TreeLocateFaded, &w);
-        assert!(state.win().tree.located.is_none());
-        assert_eq!(state.win().tree.reveal.as_deref(), Some(wanted.as_path()));
+        // And it stands until the panel says it has been answered.
+        state.apply(Action::TreeAskDone, &w);
+        assert!(state.win().tree.asked().is_none());
     }
 
     /// The sidebar's chords mean the sidebar, and only while it has the
@@ -17330,6 +17346,47 @@ mod tests {
         state.apply(Action::FocusPane(Pane::Editor), &w);
         assert!(!state.tree_has_keyboard());
         assert!(down.to_action(&state).is_none());
+    }
+
+    /// Something in front of the tree has the keyboard before the tree does.
+    /// A palette answers to its own arrows and a dialog is modal, and both come
+    /// up over a sidebar the user was working in — so "the pane is the sidebar"
+    /// is not enough to make Delete mean the rows behind them.
+    #[test]
+    fn nothing_reaches_the_tree_through_what_is_in_front_of_it() {
+        use crate::keymap::Command;
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.win_mut().tree.reset(std::env::temp_dir());
+        state.apply(Action::FocusPane(Pane::Sidebar), &w);
+        assert!(state.tree_has_keyboard());
+
+        // The palette is a list with its own up and down.
+        state.apply(Action::OpenPalette(palette::Kind::Command), &w);
+        assert!(!state.tree_has_keyboard());
+        assert!(Command::TreeMove { back: false, extend: false }
+            .to_action(&state)
+            .is_none());
+        state.apply(Action::ClosePalette, &w);
+        assert!(state.tree_has_keyboard());
+
+        // And a dialog is modal: what is behind it is not being worked in,
+        // whatever the pane last said.
+        state.win_mut().dialog = Some(crate::state::dialog::Dialog::confirm(
+            "Delete?",
+            "Delete these rows?",
+            crate::state::dialog::Button::cancel("Delete"),
+        ));
+        assert!(!state.tree_has_keyboard());
+
+        // A hidden sidebar and a sidebar showing something else are the same
+        // question: there are no rows to be talking about.
+        state.win_mut().dialog = None;
+        state.settings_mut().sidebar_visible = false;
+        assert!(!state.tree_has_keyboard());
+        state.settings_mut().sidebar_visible = true;
+        state.settings_mut().panel = crate::panels::PanelId::Search;
+        assert!(!state.tree_has_keyboard());
     }
 
     /// A click on a row is data too: the tree looks up the chord in its own

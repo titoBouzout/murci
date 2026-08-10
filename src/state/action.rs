@@ -541,13 +541,10 @@ pub enum Action {
     /// The selection is left alone: locating a file says where it is, it does
     /// not say the user has stopped working on what they had picked.
     RevealInTree(PathBuf),
-    /// The panel has scrolled to what a reveal asked for; stop asking.
-    TreeRevealed,
-    /// The same for a row the keyboard moved to, which is brought into view
-    /// with the least scroll rather than centred.
-    TreeFollowed,
-    /// The tint on the located row has faded out; forget which row it was.
-    TreeLocateFaded,
+    /// The panel has done what the tree asked of it — scrolled to the row, or
+    /// finished pointing at it — or there is no such row to do it to. Either
+    /// way the request is no longer standing.
+    TreeAskDone,
     /// Move the tree's keyboard cursor one row, and pick what it lands on.
     /// `extend` takes the run from the anchor instead, exactly as a shift-click
     /// does — the keyboard and the pointer are the same three gestures.
@@ -562,6 +559,11 @@ pub enum Action {
     /// Pick every row the tree is showing. Proportional to what is expanded,
     /// which is what the answer is proportional to.
     TreeSelectAll,
+    /// Go to the next row whose name begins with what has just been typed at
+    /// the sidebar. `restart` says the letters are a new word rather than one
+    /// more letter of the last, which is what makes pressing the same key again
+    /// step to the next match instead of finding the same row.
+    TreeSeek { prefix: String, restart: bool },
     /// Give the keyboard to one half of the window. What arrows and Enter mean
     /// depends on which half has it, so it is a thing the user can say.
     FocusPane(crate::state::window::Pane),
