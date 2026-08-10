@@ -307,7 +307,9 @@ fn resize_grip(ui: &egui::Ui, popup: &Popup, size: Vec2, grip_width: f32) -> Vec
 fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec<Action> {
     // The chrome's one size — the title, the close button and the two buttons
     // a popup can carry are all captions, and a caption is a caption wherever
-    // it is drawn. It follows the editor's font: see `Metrics::ui_font_scale`.
+    // it is drawn. The code inside the popup is the editor's font and grows
+    // with it; the bar around it is the application — see
+    // `Metrics::ui_font_size`.
     let size = cx.state.ui_font_size();
     let mut actions = Vec::new();
     let theme = cx.state.theme();

@@ -657,16 +657,27 @@ impl AppState {
         &self.win().theme.metrics
     }
 
-    /// The size of any text the editor draws that is not a document: a tab, a
-    /// row in the sidebar, the status line, a menu, a popup's title bar, the
-    /// prose checker's complaint. One number, derived from the editor's own
-    /// font, so there is nowhere for a widget to invent a size of its own and
-    /// nothing that can be left behind when the font changes.
+    /// The size of any text the editor draws that is not about a document: a
+    /// tab, a row in the sidebar, the status line, a menu, a dialog, a popup's
+    /// title bar. One number, so there is nowhere for a widget to invent a size
+    /// of its own.
     ///
-    /// Not `Derived`: it is two floats multiplied, cheaper than remembering the
-    /// answer, and both of the numbers it reads are this window's.
+    /// It is the *application's* size and belongs to `zoom`, which egui applies
+    /// to every point on the screen. The code's `font_size` is not in it: a
+    /// wheel gesture over the document is about the text being read, and the
+    /// window around it staying still is the point of the gesture.
+    ///
+    /// Not `Derived`: it is a float read out of this window's metrics.
     pub fn ui_font_size(&self) -> f32 {
-        (self.settings().font_size * self.metrics().ui_font_scale).max(1.0)
+        self.metrics().ui_font_size.max(1.0)
+    }
+
+    /// The size of text drawn *about* the code — the prose checker's complaint
+    /// under a squiggle. The one size that follows the editor's own font, at a
+    /// fraction of it, because it is read in the same glance as the word it is
+    /// about; see `Metrics::note_font_scale`.
+    pub fn note_font_size(&self) -> f32 {
+        (self.settings().font_size * self.metrics().note_font_scale).max(1.0)
     }
 
     fn settings_mut(&mut self) -> &mut Settings {
@@ -18299,27 +18310,34 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&root);
     }
 
-    /// The chrome's text size is the editor's, one remove back: turning the
-    /// code up turns the tabs, the sidebar, the status line and the popups up
-    /// with it, and neither number is anybody's but this window's.
+    /// The chrome's text size is the application's and the code's font does not
+    /// reach it: alt+wheel over a document turns the code up and leaves the
+    /// tabs, the sidebar, the status line and the menus exactly where they
+    /// were. What *is* said about a word follows the word.
     #[test]
-    fn the_chrome_follows_the_editors_font() {
+    fn the_chrome_does_not_follow_the_editors_font() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
 
-        let before = state.ui_font_size();
-        assert_eq!(before, state.settings().font_size * 0.75);
+        let chrome = state.ui_font_size();
+        assert_eq!(chrome, state.metrics().ui_font_size);
+        let note = state.note_font_size();
+        assert_eq!(note, state.settings().font_size * 0.75);
 
         state.apply(Action::AdjustFontSize(4.0), &w);
-        assert!(state.ui_font_size() > before, "the chrome was left behind");
-        assert_eq!(state.ui_font_size(), state.settings().font_size * 0.75);
+        assert_eq!(state.ui_font_size(), chrome, "the chrome went with the code");
+        assert!(state.note_font_size() > note, "the complaint was left behind");
+        assert_eq!(state.note_font_size(), state.settings().font_size * 0.75);
 
-        // And the scale is a metric, so a theme may say the chrome is the same
-        // size as the code — but never larger than it.
-        state.metrics_mut().ui_font_scale = 4.0;
+        // Both are metrics, so a theme may say the chrome is bigger and that
+        // what is said about a word is the size of the word — but never larger
+        // than what it annotates.
+        state.metrics_mut().ui_font_size = 200.0;
+        state.metrics_mut().note_font_scale = 4.0;
         let clamped = state.metrics().clone().clamped();
         *state.metrics_mut() = clamped;
-        assert_eq!(state.ui_font_size(), state.settings().font_size);
+        assert_eq!(state.ui_font_size(), 32.0);
+        assert_eq!(state.note_font_size(), state.settings().font_size);
     }
 
     /// Two writes to one repository go one at a time. Git locks the index, so

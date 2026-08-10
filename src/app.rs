@@ -272,13 +272,13 @@ fn dress(ctx: &egui::Context, state: &AppState, applied: &mut u64) {
 /// `TextEdit` — come out the same size as the parts the editor draws itself.
 ///
 /// egui ships fixed point sizes for these (12.5 for body and buttons, 9 for
-/// small), which meant the chrome had a size of its own that the editor's font
-/// could not reach: turn the code up to eighteen and the menus stayed where
-/// they were. There is only one size in the chrome now, and it follows the
-/// document — see `Metrics::ui_font_scale`.
+/// small), which meant the chrome had a size of its own that nothing in the
+/// theme could reach: a menu row was 12.5 points whatever `theme.json` said.
+/// There is only one size in the chrome now, and `zoom` is what moves it — see
+/// `Metrics::ui_font_size`.
 ///
 /// Only when it changed, and `applied` is per *pass* like `dress`, because
-/// `ui_font_size` is a window's: two windows at different font sizes each set
+/// `ui_font_size` is a window's: two windows at different chrome sizes each set
 /// it once as they are drawn.
 fn text_sizes(ctx: &egui::Context, state: &AppState, applied: &mut f32) {
     let size = state.ui_font_size();

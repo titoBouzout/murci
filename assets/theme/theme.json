@@ -20,8 +20,11 @@
   // Air inside an ordinary button.
   "button_padding": [3.0,6.0,3.0,6.0],
 
-  // How big the text in the chrome is — tabs, sidebar, status line, menus, popups — as a fraction of the editor's font_size, so turning the code up turns the rest up with it.
-  "ui_font_scale": 0.75,
+  // How big the text in the chrome is — tabs, sidebar, status line, menus, dialogs, a popup's title bar — in points. It follows zoom in settings.json, like every other size here, and not the editor's font_size: turning the code up leaves the interface where it is.
+  "ui_font_size": 11.0,
+
+  // How big text about the code is — the prose checker's complaint under a squiggle — as a fraction of the editor's font_size, so the one thing read at the same moment as a word grows with the word.
+  "note_font_scale": 0.75,
 
   // Height of the tab strip.
   "tabbar_height": 30.0,

@@ -139,22 +139,35 @@ pub struct Metrics {
     pub item_spacing: f32,
     /// Air inside an ordinary button.
     pub button_padding: Edges,
-    /// How big the chrome's text is, as a fraction of the editor's `font_size`.
+    /// How big the chrome's text is, in points.
     ///
-    /// Every caption the editor draws that is *not* a document — a tab, a row
-    /// in the sidebar, the status line, a menu, a popup's title, the prose
-    /// checker's complaint — is one size, and that size follows the code. It
-    /// has to follow something: an editor read at 18 points with a status bar
-    /// nailed to 11 is two programs sharing a window, and the reason somebody
-    /// turned the code up is usually the reason they want to be able to read
-    /// the rest of it too.
+    /// Every caption the editor draws that is *not* about a document — a tab, a
+    /// row in the sidebar, the status line, a menu, a dialog, a popup's title —
+    /// is one size, and that size is the *application's*, not the code's. It
+    /// grows with `zoom`, which is the whole interface, and stays exactly where
+    /// it is when the font size changes: turning the code up is a decision
+    /// about the text being read, not a request for a taller status bar, and a
+    /// wheel gesture over the document that resized the menus and the tabs
+    /// moved the furniture every time somebody leaned in to read a line.
     ///
-    /// A fraction rather than a size, because chrome is subordinate: it says
-    /// where you are, and the document says what you came for. The default is
-    /// about the ratio the fixed sizes used to sit at — three quarters is 10.5
-    /// points against the default 14-point font, and they were at 11 — so a
-    /// reader who never touched either sees very nearly what they saw before.
-    pub ui_font_scale: f32,
+    /// A size rather than a fraction, because there is nothing left for it to
+    /// be a fraction *of*: the zoom already scales it, in points, along with
+    /// every other number in this file.
+    pub ui_font_size: f32,
+    /// How big text *about* the code is, as a fraction of the editor's
+    /// `font_size` — the prose checker's complaint under a squiggle, and
+    /// anything else said next to a word the way that is.
+    ///
+    /// The one thing that does follow the document. A box that opens on a word
+    /// and offers to replace it is read at the same moment as the word, so at
+    /// 24-point code it would be a whisper beside what it is about; the tab bar
+    /// across the top is not, which is why it is not this.
+    ///
+    /// A fraction rather than a size, because it is subordinate to what it
+    /// annotates: three quarters is 10.5 points against the default 14-point
+    /// font. A fraction this file can hold exactly — 0.8 is not one, and would
+    /// be written back as 0.800000011920929.
+    pub note_font_scale: f32,
 
     // ---- the tab bar -----------------------------------------------------
     pub tabbar_height: f32,
@@ -208,7 +221,7 @@ pub struct Metrics {
     /// How big the arrow that folds a block is drawn, as a fraction of the
     /// editor's `font_size` — its column in the gutter is exactly that wide.
     ///
-    /// A fraction and not a width, for the reason `ui_font_scale` is one: the
+    /// A fraction and not a width, for the reason `note_font_scale` is one: the
     /// gutter is read *beside* the line numbers, and a mark that stayed eleven
     /// points while the code went to twenty-eight is a mark that shrank. Every
     /// column of the gutter is the size of the digits next to it, at any font.
@@ -324,11 +337,10 @@ impl Default for Metrics {
             shadow_width: 6.0,
             item_spacing: 6.0,
             button_padding: Edges::symmetric(3.0, 6.0),
-            // Three quarters: 10.5 points of chrome against the default
-            // 14-point editor, within half a point of where the fixed sizes it
-            // replaces already sat. A fraction this file can hold exactly —
-            // 0.8 is not one, and would be written back as 0.800000011920929.
-            ui_font_scale: 0.75,
+            // Where the chrome's fixed sizes sat before there was a number for
+            // them, and the zoom is what moves it.
+            ui_font_size: 11.0,
+            note_font_scale: 0.75,
 
             tabbar_height: 30.0,
             // Air above the tabs and none below: the gap under them is what
@@ -517,10 +529,13 @@ impl Metrics {
         self.shadow_width = self.shadow_width.clamp(0.0, 40.0);
         self.item_spacing = self.item_spacing.clamp(0.0, 40.0);
         self.button_padding = edges(self.button_padding);
-        // Never larger than the code — chrome that shouts over the document is
-        // the thing this is a fraction for — and never so small that the status
-        // line becomes a grey smudge at a readable font size.
-        self.ui_font_scale = self.ui_font_scale.clamp(0.4, 1.0);
+        // Readable at all, and never so large that the status line and the tab
+        // bar take the window off the document.
+        self.ui_font_size = self.ui_font_size.clamp(6.0, 32.0);
+        // Never larger than the code it annotates — a complaint that shouts
+        // over the word it is about is the thing this is a fraction for — and
+        // never so small that it is a smudge beside a readable font.
+        self.note_font_scale = self.note_font_scale.clamp(0.4, 1.0);
 
         self.tabbar_height = self.tabbar_height.clamp(16.0, 120.0);
         self.tabbar_padding = edges(self.tabbar_padding);
@@ -671,7 +686,8 @@ pub const DOCS: &[(&str, &str)] = &[
     ("shadow_width", "How far the gutter and the minimap shade the text they are drawn over, in place of a rule between them. 0 leaves them meeting with nothing between."),
     ("item_spacing", "Space between two things laid out side by side anywhere in the chrome."),
     ("button_padding", "Air inside an ordinary button."),
-    ("ui_font_scale", "How big the text in the chrome is — tabs, sidebar, status line, menus, popups — as a fraction of the editor's font_size, so turning the code up turns the rest up with it."),
+    ("ui_font_size", "How big the text in the chrome is — tabs, sidebar, status line, menus, dialogs, a popup's title bar — in points. It follows zoom in settings.json, like every other size here, and not the editor's font_size: turning the code up leaves the interface where it is."),
+    ("note_font_scale", "How big text about the code is — the prose checker's complaint under a squiggle — as a fraction of the editor's font_size, so the one thing read at the same moment as a word grows with the word."),
     ("tabbar_height", "Height of the tab strip."),
     ("tabbar_padding", "Air around the tabs inside that strip. Nothing below them, which is where a tab meets the document — and the top one is not paid while the window is maximized or fullscreen, so a tab reaches the edge of the screen there."),
     ("tab_padding", "Air inside one tab, around its name. Wider on the left than on the right on purpose: the right is measured to the close square, which is a box larger than the dot or the cross drawn inside it, so an equal number leaves the name looking flush against the edge while the mark looks spaced."),
