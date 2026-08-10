@@ -170,66 +170,85 @@ impl Trail {
         self.cursor = self.entries.len() - 1;
     }
 
-    /// The place before this one. Going back is deliberate, so the place being
-    /// left stops being provisional: forward has to be able to return to it.
-    pub fn back(&mut self) -> Option<&Place> {
-        self.step(self.cursor.checked_sub(1)?)
+    /// The place before this one, and the one after it.
+    ///
+    /// `reachable` says whether an entry is still somewhere this window can
+    /// go: a place in a view it no longer holds — a tab dragged next door — is
+    /// not, and is *dropped as it is walked past* rather than stepped onto. So
+    /// one press moves one place, always, and a dead entry cannot answer a
+    /// press with nothing happening.
+    pub fn back(&mut self, reachable: Here) -> Option<&Place> {
+        self.walk(true, &|_| true, reachable)
     }
 
-    pub fn forward(&mut self) -> Option<&Place> {
-        let next = self.cursor + 1;
-        if next >= self.entries.len() {
-            return None;
-        }
-        self.step(next)
+    pub fn forward(&mut self, reachable: Here) -> Option<&Place> {
+        self.walk(false, &|_| true, reachable)
     }
 
     /// The same, skipping the places in the file we are already in: what the
     /// modified chord walks. `mine` says whether an entry is in that file.
-    pub fn back_across(&mut self, mine: Here) -> Option<&Place> {
-        let target = self.entries[..self.cursor]
-            .iter()
-            .rposition(|place| !mine(place))?;
-        self.step(target)
+    pub fn back_across(&mut self, mine: Here, reachable: Here) -> Option<&Place> {
+        self.walk(true, &|place| !mine(place), reachable)
     }
 
-    pub fn forward_across(&mut self, mine: Here) -> Option<&Place> {
-        let target = self
-            .entries
-            .iter()
-            .enumerate()
-            .skip(self.cursor + 1)
-            .find(|(_, place)| !mine(place))
-            .map(|(index, _)| index)?;
-        self.step(target)
+    pub fn forward_across(&mut self, mine: Here, reachable: Here) -> Option<&Place> {
+        self.walk(false, &|place| !mine(place), reachable)
     }
 
     /// The last place text was changed, before this one: what `Go to Last
     /// Edit` walks. Pressing it again steps to the one before that, because
     /// the cursor is left where it landed.
-    pub fn back_edited(&mut self) -> Option<&Place> {
-        let target = self.entries[..self.cursor]
-            .iter()
-            .rposition(|place| place.edited)?;
-        self.step(target)
+    pub fn back_edited(&mut self, reachable: Here) -> Option<&Place> {
+        self.walk(true, &|place| place.edited, reachable)
     }
 
+    /// One step, in one direction, to the nearest place `want` accepts.
+    ///
+    /// The cursor moves only onto a place we are actually going to: an entry
+    /// that is not reachable any more is removed here, as it is passed, and
+    /// the walk carries on from where it was. Leaving the cursor on something
+    /// unreachable and letting the caller retry is what put it on a place
+    /// nobody had gone to, and made a press of forward do nothing.
+    ///
+    /// Bounded by the trail, which is capped, and only ever walked on a press.
+    fn walk(&mut self, back: bool, want: Here, reachable: Here) -> Option<&Place> {
+        let mut index = self.cursor;
+        let found = loop {
+            index = match back {
+                true => index.checked_sub(1)?,
+                false => index + 1,
+            };
+            if index >= self.entries.len() {
+                return None;
+            }
+            if !reachable(&self.entries[index]) {
+                self.entries.remove(index);
+                // Everything above what went has slid down one, so the cursor
+                // moves with it, and going forward the next candidate is now
+                // *at* this index rather than after it.
+                if self.cursor > index {
+                    self.cursor -= 1;
+                }
+                if !back {
+                    index -= 1;
+                }
+                continue;
+            }
+            if want(&self.entries[index]) {
+                break index;
+            }
+        };
+        self.step(found)
+    }
+
+    /// Going somewhere is deliberate, so the place being left stops being
+    /// provisional: forward has to be able to return to it.
     fn step(&mut self, to: usize) -> Option<&Place> {
         if let Some(head) = self.entries.get_mut(self.cursor) {
             head.provisional = false;
         }
         self.cursor = to;
         self.entries.get(self.cursor)
-    }
-
-    /// Drop the entry the cursor is on — a file that is no longer there — and
-    /// leave the cursor on the one before it, so stepping on continues from
-    /// where it had got to.
-    pub fn drop_here(&mut self) {
-        if self.cursor < self.entries.len() {
-            self.entries.remove(self.cursor);
-        }
-        self.cursor = self.cursor.min(self.entries.len().saturating_sub(1));
     }
 
     /// Move every place in an open document along with an edit. A trail of
@@ -385,6 +404,10 @@ mod tests {
     /// is kept only when it was edited in or jumped away from.
     const NEVER: Duration = Duration::from_secs(3600);
 
+    /// Everywhere is reachable in the tests' world of one file; the one test
+    /// about a place that is not says so for itself.
+    const ANY: &dyn Fn(&Place) -> bool = &|_| true;
+
     /// A jump away, then back. The trail is the two places, and the cursor
     /// walks between them.
     #[test]
@@ -392,10 +415,10 @@ mod tests {
         let mut trail = Trail::default();
         trail.note(at(10), &near(10), true, false, NEVER);
         trail.note(at(500), &near(500), true, false, NEVER);
-        assert_eq!(trail.back().map(line_of), Some(10));
-        assert_eq!(trail.back().map(line_of), None);
-        assert_eq!(trail.forward().map(line_of), Some(500));
-        assert_eq!(trail.forward().map(line_of), None);
+        assert_eq!(trail.back(ANY).map(line_of), Some(10));
+        assert_eq!(trail.back(ANY).map(line_of), None);
+        assert_eq!(trail.forward(ANY).map(line_of), Some(500));
+        assert_eq!(trail.forward(ANY).map(line_of), None);
     }
 
     /// The thing this is for: a hundred little moves inside one function are
@@ -410,8 +433,8 @@ mod tests {
         }
         assert_eq!(trail.entries.len(), 2);
         assert_eq!(line_of(&trail.entries[trail.cursor]), 529);
-        assert_eq!(trail.back().map(line_of), Some(10));
-        assert_eq!(trail.forward().map(line_of), Some(529));
+        assert_eq!(trail.back(ANY).map(line_of), Some(10));
+        assert_eq!(trail.forward(ANY).map(line_of), Some(529));
     }
 
     /// Bouncing between two places does not fill the trail with them: the one
@@ -424,7 +447,7 @@ mod tests {
             trail.note(at(500), &near(500), true, true, NEVER);
         }
         assert_eq!(trail.entries.len(), 2);
-        assert_eq!(trail.back().map(line_of), Some(10));
+        assert_eq!(trail.back(ANY).map(line_of), Some(10));
     }
 
     /// Passing through costs nothing: somewhere you did not edit, did not stay
@@ -438,7 +461,7 @@ mod tests {
         trail.note(at(500), &near(500), false, false, NEVER);
         trail.note(at(560), &near(560), false, false, NEVER);
         assert_eq!(trail.entries.len(), 2, "10, and where we are now");
-        assert_eq!(trail.back().map(line_of), Some(10));
+        assert_eq!(trail.back(ANY).map(line_of), Some(10));
     }
 
     /// But leaving in one move is a jump, and the place jumped from is exactly
@@ -449,8 +472,8 @@ mod tests {
         trail.note(at(10), &near(10), true, true, NEVER);
         trail.note(at(500), &near(500), true, false, NEVER);
         trail.note(at(900), &near(900), true, false, NEVER);
-        assert_eq!(trail.back().map(line_of), Some(500));
-        assert_eq!(trail.back().map(line_of), Some(10));
+        assert_eq!(trail.back(ANY).map(line_of), Some(500));
+        assert_eq!(trail.back(ANY).map(line_of), Some(10));
     }
 
     /// And so is an edit, at once: the moment you change something, this is
@@ -461,7 +484,7 @@ mod tests {
         trail.note(at(10), &near(10), true, true, NEVER);
         trail.note(at(500), &near(500), false, true, NEVER);
         trail.note(at(900), &near(900), false, false, NEVER);
-        assert_eq!(trail.back().map(line_of), Some(500));
+        assert_eq!(trail.back(ANY).map(line_of), Some(500));
     }
 
     /// Going back and then working where you landed must not throw away what
@@ -472,9 +495,9 @@ mod tests {
         let mut trail = Trail::default();
         trail.note(at(10), &near(10), true, true, NEVER);
         trail.note(at(500), &near(500), true, true, NEVER);
-        assert_eq!(trail.back().map(line_of), Some(10));
+        assert_eq!(trail.back(ANY).map(line_of), Some(10));
         trail.note(at(12), &near(12), false, true, NEVER);
-        assert_eq!(trail.forward().map(line_of), Some(500));
+        assert_eq!(trail.forward(ANY).map(line_of), Some(500));
     }
 
     /// Going somewhere *else* after going back is taking the other branch, and
@@ -484,10 +507,10 @@ mod tests {
         let mut trail = Trail::default();
         trail.note(at(10), &near(10), true, true, NEVER);
         trail.note(at(500), &near(500), true, true, NEVER);
-        assert_eq!(trail.back().map(line_of), Some(10));
+        assert_eq!(trail.back(ANY).map(line_of), Some(10));
         trail.note(at(900), &near(900), true, true, NEVER);
-        assert_eq!(trail.forward().map(line_of), None);
-        assert_eq!(trail.back().map(line_of), Some(10));
+        assert_eq!(trail.forward(ANY).map(line_of), None);
+        assert_eq!(trail.back(ANY).map(line_of), Some(10));
     }
 
     /// The last edit is walked past the places that were only read.
@@ -497,8 +520,8 @@ mod tests {
         trail.note(at(10), &near(10), true, true, NEVER);
         trail.note(at(500), &near(500), true, false, NEVER);
         trail.note(at(900), &near(900), true, false, NEVER);
-        assert_eq!(trail.back_edited().map(line_of), Some(10));
-        assert_eq!(trail.back_edited().map(line_of), None);
+        assert_eq!(trail.back_edited(ANY).map(line_of), Some(10));
+        assert_eq!(trail.back_edited(ANY).map(line_of), None);
     }
 
     /// A trail read back from a session is all behind you: the first back is
@@ -510,10 +533,10 @@ mod tests {
             (PathBuf::from("/g"), 200, false),
         ];
         let mut trail = Trail::restored(places);
-        assert_eq!(trail.forward().map(line_of), None, "nothing is ahead");
-        assert_eq!(trail.back().map(line_of), Some(200));
-        assert_eq!(trail.back().map(line_of), Some(10));
-        assert_eq!(trail.back().map(line_of), None);
+        assert_eq!(trail.forward(ANY).map(line_of), None, "nothing is ahead");
+        assert_eq!(trail.back(ANY).map(line_of), Some(200));
+        assert_eq!(trail.back(ANY).map(line_of), Some(10));
+        assert_eq!(trail.back(ANY).map(line_of), None);
     }
 
     /// And working somewhere after coming back does not overwrite the place
@@ -524,7 +547,7 @@ mod tests {
         let mut trail = Trail::restored(places);
         trail.note(at(900), &near(900), true, true, NEVER);
         assert_eq!(trail.entries.len(), 2);
-        assert_eq!(trail.back().map(line_of), Some(10));
+        assert_eq!(trail.back(ANY).map(line_of), Some(10));
     }
 
     /// Closing a tab must not shuffle a cursor that is past the end: the
@@ -537,7 +560,51 @@ mod tests {
             (PathBuf::from("/g"), 200, false),
         ]);
         trail.settle(TabId(7), |_| None);
-        assert_eq!(trail.back().map(line_of), Some(200));
+        assert_eq!(trail.back(ANY).map(line_of), Some(200));
+    }
+
+    /// A place this window cannot reach any more — a tab dragged into the
+    /// window next door — is dropped as it is walked past, not stepped onto.
+    /// One press moves one place, in both directions: the cursor landing on a
+    /// dead entry made forward answer a press by doing nothing at all, and
+    /// left the trail claiming the caret was somewhere it had never been.
+    #[test]
+    fn a_place_that_cannot_be_reached_is_walked_past() {
+        let mut trail = Trail::default();
+        for line in [10usize, 200, 400, 600] {
+            trail.note(at(line), &near(line), true, true, NEVER);
+        }
+        // The middle two are gone from this window.
+        let alive: &dyn Fn(&Place) -> bool =
+            &|place| !matches!(line_of(place), 200 | 400);
+
+        assert_eq!(trail.back(alive).map(line_of), Some(10), "one press, one place");
+        assert_eq!(trail.entries.len(), 2, "and the dead ones are gone");
+        assert_eq!(trail.forward(alive).map(line_of), Some(600));
+        assert_eq!(trail.forward(alive).map(line_of), None);
+        // Which is where we are: back from here is the place before it.
+        assert_eq!(trail.back(alive).map(line_of), Some(10));
+    }
+
+    /// The same going forward, when the dead one is the entry a press would
+    /// have landed on: it is removed and the press carries on to the next.
+    #[test]
+    fn forward_past_a_dead_place_still_moves() {
+        let mut trail = Trail::default();
+        for line in [10usize, 200, 400] {
+            trail.note(at(line), &near(line), true, true, NEVER);
+        }
+        let all: &dyn Fn(&Place) -> bool = &|_| true;
+        assert_eq!(trail.back(all).map(line_of), Some(200));
+        assert_eq!(trail.back(all).map(line_of), Some(10));
+        // 200 has gone while we were down here.
+        let alive: &dyn Fn(&Place) -> bool = &|place| line_of(place) != 200;
+        assert_eq!(
+            trail.forward(alive).map(line_of),
+            Some(400),
+            "the press moves to the next place there is"
+        );
+        assert_eq!(trail.forward(alive).map(line_of), None);
     }
 
     #[test]

@@ -6227,57 +6227,61 @@ impl AppState {
     /// the same list read past a few entries rather than a second list that
     /// could disagree with it.
     fn navigate(&mut self, back: bool, across: bool, edits: bool, w: &Workers) {
-        // A place whose view has gone from this window is dropped and the walk
-        // carries on from there, so a tab dragged next door cannot leave a
-        // step that does nothing. Bounded by the trail, which is capped.
-        for _ in 0..jumps::LIMIT {
-            let mine = self.here().and_then(|s| self.docs.get(s.doc)).and_then(|d| d.path.clone());
-            let here = self.here().map(|s| s.doc);
-            let target = self.with_trail(|trail, state| {
-                let ours = |place: &jumps::Place| match &place.at {
-                    jumps::At::Open { view, .. } => {
-                        state.views.get(view).map(|v| v.doc) == here
-                    }
-                    jumps::At::Closed { path, .. } => Some(path.as_path()) == mine.as_deref(),
-                };
-                match (back, across, edits) {
-                    (_, _, true) => trail.back_edited(),
-                    (true, false, _) => trail.back(),
-                    (false, false, _) => trail.forward(),
-                    (true, true, _) => trail.back_across(&ours),
-                    (false, true, _) => trail.forward_across(&ours),
-                }
-                .cloned()
-            });
-            let Some(place) = target.flatten() else {
-                self.set_status(match (back, edits) {
-                    (_, true) => "no earlier edit",
-                    (true, _) => "no earlier place",
-                    (false, _) => "no later place",
-                });
-                return;
+        let now = self.here();
+        let doc = now.map(|s| s.doc);
+        let path = doc.and_then(|doc| self.docs.get(doc)).and_then(|d| d.path.clone());
+        let target = self.with_trail(|trail, state| {
+            let ours = |place: &jumps::Place| match &place.at {
+                jumps::At::Open { view, .. } => state.views.get(view).map(|v| v.doc) == doc,
+                jumps::At::Closed { path: p, .. } => Some(p.as_path()) == path.as_deref(),
             };
-            if self.go_to_place(&place, w) {
-                return;
+            // A place in a view this window does not hold is not somewhere it
+            // can go: the tab was dragged next door, where going back to it is
+            // that window's to do. A file is always reachable — opening one is
+            // what `open_path` is for, whether or not anything holds it now.
+            let reachable = |place: &jumps::Place| match &place.at {
+                jumps::At::Open { view, .. } => state.shows_view(*view),
+                jumps::At::Closed { .. } => true,
+            };
+            match (back, across, edits) {
+                (_, _, true) => trail.back_edited(&reachable),
+                (true, false, _) => trail.back(&reachable),
+                (false, false, _) => trail.forward(&reachable),
+                (true, true, _) => trail.back_across(&ours, &reachable),
+                (false, true, _) => trail.forward_across(&ours, &reachable),
             }
-            self.with_trail(|trail, _| trail.drop_here());
-        }
+            .cloned()
+        });
+        let Some(place) = target.flatten() else {
+            self.set_status(match (back, edits) {
+                (_, true) => "no earlier edit",
+                (true, _) => "no earlier place",
+                (false, _) => "no later place",
+            });
+            return;
+        };
+        self.go_to_place(&place, w);
     }
 
-    /// Put the caret in a place off the trail. `false` when the place is not
-    /// reachable from this window any more and the walk should step past it.
-    fn go_to_place(&mut self, place: &jumps::Place, w: &Workers) -> bool {
+    /// Whether this window is showing a view: one of its tabs, or one of the
+    /// popups hanging off them.
+    fn shows_view(&self, view: TabId) -> bool {
+        self.win().tabs.iter().any(|t| t.id == view)
+            || self.win().popups.iter().any(|p| p.id == view)
+    }
+
+    /// Put the caret in a place off the trail. Whether the place is one this
+    /// window can reach was settled by the walk that chose it — an entry it
+    /// cannot is dropped there rather than stepped onto.
+    fn go_to_place(&mut self, place: &jumps::Place, w: &Workers) {
         match &place.at {
             jumps::At::Open { view, pos } => {
                 // It is a *view*, so it may be a popup of this window rather
                 // than a tab. Show whatever holds it before moving the caret,
                 // or the caret would move somewhere nobody is looking. A popup
                 // is already on top.
-                let shown = self.win().tabs.iter().position(|t| t.id == *view);
-                if let Some(index) = shown {
+                if let Some(index) = self.win().tabs.iter().position(|t| t.id == *view) {
                     self.win_mut().active_tab = Some(index);
-                } else if !self.win().popups.iter().any(|p| p.id == *view) {
-                    return false;
                 }
                 // The document may have shrunk under a trail that was mapped
                 // through every edit; clamping is what keeps "mapped" from
@@ -6288,16 +6292,13 @@ impl AppState {
                     .and_then(|v| self.docs.get(v.doc))
                     .map(|d| d.len_chars())
                     .unwrap_or(0);
-                let Some(editor) = self.views.get_mut(view) else {
-                    return false;
-                };
+                let Some(editor) = self.views.get_mut(view) else { return };
                 editor.set_cursor((*pos).min(len), false);
                 // Arriving, not walking: the place goes in the middle of the
                 // view with what was around it, which is what makes going back
                 // feel like returning to the work rather than to a line.
                 editor.center_cursor = true;
                 self.say_where(place);
-                true
             }
             // A file this window no longer holds open is still a place it was
             // working in: the way back to it is the way anything is opened,
@@ -6314,7 +6315,6 @@ impl AppState {
                     w,
                 );
                 self.say_where(place);
-                true
             }
         }
     }
@@ -14301,7 +14301,7 @@ mod tests {
         // last place you were, and it walks on in the order they were left.
         let mut back = jumps::Trail::restored(saved);
         assert_eq!(
-            back.back().map(|place| place.at.clone()),
+            back.back(&|_| true).map(|place| place.at.clone()),
             Some(jumps::At::Closed {
                 path: PathBuf::from("/tmp/other.rs"),
                 line: 60,
@@ -14309,14 +14309,14 @@ mod tests {
             "last night's last place, not the one before it"
         );
         assert_eq!(
-            back.back().map(|place| place.at.clone()),
+            back.back(&|_| true).map(|place| place.at.clone()),
             Some(jumps::At::Closed {
                 path: PathBuf::from("/tmp/other.rs"),
                 line: 0,
             }),
         );
         assert_eq!(
-            back.back().map(|place| place.at.clone()),
+            back.back(&|_| true).map(|place| place.at.clone()),
             Some(jumps::At::Closed {
                 path: state.docs[state.views[&first].doc].path.clone().unwrap(),
                 line: 0,
