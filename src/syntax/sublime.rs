@@ -1650,6 +1650,109 @@ contexts:
         );
     }
 
+    /// Pushing two contexts that both clear scopes clears once each, not twice
+    /// at the start — the fifth of the six.
+    ///
+    /// Sublime's example and its verdict: "The `clear_scopes` values of all
+    /// target contexts are added up and applied before applying the
+    /// `meta_scope` and `meta_content_scope` of any targets. Thus, the text
+    /// `abc` will be scoped `meta.ctx2 meta.ctx3 identifier`, instead of the
+    /// correct scope `source.lang meta.ctx3 identifier`."
+    ///
+    /// Read that carefully and the correct answer is just the obvious one done
+    /// in order: clear one, push `meta.ctx2`, clear one — which takes
+    /// `meta.ctx2` straight back off — push `meta.ctx3`.
+    ///
+    /// **`syntect` never had this bug**, so there is nothing here to gate on
+    /// the version: it walks the pushed contexts in order and emits a `Clear`
+    /// and then the `meta_scope` for each, which is the version 2 answer. A
+    /// version 1 definition therefore gets the version 2 behaviour for this
+    /// one, and that is the right way round — the alternative is writing a bug
+    /// into the parser so that definitions which never noticed it can have it
+    /// back.
+    ///
+    /// What this test is for is that it stays that way. Nothing else in the
+    /// file would notice if a later change started summing the clears, and the
+    /// symptom would be a whole file losing the scope of the language it is
+    /// written in.
+    #[test]
+    fn the_clears_of_several_pushed_contexts_are_never_added_up() {
+        let (one, two) = both_readings(
+            "name: Clearer
+scope: source.lang
+file_extensions: [clearer]
+contexts:
+  main:
+    - meta_content_scope: meta.main
+    - match: '[a-zA-Z0-9]+\\b'
+      scope: identifier
+      push:
+        - context2
+        - context3
+  context2:
+    - meta_scope: meta.ctx2
+    - clear_scopes: 1
+  context3:
+    - meta_scope: meta.ctx3
+    - clear_scopes: 1
+    - match: \\n
+      pop: true
+",
+        );
+        let at = |set: &SyntaxSet| stack_at(set, "Clearer", "abc 1\n", "identifier");
+        assert_eq!(
+            at(&two),
+            "source.lang meta.ctx3 identifier",
+            "version 2 has to come out the way Sublime says"
+        );
+        assert_eq!(
+            at(&one),
+            "source.lang meta.ctx3 identifier",
+            "a version 1 definition gets the same answer here, because this \
+             parser never had the bug — Sublime's version 1 would say \
+             meta.ctx2 meta.ctx3 identifier"
+        );
+    }
+
+    /// A capture group is scoped wherever in the match it landed — the sixth
+    /// of the six, and another this parser never had.
+    ///
+    /// The one `md/syntax.md` missed: the documentation lists *six* corrections
+    /// under version 2, not five. Sublime's example is `(?:(x)|(y))+` over
+    /// `yx`, where group 1 matches text that comes *after* group 2's, and in
+    /// version 1 "`x` will not get scoped `identifier.x`".
+    ///
+    /// `syntect` sorts the capture ops by where they landed rather than by
+    /// group number, so both are scoped. Pinned rather than gated, for the
+    /// same reason as the clears above.
+    #[test]
+    fn a_capture_is_scoped_wherever_in_the_match_it_landed() {
+        let (one, two) = both_readings(
+            "name: Captures
+scope: source.lang
+file_extensions: [captures]
+contexts:
+  main:
+    - match: '(?:(x)|(y))+'
+      captures:
+        1: identifier.x
+        2: identifier.y
+",
+        );
+        for (reading, set) in [("version 1", &one), ("version 2", &two)] {
+            assert_eq!(
+                stack_at(set, "Captures", "yx\n", "identifier.x"),
+                "source.lang identifier.x",
+                "{reading}: the lower-numbered group matched later and lost its scope"
+            );
+            assert_eq!(
+                stack_at(set, "Captures", "yx\n", "identifier.y"),
+                "source.lang identifier.y",
+                "{reading}: and the other one has to still be there"
+            );
+        }
+    }
+
     /// A definition that reads a word two ways, and abandons the first when it
     /// turns out to be wrong. The shape CSS uses to tell a property from a
     /// selector, in twenty lines.
