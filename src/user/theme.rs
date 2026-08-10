@@ -393,7 +393,7 @@ impl Default for Metrics {
             scrollbar_width: 9.0,
             minimap_width: 60.0,
             minimap_row: 3.0,
-            minimap_column: 1.5,
+            minimap_column: 1.0,
 
             popup_rounding: 4.0,
             popup_padding: Edges::all(6.0),
