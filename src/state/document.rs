@@ -50,6 +50,10 @@ pub struct Transaction {
     /// Belongs to this run and is never written down — a history read back
     /// from `undo.bin` is renumbered as it is adopted.
     pub id: u64,
+    /// What the edits weigh, kept beside them: it is asked for on every
+    /// keystroke that records, undoes or redoes, and a transaction that has
+    /// been joined into a hundred times must not be re-added every time.
+    bytes: usize,
     /// The view whose carets these are: the one that made the edit.
     ///
     /// A document can be open in several views, and the carets in a
@@ -70,7 +74,11 @@ impl Transaction {
     /// text it put in. Everything else about a transaction is a handful of
     /// integers, and the strings are what can be a megabyte.
     pub fn weight(&self) -> usize {
-        self.edits
+        self.bytes
+    }
+
+    fn weigh(edits: &[Edit]) -> usize {
+        edits
             .iter()
             .map(|e| e.removed.len() + e.inserted.len())
             .sum()
@@ -84,7 +92,14 @@ impl Transaction {
         before: Vec<Caret>,
         after: Vec<Caret>,
     ) -> Transaction {
-        Transaction { edits, before, after, id: 0, view }
+        Transaction {
+            bytes: Transaction::weigh(&edits),
+            edits,
+            before,
+            after,
+            id: 0,
+            view,
+        }
     }
 }
 
@@ -1312,7 +1327,15 @@ impl Document {
                 kind == group
                     && (group == Grouping::Reloading || now.duration_since(at) < GROUP_IDLE)
             })
-            && self.undo.last().is_some_and(|last| last.after == tx.before);
+            && self.undo.last().is_some_and(|last| {
+                // A run that has already reached the ceiling stops taking
+                // more. Joining is what makes one action out of many, and
+                // [`trim`] never drops the newest step — so a run that goes on
+                // for ever is a step that grows for ever and can never be let
+                // go of. Ending it here leaves an ordinary step behind, which
+                // the ceiling can then drop like any other.
+                last.bytes <= MAX_HISTORY_BYTES && last.after == tx.before
+            });
         self.open_group = Some((group, now));
         self.redo.clear();
         if joins {
@@ -1321,6 +1344,7 @@ impl Document {
             let last = self.undo.last_mut().expect("checked by `joins`");
             last.edits.extend(tx.edits);
             last.after = tx.after;
+            last.bytes += added;
             self.undo_bytes += added;
             // A joined transaction leaves the buffer somewhere it has not been
             // before, so it is a new state even though the stack is the same
@@ -1460,6 +1484,47 @@ mod tests {
         assert_eq!(d.undo_bytes, d.undo.iter().map(Transaction::weight).sum::<usize>());
         d.redo();
         assert_eq!(d.undo_bytes, d.undo.iter().map(Transaction::weight).sum::<usize>());
+    }
+
+    /// A run that never ends is a step that never stops growing. Joining
+    /// makes one action out of many, and the newest step is never dropped —
+    /// so without an end to the run, a file rewritten under an idle buffer all
+    /// afternoon becomes one transaction the ceiling cannot touch.
+    #[test]
+    fn a_run_that_reaches_the_ceiling_stops_taking_more() {
+        let mut d = doc("");
+        let big = "x".repeat(MAX_HISTORY_BYTES / 4);
+        for n in 0..12 {
+            let at = d.text.len_chars();
+            let edit = Edit { start: at, removed: String::new(), inserted: big.clone() };
+            d.apply_edit(&edit);
+            d.record_as(
+                Transaction::new(None, vec![edit], Vec::new(), Vec::new()),
+                Grouping::Reloading,
+            );
+            assert!(
+                d.undo_bytes <= 2 * MAX_HISTORY_BYTES,
+                "write {n}: {} bytes of history",
+                d.undo_bytes
+            );
+        }
+        // The run ended and started again rather than growing without end, so
+        // what is on the stack is a step the ceiling can let go of — which is
+        // what it then did, twelve writes of a quarter of it leaving one
+        // ordinary step behind rather than one that is three times the
+        // ceiling and undroppable.
+        assert!(!d.undo.is_empty());
+        assert!(d.undo_bytes <= 2 * MAX_HISTORY_BYTES);
+        assert_eq!(
+            d.undo_bytes,
+            d.undo.iter().map(Transaction::weight).sum::<usize>(),
+            "the running total is what the stack actually holds"
+        );
+        // And what is left is still a history: the last writes come back off
+        // in one step, as a run.
+        let before = d.text.len_chars();
+        d.undo();
+        assert!(d.text.len_chars() < before);
     }
 
     /// One step is never dropped for being too heavy. A ceiling that leaves
