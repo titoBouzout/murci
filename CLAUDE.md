@@ -370,6 +370,9 @@ assets/           laid out as the user folder is, so a template and the file it
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
   desktop/        text-editor.{desktop,svg}: Linux desktop integration
+vendor/           one dependency of ours: `egui-winit` with nine lines changed,
+                  so Ctrl+V is visible when the clipboard holds files and no
+                  text. `vendor/PATCH.md` is why, and how to move it forward.
 ```
 
 The two roots line up on purpose: `assets/shortcuts/keymap.json` is written to

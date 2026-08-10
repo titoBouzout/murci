@@ -69,3 +69,15 @@ wl-clipboard-rs = "0.9.3"
 # call this needs cannot be made by running `gdbus`. Must stay on the version
 # eframe resolves, or two D-Bus stacks would be built.
 zbus = "5.18.0"
+
+# One dependency is ours, by two lines: `egui-winit` swallows Ctrl+V and hands
+# the program nothing at all when the clipboard holds no *text* — which is what
+# a file manager's copy leaves — so a paste of files could not be seen, let
+# alone bound. The vendored copy lets the key event through in that one case.
+# Everything else in it is upstream, byte for byte.
+#
+# `vendor/PATCH.md` says how to move it to a new version: the change is nine
+# lines in one function, and re-applying it is a minute's work. It must stay on
+# the exact version eframe resolves, or cargo builds two of them.
+[patch.crates-io]
+egui-winit = { path = "vendor/egui-winit" }

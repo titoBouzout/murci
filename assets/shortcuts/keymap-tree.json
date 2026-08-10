@@ -28,10 +28,11 @@
   // pointed at, they act on what is picked there.
   { "keys": "f2", "command": "rename" },
   { "keys": "delete", "command": "delete" },
-  // Ctrl+V works here only when the clipboard is holding text as well as
-  // files, because the backend swallows that chord and hands us what it read
-  // as text — nothing, for a file manager's copy. Shift+Insert is the one that
-  // always arrives, and it is what to press after copying in a file manager.
+  // The three verbs about files, on both the chords people press for them.
+  // Ctrl+V reaches this map whichever the clipboard is holding — files, or
+  // text as well as files — because `vendor/egui-winit` lets the chord through
+  // when the backend has no text to paste, which is exactly the case a file
+  // manager's copy leaves behind.
   { "keys": "ctrl+x", "command": "cut_files" },
   { "keys": "ctrl+c", "command": "copy_files" },
   { "keys": "ctrl+v", "command": "paste_files" },
