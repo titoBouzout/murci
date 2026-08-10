@@ -350,6 +350,13 @@ pub enum Grouping {
     Deleting,
     /// Delete, which eats forwards and so cannot be the same run as backspace.
     DeletingForward,
+    /// The file being rewritten under the buffer. Joins to another of itself
+    /// and to nothing else, and — alone among these — without a clock: what
+    /// separates two runs of typing is a pause, and nobody typed here. Two
+    /// writes by a build with nothing from the user in between are one state
+    /// the user never saw, so they are one step back to the text they last
+    /// touched, whether the writes were a second or an hour apart.
+    Reloading,
     /// A colour being dragged around the wheel. A hundred writes of the same
     /// four characters is one thing the user did, and one thing to undo — and
     /// the wheel is not the keyboard, so nothing else can arrive in the middle
@@ -1301,9 +1308,10 @@ impl Document {
         let now = std::time::Instant::now();
         tx.id = self.mint();
         let joins = group != Grouping::Alone
-            && self
-                .open_group
-                .is_some_and(|(kind, at)| kind == group && now.duration_since(at) < GROUP_IDLE)
+            && self.open_group.is_some_and(|(kind, at)| {
+                kind == group
+                    && (group == Grouping::Reloading || now.duration_since(at) < GROUP_IDLE)
+            })
             && self.undo.last().is_some_and(|last| last.after == tx.before);
         self.open_group = Some((group, now));
         self.redo.clear();

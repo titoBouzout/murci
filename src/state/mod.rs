@@ -3409,7 +3409,7 @@ impl AppState {
                     // against the text that has just gone.
                     true => doc.record_as(
                         document::Transaction::new(None, vec![splice], Vec::new(), Vec::new()),
-                        document::Grouping::Alone,
+                        document::Grouping::Reloading,
                     ),
                     false => {
                         doc.forget_history();
@@ -14815,6 +14815,48 @@ mod tests {
         assert_eq!(state.docs[doc].text.to_string(), "// a\nfn main() {}\n");
         assert_eq!(state.views[&other].carets()[0].cursor, 0, "its own caret, not the other view's");
         assert_eq!(state.views[&tab].carets()[0].cursor, at, "and the other view kept its own");
+    }
+
+    /// A file rewritten twice with nothing from the user in between is one
+    /// state the user never saw. One Ctrl+Z goes back to the text they last
+    /// touched, not to the middle of somebody else's build.
+    #[test]
+    fn reloads_with_nothing_between_them_are_one_step_back() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("// mine\n".into()) }, &w);
+        let mine = state.docs[doc].text.to_string();
+
+        for (n, text) in ["fn main() { 1 }\n", "fn main() { 2 }\n"].iter().enumerate() {
+            state.apply(
+                Action::FileReloaded {
+                    path: path.clone(),
+                    text: (*text).into(),
+                    disk: Some(n as u64 + 1),
+                },
+                &w,
+            );
+        }
+        assert_eq!(state.docs[doc].text.to_string(), "fn main() { 2 }\n");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            mine,
+            "past both writes, to the text the user last touched"
+        );
+
+        // But something the user did between two writes is a boundary, and
+        // each side of it is its own step.
+        state.apply(Action::Redo { tab }, &w);
+        state.apply(Action::Edit { tab, op: EditOp::Paste("// again\n".into()) }, &w);
+        let again = state.docs[doc].text.to_string();
+        state.apply(
+            Action::FileReloaded { path, text: "fn main() { 3 }\n".into(), disk: Some(3) },
+            &w,
+        );
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), again, "only the last write");
     }
 
     /// The cheap case stays cheap. A clean buffer nobody has typed in has no
