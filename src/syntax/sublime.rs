@@ -1600,6 +1600,56 @@ contexts:
         );
     }
 
+    /// A `set` does not give the matched text the `meta_content_scope` of the
+    /// context it is leaving — the second of the six.
+    ///
+    /// Sublime's example and its verdict: `(` "should get the scope
+    /// `meta.function.params punctuation.section.group.begin`. Instead it gets
+    /// the incorrect scope `meta.function meta.function.params
+    /// punctuation.section.group.begin`." A `set` is a pop and a push, and a
+    /// `pop` does not do this — the inconsistency is the bug.
+    ///
+    /// The context's `meta_scope` is a different thing and stays: a `pop`
+    /// keeps that on the text it matched, so a `set` does too.
+    #[test]
+    fn version_two_does_not_give_a_set_the_scope_of_the_context_it_leaves() {
+        let (one, two) = both_readings(
+            "name: Setter
+scope: source.lang
+file_extensions: [setter]
+contexts:
+  main:
+    - match: '(?=[a-zA-Z0-9_])'
+      push: function
+  function:
+    - meta_content_scope: meta.function
+    - match: '[a-zA-Z0-9_]+'
+      scope: variable.function
+    - match: \\(
+      scope: punctuation.section.group.begin
+      set: function-params
+  function-params:
+    - meta_scope: meta.function.params
+    - match: \\)
+      scope: punctuation.section.group.end
+      pop: true
+",
+        );
+        let at = |set: &SyntaxSet| {
+            stack_at(set, "Setter", "abc()\n", "punctuation.section.group.begin")
+        };
+        assert!(
+            at(&one).contains("meta.function meta.function.params"),
+            "version 1 is meant to carry the scope of the context being left: {}",
+            at(&one)
+        );
+        assert_eq!(
+            at(&two),
+            "source.lang meta.function.params punctuation.section.group.begin",
+            "the scope of the context the set left is still on the matched text"
+        );
+    }
+
     /// A definition that reads a word two ways, and abandons the first when it
     /// turns out to be wrong. The shape CSS uses to tell a property from a
     /// selector, in twenty lines.

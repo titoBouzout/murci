@@ -841,6 +841,22 @@ impl ParseState {
                 let is_set = matches!(*match_op, MatchOperation::Set(_));
                 // a match pattern that "set"s keeps the meta_content_scope and meta_scope from the previous context
                 if initial {
+                    // TEXT-EDITOR FORK: version 2 fix, "Match Pattern with
+                    // `set` and `meta_content_scope`". A `set` is a pop and a
+                    // push, and a `pop` does not give the text it matched the
+                    // `meta_content_scope` of the context it leaves — this is
+                    // where a `set` stops doing it too. Taken off here, before
+                    // the token, rather than at the end of it with everything
+                    // else the set rearranges.
+                    //
+                    // `meta_scope` is a different thing and stays: a `pop`
+                    // keeps that on the text it matched, so a `set` does too.
+                    if is_set && version >= 2 && !cur_context.meta_content_scope.is_empty() {
+                        ops.push((
+                            index,
+                            ScopeStackOp::Pop(cur_context.meta_content_scope.len()),
+                        ));
+                    }
                     if is_set && cur_context.clear_scopes.is_some() {
                         // cleared scopes from the old context are restored immediately
                         ops.push((index, ScopeStackOp::Restore));
@@ -896,8 +912,14 @@ impl ParseState {
 
                         // also pop off the original context's meta scopes
                         if is_set {
-                            num_to_pop +=
-                                cur_context.meta_content_scope.len() + cur_context.meta_scope.len();
+                            num_to_pop += cur_context.meta_scope.len();
+                            // TEXT-EDITOR FORK: in version 2 the content scope
+                            // came off before the token, above, and popping it
+                            // twice would take a scope that belongs to whatever
+                            // is underneath.
+                            if version < 2 {
+                                num_to_pop += cur_context.meta_content_scope.len();
+                            }
                         }
 
                         // do all the popping as one operation
