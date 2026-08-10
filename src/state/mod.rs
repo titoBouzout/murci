@@ -17416,58 +17416,85 @@ mod tests {
         assert!(down.to_action(&state).is_none());
     }
 
-    /// Ctrl+X, Ctrl+C and Ctrl+V reach a map that binds them, though the
-    /// backend never sends them as keys — it turns them into `Cut`, `Copy` and
-    /// `Paste` events and drops the press. The sidebar binds all three, so
-    /// without this its cut did nothing at all.
+    /// Where each of the three clipboard events belongs, which is the whole of
+    /// why pasting text in the editor once stopped working.
     ///
-    /// And what a chord fires is resolved against the map's target, not
-    /// against nothing: the sidebar's `cut_files` is the rows that are picked.
+    /// The backend hands them to us instead of the key press. The sidebar has
+    /// no other way to hear them, so its map reads them as chords. The
+    /// editor's map must not: `Event::Paste` carries the text the buffer is
+    /// waiting for, and a map that claimed it would eat the text *and* send
+    /// `paste` off to ask the clipboard for files, find none, ask the backend
+    /// to paste again, and be handed the same event back — a document that
+    /// never receives what was pasted into it.
     #[test]
-    fn the_clipboard_chords_reach_the_map_that_binds_them() {
-        use crate::keymap::{command, Keymap};
+    fn the_clipboard_events_belong_to_the_sidebar_and_never_to_the_text() {
+        use crate::keymap::command::Target;
+        use crate::keymap::{Command, Keymap};
         let mut state = AppState::default();
-        let root = std::path::PathBuf::from("/p");
+        let root = PathBuf::from("/p");
         state.win_mut().tree.reset(root.clone());
         state
             .win_mut()
             .tree
             .set_selection(vec![Place::new(root.clone(), root.join("a.rs"))]);
 
-        let fire = |state: &AppState, keymap: &Keymap, event: egui::Event| {
+        let fire = |state: &AppState, keymap: &Keymap, event: egui::Event, target: &Target| {
             let ctx = egui::Context::default();
             ctx.begin_pass(egui::RawInput {
                 events: vec![event],
                 ..Default::default()
             });
-            let actions = keymap.dispatch_for(state, &ctx, &command::Target::Selection);
-            let left = ctx.input(|i| i.events.len());
+            let actions = keymap.dispatch_for(state, &ctx, target);
+            let left = ctx.input(|i| i.events.clone());
             let _ = ctx.end_pass();
             (actions, left)
         };
 
-        // The sidebar's map claims it, and the event is taken with it — the
-        // editor behind must not also cut the text it is showing.
-        let (actions, left) = fire(&state, &Keymap::tree(), egui::Event::Cut);
-        assert_eq!(left, 0);
-        assert!(matches!(
-            actions.as_slice(),
-            [Action::FileClipboard { op: ClipOp::Cut, paths }]
-                if paths == &[root.join("a.rs")]
-        ));
+        // The editor's map leaves all three alone — text pasted into a document
+        // reaches the document.
+        for event in [
+            egui::Event::Paste("hello".into()),
+            egui::Event::Cut,
+            egui::Event::Copy,
+        ] {
+            let (actions, left) = fire(&state, &Keymap::default(), event.clone(), &Target::None);
+            assert!(actions.is_empty(), "{event:?} was claimed by the editor's map");
+            assert_eq!(
+                left,
+                [event.clone()],
+                "{event:?} was eaten before the buffer saw it"
+            );
+        }
 
-        // Nothing in `keymap.json` binds it, so there it is left alone and
-        // stays the editor's own reading of the event.
-        let (actions, left) = fire(&state, &Keymap::default(), egui::Event::Cut);
-        assert!(actions.is_empty());
-        assert_eq!(left, 1);
+        // The sidebar's map takes all three, because nothing else in the
+        // sidebar is listening for them and there is no key press to bind.
+        for (event, op) in [
+            (egui::Event::Cut, ClipOp::Cut),
+            (egui::Event::Copy, ClipOp::Copy),
+            (egui::Event::Paste("hello".into()), ClipOp::Paste),
+        ] {
+            let (actions, left) = fire(&state, &Keymap::tree(), event, &Target::Selection);
+            assert!(left.is_empty(), "the sidebar claimed it and left it behind");
+            assert!(matches!(
+                actions.as_slice(),
+                [Action::FileClipboard { op: fired, .. }] if *fired == op
+            ));
+        }
 
-        // And with nothing picked there is nothing to cut, so the sidebar does
-        // not claim it either.
+        // And with nothing picked the sidebar has nothing to act on, so it does
+        // not claim them either — the chord goes on to whatever wants it.
         state.win_mut().tree.set_selection(Vec::new());
-        let (actions, left) = fire(&state, &Keymap::tree(), egui::Event::Cut);
+        let (actions, left) = fire(&state, &Keymap::tree(), egui::Event::Cut, &Target::Selection);
         assert!(actions.is_empty());
-        assert_eq!(left, 1);
+        assert_eq!(left.len(), 1);
+
+        // The key press, meanwhile, is the case the patched backend creates: a
+        // clipboard with files and no text at all. That one *is* bound, in both
+        // maps, and resolves to a paste that asks what the clipboard holds.
+        assert!(matches!(
+            Command::parse("paste", &serde_json::Value::Null),
+            Ok(Command::Paste)
+        ));
     }
 
     /// What was cut is drawn as leaving — the rows named, and everything a cut

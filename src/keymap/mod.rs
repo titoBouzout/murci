@@ -320,39 +320,43 @@ impl Keymap {
                 input.events.retain(|e| !matches!(e, egui::Event::Text(_)));
             }
 
-            // Ctrl+X, Ctrl+C and Ctrl+V never arrive as keys at all: the
-            // backend turns them into `Cut`, `Copy` and `Paste` events and
-            // drops the press, because that is what a text field wants and
-            // because the same three mean the same three on a keyboard that
-            // spells them elsewhere. A map that binds the chord has to be able
-            // to say so anyway — `cut_files` in the sidebar is exactly that —
-            // so the event is read as the chord it is, and taken when
-            // something claims it.
+            // Ctrl+X, Ctrl+C and Ctrl+V do not arrive as keys: the backend
+            // turns them into `Cut`, `Copy` and `Paste` events and drops the
+            // press, because that is what a text field wants. The sidebar has
+            // no text field and no other way to hear them, so its map reads
+            // the events as the chords they are and takes what it claims.
             //
-            // Nothing claims it in `keymap.json`, where cutting text is the
-            // editor's own reading of these events; so this costs one pass over
-            // the frame's events and changes nothing there.
+            // The editor's map must *not*: those events are the editor's own
+            // reading of cut, copy and paste, and a map that claimed
+            // `Event::Paste` would eat the text before the buffer saw it — and
+            // `paste` would ask the clipboard for files, find none, ask the
+            // backend to paste, and be handed the same event again. Ctrl+V
+            // still reaches `keymap.json`, as a key, in the one case there is
+            // no event at all: a clipboard holding files and no text, which is
+            // what `vendor/egui-winit` exists for.
             let mut claimed = Vec::new();
-            input.events.retain(|event| {
-                let key = match event {
-                    egui::Event::Cut => Key::X,
-                    egui::Event::Copy => Key::C,
-                    egui::Event::Paste(_) => Key::V,
-                    _ => return true,
-                };
-                let binding = self.bindings.iter().rev().find(|b| {
-                    b.trigger == Trigger::Key(key)
-                        && Modifiers::COMMAND.matches_exact(b.modifiers)
-                        && b.command.to_action_for(state, target).is_some()
-                });
-                match binding {
-                    Some(binding) => {
-                        claimed.push(binding.command.clone());
-                        false
+            if self.rows_only {
+                input.events.retain(|event| {
+                    let key = match event {
+                        egui::Event::Cut => Key::X,
+                        egui::Event::Copy => Key::C,
+                        egui::Event::Paste(_) => Key::V,
+                        _ => return true,
+                    };
+                    let binding = self.bindings.iter().rev().find(|b| {
+                        b.trigger == Trigger::Key(key)
+                            && Modifiers::COMMAND.matches_exact(b.modifiers)
+                            && b.command.to_action_for(state, target).is_some()
+                    });
+                    match binding {
+                        Some(binding) => {
+                            claimed.push(binding.command.clone());
+                            false
+                        }
+                        None => true,
                     }
-                    None => true,
-                }
-            });
+                });
+            }
             resolved.extend(claimed);
 
             // The side buttons and the wheel are not this map's when it is the

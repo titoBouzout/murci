@@ -1263,4 +1263,165 @@ mod tests {
 
         crate::workers::delete::dir_all(&root).ok();
     }
+
+    /// The same matrix again, but through the *real* clipboard: what this
+    /// editor puts on it, what a file manager puts on it, and what each of
+    /// them then means to a paste. The pure test above says what the decisions
+    /// are; this one says the decisions are made about what is actually there.
+    ///
+    /// Needs a running Wayland compositor and takes the clipboard while it
+    /// runs, so it is asked for by name and run alone:
+    ///
+    /// ```sh
+    /// cargo test -- --ignored --test-threads=1 through_the_real_clipboard
+    /// ```
+    ///
+    /// It restores whatever *text* was on the clipboard when it started. A file
+    /// selection it cannot put back — copy the files again afterwards.
+    #[test]
+    #[ignore]
+    fn every_paste_decides_on_what_is_really_there_through_the_real_clipboard() {
+        let was = Command::new("wl-paste")
+            .args(["--no-newline"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+
+        // Put something on the clipboard the way another program would, and
+        // wait for the compositor to say it is there — a copy is a handshake
+        // with another process, not an assignment.
+        let offer_as = |mime: Option<&str>, payload: &str| {
+            use std::io::Write;
+            let mut copy = Command::new("wl-copy");
+            if let Some(mime) = mime {
+                copy.args(["--type", mime]);
+            }
+            let mut child = copy
+                .stdin(Stdio::piped())
+                // wl-copy outlives us to hold the selection; leaving it our
+                // stdout means whatever reads it never sees the end.
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("wl-copy");
+            child.stdin.as_mut().unwrap().write_all(payload.as_bytes()).unwrap();
+            let _ = child.wait();
+        };
+        let types = || {
+            String::from_utf8_lossy(
+                &Command::new("wl-paste")
+                    .arg("--list-types")
+                    .output()
+                    .expect("wl-paste")
+                    .stdout,
+            )
+            .into_owned()
+        };
+        let settled = |wanted: &str| {
+            for _ in 0..40 {
+                if types().lines().any(|line| line.trim() == wanted) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            false
+        };
+        // The editor's memory of its own last cut answers `read_clipboard`
+        // when the desktop will not, which is exactly what must not be
+        // answering here: every read below is the desktop's.
+        let forget_ours = || {
+            if let Ok(mut slot) = FALLBACK.lock() {
+                *slot = None;
+            }
+        };
+
+        let dir = std::env::temp_dir();
+        // A real file, because one of the readings below asks the disk: text
+        // that looks like paths is only a file selection when the paths are
+        // there, which is what keeps a sentence about `/usr/bin` from being
+        // read as a copy of it.
+        let file = dir.join("a-file-the-clipboard-test-named.rs");
+        std::fs::write(&file, "").unwrap();
+        let view = crate::state::tab::TabId(1);
+        let typed = |action: &Action| match action {
+            Action::Edit { op: crate::state::tab::EditOp::Paste(text), .. } => Some(text.clone()),
+            _ => None,
+        };
+
+        // ---- what a file manager leaves ---------------------------------
+        // `x-special/gnome-copied-files` is what Dolphin and Files write, and
+        // the word in front of it is the whole difference between a move and a
+        // copy.
+        for (word, cut) in [("copy", false), ("cut", true)] {
+            offer_as(
+                Some(MIME),
+                &format!("{word}\nfile://{}", file.display()),
+            );
+            assert!(settled(MIME), "the compositor never took the offer");
+            forget_ours();
+            assert_eq!(
+                read_clipboard(),
+                Some((cut, vec![file.clone()])),
+                "a file manager's {word} read back wrong"
+            );
+            // Into a folder: moved or copied, as the word said.
+            let plan = plan_paste(read_clipboard(), &dir.join("somewhere"));
+            assert!(plan.iter().any(|action| matches!(
+                action,
+                Action::PastePaths { cut: c, .. } if *c == cut
+            )));
+            // Into a document: its path, whichever it was.
+            assert_eq!(
+                typed(&paste_into_action(view, read_clipboard())).as_deref(),
+                Some(file.display().to_string().as_str())
+            );
+        }
+
+        // ---- what this editor leaves ------------------------------------
+        // The sidebar's own copy has to look to a file manager exactly like a
+        // file manager's, or the two would not interchange at all.
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        put(&tx, true, vec![file.clone()]);
+        assert!(settled(URI_LIST), "our own offer never reached the compositor");
+        for mime in [MIME, URI_LIST, KDE_CUT, "text/plain"] {
+            let types = types();
+            assert!(types.lines().any(|l| l.trim() == mime), "no {mime} in {types}");
+        }
+        forget_ours();
+        assert_eq!(
+            read_clipboard(),
+            Some((true, vec![file.clone()])),
+            "our own cut did not come back as a cut"
+        );
+
+        // ---- what the text does -----------------------------------------
+        // Text is not files, and both destinations have to say so rather than
+        // guess: nothing pasted into a folder, and the backend's own paste in
+        // a document, which is what carries the text.
+        offer_as(None, "not a path, just something somebody wrote");
+        assert!(settled("text/plain"), "the text never reached the compositor");
+        forget_ours();
+        assert_eq!(read_clipboard(), None);
+        assert!(matches!(
+            paste_into_action(view, read_clipboard()),
+            Action::Clipboard(ClipOp::Paste)
+        ));
+        assert!(plan_paste(read_clipboard(), &dir).iter().any(|action| matches!(
+            action,
+            Action::Status(msg) if msg.contains("clipboard has no files")
+        )));
+
+        // And a *path* copied as text still reads as a file, which is the one
+        // deliberate exception: a path out of a terminal is a path.
+        offer_as(None, &file.display().to_string());
+        assert!(settled("text/plain"));
+        forget_ours();
+        assert_eq!(read_clipboard(), Some((false, vec![file.clone()])));
+
+        if let Some(text) = was {
+            offer_as(None, &text);
+        }
+        crate::workers::delete::file(&file).ok();
+    }
 }
