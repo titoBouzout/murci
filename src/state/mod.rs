@@ -6207,6 +6207,15 @@ impl AppState {
     /// *Far* is a line count: a move of more than a screenful in one action is
     /// a goto, a search hit, a click across the file or a tab switch, whatever
     /// spelled it. *Edited* is the document's version moving under us.
+    ///
+    /// Both rest on one thing: the keyboard only ever moves *inside* an
+    /// action, so the pair of readings around one is the whole of what
+    /// happened. Move the focus outside `apply` — open a tab straight from a
+    /// worker, say — and the action after it reads the same place twice, calls
+    /// it a step rather than a jump, and drops the place that was left as
+    /// somewhere passed through. Everything that opens a tab goes through an
+    /// action already; the two calls that do not (`open_blank` at startup)
+    /// happen before there is a place to lose.
     fn note_jump(&mut self, before: Option<Spot>) {
         // A window putting its tabs back is not somebody going anywhere. Each
         // file lands as the active tab so the next one goes after it, so a
@@ -16235,6 +16244,94 @@ mod tests {
             line(&state, 150),
             "back in the file, where the keyboard now is"
         );
+    }
+
+    /// An afternoon's work, walked. The pieces are tested one at a time
+    /// above; this is the thing itself — write something, read two places,
+    /// go and work in another file, and then find your way back through all
+    /// of it — because what the trail is worth is decided by what it holds
+    /// after a hundred actions, not by any one of them.
+    #[test]
+    fn a_session_of_work_walks_back_the_way_it_was_worked() {
+        let (mut state, w, a) = with_a_file();
+        let doc_a = state.views[&a].doc;
+        state.docs[doc_a].text = Rope::from_str(&"line\n".repeat(500));
+        let doc_b = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/other.rs")),
+            Rope::from_str(&"line\n".repeat(300)),
+        ));
+        let line_a = |state: &AppState, n: usize| state.docs[doc_a].line_range(n).0;
+        let at = |state: &AppState, tab: TabId| {
+            let doc = state.views[&tab].doc;
+            state.docs[doc].line_of(state.views[&tab].cursor())
+        };
+        let typing = |tab: TabId| Action::Edit {
+            tab,
+            op: EditOp::Insert("x".into()),
+        };
+        let go = |back: bool, edits: bool| Action::Navigate {
+            back,
+            across_files: false,
+            edits,
+        };
+
+        // Written at the top of the file...
+        state.apply(Action::GotoLine { tab: a, line: 10 }, &w);
+        state.apply(typing(a), &w);
+        // ...then read two other parts of it, jumping between them.
+        state.apply(Action::GotoLine { tab: a, line: 200 }, &w);
+        state.apply(Action::GotoLine { tab: a, line: 400 }, &w);
+        // ...and moving about within the second changes nothing: it is one
+        // place, and it is where the caret got to.
+        state.apply(Action::GotoLine { tab: a, line: 410 }, &w);
+
+        // Then off to another file, and worked in. The tab is made the way
+        // the editor makes one — the switch to it is an action, because
+        // every way a file is opened runs through `apply`, and it is that
+        // action which notices the place being left.
+        state.open_doc_tab(doc_b);
+        let b = state.active_tab_id().unwrap();
+        state.apply(Action::SelectTab(0), &w);
+        state.apply(Action::SelectTab(1), &w);
+        state.apply(typing(b), &w);
+
+        // Back through all of it, one place per press, newest first.
+        state.apply(go(true, false), &w);
+        assert_eq!(state.active_tab_id(), Some(a), "the file we left");
+        assert_eq!(at(&state, a), 410, "where we had got to in it");
+        state.apply(go(true, false), &w);
+        assert_eq!(at(&state, a), 200);
+        state.apply(go(true, false), &w);
+        assert_eq!(at(&state, a), 10, "where the writing was");
+        state.apply(go(true, false), &w);
+        assert_eq!(state.win().status, "no earlier place", "and that is all of it");
+        assert_eq!(at(&state, a), 10, "which leaves the caret where it was");
+
+        // And forward again, the same way.
+        state.apply(go(false, false), &w);
+        assert_eq!(at(&state, a), 200);
+        state.apply(go(false, false), &w);
+        assert_eq!(at(&state, a), 410);
+        state.apply(go(false, false), &w);
+        assert_eq!(state.active_tab_id(), Some(b), "back to the work");
+
+        // The last edit is neither of the places that were only read.
+        state.apply(go(true, true), &w);
+        assert_eq!(state.active_tab_id(), Some(a));
+        assert_eq!(at(&state, a), 10);
+
+        // Working somewhere else from here is the other branch: what was
+        // ahead was the way back to the file we were in, and we did not take
+        // it.
+        state.apply(Action::GotoLine { tab: a, line: 400 }, &w);
+        state.apply(typing(a), &w);
+        state.apply(go(false, false), &w);
+        assert_eq!(state.win().status, "no later place");
+        assert_eq!(at(&state, a), 400, "still where we are working");
+        // But the way back to where the writing was is untouched.
+        state.apply(go(true, false), &w);
+        assert_eq!(at(&state, a), 10);
+        assert_eq!(state.views[&a].cursor(), line_a(&state, 10) + 1, "after what was typed there");
     }
 
     /// The trail belongs to the window it was walked in. One list for the
