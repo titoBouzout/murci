@@ -3,6 +3,7 @@
 #   make                 release build
 #   make run             build and run against this folder
 #   make syntaxes        re-fetch Sublime's syntax definitions, then rebuild
+#   make bench           what a line of colouring costs, in microseconds
 #   make clipboard       the clipboard tests (they take the clipboard: see below)
 #   make install         install into INSTALL_DIR (no sudo)
 #   make install INSTALL_DIR=/media/stick/text-editor
@@ -30,7 +31,7 @@ CARGO       ?= cargo
 BIN         := text-editor
 TARGET      := target/release/$(BIN)
 
-.PHONY: all build run check clipboard clean install install-bin install-desktop uninstall icons syntaxes
+.PHONY: all build run check bench clipboard clean install install-bin install-desktop uninstall icons syntaxes
 
 all: build
 
@@ -69,6 +70,12 @@ clipboard:
 syntaxes:
 	rm -f .syntaxes/stamp
 	$(CARGO) build --release
+
+# What a line of colouring costs. Release, because a debug build measures the
+# absence of optimisation; `#[ignore]`d and named, because a number that moves
+# with the machine has no business failing `cargo test`.
+bench:
+	$(CARGO) test --release -- --ignored --nocapture what_a_line_costs
 
 clean:
 	$(CARGO) clean

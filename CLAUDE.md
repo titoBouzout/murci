@@ -371,10 +371,12 @@ what is active, so the same name works from a chord and from a right-click.
    to throw away what they copied. Every test that takes it is `#[ignore]`d and
    runs only when asked for by name — `make clipboard`. A new one goes the same
    way, and puts back what it can when it is done.
-5. **A patched dependency stays patched.** `vendor/egui-winit` is upstream with
-   nine lines changed, and the change is invisible when it is lost: the build
-   succeeds, the tests pass, and Ctrl+V silently stops seeing a clipboard that
-   holds files. So upgrading `eframe`, `egui` or that crate is not done until
+5. **A patched dependency stays patched.** `vendor/` holds two, and both are
+   invisible when they are lost: the build succeeds, the tests pass, and either
+   Ctrl+V silently stops seeing a clipboard that holds files, or every
+   definition that branches goes back to colouring `color: red` as
+   `invalid.illegal`. `vendor/egui-winit` is upstream with nine lines changed;
+   `vendor/syntect` is upstream with four changes in the parser. So upgrading `eframe`, `egui` or that crate is not done until
    the patch is back on the new version.
    - **Re-vendor and re-apply by hand**, following `vendor/PATCH.md` — which
      carries the diff, the exact commands and what to check. By hand on
@@ -382,9 +384,14 @@ what is active, so the same name works from a chord and from a right-click.
      rewritten is worse than a minute of reading it.
    - **The version must be the one `eframe` resolves** (`cargo tree -i
      egui-winit`), or cargo builds both and the patch does nothing.
-   - **The guard is a test** — `the_vendored_backend_is_still_patched` fails
-     the moment the marker is gone, so a re-vendor that forgets this cannot
-     reach a commit. Never delete the marker to make it pass.
+   - **The guard is a test** — `the_vendored_backend_is_still_patched` and
+     `the_vendored_parser_is_still_patched` fail the moment a marker is gone,
+     so a re-vendor that forgets one cannot reach a commit. Never delete a
+     marker to make it pass.
+   - **`make bench` after touching `vendor/syntect`**, and say in the commit
+     what a line costs before and after. The parser is the frame loop's
+     supplier, and a change there that quietly doubles it is the kind nothing
+     else notices.
    - **Run `make clipboard` afterwards.** The patch exists so a clipboard
      holding files and no text can be pasted at all, and those tests are the
      only ones that touch a real clipboard — the guard proves the lines are
@@ -429,9 +436,12 @@ assets/           laid out as the user folder is, so a template and the file it
   desktop/        text-editor.{desktop,svg}: Linux desktop integration
 .syntaxes/        the build's cache of upstream's definitions, keyed by the
                   commit they came from. Untracked; `make syntaxes` refreshes
-vendor/           one dependency of ours: `egui-winit` with nine lines changed,
-                  so Ctrl+V is visible when the clipboard holds files and no
-                  text. `vendor/PATCH.md` is why, and how to move it forward.
+vendor/           two dependencies of ours: `egui-winit` with nine lines
+                  changed, so Ctrl+V is visible when the clipboard holds files
+                  and no text, and `syntect` with four changes in the parser —
+                  `branch`/`fail` implemented, a literal prefilter, one region
+                  clone per token instead of per pattern, and a dump writer.
+                  `vendor/PATCH.md` is why, and how to move each forward.
 ```
 
 The two roots line up on purpose: `assets/shortcuts/keymap.json` is written to
@@ -606,6 +616,7 @@ even if it compiles.
 make            # release build
 make run        # build, then open this folder in the editor
 make check      # debug build + clippy
+make bench      # what a line of colouring costs, in microseconds
 make clipboard  # the clipboard tests: they take the clipboard, so they are
                 # `#[ignore]`d and never run by `cargo test` or `make check`
 make install    # -> $INSTALL_DIR (one portable folder) plus a .desktop entry

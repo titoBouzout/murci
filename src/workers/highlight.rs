@@ -856,7 +856,7 @@ mod tests {
 
     /// A worker kept alive across requests, so a test can watch what the
     /// second request does with what the first one left behind.
-    struct Worker {
+    pub(super) struct Worker {
         syntaxes: Syntaxes,
         docs: HashMap<DocId, DocCache>,
         doc: DocId,
@@ -867,7 +867,7 @@ mod tests {
     }
 
     impl Worker {
-        fn new() -> Worker {
+        pub(super) fn new() -> Worker {
             let mut keys = slotmap::SlotMap::<DocId, ()>::with_key();
             let doc = keys.insert(());
             Worker {
@@ -878,7 +878,7 @@ mod tests {
             }
         }
 
-        fn ask(
+        pub(super) fn ask(
             &mut self,
             source: &str,
             language: Language,
@@ -1026,6 +1026,55 @@ mod tests {
             has(&map, 2, "keyword") && has(&map, 2, "string"),
             "embedded script uncoloured: {:?}",
             runs(&map, 2)
+        );
+    }
+
+    /// The same text read two ways, and the definition allowed to change its
+    /// mind: Sublime's `branch`/`fail`, which `vendor/syntect` implements.
+    ///
+    /// A parenthesised list is the parameters of an arrow function or it is a
+    /// group, and nothing at the opening bracket says which — the answer is
+    /// past the closing one. So the definition tries the first reading, hits a
+    /// `fail` where it does not work out, and the parser rewinds to the
+    /// bracket and tries the other. Without that both lines come out the same,
+    /// and it is the wrong one.
+    #[test]
+    fn a_definition_may_read_the_same_text_two_ways() {
+        let map = map_of("const f = (a: number) => a;\n", Language::TypeScript, (0, 1));
+        assert!(
+            has(&map, 0, "meta.function.parameters"),
+            "the parameters were not read as parameters: {:?}",
+            runs(&map, 0)
+        );
+        let map = map_of("const g = (a + b) * c;\n", Language::TypeScript, (0, 1));
+        assert!(
+            !has(&map, 0, "meta.function"),
+            "a parenthesised sum was read as a function: {:?}",
+            runs(&map, 0)
+        );
+    }
+
+    /// The same, in CSS, where it is the difference between a page of colour
+    /// and a page of `invalid.illegal`: inside a block, `a.x {` is a selector
+    /// and `color:` is a property, and both are behind one branch point.
+    #[test]
+    fn css_tells_a_property_from_a_selector() {
+        let source = "@media screen {\n  a.x { color: red; }\n}\n";
+        let map = map_of(source, Language::Css, (0, 3));
+        assert!(
+            has(&map, 1, "support.type.property-name"),
+            "`color` was not read as a property: {:?}",
+            runs(&map, 1)
+        );
+        assert!(
+            has(&map, 1, "meta.selector"),
+            "`a.x` was not read as a selector: {:?}",
+            runs(&map, 1)
+        );
+        assert!(
+            !has(&map, 1, "invalid.illegal"),
+            "something was rejected outright: {:?}",
+            runs(&map, 1)
         );
     }
 
@@ -1499,4 +1548,70 @@ mod tests {
         }
     }
 
+}
+
+/// What a line of colouring actually costs, in microseconds.
+///
+/// `#[ignore]`d and run by name (`make bench`): it is a measurement, not an
+/// assertion, and a number that moves with the machine it is taken on has no
+/// business failing a test run. The point of having it in the tree at all is
+/// that "this made highlighting faster" is a claim somebody can check.
+///
+/// The document is synthetic on purpose — a real file would make the number
+/// depend on which file — and it is walked from cold, with no checkpoints, so
+/// what is measured is the state machine and not the cache in front of it.
+#[cfg(test)]
+mod bench {
+    use super::tests::Worker;
+    use super::*;
+
+    const BLOCK: &str = r#"
+/// A doc comment with some words in it.
+pub fn compute(values: &[u32], label: &str) -> Result<Vec<String>, Error> {
+    let mut out: Vec<String> = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        if *value > 0x100 && !label.is_empty() {
+            out.push(format!("{label}[{index}] = {value:#x}"));
+        } else {
+            out.push(String::from("nothing here")); // a trailing note
+        }
+    }
+    match out.len() {
+        0 => Err(Error::Empty),
+        n if n < 10 => Ok(out),
+        _ => Ok(out.split_off(10)),
+    }
+}
+"#;
+
+    fn timed(language: Language, source: &str) -> (usize, f64) {
+        let lines = Rope::from_str(source).len_lines();
+        let mut worker = Worker::new();
+        // Once to build the set and warm the regex compilation, which is lazy
+        // and would otherwise land entirely in the first measurement.
+        worker.ask(source, language, (0, 1), 0);
+
+        let mut worker = Worker::new();
+        let start = std::time::Instant::now();
+        let map = worker.ask(source, language, (0, lines), 0);
+        let elapsed = start.elapsed();
+        assert!(!map.lines.is_empty());
+        (lines, elapsed.as_secs_f64() * 1e6 / lines as f64)
+    }
+
+    #[test]
+    #[ignore = "a measurement, not an assertion: make bench"]
+    fn what_a_line_costs() {
+        let rust = BLOCK.repeat(200);
+        let (lines, each) = timed(Language::Rust, &rust);
+        println!("rust:       {lines} lines, {each:.1} us/line");
+
+        let ts = "export function greet(name: string): number {\n  const x = `a ${name} b`;\n  return x.length; // note\n}\n".repeat(400);
+        let (lines, each) = timed(Language::TypeScript, &ts);
+        println!("typescript: {lines} lines, {each:.1} us/line");
+
+        let html = "<div class=\"box\" id=\"x\">\n<p>Some text here</p>\n<script>const x = 1;</script>\n</div>\n".repeat(400);
+        let (lines, each) = timed(Language::Html, &html);
+        println!("html:       {lines} lines, {each:.1} us/line");
+    }
 }

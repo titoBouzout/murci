@@ -1,9 +1,8 @@
 //! The parts of a `.sublime-syntax` `syntect` cannot read, rewritten into the
 //! parts it can, before it ever sees the file.
 //!
-//! Three constructs, all of them structural rather than per-line: syntax
-//! inheritance (`extends`, `meta_prepend`, `meta_append`) and an `embed` that
-//! also pops. Each is a *transform of the document*, not of the parser — the
+//! Two constructs, both structural rather than per-line: syntax inheritance
+//! (`extends`, `meta_prepend`, `meta_append`) and an `embed` that also pops. Each is a *transform of the document*, not of the parser — the
 //! rewritten file means what the original meant — so each is done here, at
 //! build time, and what lands in the binary is already something `syntect`
 //! reads correctly. The parser is untouched, there is nothing to keep in sync
@@ -49,11 +48,10 @@
 //! (a scope that stacks where it should replace) rather than structural, and
 //! the set is far better off with them than without the definitions.
 //!
-//! Nor `branch`/`fail`, which twenty definitions use to try one reading of a
-//! line and take another when it does not work out. There is no rewriting
-//! that: it is backtracking, and it needs a parser that can save and restore
-//! its own state. `syntect` ignores those rules, so the text they cover is
-//! scoped by whatever else matches.
+//! `branch`/`fail` used to be a third, taken as far as a rewrite could take
+//! it — the first reading, with the `fail` rules dropped. It is not here any
+//! more: it is backtracking, it needs a parser that can save and restore its
+//! own state, and `vendor/syntect` now is one. See `MatchOperation::Branch`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -69,8 +67,6 @@ pub struct Tree {
     /// Flattened documents, by path. A parent is merged once however many
     /// children name it — `HTML (Plain)` has eleven.
     done: HashMap<PathBuf, Yaml>,
-    /// How many branch points have been taken the only way they can be.
-    pub branches: usize,
 }
 
 impl Tree {
@@ -96,7 +92,6 @@ impl Tree {
             root: root.to_path_buf(),
             files,
             done: HashMap::new(),
-            branches: 0,
         }
     }
 
@@ -132,7 +127,6 @@ impl Tree {
         // which is the error 120 of these files used to come out as.
         strip_markers(&mut doc);
         unpop_embeds(&mut doc);
-        self.branches += debranch(&mut doc);
         let mut out = String::new();
         YamlEmitter::new(&mut out)
             .dump(&doc)
@@ -426,53 +420,4 @@ fn unpop_embed(item: &mut Yaml) {
         key("set"),
         Yaml::Array(vec![Yaml::Array(escape_context), embed]),
     );
-}
-
-/// Turns every branch point into the first branch, and drops the rules that
-/// would have backtracked to the second.
-///
-/// This one is an approximation, and the only one here that is. `branch_point`
-/// names a place a definition may come back to: `branch` lists readings to try
-/// in order, and a `fail` anywhere inside the one being tried abandons it and
-/// starts the next. That is backtracking, and it needs a parser that can save
-/// and restore its own state — `syntect` cannot, and there is no rewriting a
-/// document into one that does not need it.
-///
-/// So the first branch is taken and the `fail` rules are dropped, which is the
-/// reading a definition lists first because it is the common one. `CSS` writes
-/// `property-or-selector` and lists the property first; inside a block, a
-/// property is what it almost always is. Where the second reading was the
-/// right one the text is scoped by whatever else matches, which is what
-/// ignoring the branch entirely gives for *every* line — and ignoring it is
-/// what `syntect` does unaided, which is why `color: red` came out
-/// `invalid.illegal.unexpected-token` before this.
-///
-/// The alternative is to leave the twenty definitions that branch out of the
-/// set. It is not on offer: `HTML` embeds `source.css` and `source.js` by
-/// scope, and a scope reference only resolves inside its own set, so dropping
-/// CSS and JavaScript takes `<style>` and `<script>` with them.
-fn debranch(doc: &mut Yaml) -> usize {
-    let Yaml::Hash(hash) = doc else { return 0 };
-    let Some(Yaml::Hash(contexts)) = hash.get_mut(&Yaml::String("contexts".into())) else {
-        return 0;
-    };
-    let key = |name: &str| Yaml::String(name.to_string());
-    let mut taken = 0;
-    for (_, context) in contexts.iter_mut() {
-        let Yaml::Array(items) = context else { continue };
-        items.retain(|item| !matches!(item, Yaml::Hash(rule) if rule.contains_key(&key("fail"))));
-        for item in items.iter_mut() {
-            let Yaml::Hash(rule) = item else { continue };
-            let Some(Yaml::Array(branches)) = rule.get(&key("branch")).cloned() else {
-                continue;
-            };
-            rule.remove(&key("branch"));
-            rule.remove(&key("branch_point"));
-            if let Some(first) = branches.into_iter().next() {
-                rule.insert(key("push"), first);
-                taken += 1;
-            }
-        }
-    }
-    taken
 }

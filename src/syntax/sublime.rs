@@ -14,7 +14,6 @@
 //! (`<script>` inside HTML, a fenced block inside markdown, HTML around
 //! `<?php`), so a composed file costs no extra machinery here.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
 
@@ -22,6 +21,8 @@ use syntect::highlighting::ScopeSelector;
 use syntect::parsing::{Scope, SyntaxReference, SyntaxSet};
 #[cfg(test)]
 use syntect::parsing::ScopeStack;
+
+use rustc_hash::FxHashMap;
 
 use super::Language;
 
@@ -95,24 +96,59 @@ impl Syntaxes {
     /// colouring the file with ours first would be showing them a colour we
     /// already know is not theirs.
     pub fn load() -> Syntaxes {
-        let main: SyntaxSet =
-            syntect::dumps::from_uncompressed_data(UPSTREAM).expect("the compiled-in syntax set");
+        Syntaxes::load_from(crate::user::dir().as_deref())
+    }
+
+    /// The same, told where the user folder is.
+    ///
+    /// `load` reads that from `user::dir`, which is a process-wide answer. A
+    /// test needs its own folder and cannot have one by setting an environment
+    /// variable — the variable is the whole process's, and every other test
+    /// building a set beside it would read the temporary folder too.
+    fn load_from(user: Option<&Path>) -> Syntaxes {
+        let compiled = || -> SyntaxSet {
+            syntect::dumps::from_uncompressed_data(UPSTREAM).expect("the compiled-in syntax set")
+        };
+        let main = compiled();
         let user_from = main.syntaxes().len();
         let fallback = two_face::syntax::extra_newlines();
-        let Some(dir) = user_syntaxes_dir().filter(|dir| has_definitions(dir)) else {
+        let Some(dir) = user
+            .map(|user| user.join("syntaxes"))
+            .filter(|dir| has_definitions(dir))
+        else {
             return Syntaxes {
                 main,
                 user_from,
                 fallback,
             };
         };
+
+        // The folder is unchanged since the last time it was merged: read back
+        // what that came to, and the four hundred milliseconds are somebody
+        // else's, once.
+        let cache = user.map(|user| user.join("session/syntaxes.bin"));
+        let mark = fingerprint(&dir);
+        if let Some(cached) = cache.as_deref().and_then(|at| merged_cache(at, mark)) {
+            return Syntaxes {
+                main: cached,
+                user_from,
+                fallback,
+            };
+        }
+
         let mut builder = main.into_builder();
         let main = match builder.add_from_folder(&dir, true) {
-            Ok(()) => builder.build(),
+            Ok(()) => {
+                let built = builder.build();
+                if let Some(at) = cache.as_deref() {
+                    save_merged_cache(at, mark, &built);
+                }
+                built
+            }
             Err(e) => {
                 eprintln!("syntaxes in {}: {e}", dir.display());
                 // A broken user file must not cost the set it was layered on.
-                syntect::dumps::from_uncompressed_data(UPSTREAM).expect("the compiled-in syntax set")
+                compiled()
             }
         };
         Syntaxes {
@@ -267,6 +303,93 @@ impl Syntaxes {
     }
 }
 
+/// What the folder looks like right now, in eight bytes.
+///
+/// Every definition's path, length and modification time, plus the length of
+/// the set they are layered over — so a rebuild of the editor with newer
+/// upstream definitions is a different fingerprint too, and the cache from the
+/// old binary is not read into the new one. Not a hash of the *contents*:
+/// reading every file to find out whether to avoid reading every file is the
+/// thing being avoided.
+fn fingerprint(dir: &std::path::Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    UPSTREAM.len().hash(&mut hasher);
+    let mut files = Vec::new();
+    collect_definitions(dir, &mut files, 0);
+    files.sort();
+    for (path, len, modified) in files {
+        path.hash(&mut hasher);
+        len.hash(&mut hasher);
+        modified.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Deep enough for `<Package>/Embeddings/<Name>` and a little slack; a bound
+/// rather than an expectation, so a cycle cannot walk forever.
+const MAX_DEPTH: usize = 8;
+
+fn collect_definitions(
+    dir: &std::path::Path,
+    out: &mut Vec<(String, u64, u64)>,
+    depth: usize,
+) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            collect_definitions(&path, out, depth + 1);
+            continue;
+        }
+        if path.extension().is_none_or(|e| e != "sublime-syntax") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since| since.as_nanos() as u64)
+            .unwrap_or(0);
+        out.push((path.to_string_lossy().into_owned(), meta.len(), modified));
+    }
+}
+
+/// The merged set from last time, if it is still the answer.
+///
+/// Anything at all wrong with the file — missing, truncated, written by a
+/// build whose dump format has since changed — is not an error: it is a slow
+/// start and a fresh cache. There is nothing here that cannot be worked out
+/// again.
+fn merged_cache(at: &std::path::Path, mark: u64) -> Option<SyntaxSet> {
+    let bytes = std::fs::read(at).ok()?;
+    let (head, dump) = bytes.split_at_checked(8)?;
+    if u64::from_le_bytes(head.try_into().ok()?) != mark {
+        return None;
+    }
+    syntect::dumps::from_uncompressed_data(dump).ok()
+}
+
+/// Kept in `session/`, with the other two files the editor writes for itself —
+/// the places cache and the undo stacks — because that is what it is: not a
+/// preference and not something to hand-edit, just an answer worked out once
+/// and worth not working out again. Deleting it costs one slow start.
+fn save_merged_cache(path: &std::path::Path, mark: u64, set: &SyntaxSet) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut bytes = mark.to_le_bytes().to_vec();
+    if syntect::dumps::dump_uncompressed_to_writer(set, &mut bytes).is_ok() {
+        let _ = std::fs::write(path, bytes);
+    }
+}
+
 /// Where a user drops `.sublime-syntax` files of their own. A language the
 /// editor has never heard of is a file copied into a folder, not a rebuild.
 pub fn user_syntaxes_dir() -> Option<std::path::PathBuf> {
@@ -313,11 +436,15 @@ fn has_definitions(dir: &std::path::Path) -> bool {
 ///
 /// The same handful of stacks recur on every line, so this is a hash lookup
 /// per token and a push for the few that are new — the same cost the table's
-/// memo used to pay, minus the table.
+/// memo used to pay, minus the table. `FxHashMap` rather than the standard
+/// one: the key is a slice of `u64`s and this is asked once per token, where
+/// SipHash costs more than the lookup it protects and protects against
+/// nothing — the keys are scope stacks a syntax definition produced, not
+/// input a stranger chose.
 #[derive(Default)]
 pub struct Scopes {
     stacks: Vec<Box<[Scope]>>,
-    index: HashMap<Box<[Scope]>, u32>,
+    index: FxHashMap<Box<[Scope]>, u32>,
 }
 
 /// Distinct scope stacks remembered before the cache is dropped and rebuilt.
@@ -364,7 +491,7 @@ pub struct Proser {
     /// Beats `check` however specific the match: a fenced code block is inside
     /// the markdown that says the file is prose, and it is not prose.
     skip: Vec<ScopeSelector>,
-    cache: HashMap<Box<[Scope]>, bool>,
+    cache: FxHashMap<Box<[Scope]>, bool>,
 }
 
 /// One selector string as its terms. Commas and pipes both divide, exactly as
@@ -384,7 +511,7 @@ impl Proser {
         Proser {
             check: selectors(check),
             skip: selectors(skip),
-            cache: HashMap::new(),
+            cache: FxHashMap::default(),
         }
     }
 
@@ -432,14 +559,14 @@ impl Proser {
 /// cannot put a wrong swatch on the screen.
 pub struct Colorer {
     check: Vec<ScopeSelector>,
-    cache: HashMap<Box<[Scope]>, bool>,
+    cache: FxHashMap<Box<[Scope]>, bool>,
 }
 
 impl Colorer {
     pub fn new(scopes: &str) -> Colorer {
         Colorer {
             check: selectors(scopes),
-            cache: HashMap::new(),
+            cache: FxHashMap::default(),
         }
     }
 
@@ -679,6 +806,114 @@ mod tests {
         );
     }
 
+    /// `vendor/syntect` is still the patched copy.
+    ///
+    /// Every one of the four changes is invisible when it is lost: the build
+    /// succeeds, the set loads, and files simply come out coloured worse. So
+    /// each is looked for by name, in the file it lives in, and re-vendoring
+    /// without one of them fails here rather than a year from now.
+    ///
+    /// `vendor/PATCH.md` says what each change is and how to put it back.
+    #[test]
+    fn the_vendored_parser_is_still_patched() {
+        for (what, file, marker) in [
+            (
+                "branch/fail",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "MatchOperation::Branch",
+            ),
+            (
+                "branch/fail",
+                include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
+                "Fail(String)",
+            ),
+            (
+                "the literal prefilter",
+                include_str!("../../vendor/syntect/src/parsing/regex.rs"),
+                "enum Prefilter",
+            ),
+            (
+                "the region cloned once per token",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "struct BestMatch",
+            ),
+            (
+                "the uncompressed dump writer",
+                include_str!("../../vendor/syntect/src/dumps.rs"),
+                "dump_uncompressed_to_writer",
+            ),
+        ] {
+            assert!(
+                file.contains(marker),
+                "vendor/syntect has been re-vendored without {what} — see \
+                 vendor/PATCH.md and workflow rule 5"
+            );
+        }
+
+        // And that the prefilter is still checked rather than trusted: the
+        // assertion is the whole reason it is allowed to skip a search.
+        let regex = include_str!("../../vendor/syntect/src/parsing/regex.rs");
+        assert!(
+            regex.contains("debug_assert!(")
+                && regex.contains("prefilter rejected a line the engine matches"),
+            "the prefilter no longer checks itself against the engine it skips"
+        );
+    }
+
+    /// A folder of the user's own is merged once and read back after that.
+    ///
+    /// The merge is the expensive thing in this file — `into_builder` unlinks
+    /// every context and `build` links three hundred syntaxes again — and it
+    /// happens before the first line of the first file can be coloured. So it
+    /// is done once per state of that folder, and a start that finds the
+    /// folder as it left it reads a dump instead.
+    #[test]
+    fn a_merged_folder_is_only_merged_once() {
+        let root = std::env::temp_dir().join("text-editor-syntax-cache");
+        let _ = crate::workers::delete::dir_all(&root);
+        std::fs::create_dir_all(root.join("syntaxes")).unwrap();
+        let definition = |body: &str| {
+            std::fs::write(
+                root.join("syntaxes/Mine.sublime-syntax"),
+                format!(
+                    "%YAML 1.2\n---\nname: Mine Alone\nscope: source.mine\n\
+                     file_extensions: [mine]\ncontexts:\n  main:\n    - match: {body}\n\
+                           scope: keyword.mine\n"
+                ),
+            )
+            .unwrap();
+        };
+        definition("hello");
+
+        let cache = root.join("session/syntaxes.bin");
+        assert!(!cache.exists(), "nothing has been merged yet");
+
+        let cold = Syntaxes::load_from(Some(&root));
+        let found = cold.resolve(None, Language::PlainText, Some(Path::new("a.mine")), "");
+        assert_eq!(found.syntax.name, "Mine Alone");
+        assert!(cache.exists(), "the merge was not written down");
+        let written = std::fs::metadata(&cache).unwrap().len();
+
+        // Same folder, so the same answer, out of the file this time.
+        let warm = Syntaxes::load_from(Some(&root));
+        let found = warm.resolve(None, Language::PlainText, Some(Path::new("a.mine")), "");
+        assert_eq!(found.syntax.name, "Mine Alone");
+        assert_eq!(std::fs::metadata(&cache).unwrap().len(), written);
+        // And Sublime's definitions are still underneath it.
+        let rust = warm.resolve(None, Language::PlainText, Some(Path::new("a.rs")), "");
+        assert_eq!(rust.syntax.name, "Rust");
+
+        // A folder that changed is a folder merged again: the cache names the
+        // state it was built from, and this is not that state.
+        definition("hello there");
+        assert!(
+            merged_cache(&cache, fingerprint(&root.join("syntaxes"))).is_none(),
+            "an edited folder was taken for the one that was cached"
+        );
+
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
     /// The languages Sublime maintains itself are coloured by Sublime's own
     /// definitions, which is the whole point of fetching them: a definition
     /// that lost to `two-face`'s older copy would be a tier that does nothing.
@@ -781,6 +1016,7 @@ mod list_tests {
         assert!(names.len() < syntaxes.count());
     }
 }
+
 
 
 

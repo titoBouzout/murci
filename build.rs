@@ -69,7 +69,7 @@ fn main() {
     // load keeps the other 197.
     let staged = out.join("packages");
     let _ = std::fs::remove_dir_all(&staged);
-    let (loaded, skipped, branches) = stage(&packages, &staged.join("Packages"), &mut report);
+    let (loaded, skipped) = stage(&packages, &staged.join("Packages"), &mut report);
 
     let mut builder = SyntaxSetBuilder::new();
     // Sublime keeps plain text in the older `.tmLanguage` format, so it is not
@@ -89,7 +89,7 @@ fn main() {
     // counted where a person will see it.
     let unlinked = set.find_unlinked_contexts().len();
     report.push(format!(
-        "{loaded} definitions, {skipped} skipped, {branches} branch points taken first, {unlinked} unlinked contexts"
+        "{loaded} definitions, {skipped} skipped, {unlinked} unlinked contexts"
     ));
     if skipped > 0 || unlinked > 0 {
         println!("cargo:warning=syntaxes: {}", report[report.len() - 1]);
@@ -109,9 +109,9 @@ fn main() {
 /// `Packages/HTML/HTML.sublime-syntax`, and `syntect` resolves that by
 /// matching the end of the path a file was loaded from. `to` therefore ends in
 /// `Packages/`, and everything keeps the place it had upstream.
-fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> (usize, usize, usize) {
+fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> (usize, usize) {
     if !from.is_dir() {
-        return (0, 0, 0);
+        return (0, 0);
     }
     let mut tree = desugar::Tree::read(from);
     let (mut loaded, mut skipped) = (0, 0);
@@ -153,7 +153,7 @@ fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> (usize, usize, usi
         std::fs::write(&target, text).expect("staging a syntax");
         loaded += 1;
     }
-    (loaded, skipped, tree.branches)
+    (loaded, skipped)
 }
 
 /// Brings `.syntaxes/Packages` up to date with upstream, and says what it did.
