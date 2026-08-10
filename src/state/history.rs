@@ -277,6 +277,12 @@ pub struct History {
     saved: Option<u64>,
     /// The run in progress and when it was last added to.
     open_group: Option<(Grouping, Instant)>,
+    /// Whether the bottom of this stack is still where the buffer started.
+    /// False once [`History::trim`] has let a step go: undoing everything left
+    /// then lands somewhere in the middle of the file's life, not at the text
+    /// it was opened with — and a history kept for that text no longer
+    /// describes anything reachable from here.
+    from_the_start: bool,
 }
 
 /// A history nothing has happened in yet, in a buffer that is what its file
@@ -292,6 +298,7 @@ impl Default for History {
             next_id: 0,
             saved: Some(0),
             open_group: None,
+            from_the_start: true,
         }
     }
 }
@@ -311,6 +318,23 @@ impl History {
     /// Nothing has been done to this buffer, or nothing that is still here.
     pub fn is_empty(&self) -> bool {
         self.undo.is_empty() && self.redo.is_empty()
+    }
+
+    /// Whether a history kept for this file could still be taken on.
+    ///
+    /// Nothing to step back through, which means the text is what the buffer
+    /// was opened with — and that is what a kept history describes. The redo
+    /// stack may hold plenty: typing something and taking it back leaves the
+    /// text exactly as it was found, and it is the commonest way of arriving
+    /// here. Anything *behind* the caret is a step this run made, and one from
+    /// last time would have to go underneath it; the way back is still there,
+    /// so [`History::adopt`] is not what to do with it.
+    ///
+    /// And only while the bottom of the stack is still where the buffer
+    /// started: once a step has been let go of, undoing everything left does
+    /// not arrive at the text a kept history is about.
+    pub fn can_adopt(&self) -> bool {
+        self.undo.is_empty() && self.from_the_start
     }
 
     /// Which state the buffer is in: the id of the transaction on top of the
@@ -467,19 +491,35 @@ impl History {
     /// Whether the buffer agrees with its file is the caller's to say and is
     /// not changed by this: taking on a history does not move a single
     /// character of the text.
-    pub fn adopt(&mut self, undo: Vec<Transaction>, redo: Vec<Transaction>) {
-        // Onto an empty history only. What is taken on describes the text the
-        // buffer was opened with, so anything already here would have to go
-        // *on top* of it — and the caller is what knows the buffer has not
-        // moved since (`AppState::wants_history`), which is the same thing.
-        debug_assert!(self.is_empty(), "a history is taken on, not merged");
-        self.undo = undo;
-        self.redo = redo;
-        self.bytes = self.undo.iter().map(Transaction::weight).sum();
-        for tx in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            self.next_id += 1;
-            tx.id = self.next_id;
+    ///
+    /// The redo stack that comes with it is kept only when this buffer has
+    /// none of its own. A run undone in this session is ahead of the text that
+    /// is here, and what was ahead of it in another one is not — they are two
+    /// futures for the same past, and the one the user made a minute ago is
+    /// the one they can still see the point of.
+    pub fn adopt(&mut self, mut undo: Vec<Transaction>, mut redo: Vec<Transaction>) {
+        // Under an empty undo stack only: what is taken on describes the text
+        // the buffer was opened with, and anything behind the caret would have
+        // to go on top of it. `can_adopt` is what the caller checks.
+        debug_assert!(self.can_adopt(), "a history is taken on, not merged");
+        if !self.redo.is_empty() {
+            redo.clear();
         }
+        // Only what is taken on is renumbered. A step this session made has a
+        // name already, and something may be holding it — the state a save
+        // went out in is a name, and renaming it would leave the file's own
+        // text reading as unsaved work.
+        let mut id = self.next_id;
+        for tx in undo.iter_mut().chain(redo.iter_mut()) {
+            id += 1;
+            tx.id = id;
+        }
+        self.next_id = id;
+        self.undo = undo;
+        if !redo.is_empty() {
+            self.redo = redo;
+        }
+        self.bytes = self.undo.iter().map(Transaction::weight).sum();
         self.open_group = None;
         self.trim();
     }
@@ -533,6 +573,10 @@ impl History {
         }
         self.undo.drain(0..drop);
         self.bytes = bytes;
+        // And the bottom of the stack is no longer where the buffer began, so
+        // a history kept for the text it was opened with describes nothing
+        // this stack can reach any more.
+        self.from_the_start = false;
     }
 }
 
@@ -652,6 +696,50 @@ mod tests {
             h.bytes,
             h.steps().iter().map(Transaction::measured).sum::<usize>(),
             "and what it weighs is what it holds"
+        );
+    }
+
+    /// A history is taken on when there is nothing behind the caret, which is
+    /// where the buffer holds the text it was opened with — whether nothing
+    /// has happened in it, or everything that did has been taken back. Not
+    /// once a step has been let go of, though: undoing everything left then
+    /// lands in the middle of the file's life rather than at its beginning.
+    #[test]
+    fn what_can_still_be_taken_on() {
+        let view = TabId(1);
+        let mut h = History::default();
+        assert!(h.can_adopt(), "nothing has happened");
+
+        h.record_as(typed(view, 0, "a"), Grouping::Alone);
+        assert!(!h.can_adopt(), "a step behind the caret is in the way");
+        h.back();
+        assert!(h.can_adopt(), "taken back, so the text is as it was found");
+        assert!(!h.ahead().is_empty(), "with its own future still ahead of it");
+
+        // What it takes on goes behind the caret; what this run undid stays
+        // ahead of it, and the other run's future is dropped.
+        let mine = h.ahead()[0].id;
+        h.adopt(
+            vec![Transaction::new(Carets::Nobodys, vec![insert(0, "last night")])],
+            vec![Transaction::new(Carets::Nobodys, vec![insert(0, "theirs")])],
+        );
+        assert_eq!(h.steps().len(), 1);
+        assert_eq!(h.ahead().len(), 1);
+        assert_eq!(h.ahead()[0].id, mine, "this run's future, and its name");
+
+        // And a trim takes the offer away for good.
+        let mut h = History::default();
+        let big = "x".repeat(MAX_HISTORY_BYTES / 2);
+        for _ in 0..4 {
+            h.record_as(
+                Transaction::new(Carets::Nobodys, vec![insert(0, &big)]),
+                Grouping::Alone,
+            );
+        }
+        while h.back().is_some() {}
+        assert!(
+            !h.can_adopt(),
+            "the bottom of the stack is not where the buffer began"
         );
     }
 

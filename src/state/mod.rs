@@ -9535,14 +9535,22 @@ impl AppState {
         // and the file has never been read, this is the keystroke that asks
         // for it. Once — the reply carries every document's, and the read
         // never happens again.
-        if self.wants_history(doc_id) && !self.adopt_history(doc_id) && !self.undo_read {
-            self.undo_pending.retain(|(at, _)| *at != tab);
-            self.undo_pending.push((tab, undo));
-            if !self.undo_asked {
-                self.undo_asked = true;
-                w.fs.undo_history();
+        if self.wants_history(doc_id) {
+            let adopted = self.adopt_history(doc_id);
+            // Only a press that goes *back* is worth waiting for the file
+            // over. Forwards is a run this session undid, which is here
+            // already — and a stack with nothing behind it, in a file nothing
+            // is kept for, would otherwise park every redo of the last step
+            // and wait for an answer that cannot help it.
+            if !adopted && undo && !self.undo_read {
+                self.undo_pending.retain(|(at, _)| *at != tab);
+                self.undo_pending.push((tab, undo));
+                if !self.undo_asked {
+                    self.undo_asked = true;
+                    w.fs.undo_history();
+                }
+                return;
             }
-            return;
         }
         let carets = {
             let Some(doc) = self.docs.get_mut(doc_id) else {
@@ -9634,23 +9642,28 @@ impl AppState {
         }
     }
 
-    /// Whether this document might have a history on disk worth asking for.
+    /// Whether this document might have a history worth asking for.
     ///
-    /// Both stacks empty is almost the whole test, and it is exact: a
-    /// transaction is pushed by every edit and never dropped except by undo,
-    /// which pushes it to the other stack. So a document with neither has not
-    /// been edited since it was opened — which is precisely the state a
-    /// restored tab is in, and precisely the state in which its text is still
-    /// the text a stored history was recorded against.
+    /// Nothing behind the caret, which is exact: a transaction is pushed by
+    /// every edit and never dropped except by undo, which pushes it to the
+    /// other stack. So a buffer with an empty undo stack holds the text it was
+    /// opened with — which is what a kept history describes — whether that is
+    /// because nothing has happened in it or because everything that did has
+    /// been taken back. The second is not a corner: typing something and
+    /// undoing it is the commonest way of arriving at the keystroke that goes
+    /// looking for last night, and requiring *both* stacks empty meant a tab
+    /// that had been typed in once never asked for the file at all.
     ///
     /// The exception is a buffer that was *emptied* rather than never filled:
-    /// a reload or a revert clears both stacks on purpose, and handing that
-    /// buffer a history from last time would put back something the editor had
-    /// just decided no longer applies. `replaced` is the difference.
+    /// a reload or a revert throws the history away on purpose, and handing
+    /// that buffer one from last time would put back something the editor had
+    /// just decided no longer applies. `replaced` is the difference — and
+    /// `History::can_adopt` carries the other half, that nothing has been let
+    /// go of from the bottom of the stack since.
     fn wants_history(&self, doc: DocId) -> bool {
-        self.docs.get(doc).is_some_and(|d| {
-            d.path.is_some() && !d.replaced && d.history.is_empty()
-        })
+        self.docs
+            .get(doc)
+            .is_some_and(|d| d.path.is_some() && !d.replaced && d.history.can_adopt())
     }
 
     /// Give a document the history that was kept for it, if it is still that
@@ -14285,6 +14298,76 @@ mod tests {
             !state.docs[doc].is_dirty(),
             "and forward again is what the file holds"
         );
+    }
+
+    /// Typing in a restored tab and taking it back leaves the text exactly as
+    /// the tab came back with it — which is what last night's history
+    /// describes — so the next Ctrl+Z is the one that goes looking for it.
+    ///
+    /// It used to be the end of the road. The test was that *both* stacks were
+    /// empty, and taking something back fills the other one, so a tab that had
+    /// been typed in once never asked for the file at all for the rest of the
+    /// session. That is the commonest way of arriving at the keystroke this
+    /// whole file exists for: type, think better of it, and then wonder what
+    /// you were doing yesterday.
+    #[test]
+    fn a_tab_typed_in_and_taken_back_still_asks_for_last_night() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-typed-and-back.rs");
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+
+        // Typed in, and taken back. Nothing has asked for the file yet, which
+        // is the ordinary state of a session where this is the first Ctrl+Z.
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "hello\n");
+        assert!(!state.undo_read, "nothing has been read");
+
+        // The next press asks — and does nothing until the answer comes.
+        state.apply(Action::Undo { tab }, &w);
+        assert!(state.undo_asked, "it went looking");
+        assert_eq!(state.docs[doc].text.to_string(), "hello\n");
+
+        let mut store = crate::user::undo::Store::default();
+        store.insert(
+            path.clone(),
+            crate::user::undo::Entry {
+                stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
+                undo: vec![crate::state::history::Transaction::new(
+                    crate::state::history::Carets::Anyones(
+                        vec![Caret::at(0)],
+                        vec![Caret::at(5)],
+                    ),
+                    vec![crate::state::document::Edit {
+                        start: 0,
+                        removed: String::new(),
+                        inserted: "hello".into(),
+                    }],
+                )],
+                redo: Vec::new(),
+            },
+        );
+        state.apply(Action::UndoHistoryLoaded(Box::new(store)), &w);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "\n",
+            "the keystroke that asked is the one that happened"
+        );
+
+        // And this session's own step is still ahead of the caret, above what
+        // was taken on — two futures for one past, and the one the user made a
+        // minute ago is the one they can still see the point of.
+        state.apply(Action::Redo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "hello\n");
+        state.apply(Action::Redo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "xhello\n", "the x it typed");
     }
 
     /// A history is claimed by the first edit as well as by the first Ctrl+Z.
