@@ -2571,6 +2571,7 @@ impl AppState {
             }
             Action::SelectPath { root, path, mode } => self.select_path(root, path, mode),
             Action::TreeRevealed => self.tree_mut().reveal = None,
+            Action::TreeLocateFaded => self.tree_mut().located = None,
             Action::RevealInTree(path) => {
                 self.settings_mut().panel = PanelId::Files;
                 self.settings_mut().sidebar_visible = true;
@@ -2598,9 +2599,12 @@ impl AppState {
                     }
                 }
                 self.sync_tree_watches(w);
-                self.select_path(None, path.clone(), SelectMode::Replace);
-                // The row does not exist until the listings arrive, so the
-                // scroll is a standing request the panel fills when it can.
+                // Tinted, not selected: the user asked where a file is, not to
+                // throw away the rows they had picked. The row does not exist
+                // until the listings arrive, so the scroll is a standing
+                // request the panel fills when it can, and the tint waits with
+                // it — it is what says *which* row the scroll landed on.
+                self.tree_mut().located = Some(path.clone());
                 self.tree_mut().reveal = Some(path);
             }
             Action::NewFileIn(dir) => self.ask_for_name(w, dir, false),
@@ -5762,6 +5766,7 @@ impl AppState {
         window.tree.set_selection(Vec::new());
         window.tree.set_anchor(None);
         window.tree.reveal = None;
+        window.tree.located = None;
         self.windows.push(window);
         id
     }
@@ -17020,6 +17025,38 @@ mod tests {
             back.win().tree.selection().is_empty(),
             "and nothing is picked in its place: adding a root does not select it"
         );
+    }
+
+    /// Locating a file says where it is. It scrolls the row into view and
+    /// tints it, and the rows the user had gathered are still gathered — a
+    /// question about one file is not an answer about the selection.
+    #[test]
+    fn locating_a_file_says_where_it_is_without_picking_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let here = std::env::temp_dir().canonicalize().unwrap();
+        let picked = here.join("what-the-user-was-doing.rs");
+        let wanted = here.join("where-is-this.rs");
+        state.win_mut().tree.reset(here.clone());
+        state
+            .win_mut()
+            .tree
+            .set_selection(vec![Place::new(here.clone(), picked.clone())]);
+
+        state.apply(Action::RevealInTree(wanted.clone()), &w);
+        assert_eq!(
+            state.win().tree.selection(),
+            [Place::new(here.clone(), picked)],
+            "the selection is untouched"
+        );
+        assert_eq!(state.win().tree.located.as_deref(), Some(wanted.as_path()));
+        assert_eq!(state.win().tree.reveal.as_deref(), Some(wanted.as_path()));
+
+        // And the tint goes when the panel says it has faded, leaving the
+        // scroll request to be answered on its own terms.
+        state.apply(Action::TreeLocateFaded, &w);
+        assert!(state.win().tree.located.is_none());
+        assert_eq!(state.win().tree.reveal.as_deref(), Some(wanted.as_path()));
     }
 
     /// A preference belongs to the window it was changed in. A second window

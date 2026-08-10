@@ -537,10 +537,14 @@ pub enum Action {
     /// row was clicked, for the same reason as `ToggleDir`.
     SelectPath { root: Option<PathBuf>, path: PathBuf, mode: SelectMode },
     RefreshTree,
-    /// Expand the tree down to a path, select it, and scroll it into view.
+    /// Expand the tree down to a path, tint that row, and scroll it into view.
+    /// The selection is left alone: locating a file says where it is, it does
+    /// not say the user has stopped working on what they had picked.
     RevealInTree(PathBuf),
     /// The panel has scrolled to what a reveal asked for; stop asking.
     TreeRevealed,
+    /// The tint on the located row has faded out; forget which row it was.
+    TreeLocateFaded,
     /// Ask for a name, then create. The dialog runs off the UI thread.
     NewFileIn(PathBuf),
     NewFolderIn(PathBuf),

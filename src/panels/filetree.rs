@@ -171,6 +171,61 @@ impl Panel for FileTreePanel {
             }
         }
 
+        // And says which row it landed on, by tinting it — the hover colour, so
+        // it reads as "here it is" and never as picked, and the selection the
+        // user had is still theirs. It holds while the eye travels there and
+        // then fades out, and the tree forgets the row as the tint goes.
+        //
+        // The clock starts when the row is on screen, not when the locate was
+        // asked for: the ancestors may still be listing, and a tint that spent
+        // its life on a row that did not exist yet would say nothing. Timed
+        // from the frame rather than from an instant in `AppState`, because
+        // nothing in the state ticks — a window that is not drawing is not
+        // fading anything.
+        let located = state.tree().located.clone();
+        let mut lit = 0.0f32;
+        if let Some(path) = &located {
+            // Long enough to find with the eye, short enough not to be taken
+            // for a mode the tree is now in.
+            const HOLD: f64 = 1.0;
+            const FADE: f64 = 0.5;
+            let fade = if state.settings().tree_animation { FADE } else { 0.0 };
+            let now = ui.input(|i| i.time);
+            let since_id = ui.id().with("locate-since");
+            let since = match ui.ctx().data(|d| d.get_temp::<(std::path::PathBuf, f64)>(since_id)) {
+                Some((was, at)) if &was == path => Some(at),
+                // Not started yet, or started on the row of an older locate.
+                _ => rows.iter().any(|row| &row.entry.path == path).then(|| {
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(since_id, (path.clone(), now)));
+                    now
+                }),
+            };
+            let gone = match since {
+                Some(since) if fade > 0.0 => ((now - since - HOLD) / fade).clamp(0.0, 1.0),
+                Some(since) => f64::from(now - since >= HOLD),
+                // Still waiting for the row: full tint, and no clock running.
+                None => 0.0,
+            };
+            lit = 1.0 - gone as f32;
+            if lit <= 0.0 {
+                actions.push(Action::TreeLocateFaded);
+            } else if since.is_some() {
+                // Nothing else on screen is moving while it fades, so the
+                // frames it needs have to be asked for.
+                ui.ctx().request_repaint();
+            }
+        }
+        // How lit a row is short of being picked: the pointer on it, or a
+        // locate fading off it.
+        let lit_row = |row: &crate::state::filetree::Row<'_>, hovered: bool| match hovered {
+            true => 1.0,
+            false => match located.as_deref() == Some(row.entry.path.as_path()) {
+                true => lit,
+                false => 0.0,
+            },
+        };
+
         let modifiers = ui.input(|i| i.modifiers);
 
         // The root being dragged, if one is: kept in egui's own scratch memory
@@ -277,7 +332,7 @@ impl Panel for FileTreePanel {
                     rect,
                     row,
                     selected,
-                    response.hovered(),
+                    lit_row(row, response.hovered()),
                     metrics,
                     theme,
                 );
@@ -443,7 +498,7 @@ impl Panel for FileTreePanel {
                         .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
                     // No interaction: it is a row in the act of going, and half
                     // of it is behind the folder above it.
-                    paint_row(&painter, rect, row, selected, false, metrics, theme);
+                    paint_row(&painter, rect, row, selected, lit_row(row, false), metrics, theme);
                 }
                 for &(index, y) in stack.iter().rev() {
                     let (row, rect) = draw(index, y);
@@ -480,7 +535,7 @@ impl Panel for FileTreePanel {
                         rect,
                         row,
                         selected,
-                        response.hovered(),
+                        lit_row(row, response.hovered()),
                         metrics,
                         theme,
                     );
@@ -739,16 +794,19 @@ fn paint_row(
     rect: egui::Rect,
     row: &crate::state::filetree::Row<'_>,
     selected: bool,
-    hovered: bool,
+    lit: f32,
     metrics: &crate::user::theme::Metrics,
     theme: &crate::ui::theme::Theme,
 ) {
     let indent = metrics.row_padding.left + row.depth as f32 * metrics.row_indent;
     let rounding = metrics.rounding(metrics.row_rounding);
+    // Picked is the full colour; lit is the same colour worn thin — the pointer
+    // resting on a row, or a locate fading off one. Half a shade apart on
+    // purpose: one is a state the row is in, the other is a remark about it.
     if selected {
         painter.rect_filled(rect, rounding, theme.chrome_active);
-    } else if hovered {
-        painter.rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(0.6));
+    } else if lit > 0.0 {
+        painter.rect_filled(rect, rounding, theme.chrome_active.gamma_multiply(0.6 * lit));
     }
 
     // The icon column. A folder's icon *is* its disclosure control — open or
@@ -802,15 +860,11 @@ fn row_input(
     actions: &mut Vec<Action>,
 ) {
     // Right-clicking inside the selection acts on the whole of it;
-    // right-clicking outside it selects that row first, so the menu never acts
-    // on something the user cannot see is chosen.
-    if response.secondary_clicked() && !selected {
-        actions.push(Action::SelectPath {
-            root: root.clone(),
-            path: row.entry.path.clone(),
-            mode: SelectMode::Replace,
-        });
-    }
+    // right-clicking outside it acts on the row that was clicked and on
+    // nothing else — `carried_paths` says which, from the same `selected` the
+    // row is drawn with, so what the menu will act on is what is lit. The
+    // selection is not touched either way: a menu on one row is not a reason to
+    // throw away the rows the user had gathered, and they can see it did not.
     crate::ui::context_menu::attach(
         state,
         response,

@@ -109,6 +109,15 @@ pub struct FileTree {
     /// the panel once the row exists — the ancestors are still being listed
     /// when the request is made, so there is nothing to scroll to yet.
     pub reveal: Option<PathBuf>,
+    /// The row a locate landed on, for as long as it is worth pointing at.
+    ///
+    /// A locate answers "where is this file", and the answer used to be given
+    /// by *selecting* the row — which threw away whatever the user had picked
+    /// to say something they only needed told once. So it is a tint instead,
+    /// in the hover colour so it cannot be read as chosen, held while the eye
+    /// arrives and then faded out; the panel says when it has gone
+    /// ([`crate::state::Action::TreeLocateFaded`]) and this goes with it.
+    pub located: Option<PathBuf>,
 }
 
 /// A row's identity: a path, and the root it was reached through.
@@ -177,6 +186,7 @@ impl FileTree {
     /// are already in is not the user saying to forget what they had picked.
     pub fn reset(&mut self, root: PathBuf) {
         self.reveal = None;
+        self.located = None;
         self.roots = vec![root.clone()];
         self.prune();
         self.expand(&Place::root(root));
@@ -475,6 +485,13 @@ impl FileTree {
             })
             .collect();
         rekey(&mut self.selected);
+        // The row a locate pointed at is that row wherever it has gone to.
+        if let Some(path) = self.located.take() {
+            self.located = Some(moved(&path).unwrap_or(path));
+        }
+        if let Some(path) = self.reveal.take() {
+            self.reveal = Some(moved(&path).unwrap_or(path));
+        }
         if let Some(place) = self.anchor.take() {
             self.anchor = Some(Place {
                 root: moved(&place.root).unwrap_or(place.root),
