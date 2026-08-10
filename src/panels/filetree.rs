@@ -187,9 +187,23 @@ impl Panel for FileTreePanel {
                     let at: f32 = ui.ctx().data(|d| d.get_temp(offset_id)).unwrap_or(0.0);
                     let top = index as f32 * pitch;
                     let bottom = top + row_h;
-                    // Above the top edge: scroll up to it. Below the bottom:
+                    // The top of the list is not the top of what can be seen:
+                    // the pinned folders stand there, one per level above this
+                    // row, and a row scrolled to the very top lands *behind*
+                    // them. So the edge this measures against is under the
+                    // stack — as many rows down as the row is deep — which is
+                    // exactly the depth of the chain that would be pinned when
+                    // it gets there. Never more than the list is tall, or a
+                    // deep row would push itself off the bottom to clear a
+                    // stack that cannot fit anyway.
+                    let seen = ui.available_height();
+                    let under = match state.settings().tree_sticky_parents {
+                        true => (rows[index].depth as f32 * pitch).min((seen - row_h).max(0.0)),
+                        false => 0.0,
+                    };
+                    // Above that edge: scroll up to it. Below the bottom:
                     // scroll down to it. Between them: leave the list alone.
-                    let want = at.min(top).max(bottom - ui.available_height()).max(0.0);
+                    let want = at.min(top - under).max(bottom - seen).max(0.0);
                     area = area.vertical_scroll_offset(want);
                     actions.push(Action::TreeFollowed);
                 }
