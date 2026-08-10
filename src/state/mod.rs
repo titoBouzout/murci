@@ -4454,9 +4454,11 @@ impl AppState {
             }
         }
         // A root's own row, which is the one place a root and a path are the
-        // same thing.
+        // same thing. The row is not selected: a folder arriving in the sidebar
+        // is not a gesture at a row, and taking the selection for it would
+        // throw away what the user had picked to add a folder beside it. What
+        // arrived is shown by `reveal` scrolling to it.
         let place = Place::root(path.clone());
-        self.select_path(Some(path.clone()), path.clone(), SelectMode::Replace);
         if expand {
             if self.tree_mut().expand(&place) {
                 self.tree_cache.loading.insert(path.clone());
@@ -17014,10 +17016,9 @@ mod tests {
 
         let mut back = AppState::default();
         back.apply(Action::RestoreSession(Box::new(state.session())), &w);
-        assert_eq!(
-            back.win().tree.selection(),
-            [Place::root(here)],
-            "what is left is the root the restore picked as it added it"
+        assert!(
+            back.win().tree.selection().is_empty(),
+            "and nothing is picked in its place: adding a root does not select it"
         );
     }
 

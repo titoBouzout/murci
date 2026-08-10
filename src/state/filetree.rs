@@ -170,13 +170,16 @@ impl FileTree {
     /// are a cache of what the disk said, shared with every other window, and
     /// one window changing what it looks at is not a reason to make another
     /// re-read a folder it is still showing.
+    ///
+    /// What is open and what is picked leave the same way the roots do —
+    /// through `prune`, which drops the rows that belonged to a root that is
+    /// going and keeps the ones this root still shows. Loading the folder you
+    /// are already in is not the user saying to forget what they had picked.
     pub fn reset(&mut self, root: PathBuf) {
-        self.expanded.clear();
-        self.selected.clear();
-        self.anchor = None;
         self.reveal = None;
-        self.expand(&Place::root(root.clone()));
-        self.roots = vec![root];
+        self.roots = vec![root.clone()];
+        self.prune();
+        self.expand(&Place::root(root));
     }
 
     /// Which row a bare path means, for everything that names one without
@@ -1058,6 +1061,34 @@ mod tests {
         tree.remove_root(&user);
         assert!(tree.is_expanded(&root, &user));
         assert!(!tree.is_expanded(&user, &user));
+    }
+
+    /// Loading a folder drops what the roots that are leaving held, and only
+    /// that: a row under the folder being loaded is a row that is still on
+    /// screen, and clicking Open Folder on the project you are already in must
+    /// not throw away what was picked in it.
+    #[test]
+    fn loading_a_folder_keeps_what_that_folder_still_shows() {
+        let cache = TreeCache::default();
+        let mut tree = FileTree::default();
+        tree.reset(PathBuf::from("/p"));
+        tree.add_root(PathBuf::from("/other"), false);
+        tree.select(Place::new("/p", "/p/a.rs"), SelectMode::Replace, &cache);
+        tree.select(
+            Place::new("/other", "/other/b.rs"),
+            SelectMode::Toggle,
+            &cache,
+        );
+
+        tree.reset(PathBuf::from("/p"));
+        assert!(tree.is_selected(Path::new("/p"), Path::new("/p/a.rs")));
+        assert!(!tree.is_selected(Path::new("/other"), Path::new("/other/b.rs")));
+        assert_eq!(tree.selection(), [Place::new("/p", "/p/a.rs")]);
+
+        // And a folder that shows none of it starts with nothing picked.
+        tree.reset(PathBuf::from("/elsewhere"));
+        assert!(tree.selection().is_empty());
+        assert!(tree.anchor().is_none());
     }
 
     /// Two checkouts of one project are two rows saying the same word. Each
