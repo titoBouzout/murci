@@ -4528,6 +4528,7 @@ impl AppState {
             last_dir: first.last_dir,
             picked: first.picked,
             tab_scroll: first.tab_scroll,
+            places: first.places,
         }
     }
 
@@ -4685,6 +4686,13 @@ impl AppState {
                 .take(session::MAX_SELECTED)
                 .map(|place| (place.root, place.path))
                 .collect(),
+            // Where it was working, so back still reaches last week's places.
+            // The offsets become lines here, which is the last moment the
+            // ropes are around to say what line an offset is on.
+            places: win.jumps.saved(|view, pos| {
+                let doc = self.views.get(&view).and_then(|v| self.docs.get(v.doc))?;
+                Some((doc.path.clone()?, doc.line_of(pos)))
+            }),
             tab_scroll: win.tab_scroll,
         }
     }
@@ -4828,6 +4836,7 @@ impl AppState {
                 last_dir: session.last_dir,
                 picked: session.picked,
                 tab_scroll: session.tab_scroll,
+                places: session.places,
                 // The first window is `settings.json` and `theme.json`, which
                 // have already been read: it never carries any of its own.
                 settings: Default::default(),
@@ -4879,6 +4888,12 @@ impl AppState {
                 .filter(|c| c.path.is_some() || c.git.is_some())
                 .cloned()
                 .collect();
+            // And where it was working, so the first back of the morning
+            // reaches what you were doing last night. Not checked against the
+            // disk — that would be a stat per place on the UI thread at
+            // startup — and a file that has since gone opens the way a missing
+            // file opens by any other route.
+            self.win_mut().jumps = jumps::Trail::restored(window.places.clone());
             // And what it last ran, so the palette opens where this window
             // left it. A caption this build no longer lists simply says
             // nothing, and the palette opens at the top.
@@ -14227,6 +14242,61 @@ mod tests {
         assert!(left.contains(&keep), "the tab it was told to keep");
         assert!(left.contains(&written), "a buffer with text in it is work");
         assert!(!left.contains(&empty), "an emptied scratch buffer is not");
+    }
+
+    /// Where you were working outlives the run. The offsets are gone with the
+    /// ropes, so what comes back is the file and the line — which is what a
+    /// file on disk can be asked for, and enough to go back to.
+    #[test]
+    fn the_trail_comes_back_with_the_session() {
+        let (mut state, w, first) = with_a_file();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/other.rs")),
+            Rope::from_str(&"line\n".repeat(80)),
+        ));
+        state.open_doc_tab(doc);
+        let second = state.active_tab_id().unwrap();
+        state.apply(Action::SelectTab(0), &w);
+        state.apply(Action::SelectTab(1), &w);
+        state.apply(Action::GotoLine { tab: second, line: 60 }, &w);
+        state.apply(
+            Action::Edit {
+                tab: second,
+                op: EditOp::Insert("hello".into()),
+            },
+            &w,
+        );
+
+        let session = state.session();
+        let saved: Vec<(PathBuf, usize, bool)> = session.places.clone();
+        assert_eq!(
+            saved.last(),
+            Some(&(PathBuf::from("/tmp/other.rs"), 60, true)),
+            "the place we were last working, and that it was worked in"
+        );
+        assert!(
+            saved.iter().any(|(path, _, _)| Some(path.as_path())
+                == state.docs[state.views[&first].doc].path.as_deref()),
+            "and the file we were in before it"
+        );
+
+        // Read back: the trail is behind you, at the newest place, and it
+        // walks back through the places in the order they were left.
+        let mut back = jumps::Trail::restored(saved);
+        assert_eq!(
+            back.back().map(|place| place.at.clone()),
+            Some(jumps::At::Closed {
+                path: PathBuf::from("/tmp/other.rs"),
+                line: 0,
+            }),
+        );
+        assert_eq!(
+            back.back().map(|place| place.at.clone()),
+            Some(jumps::At::Closed {
+                path: state.docs[state.views[&first].doc].path.clone().unwrap(),
+                line: 0,
+            }),
+        );
     }
 
     /// The palette opens on the command it last ran, so using one twice is the

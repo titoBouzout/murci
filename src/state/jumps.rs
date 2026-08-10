@@ -282,6 +282,49 @@ impl Trail {
         self.cursor = cursor.min(self.entries.len().saturating_sub(1));
     }
 
+    /// The trail as a session keeps it: the file and the line of every place
+    /// there is a file for, oldest first.
+    ///
+    /// The offsets go, because the ropes go: what comes back next start is a
+    /// file on disk and a line in it, which is what `At::Closed` already is.
+    /// `line_of` answers for the places in an open document — the last moment
+    /// anything can — and says nothing for a buffer with no file, which is a
+    /// place that cannot outlive this run.
+    pub fn saved(
+        &self,
+        line_of: impl Fn(TabId, usize) -> Option<(PathBuf, usize)>,
+    ) -> Vec<(PathBuf, usize, bool)> {
+        self.entries
+            .iter()
+            .filter_map(|place| {
+                let (path, line) = match &place.at {
+                    At::Open { view, pos } => line_of(*view, *pos)?,
+                    At::Closed { path, line } => (path.clone(), *line),
+                };
+                Some((path, line, place.edited))
+            })
+            .collect()
+    }
+
+    /// And back again, at the newest place: the trail is behind you, which is
+    /// what "where was I" means on the first morning back.
+    pub fn restored(places: Vec<(PathBuf, usize, bool)>) -> Trail {
+        let entries: Vec<Place> = places
+            .into_iter()
+            .rev()
+            .take(LIMIT)
+            .rev()
+            .map(|(path, line, edited)| Place {
+                at: At::Closed { path, line },
+                since: Instant::now(),
+                edited,
+                provisional: false,
+            })
+            .collect();
+        let cursor = entries.len().saturating_sub(1);
+        Trail { entries, cursor }
+    }
+
     /// A file moved. Every place filed under the old name is filed under the
     /// new one — the fifth rule, for the trail.
     pub fn moved(&mut self, from: &Path, to: &Path) {

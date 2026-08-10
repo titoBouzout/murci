@@ -66,6 +66,8 @@ pub struct Session {
     /// And the selection as rows, for the reason `open` gives.
     pub picked: Vec<(PathBuf, PathBuf)>,
     pub tab_scroll: f32,
+    /// The first window's trail; see `WindowSession::places`.
+    pub places: Vec<(PathBuf, usize, bool)>,
 }
 
 /// What one window had said for itself: the preferences where it disagreed
@@ -123,6 +125,15 @@ pub struct WindowSession {
     /// nothing selected, so the keyboard has no row to move from and every
     /// command that acts on the selection has nothing to act on.
     pub picked: Vec<(PathBuf, PathBuf)>,
+    /// The places this window was working in, oldest last: a file, a line, and
+    /// whether it was worked in or only read. What back and forward walk.
+    ///
+    /// Per window like the tabs, and worth keeping for the same reason the
+    /// closed list is: "where was I on Friday" is a question a restart should
+    /// not be able to erase. As lines rather than offsets — the ropes are gone
+    /// by the time this is read, and a line is what a file on disk can be
+    /// asked for. Bounded where it is kept.
+    pub places: Vec<(PathBuf, usize, bool)>,
     /// How far this window's tab strip was scrolled, in points. Only ever
     /// non-zero once the tabs no longer fit, and clamped to what fits on the
     /// first frame back — a strip that fits comes back at zero either way.
