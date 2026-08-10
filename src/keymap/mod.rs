@@ -681,15 +681,19 @@ mod tests {
         );
     }
 
-    /// The three chords the backend does not swallow, which is what makes them
-    /// the ones a file clipboard can be pasted with. Ctrl+V, Ctrl+C and Ctrl+X
-    /// never arrive as keys at all — see `dispatch` — so these are not a second
-    /// way to do the same thing, they are the only way to do it when the
-    /// clipboard is holding files.
+    /// The ordinary three, and nothing beside them. Cut and copy are not bound
+    /// in `keymap.json` at all — they arrive as events the editor answers
+    /// itself — and Ctrl+V is bound to the one paste that asks what the
+    /// clipboard *holds*, for the case the backend hands us a key instead of
+    /// an event. The sidebar binds all three, because none of them mean there
+    /// what they mean in the text.
+    ///
+    /// There is no `shift+insert` here any more: it was the chord that could
+    /// be *seen* before `vendor/egui-winit` was patched, and a second way to
+    /// paste is a second thing to explain.
     #[test]
-    fn the_insert_chords_are_bound_because_the_backend_leaves_them_alone() {
-        let keymap = Keymap::default();
-        let bound = |modifiers: Modifiers, key: Key| {
+    fn the_clipboard_chords_are_the_ordinary_three() {
+        let bound = |keymap: &Keymap, modifiers: Modifiers, key: Key| {
             keymap
                 .bindings
                 .iter()
@@ -697,27 +701,32 @@ mod tests {
                 .find(|b| b.trigger == Trigger::Key(key) && modifiers.matches_exact(b.modifiers))
                 .map(|b| b.command.clone())
         };
-        assert_eq!(bound(Modifiers::SHIFT, Key::Insert), Some(Command::Paste));
-        assert_eq!(bound(Modifiers::COMMAND, Key::Insert), Some(Command::Copy));
-        assert_eq!(bound(Modifiers::SHIFT, Key::Delete), Some(Command::Cut));
 
-        // And the sidebar's are the same three about files.
+        let keymap = Keymap::default();
+        assert_eq!(bound(&keymap, Modifiers::COMMAND, Key::V), Some(Command::Paste));
+        assert_eq!(bound(&keymap, Modifiers::COMMAND, Key::C), None);
+        assert_eq!(bound(&keymap, Modifiers::COMMAND, Key::X), None);
+        for (modifiers, key) in [
+            (Modifiers::SHIFT, Key::Insert),
+            (Modifiers::COMMAND, Key::Insert),
+            (Modifiers::SHIFT, Key::Delete),
+        ] {
+            assert_eq!(bound(&keymap, modifiers, key), None, "{modifiers:?} {key:?}");
+        }
+
         let tree = Keymap::tree();
-        let bound = |modifiers: Modifiers, key: Key| {
-            tree.bindings
-                .iter()
-                .rev()
-                .find(|b| b.trigger == Trigger::Key(key) && modifiers.matches_exact(b.modifiers))
-                .map(|b| b.command.clone())
-        };
-        assert_eq!(
-            bound(Modifiers::SHIFT, Key::Insert),
-            Some(Command::ClipboardFiles(crate::state::action::ClipOp::Paste))
-        );
-        assert_eq!(
-            bound(Modifiers::SHIFT, Key::Delete),
-            Some(Command::ClipboardFiles(crate::state::action::ClipOp::Cut))
-        );
+        use crate::state::action::ClipOp;
+        for (key, op) in [
+            (Key::X, ClipOp::Cut),
+            (Key::C, ClipOp::Copy),
+            (Key::V, ClipOp::Paste),
+        ] {
+            assert_eq!(
+                bound(&tree, Modifiers::COMMAND, key),
+                Some(Command::ClipboardFiles(op))
+            );
+        }
+        assert_eq!(bound(&tree, Modifiers::SHIFT, Key::Insert), None);
     }
 
     #[test]

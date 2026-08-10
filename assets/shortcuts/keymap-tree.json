@@ -28,17 +28,14 @@
   // pointed at, they act on what is picked there.
   { "keys": "f2", "command": "rename" },
   { "keys": "delete", "command": "delete" },
-  // The three verbs about files, on both the chords people press for them.
-  // Ctrl+V reaches this map whichever the clipboard is holding — files, or
-  // text as well as files — because `vendor/egui-winit` lets the chord through
-  // when the backend has no text to paste, which is exactly the case a file
-  // manager's copy leaves behind.
+  // The three verbs about files, on the three chords everybody presses for
+  // them. All three reach this map whatever the clipboard is holding: cut and
+  // copy arrive as events the sidebar reads as chords, and Ctrl+V arrives as
+  // an event when there is text and as a key when there is not — which is a
+  // file manager's copy, and what `vendor/egui-winit` is patched for.
   { "keys": "ctrl+x", "command": "cut_files" },
   { "keys": "ctrl+c", "command": "copy_files" },
   { "keys": "ctrl+v", "command": "paste_files" },
-  { "keys": "shift+delete", "command": "cut_files" },
-  { "keys": "ctrl+insert", "command": "copy_files" },
-  { "keys": "shift+insert", "command": "paste_files" },
   { "keys": "ctrl+d", "command": "duplicate" },
 
   // New file *here*, with shift making it a folder — and only when the sidebar

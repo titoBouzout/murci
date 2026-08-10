@@ -154,7 +154,13 @@ ordinary bindings and `paste_into` already asks the clipboard itself.
 
 ## If you would rather not carry it
 
-Delete `vendor/` and the `[patch.crates-io]` section. Everything keeps working
-except Ctrl+V on a clipboard that holds files and no text; **Shift+Insert** is
-bound to the same commands in both maps for exactly that reason, and the backend
-never intercepts it.
+Delete `vendor/` and the `[patch.crates-io]` section, and delete the
+`the_vendored_backend_is_still_patched` test with them. Everything keeps
+working except the one thing the patch is for: Ctrl+V on a clipboard that
+holds files and no text — a file manager's copy — which becomes unreachable,
+because the backend swallows that chord and hands the program nothing.
+
+If you want it back without the patch, bind another chord to `paste` and to
+`paste_files`: `shift+insert` is the traditional one and is never intercepted
+on Linux. The commands are unchanged, so it is two lines in the two keymaps and
+nothing in Rust.
