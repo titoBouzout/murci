@@ -14240,6 +14240,72 @@ mod tests {
         assert!(state.undo_store.get(&path).is_some());
     }
 
+    /// A view is a view, whichever way it goes. A window closing takes its
+    /// tabs out through a different door from a tab closed by hand, and a file
+    /// whose last view is in that window must keep its history all the same —
+    /// while a file still open in the other window keeps its live one and
+    /// leaves nothing behind.
+    #[test]
+    fn a_window_closing_leaves_the_histories_of_its_last_views() {
+        let (w, _rx) = Workers::new();
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("te-undo-window-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let (shared, only) = (dir.join("shared.rs"), dir.join("only.rs"));
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: shared.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        // A second window with a view of the same file, and one of its own.
+        state.apply(Action::OpenInNewWindow(Some(shared.clone())), &w);
+        state.apply(
+            Action::FileLoaded { path: only.clone(), text: "hello\n".into(), disk: Some(12) },
+            &w,
+        );
+        assert_eq!(state.windows().len(), 2);
+        let second = state.win().id;
+
+        // Both edited, and saved, so both have a history worth keeping.
+        for tab in state.win().tabs.iter().map(|t| t.id).collect::<Vec<_>>() {
+            state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+            let doc = state.views[&tab].doc;
+            state.docs[doc].history.mark_saved();
+        }
+        let shared_doc = state.doc_by_path(&shared).unwrap();
+
+        state.apply(Action::CloseWindow(second), &w);
+        assert_eq!(state.windows().len(), 1);
+        // The file only that window held is gone, and its history is here.
+        assert!(state.doc_by_path(&only).is_none());
+        assert!(
+            state.undo_store.get(&only).is_some(),
+            "its last view went, so its history is kept"
+        );
+        // The one the first window is still showing kept its live history and
+        // left nothing behind — it never stopped being open.
+        assert!(state.docs.contains_key(shared_doc));
+        assert!(!state.docs[shared_doc].history.is_empty());
+        assert!(state.undo_store.get(&shared).is_none());
+
+        // And the file that was closed gets its steps back when it is opened
+        // again, without the disk being asked.
+        state.apply(
+            Action::FileLoaded { path: only.clone(), text: "xhello\n".into(), disk: Some(12) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.apply(Action::Undo { tab }, &w);
+        assert!(!state.undo_asked, "answered without touching the disk");
+        assert_eq!(state.docs[doc].text.to_string(), "hello\n");
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
     /// And it is guarded the same way a history from last time is: the file
     /// may have been written by something else while no tab held it, and the
     /// mark says so.
@@ -14613,24 +14679,56 @@ mod tests {
     /// was in when it went out — not whatever it is in when the reply lands.
     /// Typing while it is in the air leaves the buffer modified, and undoing
     /// back to what was written makes it clean.
+    ///
+    /// Through the real save: the state that is named is captured where the
+    /// rope is handed to the worker, and the name comes back on the worker's
+    /// reply, so a test that puts it in `saving` by hand proves only that the
+    /// model agrees with itself.
     #[test]
     fn a_save_names_the_state_that_went_out() {
-        let (mut state, w, tab) = with_a_file();
-        let doc = state.views[&tab].doc;
-        let path = state.docs[doc].path.clone().unwrap();
-        state.apply(Action::Edit { tab, op: EditOp::Paste("// a\n".into()) }, &w);
-        let written = state.docs[doc].history.state();
-        state.saving.insert(path.clone(), written);
+        let (w, rx) = Workers::new();
+        let dir = std::env::temp_dir().join(format!("te-undo-save-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.canonicalize().unwrap();
+        let path = dir.join("a.rs");
+        std::fs::write(&path, "hello\n").unwrap();
 
-        // Typed while the write is in the air.
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        state.apply(Action::Edit { tab, op: EditOp::Paste("// a\n".into()) }, &w);
+        assert!(state.docs[doc].is_dirty());
+
+        // Out it goes, and while it is in the air the user types on.
+        state.apply(Action::Save, &w);
         state.apply(Action::Edit { tab, op: EditOp::Paste("// b\n".into()) }, &w);
-        state.apply(Action::FileSaved { path, disk: Some(1) }, &w);
+        assert!(pump(&mut state, &w, &rx, |state| state.saving.is_empty()));
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "// a\nhello\n",
+            "what went out is what the file holds"
+        );
         assert!(
             state.docs[doc].is_dirty(),
-            "what went out is not what is here now"
+            "and it is not what the buffer holds now"
         );
         state.apply(Action::Undo { tab }, &w);
-        assert!(!state.docs[doc].is_dirty(), "and this is what went out");
+        assert_eq!(state.docs[doc].text.to_string(), "// a\nhello\n");
+        assert!(!state.docs[doc].is_dirty(), "back at what was written");
+
+        // Forward again is unsaved work once more, and this is the state that
+        // is written out for the next run.
+        state.apply(Action::Redo { tab }, &w);
+        assert!(state.docs[doc].is_dirty());
+        let out = state.undo_histories().expect("something was edited");
+        assert!(out.get(&path).unwrap().stamp.dirty);
+
+        let _ = crate::workers::delete::dir_all(&dir);
     }
 
     /// A reload with something to lose is recorded, not wiped. Reverting a
