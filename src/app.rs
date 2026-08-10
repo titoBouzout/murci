@@ -669,10 +669,11 @@ impl eframe::App for App {
         if let Err(err) = self.state.places().save() {
             eprintln!("places: {err}");
         }
-        // And how the files that *are* open got that way, so the first Ctrl+Z
-        // in the morning takes back last night's last keystroke. `None` is a
-        // session that edited nothing and asked for nothing — the file on disk
-        // is already what we would write, so it is not touched.
+        // And how the files got that way — the ones open and the ones closed
+        // along the way — so the first Ctrl+Z in the morning takes back last
+        // night's last keystroke. `None` is a session that edited nothing,
+        // closed nothing and asked for nothing: the file on disk is already
+        // what we would write, so it is not touched.
         if let Some(histories) = self.state.undo_histories() {
             if let Err(err) = histories.save() {
                 eprintln!("undo: {err}");

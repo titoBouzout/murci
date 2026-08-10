@@ -9225,6 +9225,19 @@ impl AppState {
         if document.undo.is_empty() && document.redo.is_empty() {
             return;
         }
+        // A buffer that was ahead of its file has nowhere to come back from.
+        // Closing it either saved it first — in which case it is not this —
+        // or threw the text away: reopening the file re-reads the disk, since
+        // a closed tab is remembered as a path and nothing else. The stamp
+        // would refuse this history for ever, so keeping it would hold one of
+        // the store's places and up to half a megabyte to say nothing.
+        //
+        // The way out is different, and this is the whole of the difference:
+        // there `session.json` carries the unsaved text, so the buffer comes
+        // back as it was and the history still describes it.
+        if document.is_dirty() {
+            return;
+        }
         self.undo_store.insert(
             path,
             Entry {
@@ -14110,6 +14123,49 @@ mod tests {
             !state.docs[doc].is_dirty(),
             "and forward again is what the file holds"
         );
+    }
+
+    /// A tab closed with unsaved work in it is the user throwing that text
+    /// away, and nothing anywhere holds it afterwards — a closed tab is
+    /// remembered as a path, and reopening it re-reads the disk. So its
+    /// history describes a text that no longer exists and could never be
+    /// handed back; keeping it would hold one of the store's places for
+    /// nothing.
+    #[test]
+    fn a_tab_closed_with_unsaved_work_leaves_no_history() {
+        let (w, _rx) = Workers::new();
+        let path = std::env::temp_dir().join("text-editor-undo-discarded.rs");
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        let doc = state.view(tab).unwrap().doc;
+        assert!(state.docs[doc].is_dirty());
+
+        // Closed and the changes discarded — "Don't Save", which is the
+        // dialog's answer, straight to the close it was asking about.
+        state.apply(Action::CloseView(tab), &w);
+        assert!(state.docs.get(doc).is_none());
+        assert!(
+            state.undo_store.get(&path).is_none(),
+            "a history of text that is nowhere"
+        );
+
+        // Saved first, and it is kept — which is the case this is not.
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
+        let doc = state.view(tab).unwrap().doc;
+        state.docs[doc].mark_saved();
+        state.apply(Action::CloseTab(0), &w);
+        assert!(state.undo_store.get(&path).is_some());
     }
 
     /// And it is guarded the same way a history from last time is: the file
