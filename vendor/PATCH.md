@@ -131,10 +131,19 @@ cargo builds both and the patch does nothing.
    re-apply that only puts the comment back. It is the reason a forgotten
    upgrade cannot reach a commit; never delete the marker to make it pass.
 
-5. Try it: copy a file in a file manager, press Ctrl+V in a document (the path
-   should be typed out) and in the sidebar with a folder picked (the file should
-   land there). Then copy some text somewhere and press Ctrl+V in a document —
-   the text must arrive exactly once.
+5. Run the clipboard tests, which are the only ones that take a real
+   clipboard and the only ones that can say the patch still does what it is
+   for:
+
+   ```sh
+   make clipboard
+   ```
+
+6. Then try it by hand, because the tests cannot press a key: copy a file in a
+   file manager, press Ctrl+V in a document (the path should be typed out) and
+   in the sidebar with a folder picked (the file should land there). Then copy
+   some text somewhere and press Ctrl+V in a document — the text must arrive
+   exactly once.
 
 ## If upstream fixes it
 

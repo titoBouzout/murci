@@ -2,6 +2,7 @@
 #
 #   make                 release build
 #   make run             build and run against this folder
+#   make clipboard       the clipboard tests (they take the clipboard: see below)
 #   make install         install into INSTALL_DIR (no sudo)
 #   make install INSTALL_DIR=/media/stick/text-editor
 #   make uninstall
@@ -28,7 +29,7 @@ CARGO       ?= cargo
 BIN         := text-editor
 TARGET      := target/release/$(BIN)
 
-.PHONY: all build run check clean install install-bin install-desktop uninstall icons
+.PHONY: all build run check clipboard clean install install-bin install-desktop uninstall icons
 
 all: build
 
@@ -40,6 +41,17 @@ run: build
 
 check:
 	$(CARGO) build && $(CARGO) clippy --all-targets 2>/dev/null || true
+
+# Cut, copy and paste against the *real* clipboard: what a file manager puts
+# there, what the sidebar puts there, and what each means to a paste. Marked
+# `#[ignore]` so `cargo test` and `make check` never touch the clipboard —
+# these take it over while they run, and put back only what was text.
+#
+# Run them when you have changed anything about the clipboard, and after
+# re-patching `vendor/egui-winit` (workflow rule 5), which is the thing whose
+# loss they would otherwise hide.
+clipboard:
+	$(CARGO) test -- --ignored --test-threads=1 through_the_real_clipboard
 
 clean:
 	$(CARGO) clean

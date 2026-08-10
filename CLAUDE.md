@@ -338,6 +338,11 @@ what is active, so the same name works from a chord and from a right-click.
    `<install>/user/` is not ours to write.
 4. Build must be clean — no warnings introduced. `make check` runs a debug build
    plus clippy.
+   **Neither `make check` nor `cargo test` may touch the clipboard.** The
+   clipboard is the user's, they are using it, and a test run is not a reason
+   to throw away what they copied. Every test that takes it is `#[ignore]`d and
+   runs only when asked for by name — `make clipboard`. A new one goes the same
+   way, and puts back what it can when it is done.
 5. **A patched dependency stays patched.** `vendor/egui-winit` is upstream with
    nine lines changed, and the change is invisible when it is lost: the build
    succeeds, the tests pass, and Ctrl+V silently stops seeing a clipboard that
@@ -352,6 +357,10 @@ what is active, so the same name works from a chord and from a right-click.
    - **The guard is a test** — `the_vendored_backend_is_still_patched` fails
      the moment the marker is gone, so a re-vendor that forgets this cannot
      reach a commit. Never delete the marker to make it pass.
+   - **Run `make clipboard` afterwards.** The patch exists so a clipboard
+     holding files and no text can be pasted at all, and those tests are the
+     only ones that touch a real clipboard — the guard proves the lines are
+     there, and this proves they still do what they are for.
    - **Say so in the commit**, with the version moved from and to, so the next
      upgrade knows what it is following.
 
@@ -562,6 +571,8 @@ even if it compiles.
 make            # release build
 make run        # build, then open this folder in the editor
 make check      # debug build + clippy
+make clipboard  # the clipboard tests: they take the clipboard, so they are
+                # `#[ignore]`d and never run by `cargo test` or `make check`
 make install    # -> $INSTALL_DIR (one portable folder) plus a .desktop entry
 ```
 

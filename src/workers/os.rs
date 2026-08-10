@@ -1098,52 +1098,6 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&dir);
     }
 
-    /// Needs a running Wayland compositor, so it is asked for by name
-    /// (`cargo test -- --ignored offers`) rather than run by default: a copy
-    /// here has to look to Dolphin and Files exactly like a copy of theirs.
-    #[test]
-    #[ignore]
-    fn offers_every_type_a_file_manager_asks_for() {
-        assert!(offer(true, "cut\nfile:///tmp/x", "file:///tmp/x", "/tmp/x"));
-        let types = Command::new("wl-paste")
-            .arg("--list-types")
-            .output()
-            .expect("wl-paste");
-        let types = String::from_utf8_lossy(&types.stdout);
-        for mime in [MIME, URI_LIST, KDE_CUT, "text/plain"] {
-            assert!(types.lines().any(|l| l.trim() == mime), "no {mime} in {types}");
-        }
-        assert_eq!(read_clipboard(), Some((true, vec![PathBuf::from("/tmp/x")])));
-    }
-
-    /// The other direction, and the format that has no operation word in it:
-    /// a bare `text/uri-list`, which is all some file managers put up.
-    #[test]
-    #[ignore]
-    fn reads_a_bare_uri_list() {
-        use std::io::Write;
-        let mut child = Command::new("wl-copy")
-            .args(["--type", URI_LIST])
-            .stdin(Stdio::piped())
-            // wl-copy outlives this process to hold the selection; leaving it
-            // our stdout means whatever is reading it never sees the end.
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("wl-copy");
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(b"file:///tmp/a%20b.txt\r\n")
-            .unwrap();
-        let _ = child.wait();
-        assert_eq!(
-            read_clipboard(),
-            Some((false, vec![PathBuf::from("/tmp/a b.txt")]))
-        );
-    }
-
     /// Every way a cut or a copy can reach a paste, from every place one can
     /// start: the desktop's file manager, this editor's sidebar, and its text.
     ///
@@ -1264,23 +1218,37 @@ mod tests {
         crate::workers::delete::dir_all(&root).ok();
     }
 
-    /// The same matrix again, but through the *real* clipboard: what this
-    /// editor puts on it, what a file manager puts on it, and what each of
-    /// them then means to a paste. The pure test above says what the decisions
-    /// are; this one says the decisions are made about what is actually there.
+    /// Every way something reaches the clipboard, against every place it can
+    /// be pasted — through the *real* clipboard, so what is asserted is what a
+    /// file manager and this editor actually put there.
+    ///
+    /// | on the clipboard              | pasted in the text      | pasted in the sidebar |
+    /// |------------------------------|-------------------------|-----------------------|
+    /// | file manager: copy (gnome)   | the paths, one per line | copied there          |
+    /// | file manager: cut (gnome)    | the paths               | moved there           |
+    /// | file manager: copy (uri-list)| the paths               | copied there          |
+    /// | file manager: cut (uri-list + kde flag) | the paths    | moved there           |
+    /// | sidebar: copy                | the paths               | copied there          |
+    /// | sidebar: cut                 | the paths               | moved there           |
+    /// | editor: text that is not a path | the text (the backend's own paste) | nothing, and it says so |
+    /// | editor: a path, as text, that exists | the path        | copied there          |
+    /// | editor: a path, as text, that does not | the text      | nothing, and it says so |
+    /// | nothing at all               | nothing                 | nothing, and it says so |
+    ///
+    /// The two rules the table is built on: a *word* is needed to move
+    /// somebody's file — a list of files with no cut/copy in it is a copy,
+    /// never a move — and text is a file selection only when what it names is
+    /// on the disk, so a sentence mentioning `/usr/bin` is a sentence.
     ///
     /// Needs a running Wayland compositor and takes the clipboard while it
-    /// runs, so it is asked for by name and run alone:
-    ///
-    /// ```sh
-    /// cargo test -- --ignored --test-threads=1 through_the_real_clipboard
-    /// ```
-    ///
-    /// It restores whatever *text* was on the clipboard when it started. A file
-    /// selection it cannot put back — copy the files again afterwards.
+    /// runs, so it is `#[ignore]`d: `cargo test` and `make check` never touch
+    /// the clipboard. Run it with `make clipboard` — after re-patching
+    /// `vendor/egui-winit`, or whenever this is what you are changing. It puts
+    /// back whatever *text* was on the clipboard when it started; a file
+    /// selection it cannot put back, so copy the files again afterwards.
     #[test]
     #[ignore]
-    fn every_paste_decides_on_what_is_really_there_through_the_real_clipboard() {
+    fn every_source_and_every_paste_through_the_real_clipboard() {
         let was = Command::new("wl-paste")
             .args(["--no-newline"])
             .output()
@@ -1288,25 +1256,34 @@ mod tests {
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
 
-        // Put something on the clipboard the way another program would, and
-        // wait for the compositor to say it is there — a copy is a handshake
-        // with another process, not an assignment.
-        let offer_as = |mime: Option<&str>, payload: &str| {
-            use std::io::Write;
-            let mut copy = Command::new("wl-copy");
-            if let Some(mime) = mime {
-                copy.args(["--type", mime]);
-            }
-            let mut child = copy
-                .stdin(Stdio::piped())
-                // wl-copy outlives us to hold the selection; leaving it our
-                // stdout means whatever reads it never sees the end.
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("wl-copy");
-            child.stdin.as_mut().unwrap().write_all(payload.as_bytes()).unwrap();
-            let _ = child.wait();
+        let dir = std::env::temp_dir();
+        // Real files: one of the readings asks the disk, because text that
+        // looks like a path is only a selection when the path is there.
+        let file = dir.join("what-the-clipboard-test-copied.rs");
+        let other = dir.join("what-the-clipboard-test-copied-too.rs");
+        std::fs::write(&file, "").unwrap();
+        std::fs::write(&other, "").unwrap();
+        let missing = dir.join("no-such-file-of-the-clipboard-test.rs");
+        let uri = |path: &Path| format!("file://{}", path.display());
+
+        // Offer an arbitrary set of types, which is what a file manager does
+        // and what `wl-copy` cannot: it serves one type per invocation, and a
+        // cut in Dolphin is a `text/uri-list` *and* a flag beside it.
+        let offer_types = |sources: Vec<(&'static str, String)>| {
+            use wl_clipboard_rs::copy::{MimeSource, MimeType, Options, ServeRequests, Source};
+            let mut options = Options::new();
+            options.serve_requests(ServeRequests::Unlimited);
+            options
+                .copy_multi(
+                    sources
+                        .into_iter()
+                        .map(|(mime, text)| MimeSource {
+                            source: Source::Bytes(text.into_bytes().into()),
+                            mime_type: MimeType::Specific(mime.to_string()),
+                        })
+                        .collect(),
+                )
+                .expect("offer to the compositor");
         };
         let types = || {
             String::from_utf8_lossy(
@@ -1318,110 +1295,214 @@ mod tests {
             )
             .into_owned()
         };
-        let settled = |wanted: &str| {
-            for _ in 0..40 {
-                if types().lines().any(|line| line.trim() == wanted) {
+        // A copy is a handshake with another process, so wait for the
+        // compositor to be serving *what we just put there* — not merely for
+        // the type to be listed. A clipboard manager (Klipper here) takes the
+        // selection and re-offers it, so the types can be right while the
+        // content is still the last thing copied.
+        let settled = |mime: &str, payload: &str| {
+            for _ in 0..60 {
+                let out = Command::new("wl-paste")
+                    .args(["--no-newline", "--type", mime])
+                    .output();
+                if let Ok(out) = out
+                    && out.status.success()
+                    && String::from_utf8_lossy(&out.stdout).trim() == payload.trim()
+                {
                     return true;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             false
         };
-        // The editor's memory of its own last cut answers `read_clipboard`
-        // when the desktop will not, which is exactly what must not be
-        // answering here: every read below is the desktop's.
+        // What the editor remembers of its own last cut answers
+        // `read_clipboard` when the desktop will not — and that is exactly
+        // what must not be answering here. Every read below is the desktop's.
         let forget_ours = || {
             if let Ok(mut slot) = FALLBACK.lock() {
                 *slot = None;
             }
         };
 
-        let dir = std::env::temp_dir();
-        // A real file, because one of the readings below asks the disk: text
-        // that looks like paths is only a file selection when the paths are
-        // there, which is what keeps a sentence about `/usr/bin` from being
-        // read as a copy of it.
-        let file = dir.join("a-file-the-clipboard-test-named.rs");
-        std::fs::write(&file, "").unwrap();
         let view = crate::state::tab::TabId(1);
         let typed = |action: &Action| match action {
             Action::Edit { op: crate::state::tab::EditOp::Paste(text), .. } => Some(text.clone()),
             _ => None,
         };
-
-        // ---- what a file manager leaves ---------------------------------
-        // `x-special/gnome-copied-files` is what Dolphin and Files write, and
-        // the word in front of it is the whole difference between a move and a
-        // copy.
-        for (word, cut) in [("copy", false), ("cut", true)] {
-            offer_as(
-                Some(MIME),
-                &format!("{word}\nfile://{}", file.display()),
-            );
-            assert!(settled(MIME), "the compositor never took the offer");
-            forget_ours();
-            assert_eq!(
-                read_clipboard(),
-                Some((cut, vec![file.clone()])),
-                "a file manager's {word} read back wrong"
-            );
-            // Into a folder: moved or copied, as the word said.
-            let plan = plan_paste(read_clipboard(), &dir.join("somewhere"));
-            assert!(plan.iter().any(|action| matches!(
+        // What a paste into a folder came to, as the one word that matters.
+        let into_folder = |plan: &[Action]| -> &'static str {
+            for action in plan {
+                match action {
+                    Action::PastePaths { cut: true, .. } => return "moved",
+                    Action::PastePaths { cut: false, .. } => return "copied",
+                    _ => {}
+                }
+            }
+            match plan.iter().any(|action| matches!(
                 action,
-                Action::PastePaths { cut: c, .. } if *c == cut
-            )));
-            // Into a document: its path, whichever it was.
+                Action::Status(msg) if msg.contains("clipboard has no files")
+            )) {
+                true => "no files",
+                false => "nothing",
+            }
+        };
+
+        // ---- the table -------------------------------------------------
+        // Each row: what put it there, what the desktop should then be
+        // holding, what a paste into a folder does, and what a paste into a
+        // document types. `None` for the last means the backend's own paste,
+        // which is the one that carries text.
+        type Setup<'a> = Box<dyn Fn() + 'a>;
+        let gnome = |word: &str, path: &Path| format!("{word}\n{}", uri(path));
+        let rows: Vec<(
+            &str,
+            Setup<'_>,
+            (&str, String),
+            Option<Vec<PathBuf>>,
+            &str,
+            Option<String>,
+        )> = vec![
+            (
+                "file manager: copy (gnome)",
+                Box::new(|| offer_types(vec![(MIME, gnome("copy", &file))])),
+                (MIME, gnome("copy", &file)),
+                Some(vec![file.clone()]),
+                "copied",
+                Some(file.display().to_string()),
+            ),
+            (
+                "file manager: cut (gnome)",
+                Box::new(|| offer_types(vec![(MIME, gnome("cut", &file))])),
+                (MIME, gnome("cut", &file)),
+                Some(vec![file.clone()]),
+                "moved",
+                Some(file.display().to_string()),
+            ),
+            (
+                "file manager: copy (bare uri-list, two files)",
+                Box::new(|| {
+                    offer_types(vec![(
+                        URI_LIST,
+                        format!("{}\r\n{}\r\n", uri(&file), uri(&other)),
+                    )])
+                }),
+                (URI_LIST, format!("{}\r\n{}", uri(&file), uri(&other))),
+                Some(vec![file.clone(), other.clone()]),
+                "copied",
+                Some(format!("{}\n{}", file.display(), other.display())),
+            ),
+            (
+                "file manager: cut (uri-list and the kde flag)",
+                Box::new(|| {
+                    offer_types(vec![
+                        (URI_LIST, format!("{}\r\n", uri(&file))),
+                        (KDE_CUT, "1".into()),
+                    ])
+                }),
+                (KDE_CUT, "1".into()),
+                Some(vec![file.clone()]),
+                "moved",
+                Some(file.display().to_string()),
+            ),
+            (
+                "editor: text that is not a path",
+                Box::new(|| offer_types(vec![("text/plain", "just something written".into())])),
+                ("text/plain", "just something written".into()),
+                None,
+                "no files",
+                None,
+            ),
+            (
+                "editor: a path, as text, that exists",
+                Box::new(|| offer_types(vec![("text/plain", file.display().to_string())])),
+                ("text/plain", file.display().to_string()),
+                Some(vec![file.clone()]),
+                "copied",
+                Some(file.display().to_string()),
+            ),
+            (
+                "editor: a path, as text, that does not exist",
+                Box::new(|| offer_types(vec![("text/plain", missing.display().to_string())])),
+                ("text/plain", missing.display().to_string()),
+                None,
+                "no files",
+                None,
+            ),
+        ];
+
+        for (what, put_it_there, (mime, payload), held, folder, document) in rows {
+            put_it_there();
+            assert!(
+                settled(mime, &payload),
+                "{what}: the compositor never served it back"
+            );
+            forget_ours();
+            let read = read_clipboard();
             assert_eq!(
-                typed(&paste_into_action(view, read_clipboard())).as_deref(),
+                read.as_ref().map(|(_, paths)| paths.clone()),
+                held,
+                "{what}: read back wrong"
+            );
+            assert_eq!(
+                into_folder(&plan_paste(read.clone(), &dir.join("into"))),
+                folder,
+                "{what}: pasted into a folder wrongly"
+            );
+            assert_eq!(
+                typed(&paste_into_action(view, read.clone())),
+                document,
+                "{what}: pasted into a document wrongly"
+            );
+            if document.is_none() {
+                assert!(
+                    matches!(
+                        paste_into_action(view, read),
+                        Action::Clipboard(ClipOp::Paste)
+                    ),
+                    "{what}: the text was not left to the backend's own paste"
+                );
+            }
+        }
+
+        // ---- and what this editor's own sidebar leaves -----------------
+        // Not in the table because it is `put` that has to be exercised: our
+        // copy must look to a file manager exactly like a file manager's, or
+        // the two would not interchange at all.
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        for cut in [false, true] {
+            put(&tx, cut, vec![file.clone()]);
+            assert!(
+                settled(URI_LIST, &uri(&file)),
+                "our own offer never reached the compositor"
+            );
+            let types = types();
+            for mime in [MIME, URI_LIST, KDE_CUT, "text/plain"] {
+                assert!(types.lines().any(|l| l.trim() == mime), "no {mime} in {types}");
+            }
+            forget_ours();
+            let read = read_clipboard();
+            assert_eq!(read, Some((cut, vec![file.clone()])), "our own cut/copy");
+            assert_eq!(
+                into_folder(&plan_paste(read.clone(), &dir.join("into"))),
+                if cut { "moved" } else { "copied" }
+            );
+            assert_eq!(
+                typed(&paste_into_action(view, read)).as_deref(),
                 Some(file.display().to_string().as_str())
             );
         }
 
-        // ---- what this editor leaves ------------------------------------
-        // The sidebar's own copy has to look to a file manager exactly like a
-        // file manager's, or the two would not interchange at all.
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        put(&tx, true, vec![file.clone()]);
-        assert!(settled(URI_LIST), "our own offer never reached the compositor");
-        for mime in [MIME, URI_LIST, KDE_CUT, "text/plain"] {
-            let types = types();
-            assert!(types.lines().any(|l| l.trim() == mime), "no {mime} in {types}");
-        }
-        forget_ours();
-        assert_eq!(
-            read_clipboard(),
-            Some((true, vec![file.clone()])),
-            "our own cut did not come back as a cut"
-        );
-
-        // ---- what the text does -----------------------------------------
-        // Text is not files, and both destinations have to say so rather than
-        // guess: nothing pasted into a folder, and the backend's own paste in
-        // a document, which is what carries the text.
-        offer_as(None, "not a path, just something somebody wrote");
-        assert!(settled("text/plain"), "the text never reached the compositor");
-        forget_ours();
-        assert_eq!(read_clipboard(), None);
-        assert!(matches!(
-            paste_into_action(view, read_clipboard()),
-            Action::Clipboard(ClipOp::Paste)
-        ));
-        assert!(plan_paste(read_clipboard(), &dir).iter().any(|action| matches!(
-            action,
-            Action::Status(msg) if msg.contains("clipboard has no files")
-        )));
-
-        // And a *path* copied as text still reads as a file, which is the one
-        // deliberate exception: a path out of a terminal is a path.
-        offer_as(None, &file.display().to_string());
-        assert!(settled("text/plain"));
-        forget_ours();
-        assert_eq!(read_clipboard(), Some((false, vec![file.clone()])));
+        // ---- nothing at all --------------------------------------------
+        // Not from here: this desktop runs a clipboard manager, and clearing
+        // the selection is undone by it within the second — Klipper's whole
+        // job is that the clipboard is never empty. What an empty clipboard
+        // comes to is the pure test above, where `None` can simply be handed
+        // to both destinations.
 
         if let Some(text) = was {
-            offer_as(None, &text);
+            offer_types(vec![("text/plain", text)]);
         }
         crate::workers::delete::file(&file).ok();
+        crate::workers::delete::file(&other).ok();
     }
 }
