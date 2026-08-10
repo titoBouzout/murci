@@ -440,10 +440,15 @@ pub struct AppState {
     /// Whether the read has been asked for. One in-flight job for the whole
     /// program, and one for the whole run: there is one file.
     undo_asked: bool,
-    /// The undo that is waiting on that read, so the keystroke that asked is
-    /// the keystroke that happens when it lands. Coalesced to one — an
-    /// impatient second press is the same request, not a queue.
-    undo_pending: Option<(TabId, bool)>,
+    /// The undos waiting on that read, so the keystroke that asked is the
+    /// keystroke that happens when it lands.
+    ///
+    /// One per view, in the order they were pressed: an impatient second press
+    /// in the same tab is the same request and not a queue, but a press in
+    /// *another* tab is another request, about another file, and dropping it
+    /// is a keystroke that did nothing. Bounded by the tabs, which is what
+    /// bounds anything per view.
+    undo_pending: Vec<(TabId, bool)>,
     /// How deep `apply` currently is in itself. An action that resolves into
     /// others must record one jump, not one per step, so only the outermost
     /// call compares where the caret was against where it ended up.
@@ -611,7 +616,7 @@ impl Default for AppState {
             undo_store: crate::user::undo::Store::default(),
             undo_read: false,
             undo_asked: false,
-            undo_pending: None,
+            undo_pending: Vec::new(),
             applying: 0,
             link_probe: None,
             git_jobs: HashMap::new(),
@@ -1654,7 +1659,7 @@ impl AppState {
                 self.undo_store.absorb(*store);
                 // And the keystroke that asked for it, now that there is
                 // something for it to walk back through.
-                if let Some((tab, undo)) = self.undo_pending.take() {
+                for (tab, undo) in std::mem::take(&mut self.undo_pending) {
                     self.undo_redo(tab, undo, w);
                 }
             }
@@ -9505,7 +9510,8 @@ impl AppState {
         // for it. Once — the reply carries every document's, and the read
         // never happens again.
         if self.wants_history(doc_id) && !self.adopt_history(doc_id) && !self.undo_read {
-            self.undo_pending = Some((tab, undo));
+            self.undo_pending.retain(|(at, _)| *at != tab);
+            self.undo_pending.push((tab, undo));
             if !self.undo_asked {
                 self.undo_asked = true;
                 w.fs.undo_history();
@@ -14002,6 +14008,70 @@ mod tests {
         // And forward again, because the redo stack came back with it.
         back.apply(Action::Redo { tab }, &w);
         assert_eq!(back.docs[doc].text.to_string(), " worldhello\n");
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// Two tabs, two files, one read of `undo.bin`. The keystroke that asked
+    /// for it is not the only one waiting on it: a press in another tab is a
+    /// different request about a different file, and it used to be dropped on
+    /// the floor when the first one displaced it.
+    #[test]
+    fn every_tab_waiting_on_the_read_gets_its_keystroke() {
+        let (w, _rx) = Workers::new();
+        let dir = std::env::temp_dir().join("text-editor-undo-two-tabs");
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.canonicalize().unwrap();
+        let (one, two) = (dir.join("one.rs"), dir.join("two.rs"));
+
+        let mut state = AppState::default();
+        let mut store = crate::user::undo::Store::default();
+        for path in [&one, &two] {
+            state.apply(
+                Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: Some(11) },
+                &w,
+            );
+            store.insert(
+                path.clone(),
+                crate::user::undo::Entry {
+                    stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
+                    undo: vec![crate::state::document::Transaction::new(
+                        None,
+                        vec![crate::state::document::Edit {
+                            start: 0,
+                            removed: String::new(),
+                            inserted: "hello".into(),
+                        }],
+                        vec![Caret::at(0)],
+                        vec![Caret::at(5)],
+                    )],
+                    redo: Vec::new(),
+                },
+            );
+        }
+        let first = state.win().tabs[0].id;
+        let second = state.win().tabs[1].id;
+
+        // Both press Ctrl+Z before the file has been read. Neither happens
+        // yet, and the file is asked for once.
+        state.apply(Action::Undo { tab: first }, &w);
+        state.apply(Action::Undo { tab: second }, &w);
+        assert!(state.undo_asked);
+        assert_eq!(state.undo_pending.len(), 2);
+        // And an impatient second press in a tab already waiting is the same
+        // request, not another one.
+        state.apply(Action::Undo { tab: first }, &w);
+        assert_eq!(state.undo_pending.len(), 2, "one per view");
+
+        state.apply(Action::UndoHistoryLoaded(Box::new(store)), &w);
+        for tab in [first, second] {
+            let doc = state.view(tab).unwrap().doc;
+            assert_eq!(
+                state.docs[doc].text.to_string(),
+                "\n",
+                "the keystroke that asked is the keystroke that happened"
+            );
+        }
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
