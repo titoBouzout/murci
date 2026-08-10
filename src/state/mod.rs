@@ -3302,6 +3302,24 @@ impl AppState {
                     self.conflicts.remove(&path);
                     return;
                 }
+                // A tab that came back with the session has an empty stack and
+                // a history in the file beside it, and that history describes
+                // *this* text — the text about to be replaced. So it is
+                // claimed now, while it still fits, and the reload is recorded
+                // on top of it below: a file changed by something else on the
+                // morning of a restart is walked back through the same way as
+                // one changed an hour into a session.
+                //
+                // Only if the file has already been read. Asking for it here
+                // would answer a frame later, against text that has moved on
+                // — and the whole guard is that a history is only ever
+                // replayed into the text it was recorded against. The reply
+                // would be refused, so the read is not worth asking for; the
+                // first Ctrl+Z is what asks, as it always was.
+                if self.wants_history(id) && self.undo_store.is_some() {
+                    self.adopt_history(id);
+                }
+                let Some(doc) = self.docs.get(id) else { return };
                 // The character each view is scrolled to, while the old text is
                 // still here to ask: a line number means nothing across a
                 // rewrite that added a line above it.
@@ -13959,9 +13977,15 @@ mod tests {
     }
 
     /// A buffer whose text was replaced under it — a formatter rewriting the
-    /// file, or the user reverting — has an empty stack because the editor
-    /// emptied it, not because nothing has happened. Neither may be handed a
-    /// history from last time, and the stale one stops being written out.
+    /// file, or the user reverting when there was nothing to keep — has an
+    /// empty stack because the editor emptied it, not because nothing has
+    /// happened. It may not be handed a history from last time afterwards,
+    /// and the stale one stops being written out.
+    ///
+    /// The way that happens now is a reload that lands before anybody pressed
+    /// Ctrl+Z: the file of histories has not been read yet, so there is
+    /// nothing to adopt on the way past, and the answer arriving later is
+    /// about the text that has gone.
     #[test]
     fn a_reloaded_buffer_is_not_given_last_times_history() {
         let (w, _rx) = Workers::new();
@@ -13978,7 +14002,71 @@ mod tests {
         );
         let tab = state.active_tab_id().unwrap();
         let doc = state.view(tab).unwrap().doc;
-        // Last time's history is in hand, and it is this file's.
+
+        // Something outside rewrote it, and the tab followed. Nothing has
+        // asked for the histories, so this buffer has nothing to keep.
+        std::fs::write(&path, "formatted\n").unwrap();
+        state.apply(
+            Action::FileReloaded { path: path.clone(), text: "formatted\n".into(), disk: None },
+            &w,
+        );
+        assert!(state.docs[doc].replaced);
+
+        // Only now does the file arrive, carrying a history that was this
+        // file's a moment ago and is nobody's now.
+        let mut store = crate::user::undo::Store::default();
+        store.insert(
+            path.clone(),
+            crate::user::undo::Entry {
+                stamp: crate::user::undo::Stamp::of(Some(&path), 6, false),
+                undo: vec![crate::state::document::Transaction {
+                    edits: vec![crate::state::document::Edit {
+                        start: 0,
+                        removed: String::new(),
+                        inserted: "hello".into(),
+                    }],
+                    before: vec![Caret::at(0)],
+                    after: vec![Caret::at(5)],
+                }],
+                redo: Vec::new(),
+            },
+        );
+        state.apply(Action::Undo { tab }, &w);
+        state.apply(Action::UndoHistoryLoaded(Box::new(store)), &w);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "formatted\n",
+            "an empty stack the reload emptied is not one to fill from last time"
+        );
+        // And it is not written back out, so the next run does not have to
+        // work out from a stamp that it no longer applies.
+        let out = state.undo_histories().expect("the store was read");
+        assert!(out.get(&path).is_none());
+
+        let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// The history kept from last time describes the text that is about to be
+    /// replaced, so a reload claims it on the way past and records itself on
+    /// top. A file changed by something else on the morning of a restart is
+    /// walked back through exactly like one changed an hour into a session.
+    #[test]
+    fn a_reload_keeps_the_history_kept_from_last_time() {
+        let (w, _rx) = Workers::new();
+        let dir = std::env::temp_dir().join("text-editor-undo-reload-kept");
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.canonicalize().unwrap();
+        let path = dir.join("a.rs");
+        std::fs::write(&path, "hello\n").unwrap();
+
+        let mut state = AppState::default();
+        state.apply(
+            Action::FileLoaded { path: path.clone(), text: "hello\n".into(), disk: None },
+            &w,
+        );
+        let tab = state.active_tab_id().unwrap();
+        let doc = state.view(tab).unwrap().doc;
+        // Read already — somebody pressed Ctrl+Z in another tab this session.
         let mut store = crate::user::undo::Store::default();
         store.insert(
             path.clone(),
@@ -13998,24 +14086,21 @@ mod tests {
         );
         state.undo_store = Some(store);
 
-        // Something outside rewrote it, and the tab followed.
         std::fs::write(&path, "formatted\n").unwrap();
         state.apply(
             Action::FileReloaded { path: path.clone(), text: "formatted\n".into(), disk: None },
             &w,
         );
-        assert!(state.docs[doc].replaced);
+        assert!(!state.docs[doc].replaced, "nothing was thrown away");
 
+        // Back through the reload, and then back through last time's step.
         state.apply(Action::Undo { tab }, &w);
-        assert_eq!(
-            state.docs[doc].text.to_string(),
-            "formatted\n",
-            "an empty stack the reload emptied is not one to fill from last time"
-        );
-        // And it is not written back out, so the next run does not have to
-        // work out from a stamp that it no longer applies.
-        let out = state.undo_histories().expect("the store was read");
-        assert!(out.get(&path).is_none());
+        assert_eq!(state.docs[doc].text.to_string(), "hello\n");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), "\n", "and the step behind it");
+        // Claimed once: the entry is the buffer's now, and cannot be handed
+        // to a second buffer at the same path.
+        assert!(state.undo_store.as_ref().unwrap().get(&path).is_none());
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
