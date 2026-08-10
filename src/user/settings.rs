@@ -288,6 +288,29 @@ pub struct Settings {
     /// still a pair of tags. The hunt is bounded by `match_scan_limit`, the same
     /// budget the bracket search spends.
     pub match_tags: bool,
+    /// How big a *place* is, in lines: the size of the region that back and
+    /// forward treat as one thing you were working on.
+    ///
+    /// The caret moving inside one of these is the same place moving, not a
+    /// new one, so a morning spent in one function is one entry on the trail
+    /// and back returns to where you left off in it. Larger makes the trail
+    /// coarser — a file becomes a place — and smaller makes it finer, until
+    /// every scroll of the window is somewhere else you were.
+    ///
+    /// Lines rather than screenfuls on purpose: how far back you can go must
+    /// not change because a window was resized.
+    pub place_lines: usize,
+    /// How long the caret has to stay somewhere for it to have been a place
+    /// you were, in milliseconds.
+    ///
+    /// It only decides the cases nothing else has: a place you edited in is
+    /// kept because you worked there, and a place you left in one big move is
+    /// kept because leaving it that way is what a goto or a search hit *is*.
+    /// This catches the rest — creeping out of a region with the arrow keys —
+    /// and stops a file you passed through on the way somewhere else from
+    /// becoming a step on the way back. 0 keeps every region the caret lands
+    /// in, however briefly.
+    pub place_dwell_ms: u64,
     /// Whether saving first takes the spaces and tabs off the ends of lines.
     /// The line terminator is not whitespace for this purpose — trimming it
     /// would join two lines — and neither is a line that is nothing but
@@ -378,6 +401,13 @@ impl Default for Settings {
             bracket_match: true,
             bracket_pairs: "()[]{}".to_string(),
             match_scan_limit: 20_000,
+            // Roughly a screenful and a half: enough that reading around what
+            // you are working on is still that place, small enough that the
+            // other end of a long file is somewhere else.
+            place_lines: 40,
+            // Long enough that passing through leaves nothing, short enough
+            // that stopping to read is remembered.
+            place_dwell_ms: 900,
             match_tags: true,
             trim_trailing_whitespace_on_save: false,
             copy_path_absolute: false,
@@ -541,6 +571,12 @@ impl Settings {
             self.bracket_pairs = keep.chars().take(n).collect();
         }
         self.match_scan_limit = self.match_scan_limit.clamp(64, 1_000_000);
+        // A place no lines high is nowhere, and one taller than any file is
+        // the whole file — past which the number stops meaning anything.
+        self.place_lines = self.place_lines.clamp(1, 100_000);
+        // Longer than this and nothing but an edit or a jump is ever kept,
+        // which is what a very large number already says.
+        self.place_dwell_ms = self.place_dwell_ms.min(3_600_000);
         // Past this it is no longer a margin, it is centring the caret — which
         // is what "centre" is for. The view bounds it again by half its own
         // height, since a margin taller than the window has no answer at all.
@@ -694,6 +730,8 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("bracket_pairs", "Which characters are brackets, read two at a time: \"()[]{}\" is three pairs. Touch one with a caret and both it and its partner are marked. Empty turns it off."),
     ("match_scan_limit", "How many characters either side of the caret the hunt for a partner may read — the one limit for brackets and for tags. Measured in the document, not on the screen: a partner this far off is still marked when it scrolls into view. A partner further away than this is left unmarked rather than paid for."),
     ("match_tags", "Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by match_scan_limit."),
+    ("place_lines", "How big a place is, in lines: what back and forward treat as one thing you were working on. Moving the caret inside one is that place moving, not a new one, so an hour in one function is one step back and it returns to where you left off. Larger is a coarser trail, smaller a finer one."),
+    ("place_dwell_ms", "How long the caret has to stay somewhere for it to have been a place you were, in milliseconds. Only decides what nothing else has: somewhere you edited is kept because you worked there, and somewhere you left in one big move is kept because that is what a goto or a search hit is. 0 keeps every region the caret lands in, however briefly."),
     ("trim_trailing_whitespace_on_save","Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),

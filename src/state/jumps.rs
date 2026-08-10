@@ -5,7 +5,7 @@
 //! whole feature: a list of positions fills up with the same line twenty times
 //! and going back walks it one nudge at a time, which is a history nobody uses.
 //!
-//! A place is a **region** — a screenful or so of one file. While the caret
+//! A place is a **region** — `place_lines` of one file, a screenful or so. While the caret
 //! stays inside one, there is one entry, and it follows the caret: the entry
 //! always names the newest thing you did there, so going back returns to where
 //! you *left off* rather than to where you first landed. Coming back to a
@@ -29,8 +29,8 @@
 //!   the definition you jumped away from after three seconds of reading would
 //!   not be somewhere back could reach, and that is the most important jump
 //!   there is;
-//! - **you were there longer than [`DWELL`]**, which catches creeping out of a
-//!   region with the arrow keys.
+//! - **you were there longer than `place_dwell_ms`**, which catches creeping
+//!   out of a region with the arrow keys.
 //!
 //! Otherwise the region is dropped as we leave it, so bouncing off a file on
 //! the way somewhere else leaves nothing behind. Until it qualifies, the head
@@ -51,16 +51,6 @@ use crate::state::tab::TabId;
 /// worth keeping. Roughly a screenful: less than this and it was a step, not a
 /// jump.
 pub const JUMP_LINES: usize = 20;
-
-/// How big a place is. Two positions this close together in one file are the
-/// same thing being worked on, and share one entry. Deliberately a fixed
-/// number of lines rather than the height of the window: how far back you can
-/// go should not change because you resized.
-pub const REGION_LINES: usize = 40;
-
-/// How long you have to stay somewhere for it to have been somewhere you were,
-/// when you did not edit and did not leave in one jump.
-pub const DWELL: Duration = Duration::from_millis(900);
 
 /// The oldest entries fall off the front. A trail is a convenience, not a
 /// record — nothing may grow with how long the editor has been running.
@@ -84,7 +74,7 @@ pub enum At {
 #[derive(Clone, Debug)]
 pub struct Place {
     pub at: At,
-    /// When the caret entered this region — what [`DWELL`] is measured
+    /// When the caret entered this region — what the dwell is measured
     /// against. Not touched while the entry follows the caret inside its own
     /// region: the question is how long you have been *here*.
     pub since: Instant,
@@ -128,7 +118,11 @@ impl Trail {
     /// The caret is now at `at`, having moved `far` in one action, having
     /// `edited` on the way. Called once per outermost action, and the only way
     /// entries are made.
-    pub fn note(&mut self, at: At, here: Here, far: bool, edited: bool) {
+    ///
+    /// `here` answers whether an entry is the region the caret is in, which is
+    /// where `place_lines` is applied; `dwell` is `place_dwell_ms`, read from
+    /// the settings of the window this trail belongs to.
+    pub fn note(&mut self, at: At, here: Here, far: bool, edited: bool, dwell: Duration) {
         if let Some(head) = self.entries.get_mut(self.cursor) {
             if here(head) {
                 // Still working in the same place: the entry follows the
@@ -147,7 +141,7 @@ impl Trail {
         // of the trail and is not on it any more, exactly as a browser does.
         self.entries.truncate(self.cursor + 1);
         if let Some(head) = self.entries.last() {
-            let worth_keeping = head.edited || far || head.since.elapsed() >= DWELL;
+            let worth_keeping = head.edited || far || head.since.elapsed() >= dwell;
             if head.provisional && !worth_keeping {
                 self.entries.pop();
             }
@@ -368,17 +362,25 @@ mod tests {
         }
     }
 
+    /// The size of a place, in the tests' made-up world: `place_lines` as it
+    /// ships, so the numbers here read the way the default behaves.
+    const REGION: usize = 40;
+
     fn near(line: usize) -> impl Fn(&Place) -> bool {
-        move |place: &Place| line_of(place).abs_diff(line) < REGION_LINES
+        move |place: &Place| line_of(place).abs_diff(line) < REGION
     }
+
+    /// The dwell the tests run with: none of them is about waiting, so a place
+    /// is kept only when it was edited in or jumped away from.
+    const NEVER: Duration = Duration::from_secs(3600);
 
     /// A jump away, then back. The trail is the two places, and the cursor
     /// walks between them.
     #[test]
     fn back_returns_to_the_place_you_jumped_from() {
         let mut trail = Trail::default();
-        trail.note(at(10), &near(10), true, false);
-        trail.note(at(500), &near(500), true, false);
+        trail.note(at(10), &near(10), true, false, NEVER);
+        trail.note(at(500), &near(500), true, false, NEVER);
         assert_eq!(trail.back().map(line_of), Some(10));
         assert_eq!(trail.back().map(line_of), None);
         assert_eq!(trail.forward().map(line_of), Some(500));
@@ -390,10 +392,10 @@ mod tests {
     #[test]
     fn moving_about_one_place_is_one_entry() {
         let mut trail = Trail::default();
-        trail.note(at(10), &near(10), true, false);
-        trail.note(at(500), &near(500), true, false);
+        trail.note(at(10), &near(10), true, false, NEVER);
+        trail.note(at(500), &near(500), true, false, NEVER);
         for line in 500..530 {
-            trail.note(at(line), &near(line), false, true);
+            trail.note(at(line), &near(line), false, true, NEVER);
         }
         assert_eq!(trail.entries.len(), 2);
         assert_eq!(line_of(&trail.entries[trail.cursor]), 529);
@@ -407,8 +409,8 @@ mod tests {
     fn returning_lifts_the_place_rather_than_repeating_it() {
         let mut trail = Trail::default();
         for _ in 0..5 {
-            trail.note(at(10), &near(10), true, true);
-            trail.note(at(500), &near(500), true, true);
+            trail.note(at(10), &near(10), true, true, NEVER);
+            trail.note(at(500), &near(500), true, true, NEVER);
         }
         assert_eq!(trail.entries.len(), 2);
         assert_eq!(trail.back().map(line_of), Some(10));
@@ -419,11 +421,11 @@ mod tests {
     #[test]
     fn a_place_passed_through_is_not_kept() {
         let mut trail = Trail::default();
-        trail.note(at(10), &near(10), true, true);
+        trail.note(at(10), &near(10), true, true, NEVER);
         // Landed at 500 and crept off it a line at a time, having done
         // nothing there: `far` is false and no time passed.
-        trail.note(at(500), &near(500), false, false);
-        trail.note(at(560), &near(560), false, false);
+        trail.note(at(500), &near(500), false, false, NEVER);
+        trail.note(at(560), &near(560), false, false, NEVER);
         assert_eq!(trail.entries.len(), 2, "10, and where we are now");
         assert_eq!(trail.back().map(line_of), Some(10));
     }
@@ -433,9 +435,9 @@ mod tests {
     #[test]
     fn a_place_left_in_one_jump_is_kept() {
         let mut trail = Trail::default();
-        trail.note(at(10), &near(10), true, true);
-        trail.note(at(500), &near(500), true, false);
-        trail.note(at(900), &near(900), true, false);
+        trail.note(at(10), &near(10), true, true, NEVER);
+        trail.note(at(500), &near(500), true, false, NEVER);
+        trail.note(at(900), &near(900), true, false, NEVER);
         assert_eq!(trail.back().map(line_of), Some(500));
         assert_eq!(trail.back().map(line_of), Some(10));
     }
@@ -445,9 +447,9 @@ mod tests {
     #[test]
     fn a_place_edited_in_is_kept() {
         let mut trail = Trail::default();
-        trail.note(at(10), &near(10), true, true);
-        trail.note(at(500), &near(500), false, true);
-        trail.note(at(900), &near(900), false, false);
+        trail.note(at(10), &near(10), true, true, NEVER);
+        trail.note(at(500), &near(500), false, true, NEVER);
+        trail.note(at(900), &near(900), false, false, NEVER);
         assert_eq!(trail.back().map(line_of), Some(500));
     }
 
@@ -457,10 +459,10 @@ mod tests {
     #[test]
     fn working_where_you_went_back_to_keeps_the_way_forward() {
         let mut trail = Trail::default();
-        trail.note(at(10), &near(10), true, true);
-        trail.note(at(500), &near(500), true, true);
+        trail.note(at(10), &near(10), true, true, NEVER);
+        trail.note(at(500), &near(500), true, true, NEVER);
         assert_eq!(trail.back().map(line_of), Some(10));
-        trail.note(at(12), &near(12), false, true);
+        trail.note(at(12), &near(12), false, true, NEVER);
         assert_eq!(trail.forward().map(line_of), Some(500));
     }
 
@@ -469,10 +471,10 @@ mod tests {
     #[test]
     fn jumping_somewhere_else_after_going_back_drops_what_was_ahead() {
         let mut trail = Trail::default();
-        trail.note(at(10), &near(10), true, true);
-        trail.note(at(500), &near(500), true, true);
+        trail.note(at(10), &near(10), true, true, NEVER);
+        trail.note(at(500), &near(500), true, true, NEVER);
         assert_eq!(trail.back().map(line_of), Some(10));
-        trail.note(at(900), &near(900), true, true);
+        trail.note(at(900), &near(900), true, true, NEVER);
         assert_eq!(trail.forward().map(line_of), None);
         assert_eq!(trail.back().map(line_of), Some(10));
     }
@@ -481,9 +483,9 @@ mod tests {
     #[test]
     fn the_last_edit_skips_the_places_that_were_only_read() {
         let mut trail = Trail::default();
-        trail.note(at(10), &near(10), true, true);
-        trail.note(at(500), &near(500), true, false);
-        trail.note(at(900), &near(900), true, false);
+        trail.note(at(10), &near(10), true, true, NEVER);
+        trail.note(at(500), &near(500), true, false, NEVER);
+        trail.note(at(900), &near(900), true, false, NEVER);
         assert_eq!(trail.back_edited().map(line_of), Some(10));
         assert_eq!(trail.back_edited().map(line_of), None);
     }
@@ -492,8 +494,8 @@ mod tests {
     fn the_trail_is_capped() {
         let mut trail = Trail::default();
         for n in 0..LIMIT * 2 {
-            let line = n * REGION_LINES * 2;
-            trail.note(at(line), &near(line), true, true);
+            let line = n * REGION * 2;
+            trail.note(at(line), &near(line), true, true, NEVER);
         }
         assert!(trail.entries.len() <= LIMIT);
     }

@@ -6152,13 +6152,12 @@ impl AppState {
             // stop.
             jumps::At::Open { view, pos } => {
                 self.views.get(view).is_some_and(|v| v.doc == now.doc)
-                    && self
-                        .docs
-                        .get(now.doc)
-                        .is_some_and(|d| d.line_of(*pos).abs_diff(now.line) < jumps::REGION_LINES)
+                    && self.docs.get(now.doc).is_some_and(|d| {
+                        d.line_of(*pos).abs_diff(now.line) < self.settings().place_lines
+                    })
             }
             jumps::At::Closed { path: p, line } => {
-                path == Some(p.as_path()) && line.abs_diff(now.line) < jumps::REGION_LINES
+                path == Some(p.as_path()) && line.abs_diff(now.line) < self.settings().place_lines
             }
         }
     }
@@ -6198,12 +6197,16 @@ impl AppState {
             view: now.view,
             pos: now.pos,
         };
+        // The window's, per the eighth rule: how big a place is is a choice
+        // about the window you are working in, and the trail is that window's.
+        let dwell = std::time::Duration::from_millis(self.settings().place_dwell_ms);
         self.with_trail(|trail, state| {
             trail.note(
                 at,
                 &|place: &jumps::Place| state.same_region(place, &now, path.as_deref()),
                 far,
                 edited,
+                dwell,
             );
         });
     }

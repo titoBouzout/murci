@@ -83,6 +83,12 @@
   // Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by match_scan_limit.
   "match_tags": true,
 
+  // How big a place is, in lines: what back and forward treat as one thing you were working on. Moving the caret inside one is that place moving, not a new one, so an hour in one function is one step back and it returns to where you left off. Larger is a coarser trail, smaller a finer one.
+  "place_lines": 40,
+
+  // How long the caret has to stay somewhere for it to have been a place you were, in milliseconds. Only decides what nothing else has: somewhere you edited is kept because you worked there, and somewhere you left in one big move is kept because that is what a goto or a search hit is. 0 keeps every region the caret lands in, however briefly.
+  "place_dwell_ms": 900,
+
   // Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of.
   "trim_trailing_whitespace_on_save": false,
 
