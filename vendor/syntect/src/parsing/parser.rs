@@ -54,7 +54,7 @@ pub enum ParsingError {
 /// It is not recommended that you try caching the first time you implement highlighting.
 ///
 /// [`HighlightState`]: ../highlighting/struct.HighlightState.html
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug)]
 pub struct ParseState {
     stack: Vec<StateLevel>,
     first_line: bool,
@@ -71,7 +71,47 @@ pub struct ParseState {
     /// whose branch point was opened on an earlier line has no effect — which
     /// is what Sublime does for a branch point that is no longer on the stack.
     branches: Vec<BranchPoint>,
+    /// TEXT-EDITOR FORK: the per-line map of "this pattern matches here, or
+    /// nowhere", kept between lines for its allocation and nothing else.
+    ///
+    /// It used to be built inside `parse_line`, which is a 128-entry
+    /// `HashMap` allocated and thrown away for every line of every file
+    /// coloured. The contents are only ever valid for the line being parsed —
+    /// the values are positions in it — so it is cleared at the top of
+    /// `parse_line`, exactly like `branches`. `clear` keeps the capacity,
+    /// which is the whole point.
+    ///
+    /// It is deliberately *not* part of what a `ParseState` is: [`Clone`],
+    /// [`PartialEq`] and [`Eq`] below are hand-written to ignore it, so a
+    /// state cached as a checkpoint every few lines does not carry a copy of
+    /// somebody else's line, and two states that would have compared equal
+    /// still do.
+    search_cache: SearchCache,
 }
+
+/// TEXT-EDITOR FORK: everything but the search cache — see the field.
+impl Clone for ParseState {
+    fn clone(&self) -> ParseState {
+        ParseState {
+            stack: self.stack.clone(),
+            first_line: self.first_line,
+            proto_starts: self.proto_starts.clone(),
+            branches: self.branches.clone(),
+            search_cache: SearchCache::default(),
+        }
+    }
+}
+
+impl PartialEq for ParseState {
+    fn eq(&self, other: &ParseState) -> bool {
+        self.stack == other.stack
+            && self.first_line == other.first_line
+            && self.proto_starts == other.proto_starts
+            && self.branches == other.branches
+    }
+}
+
+impl Eq for ParseState {}
 
 /// TEXT-EDITOR FORK: a place a definition may come back to, and the reading it is currently
 /// trying.
@@ -249,6 +289,7 @@ impl ParseState {
             first_line: true,
             proto_starts: Vec::new(),
             branches: Vec::new(),
+            search_cache: SearchCache::default(),
         }
     }
 
@@ -294,20 +335,30 @@ impl ParseState {
         }
 
         let mut regions = Region::new();
-        let fnv = BuildHasherDefault::<FnvHasher>::default();
-        let mut search_cache: SearchCache = HashMap::with_capacity_and_hasher(128, fnv);
+        // TEXT-EDITOR FORK: emptied rather than allocated. See the field.
+        let mut search_cache = std::mem::take(&mut self.search_cache);
+        search_cache.clear();
         // Used for detecting loops with push/pop, see long comment above.
         let mut non_consuming_push_at = (0, 0);
 
-        while self.parse_next_token(
-            line,
-            syntax_set,
-            &mut match_start,
-            &mut search_cache,
-            &mut regions,
-            &mut non_consuming_push_at,
-            &mut res,
-        )? {}
+        // TEXT-EDITOR FORK: taken out of `self` above so that the borrow
+        // checker still sees one mutable borrow at a time, and put back
+        // whatever happens — including the `?` below, which is why this is not
+        // written as a straight loop.
+        let walked = (|| -> Result<(), ParsingError> {
+            while self.parse_next_token(
+                line,
+                syntax_set,
+                &mut match_start,
+                &mut search_cache,
+                &mut regions,
+                &mut non_consuming_push_at,
+                &mut res,
+            )? {}
+            Ok(())
+        })();
+        self.search_cache = search_cache;
+        walked?;
 
         Ok(res)
     }
