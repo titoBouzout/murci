@@ -1191,10 +1191,12 @@ impl AppState {
     /// The single mutation point, wrapped in the one thing that has to happen
     /// around *any* of them: noticing that the caret ended up somewhere else.
     ///
-    /// Recording jumps here rather than at each site that moves a caret is what
-    /// makes back and forward work for every one of them — a goto, a search
-    /// hit, a click, a tab switch, a reveal — including the ones added later.
-    /// It costs two reads of the focused caret per outermost action.
+    /// Noticing here rather than at each site that moves a caret is what makes
+    /// back and forward work for every one of them — a goto, a search hit, a
+    /// click, a tab switch, a reveal — including the ones added later. It
+    /// costs two reads of the focused caret per outermost action, and a line
+    /// lookup on one document for each: `O(log n)`, never per frame and never
+    /// per row.
     pub fn apply(&mut self, action: Action, w: &Workers) {
         // Navigating is not a place to remember: it moves the cursor along the
         // trail itself, and the caret it leaves behind is an entry already.
@@ -15942,6 +15944,46 @@ mod tests {
             &w,
         );
         assert_eq!(state.views[&second].cursor(), was + 5);
+    }
+
+    /// Go to Last Edit walks the same trail past the places you only read: a
+    /// file browsed on the way back to the thing you were writing is not
+    /// somewhere the chord should stop.
+    #[test]
+    fn the_last_edit_skips_the_places_that_were_only_read() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str(&"line\n".repeat(300));
+        let line = |state: &AppState, n: usize| state.docs[doc].line_range(n).0;
+
+        // Written here...
+        state.apply(Action::GotoLine { tab, line: 50 }, &w);
+        state.apply(
+            Action::Edit {
+                tab,
+                op: EditOp::Insert("hello".into()),
+            },
+            &w,
+        );
+        // ...then read there, and there.
+        state.apply(Action::GotoLine { tab, line: 150 }, &w);
+        state.apply(Action::GotoLine { tab, line: 250 }, &w);
+
+        state.apply(
+            Action::Navigate { back: true, across_files: false, edits: true },
+            &w,
+        );
+        assert_eq!(
+            state.docs[doc].line_of(state.views[&tab].cursor()),
+            50,
+            "the last place the text was changed, not the last place looked at"
+        );
+        // And plain back from there is still the trail, in order.
+        state.apply(
+            Action::Navigate { back: false, across_files: false, edits: false },
+            &w,
+        );
+        assert_eq!(state.views[&tab].cursor(), line(&state, 150));
     }
 
     /// The trail belongs to the window it was walked in. One list for the
