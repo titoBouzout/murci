@@ -1038,7 +1038,21 @@ impl SyntaxSetBuilder {
             .enumerate()
             .rev()
             .find(predicate)
-            .and_then(|index_and_syntax| all_context_ids[index_and_syntax.0].get(context_name))
+            .and_then(|index_and_syntax| {
+                let ids = &all_context_ids[index_and_syntax.0];
+                // TEXT-EDITOR FORK: `__main` is what a version 2 `embed_scope`
+                // asks for — `main` without the file scope on it. Every
+                // definition read from YAML has one, but a definition that
+                // arrived some other way may not, and falling through to
+                // `main` there costs the fix rather than the embed. Only for
+                // this one name: a `#sub_context` the target really does not
+                // have is an error the build reports, and quietly answering
+                // `main` instead would hide it.
+                ids.get(context_name).or_else(|| match context_name {
+                    "__main" => ids.get("main"),
+                    _ => None,
+                })
+            })
     }
 
     fn link_match_pat(

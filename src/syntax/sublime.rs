@@ -1122,8 +1122,8 @@ mod tests {
             ),
             (
                 "the version each definition declares",
-                include_str!("../../vendor/syntect/src/parsing/yaml_load.rs"),
-                "version: match get_key",
+                include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
+                "pub version: u8,",
             ),
             (
                 "the version each definition declares",
@@ -1751,6 +1751,100 @@ contexts:
                 "{reading}: and the other one has to still be there"
             );
         }
+    }
+
+    /// The text an embed's `escape` matches gets the meta scopes of the
+    /// context that contains it — the fourth of the six.
+    ///
+    /// Sublime's example and its verdict: the second `'` "should get the scope
+    /// `meta.group meta.content punctuation.end`. Instead it gets the
+    /// incorrect scope `punctuation.end`." The escape is the way *out* of the
+    /// embedded syntax, so it belongs to the context that set the embed up,
+    /// and in Sublime's version 1 it is scoped as if it belonged to nothing.
+    ///
+    /// **`syntect` never had this bug either** — it builds the escape as a
+    /// `with_prototype` whose rule pops, and the scopes of the context that
+    /// set the embed up are still on the stack when it matches. So there is
+    /// nothing to gate, and this pins that it stays that way.
+    #[test]
+    fn an_embeds_escape_always_gets_the_meta_scopes_around_it() {
+        let (one, two) = both_readings(
+            "name: Escaper
+scope: source.lang
+file_extensions: [escaper]
+contexts:
+  main:
+    - match: '(?=.)'
+      push: context1
+  context1:
+    - meta_scope: meta.group
+    - meta_content_scope: meta.content
+    - match: \\'
+      scope: punctuation.begin
+      embed: embed
+      escape: \\'
+      escape_captures:
+        0: punctuation.end
+  embed:
+    - match: '[a-z]+'
+      scope: word
+",
+        );
+        for (reading, set) in [("version 1", &one), ("version 2", &two)] {
+            assert_eq!(
+                stack_at(set, "Escaper", "'abc'\n", "punctuation.end"),
+                "source.lang meta.group meta.content punctuation.end",
+                "{reading}: the escape did not get the scopes of the context \
+                 that set the embed up"
+            );
+        }
+    }
+
+    /// An `embed_scope` replaces the embedded syntax's own scope rather than
+    /// stacking with it — the first of the six.
+    ///
+    /// Sublime's example and its verdict: `abc` "will get the scope
+    /// `source.other.embedded source.other identifier` in version 1 syntaxes.
+    /// In version 2 syntaxes, it will get `source.other.embedded identifier`."
+    ///
+    /// This one *removes* information: inside a `<script>` tag, `source.js`
+    /// stops being on the stack. Everything downstream of the scopes was
+    /// checked before it went in — `language-tool.json`'s `scopes` and
+    /// `skip_scopes`, and `color_scopes` in `editor.json` — since a rule
+    /// written against a scope that is no longer there stops matching quietly.
+    #[test]
+    fn version_two_lets_an_embed_scope_replace_the_embedded_syntaxs_own() {
+        let other = "%YAML 1.2\n---\nname: Other\nscope: source.other\nfile_extensions: [other]\ncontexts:\n  main:\n    - match: '[a-zA-Z0-9_]+'\n      scope: identifier\n";
+        let host = |version: &str| {
+            format!(
+                "%YAML 1.2\n---\n{version}name: Host
+scope: source.lang
+file_extensions: [host]
+contexts:
+  main:
+    - match: \\(
+      scope: punctuation.section.group.begin
+      embed: 'scope:source.other'
+      embed_scope: source.other.embedded
+      escape: \\)
+      escape_captures:
+        0: punctuation.section.group.end
+"
+            )
+        };
+        let one = set_of(&[&host(""), other]);
+        let two = set_of(&[&host("version: 2\n"), other]);
+
+        assert_eq!(
+            stack_at(&one, "Host", "(abc)\n", "identifier"),
+            "source.lang source.other.embedded source.other identifier",
+            "version 1 is meant to stack the embedded syntax's own scope too"
+        );
+        assert_eq!(
+            stack_at(&two, "Host", "(abc)\n", "identifier"),
+            "source.lang source.other.embedded identifier",
+            "the embedded syntax's own scope is still stacking under version 2"
+        );
     }
 
     /// A definition that reads a word two ways, and abandons the first when it

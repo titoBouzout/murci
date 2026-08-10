@@ -127,6 +127,7 @@ impl Tree {
         // which is the error 120 of these files used to come out as.
         strip_markers(&mut doc);
         unpop_embeds(&mut doc);
+
         let mut out = String::new();
         YamlEmitter::new(&mut out)
             .dump(&doc)
@@ -449,6 +450,13 @@ fn splice(parent: &[Yaml], child: &[Yaml]) -> Vec<Yaml> {
 /// unresolved references and says so, which is a better answer than a silent
 /// fallback to plain text.
 fn unpop_embeds(doc: &mut Yaml) {
+    // Which reading of `embed_scope` the definition was written for. `syntect`
+    // asks this itself for an `embed` it handles, and cannot for one that has
+    // been rewritten out from under it — see [`unpop_embed`].
+    let version = match doc["version"].as_i64() {
+        Some(2) => 2,
+        _ => 1,
+    };
     let Yaml::Hash(hash) = doc else { return };
     let Some(Yaml::Hash(contexts)) = hash.get_mut(&Yaml::String("contexts".into())) else {
         return;
@@ -456,12 +464,12 @@ fn unpop_embeds(doc: &mut Yaml) {
     for (_, context) in contexts.iter_mut() {
         let Yaml::Array(items) = context else { continue };
         for item in items.iter_mut() {
-            unpop_embed(item);
+            unpop_embed(item, version);
         }
     }
 }
 
-fn unpop_embed(item: &mut Yaml) {
+fn unpop_embed(item: &mut Yaml, version: u8) {
     let Yaml::Hash(rule) = item else { return };
     let key = |name: &str| Yaml::String(name.to_string());
     // Only a rule that does both, and only one that says how to get back out:
@@ -475,6 +483,20 @@ fn unpop_embed(item: &mut Yaml) {
     }
     let Some(embed) = rule.get(&key("embed")).cloned() else {
         return;
+    };
+    // Version 2 has `embed_scope` *replace* the embedded syntax's own scope
+    // rather than stack with it, and the way that is done is to enter the
+    // other syntax one context further in — at `__main`, which is its `main`
+    // without the file scope on it. `syntect` does this itself for an `embed`
+    // it reads; this rule is about to stop being one, so it is done here
+    // instead, and by writing the sub-context into the reference, which is
+    // ordinary `.sublime-syntax` — `scope:source.js#name` — and not a special
+    // case anywhere downstream.
+    let embed = match (version, rule.contains_key(&key("embed_scope")), embed.as_str()) {
+        (2, true, Some(target)) if !target.contains('#') => {
+            Yaml::String(format!("{target}#__main"))
+        }
+        _ => embed,
     };
     let escape = rule.get(&key("escape")).cloned().unwrap_or(Yaml::BadValue);
 
@@ -897,6 +919,36 @@ mod tests {
             Some("punctuation.section.end"),
             "escape_captures becomes the captures of the rule that pops"
         );
+    }
+
+    /// A version 2 definition's pop+embed enters the other syntax one context
+    /// further in, so its `embed_scope` replaces that syntax's own scope
+    /// instead of stacking with it.
+    ///
+    /// `syntect` does this for an `embed` it reads. This rule is about to stop
+    /// being one — it becomes a `set` — so the same thing is done here, by
+    /// naming the sub-context in the reference. That matters for exactly the
+    /// definitions this rewrite exists for: HTML's `<script>` is a pop+embed,
+    /// and HTML declares version 2.
+    #[test]
+    fn a_version_two_pop_embed_enters_past_the_other_syntaxs_own_scope() {
+        let folder = Folder::new("embed-version");
+        let host = |version: &str| {
+            format!(
+                "%YAML 1.2\n---\n{version}name: Host\nscope: source.host\ncontexts:\n  main:\n    - match: '<%'\n      pop: true\n      embed: 'scope:source.js'\n      embed_scope: 'source.js.embedded'\n      escape: '%>'\n"
+            )
+        };
+        folder.file("One.sublime-syntax", &host(""));
+        folder.file("Two.sublime-syntax", &host("version: 2\n"));
+
+        let target = |name: &str| -> String {
+            folder.document(name)["contexts"]["main"][0]["set"][1]
+                .as_str()
+                .expect("the syntax is pushed last")
+                .to_string()
+        };
+        assert_eq!(target("One.sublime-syntax"), "scope:source.js");
+        assert_eq!(target("Two.sublime-syntax"), "scope:source.js#__main");
     }
 
     /// An `embed` with no `escape` is left exactly as it was.

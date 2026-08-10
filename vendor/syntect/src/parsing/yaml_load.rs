@@ -57,6 +57,9 @@ fn str_to_scopes(s: &str, repo: &mut ScopeRepository) -> Result<Vec<Scope>, Pars
 
 struct ParserState<'a> {
     scope_repo: &'a mut ScopeRepository,
+    /// TEXT-EDITOR FORK: the `version:` the definition declares, so that a rule
+    /// can be read the way the definition that wrote it meant.
+    version: u8,
     variables: HashMap<String, String>,
     variable_regex: Regex,
     backref_regex: Regex,
@@ -124,8 +127,13 @@ impl SyntaxDefinition {
         let top_level_scope = scope_repo
             .build(get_key(h, "scope", |x| x.as_str())?)
             .map_err(ParseSyntaxError::InvalidScope)?;
+        let version = match get_key(h, "version", |x| x.as_i64()) {
+            Ok(2) => 2,
+            _ => 1,
+        };
         let mut state = ParserState {
             scope_repo,
+            version,
             variables,
             variable_regex: Regex::new(r"\{\{([A-Za-z0-9_]+)\}\}".into()),
             backref_regex: Regex::new(r"\\\d".into()),
@@ -152,10 +160,7 @@ impl SyntaxDefinition {
             // Anything else — absent, or a number nobody has defined — is
             // version 1, which is what every definition meant before the key
             // existed.
-            version: match get_key(h, "version", |x| x.as_i64()) {
-                Ok(2) => 2,
-                _ => 1,
-            },
+            version,
             name: get_key(h, "name", |x| x.as_str())
                 .unwrap_or_else(|_| fallback_name.unwrap_or("Unnamed"))
                 .to_owned(),
@@ -369,10 +374,43 @@ impl SyntaxDefinition {
                     false,
                     namer,
                 )?;
-                MatchOperation::Push(vec![
-                    ContextReference::Inline(escape_context),
-                    SyntaxDefinition::parse_reference(y, state, contexts, namer, true)?,
-                ])
+                let mut target =
+                    SyntaxDefinition::parse_reference(y, state, contexts, namer, true)?;
+                // TEXT-EDITOR FORK: version 2 fix, "`embed_scope` Stacks with
+                // `scope` of Other Syntax". Embedding another syntax pushes its
+                // `main`, and `main` carries that syntax's own `scope:` as the
+                // first of its content scopes — so in version 1 the embedded
+                // text gets both `embed_scope` and the other syntax's scope.
+                // In version 2 `embed_scope` replaces it.
+                //
+                // `__main` is that same context without the file scope on it:
+                // `add_initial_contexts` copies `main`'s own meta scopes onto
+                // it *before* prepending the file scope to `main`. So this is
+                // the whole of the fix — point one context further in.
+                if state.version >= 2 && get_key(map, "embed_scope", Some).is_ok() {
+                    target = match target {
+                        ContextReference::ByScope {
+                            scope,
+                            sub_context: None,
+                            with_escape,
+                        } => ContextReference::ByScope {
+                            scope,
+                            sub_context: Some("__main".to_string()),
+                            with_escape,
+                        },
+                        ContextReference::File {
+                            name,
+                            sub_context: None,
+                            with_escape,
+                        } => ContextReference::File {
+                            name,
+                            sub_context: Some("__main".to_string()),
+                            with_escape,
+                        },
+                        other => other,
+                    };
+                }
+                MatchOperation::Push(vec![ContextReference::Inline(escape_context), target])
             } else {
                 return Err(ParseSyntaxError::MissingMandatoryKey("escape"));
             }
