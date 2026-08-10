@@ -5,6 +5,7 @@ pub mod dialog;
 pub mod document;
 pub mod filetree;
 pub mod fold;
+pub mod history;
 pub mod jumps;
 pub mod palette;
 pub mod paths;
@@ -45,7 +46,8 @@ use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
 
 use action::Action;
-use document::{Band, DocId, Document, Edit, Severity, Transaction};
+use document::{Band, DocId, Document, Edit, Severity};
+use history::{Carets, Transaction};
 use filetree::{FileTree, SearchState, SelectMode};
 use jumps::JUMP_LINES;
 use popup::{Job, Popup, PopupKind};
@@ -2008,7 +2010,7 @@ impl AppState {
                         // Nothing on disk has ever held this text, so there is
                         // no state it could be undone back into agreement
                         // with: dirty from the first frame, and until saved.
-                        document.saved = None;
+                        document.history.never_saved();
                     }
                     self.open_doc_tab(doc);
                     self.request_highlight(doc, w);
@@ -3132,7 +3134,7 @@ impl AppState {
                                 .doc_by_path(&path)
                                 .and_then(|id| self.docs.get_mut(id))
                             {
-                                doc.saved = None;
+                                doc.history.never_saved();
                             }
                         }
                         None => w.fs.read_file(path, self.reads_binaries()),
@@ -3304,7 +3306,7 @@ impl AppState {
                 // which is the one thing worth recording.
                 if moved.unchanged() {
                     if let Some(doc) = self.docs.get_mut(id) {
-                        doc.mark_saved();
+                        doc.history.mark_saved();
                         doc.touched.saved();
                         // Now known, so the next notification about this path
                         // is answered by the worker and never reaches here.
@@ -3385,7 +3387,7 @@ impl AppState {
                 // that was in memory a moment ago anyway.
                 let splice = moved.edit(&doc.text, &new);
                 let worth_keeping =
-                    doc.is_dirty() || !doc.undo.is_empty() || !doc.redo.is_empty();
+                    doc.is_dirty() || !doc.history.is_empty();
                 // And whatever was kept for this file from last time is this
                 // buffer's business now, either way: it is claimed here so
                 // that nothing can offer the same absolute offsets twice.
@@ -3407,12 +3409,12 @@ impl AppState {
                     // it on the way in. `record_as` clears the redo stack,
                     // which is right: what was ahead of the caret was recorded
                     // against the text that has just gone.
-                    true => doc.record_as(
-                        document::Transaction::new(None, vec![splice], Vec::new(), Vec::new()),
-                        document::Grouping::Reloading,
+                    true => doc.history.record_as(
+                        Transaction::new(Carets::Nobodys, vec![splice]),
+                        history::Grouping::Reloading,
                     ),
                     false => {
-                        doc.forget_history();
+                        doc.history.forget();
                         // And the one kept from last time is not this buffer's
                         // either, for exactly the same reason — an empty stack
                         // here means "we threw it away", not "nothing has
@@ -3423,7 +3425,7 @@ impl AppState {
                 // The buffer *is* the file, whichever of those happened — and
                 // it has to be said after them, because the state it is now in
                 // is the one the reload left behind.
-                doc.mark_saved();
+                doc.history.mark_saved();
                 doc.dirty_from = 0;
                 // The colours are *not* thrown away. They describe the file as
                 // it was a moment ago, and a reload is usually a few lines
@@ -3696,7 +3698,7 @@ impl AppState {
                             // flight is a later state, so the buffer stays
                             // dirty — and undoing back to this one is clean
                             // again, which is the point of naming it.
-                            doc.saved = Some(state);
+                            doc.history.saved_in(state);
                             // Written by us, so this is what the file holds:
                             // the notification it is about to cause names a
                             // text this buffer already has.
@@ -5829,8 +5831,8 @@ impl AppState {
                     document.version += 1;
                     // The history described the last answer, which is not this
                     // one — and this buffer has none to keep anyway.
-                    document.forget_history();
-                    document.mark_saved();
+                    document.history.forget();
+                    document.history.mark_saved();
                     document.replaced = true;
                     document.dirty_from = 0;
                     // The colours describe the answer as it was a moment ago,
@@ -7094,7 +7096,7 @@ impl AppState {
         // `saving` is what says the write is in flight; the reply says what
         // the file holds when it lands. Between the two, a notification about
         // this path is about a file we are in the middle of writing.
-        self.saving.insert(path.clone(), doc.state());
+        self.saving.insert(path.clone(), doc.history.state());
         w.fs.write_file(path, doc.text.clone());
     }
 
@@ -7196,7 +7198,7 @@ impl AppState {
         }
         self.follow_edits(tab, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.record(Transaction::new(Some(tab), edits, before, after));
+            doc.history.record(Transaction::new(Carets::Of(tab, before, after), edits));
         }
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
@@ -8233,7 +8235,7 @@ impl AppState {
         }
         self.follow_edits(view, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.record(Transaction::new(Some(view), edits, before, after));
+            doc.history.record(Transaction::new(Carets::Of(view, before, after), edits));
         }
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
@@ -8272,7 +8274,7 @@ impl AppState {
             }
         }
         if let Some(document) = self.docs.get_mut(doc) {
-            document.mark_saved();
+            document.history.mark_saved();
             document.touched.saved();
         }
         // What the file holds, worked out where the bytes were: the watcher is
@@ -9226,7 +9228,7 @@ impl AppState {
             return;
         }
         let Some(path) = document.path.clone() else { return };
-        if document.undo.is_empty() && document.redo.is_empty() {
+        if document.history.is_empty() {
             return;
         }
         // A buffer that was ahead of its file has nowhere to come back from.
@@ -9246,8 +9248,8 @@ impl AppState {
             path,
             Entry {
                 stamp: Stamp::of(document.len_chars(), document.is_dirty(), document.disk),
-                undo: undo::tail(&document.undo, undo::MAX_DOC_BYTES).to_vec(),
-                redo: undo::tail(&document.redo, undo::MAX_DOC_BYTES).to_vec(),
+                undo: undo::tail(document.history.steps(), undo::MAX_DOC_BYTES).to_vec(),
+                redo: undo::tail(document.history.ahead(), undo::MAX_DOC_BYTES).to_vec(),
             },
         );
     }
@@ -9529,24 +9531,23 @@ impl AppState {
                 doc.redo()
             }
         };
-        let Some((owner, carets, edits)) = carets else { return };
+        let Some((carets, edits)) = carets else { return };
         let len = self.docs.get(doc_id).map(|d| d.len_chars()).unwrap_or(0);
-        // Whether the carets in the transaction are this view's to be given
-        // back. They are when this view recorded them, and when nobody living
-        // owns them — a history read back from `undo.bin` was recorded by a
-        // view that no longer exists, and its carets are the only surviving
-        // clue about where in the file the step was. They are *not* when
-        // another view of this document made the edit: taking them would move
-        // this view's caret to where somebody else was typing.
-        let mine = owner.is_none_or(|at| at == tab) && !carets.is_empty();
+        // The carets in a transaction are one view's, and `Carets` is what
+        // says whether they are this one's to have back — see it for the three
+        // answers and why each is what it is.
+        let mine = match undo {
+            true => carets.before_for(tab),
+            false => carets.after_for(tab),
+        };
         if let Some(view) = self.views.get_mut(&tab) {
             match mine {
                 // Undo puts the carets back where they were, all of them: a
                 // multi-caret edit is undone as the one action it was.
-                true => view.set_carets(carets.iter().map(|c| c.clamped(len)).collect()),
+                Some(carets) => view.set_carets(carets.iter().map(|c| c.clamped(len)).collect()),
                 // Otherwise this view follows the text, exactly the way
                 // `follow_edits` moves every other view of the document.
-                false => {
+                None => {
                     let moved = view
                         .carets()
                         .iter()
@@ -9581,7 +9582,7 @@ impl AppState {
     /// just decided no longer applies. `replaced` is the difference.
     fn wants_history(&self, doc: DocId) -> bool {
         self.docs.get(doc).is_some_and(|d| {
-            d.path.is_some() && !d.replaced && d.undo.is_empty() && d.redo.is_empty()
+            d.path.is_some() && !d.replaced && d.history.is_empty()
         })
     }
 
@@ -9625,7 +9626,7 @@ impl AppState {
         let edited = self
             .docs
             .values()
-            .any(|doc| !doc.undo.is_empty() || !doc.redo.is_empty());
+            .any(|doc| !doc.history.is_empty());
         // Nobody edited anything, nothing was closed with a history in it and
         // nobody asked for the file: whatever is in it is what we would write,
         // so it is not opened at all.
@@ -9649,7 +9650,7 @@ impl AppState {
                 continue;
             }
             let Some(path) = doc.path.clone() else { continue };
-            if doc.undo.is_empty() && doc.redo.is_empty() {
+            if doc.history.is_empty() {
                 // Untouched this session, so what was kept for it still
                 // describes it — including the stamp, which is why it is
                 // carried whole rather than re-stamped.
@@ -9676,8 +9677,8 @@ impl AppState {
                 path.clone(),
                 Entry {
                     stamp: Stamp::of(doc.len_chars(), doc.is_dirty(), doc.disk),
-                    undo: undo::tail(&doc.undo, undo::MAX_DOC_BYTES).to_vec(),
-                    redo: undo::tail(&doc.redo, undo::MAX_DOC_BYTES).to_vec(),
+                    undo: undo::tail(doc.history.steps(), undo::MAX_DOC_BYTES).to_vec(),
+                    redo: undo::tail(doc.history.ahead(), undo::MAX_DOC_BYTES).to_vec(),
                 },
             );
         }
@@ -9804,7 +9805,8 @@ impl AppState {
         }
         self.follow_edits(tab, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.record_as(Transaction::new(Some(tab), edits, before, after), grouping(&op));
+            doc.history
+                .record_as(Transaction::new(Carets::Of(tab, before, after), edits), grouping(&op));
         }
 
         self.request_highlight(doc_id, w);
@@ -9910,9 +9912,9 @@ impl AppState {
         }
         self.follow_edits(tab, doc_id, &edits);
         if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.record_as(
-                Transaction::new(Some(tab), edits, before, after),
-                document::Grouping::Picking,
+            doc.history.record_as(
+                Transaction::new(Carets::Of(tab, before, after), edits),
+                history::Grouping::Picking,
             );
         }
         self.win_mut().picker = Some(crate::state::popup::ColorPick {
@@ -10445,12 +10447,12 @@ fn linked_place(doc: &Document, at: usize) -> Option<(PathBuf, Language, usize, 
     Some((path, language, line, character))
 }
 
-fn grouping(op: &EditOp) -> document::Grouping {
+fn grouping(op: &EditOp) -> history::Grouping {
     match op {
-        EditOp::Insert(text) if !text.contains('\n') => document::Grouping::Typing,
-        EditOp::Backspace => document::Grouping::Deleting,
-        EditOp::Delete => document::Grouping::DeletingForward,
-        _ => document::Grouping::Alone,
+        EditOp::Insert(text) if !text.contains('\n') => history::Grouping::Typing,
+        EditOp::Backspace => history::Grouping::Deleting,
+        EditOp::Delete => history::Grouping::DeletingForward,
+        _ => history::Grouping::Alone,
     }
 }
 
@@ -12433,7 +12435,10 @@ mod tests {
         let (edits, after) = apply_at_carets(&mut doc, &fold::Folds::default(), &carets, &op, 4, crate::user::settings::DEFAULT_WORD_SEPARATORS, NO_TAGS).unwrap();
         let out = doc.text.to_string();
         // And it undoes as the one action it was.
-        doc.record(Transaction::new(None, edits, carets, after.clone()));
+        doc.history.record(Transaction::new(
+            Carets::Of(TabId(0), carets, after.clone()),
+            edits,
+        ));
         assert!(doc.undo().is_some());
         assert_eq!(doc.text.to_string(), text, "undo did not restore the text");
         (out, after.iter().map(|c| c.range()).collect())
@@ -12899,13 +12904,13 @@ mod tests {
         );
 
         // And converting rewrites every one of them, as one undo.
-        let undos = state.docs.get(doc).unwrap().undo.len();
+        let undos = state.docs.get(doc).unwrap().history.steps().len();
         state.apply(
             Action::SetLineEnding { view: tab, ending: LineEnding::Lf },
             &w,
         );
         assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "one\n\ntwo\n");
-        assert_eq!(state.docs.get(doc).unwrap().undo.len(), undos + 1);
+        assert_eq!(state.docs.get(doc).unwrap().history.steps().len(), undos + 1);
 
         state.apply(Action::Undo { tab }, &w);
         assert_eq!(
@@ -12915,12 +12920,12 @@ mod tests {
 
         // Converting a file that already ends its lines that way changes
         // nothing, and does not dirty it with a transaction that does nothing.
-        let undos = state.docs.get(doc).unwrap().undo.len();
+        let undos = state.docs.get(doc).unwrap().history.steps().len();
         state.apply(
             Action::SetLineEnding { view: tab, ending: LineEnding::Crlf },
             &w,
         );
-        assert_eq!(state.docs.get(doc).unwrap().undo.len(), undos);
+        assert_eq!(state.docs.get(doc).unwrap().history.steps().len(), undos);
     }
 
     /// Typing the `>` that finishes an opening tag writes the closing one and
@@ -13165,7 +13170,7 @@ mod tests {
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::Edit { tab, op: EditOp::Paste("edited ".into()) }, &w);
-        let undos = state.docs.get(doc).unwrap().undo.len();
+        let undos = state.docs.get(doc).unwrap().history.steps().len();
 
         let new = PathBuf::from("/p/src/new.rs");
         state.apply(
@@ -13179,7 +13184,7 @@ mod tests {
         assert_eq!(state.doc_by_path(&old), None);
         // Everything in it survived the move.
         assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "edited body\n");
-        assert_eq!(state.docs.get(doc).unwrap().undo.len(), undos);
+        assert_eq!(state.docs.get(doc).unwrap().history.steps().len(), undos);
         assert!(state.docs.get(doc).unwrap().is_dirty(), "still unsaved work");
         // And the name decides the language again.
         assert_eq!(state.docs.get(doc).unwrap().language, Language::Rust);
@@ -13470,7 +13475,7 @@ mod tests {
             .docs
             .insert(Document::new(Some(path.clone()), Rope::from_str("mine\n")));
         state.open_doc_tab(doc);
-        state.saving.insert(path.clone(), state.docs[doc].state());
+        state.saving.insert(path.clone(), state.docs[doc].history.state());
 
         state.apply(Action::FsLostTrack, &w);
         // The tree relists — that is what losing track means — but nothing
@@ -13704,7 +13709,7 @@ mod tests {
         let mine = state.docs[doc].text.to_string();
 
         // The save goes out; the reply has not come back yet.
-        state.saving.insert(path.clone(), state.docs[doc].state());
+        state.saving.insert(path.clone(), state.docs[doc].history.state());
 
         // A read that started before it, arriving now.
         state.apply(
@@ -13881,7 +13886,7 @@ mod tests {
 
         // A save of this buffer, still in flight: the file is being written by
         // us, and reading it now would answer about neither version.
-        state.saving.insert(path.clone(), state.docs[doc].state());
+        state.saving.insert(path.clone(), state.docs[doc].history.state());
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
         assert!(quiet(&rx, &path), "a write of ours still in flight was read back");
         assert!(state.win().dialog.is_none(), "our own save is not news");
@@ -13932,7 +13937,7 @@ mod tests {
             );
         }
         assert_eq!(text(&state), "hello");
-        assert_eq!(state.docs.get(doc).unwrap().undo.len(), 1, "one run, one undo");
+        assert_eq!(state.docs.get(doc).unwrap().history.steps().len(), 1, "one run, one undo");
 
         // Enter is one action of its own, and ends the run.
         state.apply(Action::Edit { tab, op: EditOp::Newline }, &w);
@@ -13943,7 +13948,7 @@ mod tests {
             );
         }
         assert_eq!(text(&state), "hello\nthere");
-        assert_eq!(state.docs.get(doc).unwrap().undo.len(), 3);
+        assert_eq!(state.docs.get(doc).unwrap().history.steps().len(), 3);
 
         state.apply(Action::Undo { tab }, &w);
         assert_eq!(text(&state), "hello\n");
@@ -13992,8 +13997,8 @@ mod tests {
         );
         let tab = back.active_tab_id().unwrap();
         let doc = back.view(tab).unwrap().doc;
-        back.docs[doc].saved = None;
-        assert!(back.docs[doc].undo.is_empty(), "nothing has been typed in it yet");
+        back.docs[doc].history.never_saved();
+        assert!(back.docs[doc].history.is_empty(), "nothing has been typed in it yet");
 
         // The keystroke asks, and does nothing until the answer comes.
         back.apply(Action::Undo { tab }, &w);
@@ -14036,15 +14041,13 @@ mod tests {
                 path.clone(),
                 crate::user::undo::Entry {
                     stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
-                    undo: vec![crate::state::document::Transaction::new(
-                        None,
+                    undo: vec![crate::state::history::Transaction::new(
+                        crate::state::history::Carets::Anyones(vec![Caret::at(0)], vec![Caret::at(5)]),
                         vec![crate::state::document::Edit {
                             start: 0,
                             removed: String::new(),
                             inserted: "hello".into(),
                         }],
-                        vec![Caret::at(0)],
-                        vec![Caret::at(5)],
                     )],
                     redo: Vec::new(),
                 },
@@ -14107,10 +14110,10 @@ mod tests {
         );
         let tab = back.active_tab_id().unwrap();
         let doc = back.view(tab).unwrap().doc;
-        back.docs[doc].saved = None;
+        back.docs[doc].history.never_saved();
         back.apply(Action::Undo { tab }, &w);
         back.apply(Action::UndoHistoryLoaded(Box::new(store)), &w);
-        assert!(back.docs[doc].undo.is_empty(), "not this buffer's history");
+        assert!(back.docs[doc].history.is_empty(), "not this buffer's history");
         assert_eq!(back.docs[doc].text.to_string(), "something else entirely\n");
     }
 
@@ -14132,7 +14135,7 @@ mod tests {
         state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
         // Saved, so closing it asks nothing.
         let doc = state.view(tab).unwrap().doc;
-        state.docs[doc].mark_saved();
+        state.docs[doc].history.mark_saved();
         state.docs[doc].disk = Some(12);
         state.apply(Action::CloseTab(0), &w);
         assert!(state.docs.get(doc).is_none(), "the buffer went with the tab");
@@ -14173,7 +14176,7 @@ mod tests {
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
         let doc = state.view(tab).unwrap().doc;
-        state.docs[doc].mark_saved();
+        state.docs[doc].history.mark_saved();
         state.docs[doc].disk = Some(12);
         state.apply(Action::CloseTab(0), &w);
 
@@ -14232,7 +14235,7 @@ mod tests {
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
         let doc = state.view(tab).unwrap().doc;
-        state.docs[doc].mark_saved();
+        state.docs[doc].history.mark_saved();
         state.apply(Action::CloseTab(0), &w);
         assert!(state.undo_store.get(&path).is_some());
     }
@@ -14253,7 +14256,7 @@ mod tests {
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
         let doc = state.view(tab).unwrap().doc;
-        state.docs[doc].mark_saved();
+        state.docs[doc].history.mark_saved();
         state.docs[doc].disk = Some(12);
         state.apply(Action::CloseTab(0), &w);
 
@@ -14267,7 +14270,7 @@ mod tests {
         let doc = state.view(tab).unwrap().doc;
         state.apply(Action::Undo { tab }, &w);
         assert_eq!(state.docs[doc].text.to_string(), "yellow\n");
-        assert!(state.docs[doc].undo.is_empty(), "not this text's history");
+        assert!(state.docs[doc].history.is_empty(), "not this text's history");
     }
 
     /// A tab closed on the way to the exit is written out with the ones still
@@ -14286,7 +14289,7 @@ mod tests {
         let tab = state.active_tab_id().unwrap();
         state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
         let doc = state.view(tab).unwrap().doc;
-        state.docs[doc].mark_saved();
+        state.docs[doc].history.mark_saved();
         state.apply(Action::CloseTab(0), &w);
 
         state.apply(
@@ -14321,7 +14324,7 @@ mod tests {
         let tab = state.active_tab_id().unwrap();
         let doc = state.view(tab).unwrap().doc;
         state.apply(Action::Edit { tab, op: EditOp::Paste("x".into()) }, &w);
-        state.docs[doc].mark_saved();
+        state.docs[doc].history.mark_saved();
         state.docs[doc].disk = Some(11);
         let store = state.undo_histories().unwrap();
         assert_eq!(store.get(&path).unwrap().stamp.mark, 11);
@@ -14336,7 +14339,7 @@ mod tests {
         let doc = back.view(tab).unwrap().doc;
         back.apply(Action::Undo { tab }, &w);
         back.apply(Action::UndoHistoryLoaded(Box::new(store)), &w);
-        assert!(back.docs[doc].undo.is_empty(), "the file is not the file it was");
+        assert!(back.docs[doc].history.is_empty(), "the file is not the file it was");
         assert_eq!(back.docs[doc].text.to_string(), "yellow\n");
     }
 
@@ -14383,15 +14386,13 @@ mod tests {
             path.clone(),
             crate::user::undo::Entry {
                 stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
-                undo: vec![crate::state::document::Transaction::new(
-                    None,
+                undo: vec![crate::state::history::Transaction::new(
+                    crate::state::history::Carets::Anyones(vec![Caret::at(0)], vec![Caret::at(5)]),
                     vec![crate::state::document::Edit {
                         start: 0,
                         removed: String::new(),
                         inserted: "hello".into(),
                     }],
-                    vec![Caret::at(0)],
-                    vec![Caret::at(5)],
                 )],
                 redo: Vec::new(),
             },
@@ -14437,15 +14438,13 @@ mod tests {
             path.clone(),
             crate::user::undo::Entry {
                 stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
-                undo: vec![crate::state::document::Transaction::new(
-                    None,
+                undo: vec![crate::state::history::Transaction::new(
+                    crate::state::history::Carets::Anyones(vec![Caret::at(0)], vec![Caret::at(5)]),
                     vec![crate::state::document::Edit {
                         start: 0,
                         removed: String::new(),
                         inserted: "hello".into(),
                     }],
-                    vec![Caret::at(0)],
-                    vec![Caret::at(5)],
                 )],
                 redo: Vec::new(),
             },
@@ -14494,7 +14493,7 @@ mod tests {
         let doc = state.view(tab).unwrap().doc;
         // Unsaved, the way a restored session leaves it: the text came back
         // out of `session.json` and the history is in the file beside it.
-        state.docs[doc].saved = None;
+        state.docs[doc].history.never_saved();
         let mut store = crate::user::undo::Store::default();
         store.insert(
             path.clone(),
@@ -14504,15 +14503,13 @@ mod tests {
                     dirty: true,
                     ..Default::default()
                 },
-                undo: vec![crate::state::document::Transaction::new(
-                    None,
+                undo: vec![crate::state::history::Transaction::new(
+                    crate::state::history::Carets::Anyones(vec![Caret::at(0)], vec![Caret::at(5)]),
                     vec![crate::state::document::Edit {
                         start: 0,
                         removed: String::new(),
                         inserted: "hello".into(),
                     }],
-                    vec![Caret::at(0)],
-                    vec![Caret::at(5)],
                 )],
                 redo: Vec::new(),
             },
@@ -14582,13 +14579,13 @@ mod tests {
         let doc = state.views[&tab].doc;
         state.apply(Action::Edit { tab, op: EditOp::Paste("// a\n".into()) }, &w);
         // Saved here.
-        state.docs[doc].mark_saved();
+        state.docs[doc].history.mark_saved();
         assert!(!state.docs[doc].is_dirty());
 
         state.apply(Action::Undo { tab }, &w);
         assert!(state.docs[doc].is_dirty(), "back before the save");
         state.apply(Action::Edit { tab, op: EditOp::Paste("// something else\n".into()) }, &w);
-        assert_eq!(state.docs[doc].undo.len(), 1, "as deep as the saved one was");
+        assert_eq!(state.docs[doc].history.steps().len(), 1, "as deep as the saved one was");
         assert!(
             state.docs[doc].is_dirty(),
             "the same depth, a different text: this is not what the file holds"
@@ -14604,11 +14601,11 @@ mod tests {
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         state.apply(Action::Edit { tab, op: EditOp::Insert("a".into()) }, &w);
-        let depth = state.docs[doc].undo.len();
-        state.docs[doc].mark_saved();
+        let depth = state.docs[doc].history.steps().len();
+        state.docs[doc].history.mark_saved();
 
         state.apply(Action::Edit { tab, op: EditOp::Insert("b".into()) }, &w);
-        assert_eq!(state.docs[doc].undo.len(), depth, "it joined the run");
+        assert_eq!(state.docs[doc].history.steps().len(), depth, "it joined the run");
         assert!(state.docs[doc].is_dirty(), "and the file does not hold the b");
     }
 
@@ -14622,7 +14619,7 @@ mod tests {
         let doc = state.views[&tab].doc;
         let path = state.docs[doc].path.clone().unwrap();
         state.apply(Action::Edit { tab, op: EditOp::Paste("// a\n".into()) }, &w);
-        let written = state.docs[doc].state();
+        let written = state.docs[doc].history.state();
         state.saving.insert(path.clone(), written);
 
         // Typed while the write is in the air.
@@ -14751,15 +14748,13 @@ mod tests {
             path.clone(),
             crate::user::undo::Entry {
                 stamp: crate::user::undo::Stamp::of(6, false, Some(11)),
-                undo: vec![crate::state::document::Transaction::new(
-                    None,
+                undo: vec![crate::state::history::Transaction::new(
+                    crate::state::history::Carets::Anyones(vec![Caret::at(3)], vec![Caret::at(5)]),
                     vec![crate::state::document::Edit {
                         start: 0,
                         removed: String::new(),
                         inserted: "hello".into(),
                     }],
-                    vec![Caret::at(3)],
-                    vec![Caret::at(5)],
                 )],
                 redo: Vec::new(),
             },
@@ -14877,7 +14872,7 @@ mod tests {
                 },
                 &w,
             );
-            assert!(state.docs[doc].undo.is_empty(), "nothing was there to keep");
+            assert!(state.docs[doc].history.is_empty(), "nothing was there to keep");
             assert!(state.docs[doc].replaced, "and the stack is empty because we emptied it");
         }
         assert_eq!(state.docs[doc].text.to_string(), "fn main() { 2 }\n");
@@ -14926,13 +14921,13 @@ mod tests {
         state.apply(Action::Edit { tab, op: EditOp::Newline }, &w);
         let text = state.docs[doc].text.to_string();
         let version = state.docs[doc].version;
-        assert!(!state.docs[doc].undo.is_empty());
+        assert!(!state.docs[doc].history.is_empty());
 
         state.apply(Action::FileReloaded { path, text, disk: None }, &w);
 
         let doc = &state.docs[state.views[&tab].doc];
         assert_eq!(doc.version, version, "the buffer was rewritten with itself");
-        assert!(!doc.undo.is_empty(), "the undo history went with it");
+        assert!(!doc.history.is_empty(), "the undo history went with it");
         assert!(!doc.replaced, "a buffer nothing replaced");
         assert!(!doc.is_dirty(), "it matches the disk now, and says so");
     }
@@ -15015,7 +15010,7 @@ mod tests {
         state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
         state.apply(Action::Edit { tab, op: EditOp::Backspace }, &w);
         assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "a");
-        assert_eq!(state.docs.get(doc).unwrap().undo.len(), 2);
+        assert_eq!(state.docs.get(doc).unwrap().history.steps().len(), 2);
 
         state.apply(Action::Undo { tab }, &w);
         assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "abc");
@@ -15042,7 +15037,7 @@ mod tests {
         state.apply(Action::Edit { tab, op: EditOp::Insert("Y".into()) }, &w);
         assert_eq!(state.docs.get(doc).unwrap().text.to_string(), "XYone two");
         // The paste, then the run of typing: two, not one and not three.
-        assert_eq!(state.docs.get(doc).unwrap().undo.len(), 2);
+        assert_eq!(state.docs.get(doc).unwrap().history.steps().len(), 2);
     }
 
     /// Saving with the setting on takes the spaces off the ends of lines —
@@ -15074,7 +15069,7 @@ mod tests {
             "one\ntwo\nthree\n    \n"
         );
         // And it is one undo, not three.
-        assert_eq!(state.docs.get(doc).unwrap().undo.len(), 1);
+        assert_eq!(state.docs.get(doc).unwrap().history.steps().len(), 1);
         state.apply(Action::Undo { tab }, &w);
         assert_eq!(
             state.docs.get(doc).unwrap().text.to_string(),

@@ -398,7 +398,8 @@ what is active, so the same name works from a chord and from a right-click.
 src/
   main.rs         eframe bootstrap, CLI args (folder + files to open)
   app.rs          App: drains the action channel, renders the shell
-  state/          AppState, Action, Document (rope), Tab, Derived<T>, file tree state
+  state/          AppState, Action, Document (rope), History (undo), Tab,
+                  Derived<T>, file tree state
   keymap/         keymap/mousemap parsing, chord dispatch, Command vocabulary
   git/            what git can be asked, per repository: the Git menu's vocabulary
   user/           the user folder: settings, keymap, menus, session

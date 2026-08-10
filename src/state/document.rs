@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use ropey::Rope;
 
 use super::derived::Derived;
-use super::tab::{Caret, TabId};
+use super::history::{Carets, History, Transaction};
 use crate::syntax::{HighlightMap, Language};
 
 slotmap::new_key_type! {
@@ -28,77 +28,6 @@ impl Edit {
             start: self.start,
             removed: self.inserted.clone(),
             inserted: self.removed.clone(),
-        }
-    }
-}
-
-/// A group of edits undone/redone as a unit, plus the carets around them. One
-/// keystroke through five carets is one transaction, so one undo puts all five
-/// back — anything else and undo would walk backwards through an edit the user
-/// experienced as a single action.
-#[derive(Clone, Debug)]
-pub struct Transaction {
-    pub edits: Vec<Edit>,
-    pub before: Vec<Caret>,
-    pub after: Vec<Caret>,
-    /// Which state of the buffer this leaves behind, so one can be named
-    /// without comparing text. Minted by [`Document::mint`] and never reused,
-    /// which is the whole point: the state after undoing twice and typing
-    /// something else is *not* the state that was saved, even though the stack
-    /// is the same height, and a counter is the only thing that can say so.
-    ///
-    /// Belongs to this run and is never written down — a history read back
-    /// from `undo.bin` is renumbered as it is adopted.
-    pub id: u64,
-    /// What the edits weigh, kept beside them: it is asked for on every
-    /// keystroke that records, undoes or redoes, and a transaction that has
-    /// been joined into a hundred times must not be re-added every time.
-    bytes: usize,
-    /// The view whose carets these are: the one that made the edit.
-    ///
-    /// A document can be open in several views, and the carets in a
-    /// transaction are one view's. Handing them to whichever view happens to
-    /// press Ctrl+Z moved that view's caret to where somebody else was typing
-    /// — so they are given back only to the view that recorded them, and every
-    /// other view follows the text like it does for any other edit.
-    ///
-    /// `None` is a transaction no live view owns: one a reload recorded, which
-    /// nobody typed and which carries no carets at all, and one read back from
-    /// `undo.bin`, whose carets are the only surviving clue about where in the
-    /// file the change was — so those are given to whoever asks.
-    pub view: Option<TabId>,
-}
-
-impl Transaction {
-    /// What this holds on the heap, near enough: the text it took out and the
-    /// text it put in. Everything else about a transaction is a handful of
-    /// integers, and the strings are what can be a megabyte.
-    pub fn weight(&self) -> usize {
-        self.bytes
-    }
-
-    fn weigh(edits: &[Edit]) -> usize {
-        edits
-            .iter()
-            .map(|e| e.removed.len() + e.inserted.len())
-            .sum()
-    }
-
-    /// A transaction of edits already applied. The id is minted when it is
-    /// recorded — until then it is not a state the buffer has been in.
-    pub fn new(
-        view: Option<TabId>,
-        edits: Vec<Edit>,
-        before: Vec<Caret>,
-        after: Vec<Caret>,
-    ) -> Transaction {
-        Transaction {
-            bytes: Transaction::weigh(&edits),
-            edits,
-            before,
-            after,
-            id: 0,
-            view,
         }
     }
 }
@@ -346,63 +275,6 @@ pub fn detect_indent_tabs(text: &Rope) -> bool {
     false
 }
 
-/// What kind of continuous action an edit is part of, for undo.
-///
-/// Undo that steps one character at a time is undo nobody uses: a sentence
-/// typed and then thought better of takes forty presses to take back. So a run
-/// of the same kind of keystroke collapses into one transaction — but only a
-/// run that really is continuous, which is what the other two conditions in
-/// [`Document::record_as`] check.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum Grouping {
-    /// Never joins to anything, and nothing joins to it: an indent, a paste, a
-    /// line moved, a newline. Each is one action already, and the whole point
-    /// of grouping is that one press should be one undo.
-    Alone,
-    /// Ordinary characters going in.
-    Typing,
-    /// Backspace.
-    Deleting,
-    /// Delete, which eats forwards and so cannot be the same run as backspace.
-    DeletingForward,
-    /// The file being rewritten under the buffer. Joins to another of itself
-    /// and to nothing else, and — alone among these — without a clock: what
-    /// separates two runs of typing is a pause, and nobody typed here. Two
-    /// writes by a build with nothing from the user in between are one state
-    /// the user never saw, so they are one step back to the text they last
-    /// touched, whether the writes were a second or an hour apart.
-    Reloading,
-    /// A colour being dragged around the wheel. A hundred writes of the same
-    /// four characters is one thing the user did, and one thing to undo — and
-    /// the wheel is not the keyboard, so nothing else can arrive in the middle
-    /// of the run to break it.
-    Picking,
-}
-
-/// How long a run of typing may pause before the next character starts a new
-/// one. Long enough to think mid-sentence, short enough that coming back to a
-/// buffer and carrying on is a separate thing to undo.
-const GROUP_IDLE: std::time::Duration = std::time::Duration::from_millis(1200);
-
-/// How many steps back one document keeps, and how many are let go at a time
-/// when it is full — in a batch, so that a stack at the ceiling does not move
-/// every element of a vector on every keystroke.
-const MAX_STEPS: usize = 4096;
-const STEPS_DROPPED: usize = 1024;
-
-/// And what they may weigh, which is the ceiling that actually binds.
-///
-/// A count bounds a day of typing and nothing else: four thousand
-/// transactions are a few hundred kilobytes when they are keystrokes and two
-/// gigabytes when they are pastes of a megabyte, and a file being rewritten
-/// under an open tab records one splice the size of the file every time it is
-/// written. So the history is measured, and the oldest steps go until it fits.
-///
-/// Eight times what one document may write to `undo.bin`: what is kept in
-/// memory should be more than what survives a restart, and both are per
-/// document.
-const MAX_HISTORY_BYTES: usize = 8 * crate::user::undo::MAX_DOC_BYTES;
-
 /// The lines that could have picked up trailing whitespace since the buffer
 /// last agreed with the disk.
 ///
@@ -559,22 +431,6 @@ pub struct Document {
     pub text: Rope,
     /// Bumped on every edit. Worker replies carrying a different version are stale.
     pub version: u64,
-    /// The state this buffer was in when it last agreed with its file — the
-    /// id of the transaction on top of the undo stack at that moment, or `0`
-    /// for "nothing had been done to it". `None` is a buffer that has never
-    /// agreed with a file at all: unsaved text a session put back, which is
-    /// dirty from the first frame and stays dirty until it is written.
-    ///
-    /// Not a version number. A version counts *changes*, so undoing back to
-    /// the text on disk left the tab claiming unsaved work it did not have —
-    /// and closing it asked to save a buffer identical to its file. A state
-    /// can be returned to; a version cannot.
-    pub saved: Option<u64>,
-    /// The last id handed out. See [`Transaction::id`].
-    next_id: u64,
-    /// What the undo stack weighs, kept as it changes rather than measured:
-    /// every keystroke would otherwise walk it. See [`MAX_HISTORY_BYTES`].
-    undo_bytes: usize,
     /// The mark of the text this buffer and its file last agreed on: what was
     /// read from that path, or written to it. `None` for a buffer that has
     /// never met a file — a scratch buffer, git output, a session's unsaved
@@ -606,8 +462,12 @@ pub struct Document {
     /// not re-ask sixty times a second.
     pub prose_sent: Option<(usize, usize, u64)>,
 
-    pub undo: Vec<Transaction>,
-    pub redo: Vec<Transaction>,
+    /// What this buffer can be taken back through, and which of those states
+    /// its file holds. Everything about the two stacks is [`History`]'s: the
+    /// running weight, the ids, the run in progress and the saved state have
+    /// to agree with each other, and none of that can be got right from out
+    /// here.
+    pub history: History,
     /// Whether the text has been replaced under this buffer since it was
     /// opened — a reload, or a revert. Both throw the history away on purpose,
     /// and this is what stops one being handed back.
@@ -704,10 +564,6 @@ pub struct Document {
     /// terminators: detected when it is read, so a file written with tabs goes
     /// on being written with tabs whatever the editor's own preference is.
     pub indent_tabs: bool,
-    /// The run of keystrokes the last edit belonged to, and when it landed. An
-    /// edit of the same kind, from where the last one left the carets, soon
-    /// enough after it, joins that transaction instead of starting another.
-    open_group: Option<(Grouping, std::time::Instant)>,
     /// Text we composed rather than read: there is nothing behind it to write
     /// back to, so editing it would only lose it.
     pub read_only: bool,
@@ -754,9 +610,6 @@ impl Document {
             label: None,
             text,
             version: 1,
-            saved: Some(0),
-            next_id: 0,
-            undo_bytes: 0,
             // Whoever built this rope says what it and the file agree on: a
             // read knows, and a buffer made out of thin air has nothing to say.
             disk: None,
@@ -765,8 +618,7 @@ impl Document {
             diagnostics: Derived::default(),
             corrections: Derived::default(),
             prose_sent: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            history: History::default(),
             replaced: false,
             dirty_from: 0,
             highlight_window: (0, 0),
@@ -785,7 +637,6 @@ impl Document {
             touched: Touched::All,
             line_ending,
             indent_tabs,
-            open_group: None,
             read_only: false,
             git_branch: None,
             git: None,
@@ -822,55 +673,44 @@ impl Document {
         if self.path.is_none() && self.text.len_chars() == 0 {
             return false;
         }
-        self.saved != Some(self.state())
-    }
-
-    /// Which state the buffer is in: the id of the transaction on top of the
-    /// undo stack, or `0` when nothing has been done to it.
-    pub fn state(&self) -> u64 {
-        self.undo.last().map(|tx| tx.id).unwrap_or(0)
-    }
-
-    /// This is what the file holds now. Said after a save lands, after a
-    /// reload, and anywhere else the two are known to agree.
-    pub fn mark_saved(&mut self) {
-        self.saved = Some(self.state());
-    }
-
-    /// A state nobody has named yet.
-    pub fn mint(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id
+        !self.history.is_saved()
     }
 
     /// Take on a history that was kept for this file — from `undo.bin`, or
     /// from a tab of this file that was closed earlier in this run.
     ///
-    /// The states in it were named by the run that made them, and this run has
-    /// its own names, so they are renumbered as they arrive: one pass over a
-    /// stack that is already bounded by what may be stored. Two histories from
-    /// two runs could otherwise agree about an id and disagree about what text
-    /// it means.
-    ///
-    /// A buffer that agreed with its file before this still does — the text
-    /// has not moved, only the way back through it — so the state it is in now
-    /// is the saved one. A buffer that did *not*, unsaved text a session put
-    /// back, cannot say which state down the stack matched the file, and stays
-    /// dirty until it is written.
+    /// A buffer that agreed with its file before this still does: taking on a
+    /// history does not move a character of the text, only the way back
+    /// through it. A buffer that did *not* — unsaved text a session put back —
+    /// cannot say which state down the stack matched the file, and stays
+    /// modified until it is written.
     pub fn adopt(&mut self, undo: Vec<Transaction>, redo: Vec<Transaction>) {
         let clean = !self.is_dirty();
-        self.undo = undo;
-        self.redo = redo;
-        self.undo_bytes = self.undo.iter().map(Transaction::weight).sum();
-        let mut id = self.next_id;
-        for tx in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            id += 1;
-            tx.id = id;
-        }
-        self.next_id = id;
+        self.history.adopt(undo, redo);
         if clean {
-            self.mark_saved();
+            self.history.mark_saved();
         }
+    }
+
+    /// Take one step back, applying it to the text: the carets it was recorded
+    /// with, and the edits that undid it in the order they ran. Every view of
+    /// this document maps what it holds through those edits — the one that
+    /// asked included, unless the carets turn out to be its own.
+    pub fn undo(&mut self) -> Option<(Carets, Vec<Edit>)> {
+        let (carets, edits) = self.history.back()?;
+        for edit in &edits {
+            self.apply_edit(edit);
+        }
+        Some((carets, edits))
+    }
+
+    /// And one step forward again.
+    pub fn redo(&mut self) -> Option<(Carets, Vec<Edit>)> {
+        let (carets, edits) = self.history.forward()?;
+        for edit in &edits {
+            self.apply_edit(edit);
+        }
+        Some((carets, edits))
     }
 
     pub fn title(&self) -> String {
@@ -1298,149 +1138,6 @@ impl Document {
         self.touched.edited(line, now, now as isize - was as isize);
     }
 
-    /// Record a transaction whose edits were already applied. A multi-caret
-    /// edit has to apply each caret's splice before the next caret's offsets
-    /// can be read, so it applies as it goes and records at the end.
-    pub fn record(&mut self, tx: Transaction) {
-        self.record_as(tx, Grouping::Alone);
-    }
-
-    /// The same, saying what kind of run this edit belongs to.
-    ///
-    /// It joins the transaction already at the top of the history when all
-    /// three of these hold, and starts a new one otherwise:
-    ///
-    /// - it is the same kind of run, and a kind that groups at all;
-    /// - the carets it started from are exactly the carets the last one left
-    ///   behind, so nothing was clicked, moved or selected in between — this is
-    ///   also what keeps a group from spanning two different places in the file;
-    /// - it arrived within [`GROUP_IDLE`] of the last one.
-    ///
-    /// The result is that a word typed is one undo, a word typed after a pause
-    /// is two, and typing here and then over there is two wherever the pause
-    /// fell.
-    pub fn record_as(&mut self, mut tx: Transaction, group: Grouping) {
-        let now = std::time::Instant::now();
-        tx.id = self.mint();
-        let joins = group != Grouping::Alone
-            && self.open_group.is_some_and(|(kind, at)| {
-                kind == group
-                    && (group == Grouping::Reloading || now.duration_since(at) < GROUP_IDLE)
-            })
-            && self.undo.last().is_some_and(|last| {
-                // A run that has already reached the ceiling stops taking
-                // more. Joining is what makes one action out of many, and
-                // [`trim`] never drops the newest step — so a run that goes on
-                // for ever is a step that grows for ever and can never be let
-                // go of. Ending it here leaves an ordinary step behind, which
-                // the ceiling can then drop like any other.
-                last.bytes <= MAX_HISTORY_BYTES && last.after == tx.before
-            });
-        self.open_group = Some((group, now));
-        self.redo.clear();
-        if joins {
-            let id = tx.id;
-            let added = tx.weight();
-            let last = self.undo.last_mut().expect("checked by `joins`");
-            last.edits.extend(tx.edits);
-            last.after = tx.after;
-            last.bytes += added;
-            self.undo_bytes += added;
-            // A joined transaction leaves the buffer somewhere it has not been
-            // before, so it is a new state even though the stack is the same
-            // height. Without this, typing a second character into a run that
-            // was saved after the first would read as saved.
-            last.id = id;
-            self.trim();
-            return;
-        }
-        self.undo_bytes += tx.weight();
-        self.undo.push(tx);
-        self.trim();
-    }
-
-    /// Let go of the oldest steps until the history fits — in steps and in
-    /// bytes. An editor left open for days must not grow for ever.
-    ///
-    /// The newest step is never dropped, even when it is over the ceiling on
-    /// its own. A ceiling that leaves the user unable to take back the paste
-    /// that hit it takes away the one step they are most likely to want.
-    ///
-    /// Only the undo stack is measured. The redo stack cannot grow on its own
-    /// — it fills only with steps taken off this one, and recording anything
-    /// empties it.
-    fn trim(&mut self) {
-        let mut drop = 0;
-        if self.undo.len() > MAX_STEPS {
-            drop = STEPS_DROPPED;
-        }
-        let mut bytes = self.undo_bytes;
-        for tx in &self.undo[..drop] {
-            bytes -= tx.weight();
-        }
-        while bytes > MAX_HISTORY_BYTES && drop + 1 < self.undo.len() {
-            bytes -= self.undo[drop].weight();
-            drop += 1;
-        }
-        if drop == 0 {
-            return;
-        }
-        // A state that has just been let go of cannot be returned to, so a
-        // buffer saved in it is modified for ever after — including the state
-        // it was opened in, which is `0` and is what an empty stack reads as.
-        // Without this, undoing everything that is left would put the buffer
-        // at the bottom of a stack that no longer reaches the file and call it
-        // saved.
-        let lost = self.saved == Some(0)
-            || self.undo[..drop].iter().any(|tx| Some(tx.id) == self.saved);
-        if lost {
-            self.saved = None;
-        }
-        self.undo.drain(0..drop);
-        self.undo_bytes = bytes;
-    }
-
-    /// Throw the history away: it describes text this buffer no longer holds.
-    pub fn forget_history(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-        self.undo_bytes = 0;
-    }
-
-    /// Returns the view the carets belong to, those carets, and the edits
-    /// that were applied in the order they ran — every other view onto this
-    /// document maps its own carets through them.
-    pub fn undo(&mut self) -> Option<(Option<TabId>, Vec<Caret>, Vec<Edit>)> {
-        // Undoing ends the run being typed: the next character starts a
-        // transaction of its own rather than joining the one just taken back.
-        self.open_group = None;
-        let tx = self.undo.pop()?;
-        self.undo_bytes -= tx.weight();
-        // Undoing runs the inverses backwards: the last edit applied is the
-        // first one taken back, or the offsets underneath it have moved.
-        let undone: Vec<Edit> = tx.edits.iter().rev().map(|e| e.inverse()).collect();
-        for edit in &undone {
-            self.apply_edit(edit);
-        }
-        let carets = tx.before.clone();
-        let view = tx.view;
-        self.redo.push(tx);
-        Some((view, carets, undone))
-    }
-
-    pub fn redo(&mut self) -> Option<(Option<TabId>, Vec<Caret>, Vec<Edit>)> {
-        self.open_group = None;
-        let tx = self.redo.pop()?;
-        for edit in &tx.edits {
-            self.apply_edit(edit);
-        }
-        let carets = tx.after.clone();
-        let edits = tx.edits.clone();
-        let view = tx.view;
-        self.undo_bytes += tx.weight();
-        self.undo.push(tx);
-        Some((view, carets, edits))
-    }
 }
 
 #[cfg(test)]
@@ -1449,122 +1146,6 @@ mod tests {
 
     fn doc(text: &str) -> Document {
         Document::new(None, Rope::from_str(text))
-    }
-
-    /// A history is bounded by what it weighs, not only by how many steps it
-    /// is. Four thousand keystrokes are a few hundred kilobytes; four thousand
-    /// pastes of a megabyte are four gigabytes, and a file rewritten under an
-    /// open tab records a splice the size of the file every time it is
-    /// written.
-    #[test]
-    fn a_history_is_bounded_by_what_it_weighs() {
-        let mut d = doc("");
-        let big = "x".repeat(MAX_HISTORY_BYTES / 8);
-        for n in 0..40 {
-            let at = d.text.len_chars();
-            let edit = Edit { start: at, removed: String::new(), inserted: big.clone() };
-            d.apply_edit(&edit);
-            d.record(Transaction::new(None, vec![edit], Vec::new(), Vec::new()));
-            assert!(
-                d.undo_bytes <= MAX_HISTORY_BYTES,
-                "step {n}: {} bytes of history",
-                d.undo_bytes
-            );
-        }
-        assert!(!d.undo.is_empty(), "and there is still a history");
-        assert_eq!(
-            d.undo_bytes,
-            d.undo.iter().map(Transaction::weight).sum::<usize>(),
-            "the running total is what the stack actually holds"
-        );
-
-        // Walking back and forth moves the weight between the stacks and
-        // leaves the count of what is behind the caret right.
-        d.undo();
-        assert_eq!(d.undo_bytes, d.undo.iter().map(Transaction::weight).sum::<usize>());
-        d.redo();
-        assert_eq!(d.undo_bytes, d.undo.iter().map(Transaction::weight).sum::<usize>());
-    }
-
-    /// A run that never ends is a step that never stops growing. Joining
-    /// makes one action out of many, and the newest step is never dropped —
-    /// so without an end to the run, a file rewritten under an idle buffer all
-    /// afternoon becomes one transaction the ceiling cannot touch.
-    #[test]
-    fn a_run_that_reaches_the_ceiling_stops_taking_more() {
-        let mut d = doc("");
-        let big = "x".repeat(MAX_HISTORY_BYTES / 4);
-        for n in 0..12 {
-            let at = d.text.len_chars();
-            let edit = Edit { start: at, removed: String::new(), inserted: big.clone() };
-            d.apply_edit(&edit);
-            d.record_as(
-                Transaction::new(None, vec![edit], Vec::new(), Vec::new()),
-                Grouping::Reloading,
-            );
-            assert!(
-                d.undo_bytes <= 2 * MAX_HISTORY_BYTES,
-                "write {n}: {} bytes of history",
-                d.undo_bytes
-            );
-        }
-        // The run ended and started again rather than growing without end, so
-        // what is on the stack is a step the ceiling can let go of — which is
-        // what it then did, twelve writes of a quarter of it leaving one
-        // ordinary step behind rather than one that is three times the
-        // ceiling and undroppable.
-        assert!(!d.undo.is_empty());
-        assert!(d.undo_bytes <= 2 * MAX_HISTORY_BYTES);
-        assert_eq!(
-            d.undo_bytes,
-            d.undo.iter().map(Transaction::weight).sum::<usize>(),
-            "the running total is what the stack actually holds"
-        );
-        // And what is left is still a history: the last writes come back off
-        // in one step, as a run.
-        let before = d.text.len_chars();
-        d.undo();
-        assert!(d.text.len_chars() < before);
-    }
-
-    /// One step is never dropped for being too heavy. A ceiling that leaves
-    /// the user unable to take back the paste that hit it takes away the one
-    /// step they are most likely to want.
-    #[test]
-    fn the_newest_step_survives_a_ceiling_it_broke_on_its_own() {
-        let mut d = doc("");
-        let huge = "x".repeat(MAX_HISTORY_BYTES * 2);
-        let edit = Edit { start: 0, removed: String::new(), inserted: huge };
-        d.apply_edit(&edit);
-        d.record(Transaction::new(None, vec![edit], Vec::new(), Vec::new()));
-        assert_eq!(d.undo.len(), 1, "the step that broke the ceiling is kept");
-        assert!(d.undo().is_some(), "and can be taken back");
-        assert_eq!(d.text.len_chars(), 0);
-    }
-
-    /// A state that has been let go of cannot be returned to, and a buffer
-    /// saved in it is modified for ever after. The state a file was opened in
-    /// is `0`, which is also what an empty stack reads as — so without this,
-    /// undoing everything left after a trim would put the buffer at the bottom
-    /// of a stack that no longer reaches the file and call it saved.
-    #[test]
-    fn a_saved_state_that_was_dropped_stops_being_the_saved_one() {
-        let mut d = doc("");
-        assert!(!d.is_dirty(), "as opened");
-        let big = "x".repeat(MAX_HISTORY_BYTES / 4);
-        for _ in 0..8 {
-            let at = d.text.len_chars();
-            let edit = Edit { start: at, removed: String::new(), inserted: big.clone() };
-            d.apply_edit(&edit);
-            d.record(Transaction::new(None, vec![edit], Vec::new(), Vec::new()));
-        }
-        assert!(d.undo.len() < 8, "the oldest steps went");
-        while d.undo().is_some() {}
-        assert!(d.undo.is_empty());
-        assert!(
-            d.is_dirty(),
-            "the bottom of what is left is not the text the file holds"
-        );
     }
 
     /// A splice records where it was in the coordinates the server has —

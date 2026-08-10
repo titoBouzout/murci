@@ -65,7 +65,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::state::document::{Edit, Transaction};
+use crate::state::document::Edit;
+use crate::state::history::{Carets, Transaction};
 use crate::state::tab::Caret;
 
 pub const UNDO: &str = "session/undo.bin";
@@ -338,7 +339,7 @@ fn tx_bytes(tx: &Transaction) -> usize {
             + varint_bytes(edit.inserted.len() as u64)
             + edit.inserted.len();
     }
-    n + caret_bytes(&tx.before) + caret_bytes(&tx.after)
+    n + caret_bytes(tx.carets.before()) + caret_bytes(tx.carets.after())
 }
 
 fn caret_bytes(carets: &[Caret]) -> usize {
@@ -373,8 +374,8 @@ fn encode_tx(out: &mut Vec<u8>, tx: &Transaction) {
         put_bytes(out, edit.removed.as_bytes());
         put_bytes(out, edit.inserted.as_bytes());
     }
-    encode_carets(out, &tx.before);
-    encode_carets(out, &tx.after);
+    encode_carets(out, tx.carets.before());
+    encode_carets(out, tx.carets.after());
 }
 
 fn encode_carets(out: &mut Vec<u8>, carets: &[Caret]) {
@@ -448,9 +449,14 @@ fn decode_tx(r: &mut Reader<'_>) -> Option<Transaction> {
             inserted: std::str::from_utf8(r.bytes_of()?).ok()?.to_string(),
         });
     }
-    // No id: a state of a buffer belongs to the run it happened in, and this
-    // one is renumbered when a document adopts it.
-    Some(Transaction::new(None, edits, decode_carets(r)?, decode_carets(r)?))
+    // The view that recorded these carets is gone — this file outlived the
+    // run that wrote it — so they are nobody's in particular and go to
+    // whichever view asks. No id either: a state belongs to the run it
+    // happened in, and this one is renumbered when a document adopts it.
+    Some(Transaction::new(
+        Carets::Anyones(decode_carets(r)?, decode_carets(r)?),
+        edits,
+    ))
 }
 
 fn decode_carets(r: &mut Reader<'_>) -> Option<Vec<Caret>> {
@@ -549,14 +555,15 @@ mod tests {
 
     fn tx(start: usize, removed: &str, inserted: &str) -> Transaction {
         Transaction::new(
-            None,
+            Carets::Anyones(
+                vec![caret(start, start)],
+                vec![caret(start + inserted.chars().count(), start)],
+            ),
             vec![Edit {
                 start,
                 removed: removed.to_string(),
                 inserted: inserted.to_string(),
             }],
-            vec![caret(start, start)],
-            vec![caret(start + inserted.chars().count(), start)],
         )
     }
 
@@ -587,10 +594,10 @@ mod tests {
         assert_eq!(got.undo[1].edits[0].start, 5);
         assert_eq!(got.undo[1].edits[0].removed, "lo");
         assert_eq!(got.undo[1].edits[0].inserted, "p");
-        assert_eq!(got.undo[0].before[0].cursor, 0);
-        assert_eq!(got.undo[0].after[0].cursor, 5);
-        assert_eq!(got.undo[0].after[0].goal_col, Some(4));
-        assert!(got.undo[0].after[0].primary);
+        assert_eq!(got.undo[0].carets.before()[0].cursor, 0);
+        assert_eq!(got.undo[0].carets.after()[0].cursor, 5);
+        assert_eq!(got.undo[0].carets.after()[0].goal_col, Some(4));
+        assert!(got.undo[0].carets.after()[0].primary);
         assert_eq!(got.redo.len(), 1);
     }
 
@@ -624,10 +631,13 @@ mod tests {
             tx(128, "", &"x".repeat(300)),
             tx(1 << 20, "removed text", "𝔘𝔫𝔦𝔠𝔬𝔡𝔢"),
         ];
-        for mut case in cases {
+        for case in cases {
             // A caret with no remembered column, and one that has one.
-            case.before.push(Caret { cursor: 9, anchor: 2, goal_col: None, primary: false });
-            case.after.push(Caret { cursor: 300, anchor: 0, goal_col: Some(1 << 30), primary: false });
+            let mut before = case.carets.before().to_vec();
+            before.push(Caret { cursor: 9, anchor: 2, goal_col: None, primary: false });
+            let mut after = case.carets.after().to_vec();
+            after.push(Caret { cursor: 300, anchor: 0, goal_col: Some(1 << 30), primary: false });
+            let case = Transaction::new(Carets::Anyones(before, after), case.edits);
             let mut out = Vec::new();
             encode_tx(&mut out, &case);
             assert_eq!(out.len(), tx_bytes(&case));
