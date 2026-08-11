@@ -723,7 +723,7 @@ three of the four numbers this fork quotes may not mean what they say.
 - [x] **Only then update `md/syntax.md` §1 and §2.** Done, including the §6
       caveat that predicted all of this — "it is an expectation, not a
       measurement, and it is the first thing to settle."
-- [ ] **Re-set `FLOOR`, which is now 71.0 against a real 99.41%** — a change
+- [ ] **Re-set `FLOOR`, which is now 71.0 against a real 99.80%** — a change
       could halve the colouring and pass. It needs a whole-corpus run (blocked
       on the item above), and it is asserted on narrowed runs too, where one
       folder at 96.5% is not a regression. Both halves want fixing together.
@@ -1152,8 +1152,6 @@ across a line boundary. It is not upstream's replay cluster that is wrong for us
       until that is settled (above). The rest is **ShellScript 185, Rails 88,
       LaTeX 76, ASP 71, Python 46, Haskell 43**, and none of those has been looked
       at since the corrections landed.
-- [ ] ~~Consume `replayed` in the conformance harness, and measure again before
-      anything else.~~ This is Phase 0's lesson for the third time: the number is
       not what it looks like. The work is real — assertions about a line cannot be
       evaluated until the parser has stopped buffering it, so the harness has to
       hold pending lines and re-derive their columns when a correction arrives,
@@ -1195,9 +1193,9 @@ already records as the deep end and as still moving under itself. It is not a
 good place to invent a fix, ST or no ST: the state that has to be right is a
 replay of a buffered line.
 
-- [ ] **Leave Batch File's 161 until the replay cluster settles**, and read #657
-      and #659 first if it is picked up — both are about a branch created during a
-      replay of a *past* line, which is exactly the shape here.
+- [x] **Batch File is 0.** This said to leave its 161 until the replay cluster
+      settled, on the reading that a cross-line `fail` was upstream's to fix. It
+      was ours: the corrections were being computed and thrown away (change 8).
 
 #### ShellScript's 893, and a refuted fix
 
@@ -1228,23 +1226,16 @@ reverted. The argument is sound and this is not where it applies; the `Clear` on
 line 4910 belongs to a frame that a *different* rule pops (the `Pop(3)` at byte 3
 of 4911), so its `Restore` never pairs with the unwinding that over-pops.
 
-- [ ] **Find which rule owns that `Clear`.** The op dump above is the whole of
-      what is known; the next step is which context each of those four pops
-      belongs to, which means printing the stack's context names beside the ops
-      rather than just the counts.
-- [ ] **And fix the divergence before trusting the 893.** 599 of Zsh's and 294 of
-      Bash's failures are downstream of three ops. The real colouring error in
-      those two files is unknown and probably small.
+- [x] **The divergence was an artefact of the uncorrected reading.** It went away
+      when change 8 landed, without anybody finding "which rule owns that
+      `Clear`" — which is also why the reorder tried against it here never worked.
+      **No file in the corpus diverges any more**, and ShellScript went 893 → 769
+      → 185 (change 9).
 
-- [ ] **The remaining 161 are a different family.** 101 of them want
-      `- meta.command` and get it anyway, **81 of those with the atom pushed
-      twice** — so `meta.command.set.dosbatch` is both surviving a pop it should
-      not and being re-stated. That is #683 (pop the deeper frames' meta_scope
-      before the trigger token sees its scope) and #684 (collapse a rule `scope:`
-      that re-states a meta_scope it is unwinding), with #687 deleting #684 in
-      favour of the lookahead rule. **Here the lookahead rule does matter** — for
-      the *other* languages in that cluster, and possibly for what re-pushes the
-      atom here.
+- [x] **The remaining 161 were not a different family after all.** They read as
+      one — 101 wanting `- meta.command` and 81 with the atom doubled, which
+      looked like #683/#684 — and they were the same cross-line correction being
+      discarded. Change 8 took them to zero without touching either.
 - [x] **The lookahead rule itself.** Change 7 above. **Python 967 → 179.** Java
       is the other language with these rules and still has no number until the
       budget question is settled.
@@ -1254,18 +1245,20 @@ of 4911), so its `Restore` never pairs with the unwinding that over-pops.
 - [x] **Probe the one thing the sentence leaves open.** Answered: it is the
       `set` case, and it means every frame the set unwinds plus the target. See
       change 7 — and it is what contradicts #683.
-- [ ] **Probe whether ST collapses a rule `scope:` that re-states an atom it is
-      unwinding**, which is #684's premise and the remaining half of Batch File's
-      161. The shape is the one above plus a `scope:` on the trigger that leads
-      with the popped frame's `meta_scope`: what "the `meta_scope` of
+- [ ] **#684's premise is still unprobed**, and no longer urgent: Batch File is 0
+      and nothing else is known to need it. Whether ST collapses a rule `scope:`
+      that re-states an atom it is unwinding is worth one probe if that PR ever
+      matters to us — the shape is the one above plus a `scope:` on the trigger
+      leading with the popped frame's `meta_scope`: what "the `meta_scope` of
       the context being popped *and* the context being pushed" means for `set`,
       where both are on the trigger token. `pop: 2 + push:` against
       `pop: 2 + set:`, each re-stating the popped frame's `meta_scope`, and
       `view.scope_name` on the trigger token. That separates #683 from #687,
       which the documentation does not.
-- [ ] **Then Python's 967**, the largest block, which appears nowhere in #631's
-      stack — upstream's Python work is #672, claiming 32 → 0. Ours to diagnose,
-      and now diagnosable.
+- [x] **Python's 967 is 46**, without ever being diagnosed: 967 → 179 from the
+      `pop: N + push:` lookahead (change 7), then 179 → 46 from the corrections
+      (change 8). Upstream's Python work, #672, claims 32 → 0 and was never
+      needed for this.
 
 ### Two things about this installation, for whoever asks it next
 
