@@ -2641,8 +2641,39 @@ contexts:
             report.files - report.worst.len(),
             report.worst.len()
         );
+        // Before the ranking, because these are the two things that make a
+        // ranking lie. A file the parser gave up on is measured as far as it
+        // got, and a file whose scope stack diverged has every assertion after
+        // the divergence measured against the wrong scopes — so its place in
+        // the list below is an artefact of one bad `pop`, not a language that
+        // is coloured badly. Reading the ranking without reading these is how
+        // 22,035 failures get attributed to Java's definition.
+        if !report.stopped.is_empty() {
+            eprintln!(
+                "{} files stopped on a parse error — ours, not the corpus's:",
+                report.stopped.len()
+            );
+            for one in report.stopped.iter().take(12) {
+                eprintln!("  {one}");
+            }
+        }
+        if !report.diverged.is_empty() {
+            let ops: usize = report.diverged.iter().map(|(_, ops, _)| ops).sum();
+            eprintln!(
+                "{} files diverged from the parser's scope stack ({ops} ops) — their counts below are artefacts:",
+                report.diverged.len()
+            );
+            for (name, ops, first) in report.diverged.iter().take(12) {
+                eprintln!("  {name}: {ops} ops, first at {first}");
+            }
+        }
         for (name, failed, total) in report.worst.iter().take(12) {
-            eprintln!("  {name}: {failed} of {total}");
+            let artefact = report.diverged.iter().any(|(one, _, _)| one == name);
+            let mark = match artefact {
+                true => " (diverged — not colouring)",
+                false => "",
+            };
+            eprintln!("  {name}: {failed} of {total}{mark}");
         }
         for example in report.examples.iter().take(60) {
             eprintln!("    {example}");

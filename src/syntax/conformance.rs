@@ -45,12 +45,29 @@
 //! answering for a language Sublime also ships tests for, and some is real. The value is that
 //! the number is *there* — a change that makes the colouring worse in a
 //! language nobody opened this week now has something to fail.
+//!
+//! ### And it says when the number does not mean what it looks like
+//!
+//! Two things here are not colouring failures and must not be counted as
+//! though they were, so both are reported on their own:
+//!
+//! - **A parse error** (`Report::stopped`). The file is measured as far as it
+//!   got and named, rather than being dropped into `skipped` where it looked
+//!   like a file with no test header.
+//! - **A scope stack that diverged** (`Report::diverged`, and see `faithful`).
+//!   Past the first one, every assertion in the file is measured against the
+//!   wrong scopes, so its failure count says how long the file is and not how
+//!   badly it is coloured.
+//!
+//! Both used to be swallowed — `.ok()?` and `let _ = stack.apply(op)` — which
+//! is why a language could sit at the top of the ranking for a reason that was
+//! not about its definition at all.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use syntect::highlighting::ScopeSelectors;
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
+use syntect::parsing::{ClearAmount, ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxSet};
 
 /// What a run of the corpus came to.
 pub struct Report {
@@ -58,9 +75,26 @@ pub struct Report {
     /// Files that name a definition this set does not have, or that ask for a
     /// kind of test this is not — `reindent`, `partial-symbols` and the like,
     /// which Sublime gates behind a modifier in the header.
+    ///
+    /// Only those. A file the parser *failed* on is not skipped — it is in
+    /// `stopped`, with everything it asserted before it died still counted.
     pub skipped: usize,
     pub assertions: usize,
     pub failures: usize,
+    /// Files where the parser returned an error partway through, with where
+    /// and why. One line each, and every one of them is a bug rather than a
+    /// fact about the corpus: `ParsingError` is a missing context, a popped
+    /// main, or an unresolved reference, and none of those are the test file's
+    /// fault.
+    pub stopped: Vec<String>,
+    /// Files where this harness's copy of the scope stack stopped agreeing
+    /// with the parser's, worst first: how many ops, and the first one.
+    ///
+    /// **Their failure counts are artefacts and must not be read as
+    /// colouring.** After the first of these, every assertion left in the file
+    /// is measured against the wrong scopes — which is how one bad `pop`
+    /// becomes ten thousand failures. See `faithful`.
+    pub diverged: Vec<(String, usize, String)>,
     /// Per file, worst first: how many of its assertions failed, and of how
     /// many. A ranking rather than a list, because the tail is long.
     pub worst: Vec<(String, usize, usize)>,
@@ -97,6 +131,8 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
         skipped: 0,
         assertions: 0,
         failures: 0,
+        stopped: Vec::new(),
+        diverged: Vec::new(),
         worst: Vec::new(),
         examples: Vec::new(),
     };
@@ -113,6 +149,10 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
                 report.files += 1;
                 report.assertions += one.assertions;
                 report.failures += one.failures;
+                report.stopped.extend(one.stopped);
+                if let Some(first) = one.first_divergence {
+                    report.diverged.push((name.clone(), one.diverged, first));
+                }
                 if one.failures > 0 {
                     report.worst.push((name, one.failures, one.assertions));
                     report.examples.extend(one.examples);
@@ -121,6 +161,7 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
         }
     }
     report.worst.sort_by_key(|(_, failed, _)| std::cmp::Reverse(*failed));
+    report.diverged.sort_by_key(|(_, ops, _)| std::cmp::Reverse(*ops));
     report
 }
 
@@ -128,6 +169,14 @@ struct FileOutcome {
     assertions: usize,
     failures: usize,
     examples: Vec<String>,
+    /// Where the parser gave up on this file, if it did. What the file
+    /// asserted before that point is still in `assertions` and `failures`:
+    /// throwing a half-measured file away is what this replaced.
+    stopped: Option<String>,
+    /// Scope-stack ops this harness could not carry out faithfully, and the
+    /// first of them.
+    diverged: usize,
+    first_divergence: Option<String>,
 }
 
 /// The header: which definition, which comment token, and whether this is a
@@ -232,10 +281,57 @@ fn assertion<'a>(header: &Header<'_>, line: &'a str) -> Option<Assertion<'a>> {
     })
 }
 
+/// Applies one op to this harness's copy of the scope stack, and says whether
+/// it could be carried out faithfully.
+///
+/// **Three ways it cannot, and only one of them is an `Err`.** `apply` reports
+/// `NoClearedScopesToRestore` and nothing else: a `Pop(n)` deeper than the
+/// stack is `Vec::pop` on an empty `Vec`, which is not an error, and a `Clear`
+/// of more than is there is clamped on purpose ("don't try to clear more scopes
+/// than are on the stack"). So the interesting failure is *silent*, and has to
+/// be looked for rather than reported.
+///
+/// All three mean the same thing: the parser handed out more pops than pushes,
+/// so from here this stack disagrees with the one the parser believes it has,
+/// and **every assertion left in the file is measured against the wrong
+/// scopes**. That is how a single bad `pop` becomes ten thousand failures that
+/// read as bad colouring — which is exactly what upstream's #660, #665 and
+/// #671 are (a `pop: N` landing on frames below the ones it meant), and
+/// `let _ = stack.apply(op)` here is why this harness could not tell them from
+/// a definition that is simply wrong.
+///
+/// The op is applied either way, so a run behaves as it did; what is new is
+/// that it is counted.
+fn faithful(stack: &mut ScopeStack, op: &ScopeStackOp) -> Result<(), String> {
+    // Before, because applying it is what hides the evidence.
+    let over = match op {
+        ScopeStackOp::Pop(n) if *n > stack.len() => {
+            Some(format!("pop of {n} with {} on the stack", stack.len()))
+        }
+        ScopeStackOp::Clear(ClearAmount::TopN(n)) if *n > stack.len() => {
+            Some(format!("clear of {n} with {} on the stack", stack.len()))
+        }
+        _ => None,
+    };
+    let failed = stack.apply(op).err().map(|e| e.to_string());
+    match over.or(failed) {
+        Some(why) => Err(why),
+        None => Ok(()),
+    }
+}
+
 /// The scope stack at every character of the line, including its newline —
 /// which assertions do run past the end of, and are meant to.
-fn columns(ops: &[(usize, syntect::parsing::ScopeStackOp)], line: &str, stack: &mut ScopeStack) -> Vec<Vec<Scope>> {
+///
+/// Returns the ops that could not be applied faithfully along with it; see
+/// `faithful` for why they are worth carrying out of here.
+fn columns(
+    ops: &[(usize, ScopeStackOp)],
+    line: &str,
+    stack: &mut ScopeStack,
+) -> (Vec<Vec<Scope>>, Vec<String>) {
     let mut out: Vec<Vec<Scope>> = Vec::with_capacity(line.len());
+    let mut lost = Vec::new();
     let mut byte = 0usize;
     for (offset, op) in ops {
         while byte < *offset && byte < line.len() {
@@ -244,7 +340,9 @@ fn columns(ops: &[(usize, syntect::parsing::ScopeStackOp)], line: &str, stack: &
             }
             byte += 1;
         }
-        let _ = stack.apply(op);
+        if let Err(why) = faithful(stack, op) {
+            lost.push(why);
+        }
     }
     while byte < line.len() {
         if line.is_char_boundary(byte) {
@@ -252,7 +350,7 @@ fn columns(ops: &[(usize, syntect::parsing::ScopeStackOp)], line: &str, stack: &
         }
         byte += 1;
     }
-    out
+    (out, lost)
 }
 
 fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOutcome> {
@@ -274,6 +372,9 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
         assertions: 0,
         failures: 0,
         examples: Vec::new(),
+        stopped: None,
+        diverged: 0,
+        first_divergence: None,
     };
 
     for (number, line) in text.split_inclusive('\n').enumerate() {
@@ -316,16 +417,39 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
         // file and the state has to go through them. What an assertion line is
         // not is the line the *next* assertion is about.
         let only = found.as_ref().is_some_and(|a| a.only);
-        let ops = state.parse_line(line, set).ok()?.ops;
-        match only {
+        // A parse error stops this file and is reported as one. It used to be
+        // `.ok()?`, which returned `None` — indistinguishable from a file with
+        // no test header — and threw away every assertion the file had already
+        // passed. The errors are ours, not the corpus's: a missing context, a
+        // popped main, an unresolved reference.
+        let ops = match state.parse_line(line, set) {
+            Ok(parsed) => parsed.ops,
+            Err(why) => {
+                out.stopped = Some(format!("{name}:{}: {why}", number + 1));
+                break;
+            }
+        };
+        let lost = match only {
             true => {
+                let mut lost = Vec::new();
                 for (_, op) in &ops {
-                    let _ = stack.apply(op);
+                    if let Err(why) = faithful(&mut stack, op) {
+                        lost.push(why);
+                    }
                 }
+                lost
             }
             false => {
-                under_test = columns(&ops, line, &mut stack);
+                let (seen, lost) = columns(&ops, line, &mut stack);
+                under_test = seen;
                 tested_line = bare.to_string();
+                lost
+            }
+        };
+        out.diverged += lost.len();
+        if out.first_divergence.is_none() {
+            if let Some(why) = lost.first() {
+                out.first_divergence = Some(format!("{name}:{}: {why}", number + 1));
             }
         }
     }
@@ -499,9 +623,82 @@ mod tests {
         );
     }
 
+    /// The scope stack this harness keeps is the *consumer's* copy, and the
+    /// ops it is fed can ask for more than it has. Two of the three ways that
+    /// happens are silent in `ScopeStack::apply` — which is the whole reason
+    /// `faithful` exists, and why `let _ = stack.apply(op)` was hiding the
+    /// difference between a parser bug and a definition that colours badly.
+    #[test]
+    fn an_op_the_stack_cannot_carry_out_is_not_swallowed() {
+        let one = Scope::new("keyword.a").expect("a scope");
+
+        // A pop with nothing under it. `Vec::pop` on an empty `Vec` is not an
+        // error, so `apply` returns `Ok` and the stack quietly stays empty:
+        // nothing but this check notices.
+        let mut stack = ScopeStack::new();
+        assert!(stack.apply(&ScopeStackOp::Pop(1)).is_ok(), "apply is happy");
+        assert_eq!(
+            faithful(&mut stack, &ScopeStackOp::Pop(1)),
+            Err("pop of 1 with 0 on the stack".to_string())
+        );
+
+        // Deeper than the stack, which is the shape of upstream's #660 / #665:
+        // a `pop: N` reaching past the frames it meant.
+        let mut stack = ScopeStack::new();
+        assert_eq!(faithful(&mut stack, &ScopeStackOp::Push(one)), Ok(()));
+        assert_eq!(
+            faithful(&mut stack, &ScopeStackOp::Pop(3)),
+            Err("pop of 3 with 1 on the stack".to_string())
+        );
+        // And it was applied anyway: a run behaves as it did, it is only
+        // counted now.
+        assert_eq!(stack.len(), 0);
+
+        // A clear of more than is there is clamped on purpose upstream, so it
+        // is silent too.
+        let mut stack = ScopeStack::new();
+        assert_eq!(faithful(&mut stack, &ScopeStackOp::Push(one)), Ok(()));
+        assert_eq!(
+            faithful(&mut stack, &ScopeStackOp::Clear(ClearAmount::TopN(2))),
+            Err("clear of 2 with 1 on the stack".to_string())
+        );
+
+        // The one `apply` does report, so its message is upstream's.
+        let mut stack = ScopeStack::new();
+        assert_eq!(
+            faithful(&mut stack, &ScopeStackOp::Restore),
+            Err("Tried to restore cleared scopes, but none were cleared".to_string())
+        );
+
+        // And the ordinary case says nothing.
+        let mut stack = ScopeStack::new();
+        assert_eq!(faithful(&mut stack, &ScopeStackOp::Push(one)), Ok(()));
+        assert_eq!(faithful(&mut stack, &ScopeStackOp::Pop(1)), Ok(()));
+        assert_eq!(faithful(&mut stack, &ScopeStackOp::Clear(ClearAmount::All)), Ok(()));
+        assert_eq!(faithful(&mut stack, &ScopeStackOp::Restore), Ok(()));
+    }
+
+    /// A divergence is carried out of the file with the line it happened on,
+    /// because the failures after it are measured against the wrong scopes and
+    /// somebody reading the ranking has to be told which file to distrust.
+    #[test]
+    fn a_divergence_names_the_line_it_happened_on() {
+        // `columns` is where the ops of a tested line are applied, and it
+        // hands back what it could not do rather than dropping it.
+        let mut stack = ScopeStack::new();
+        let (seen, lost) = columns(&[(0, ScopeStackOp::Pop(2))], "ab\n", &mut stack);
+        assert_eq!(lost, vec!["pop of 2 with 0 on the stack".to_string()]);
+        assert_eq!(seen.len(), 3, "the line is still measured, newline and all");
+
+        let mut stack = ScopeStack::new();
+        let (_, none) = columns(&[], "ab\n", &mut stack);
+        assert!(none.is_empty());
+    }
+
     impl std::fmt::Debug for FileOutcome {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             write!(f, "{} of {} failed", self.failures, self.assertions)
         }
     }
 }
+
