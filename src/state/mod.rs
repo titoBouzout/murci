@@ -11384,7 +11384,6 @@ fn block_comment(
     doc: &Document,
     caret: &Caret,
     (open, close): &(String, String),
-    margin: bool,
 ) -> Option<(Vec<Edit>, usize)> {
     let text = &doc.text;
     let (sel_start, sel_end) = caret.range();
@@ -11431,12 +11430,7 @@ fn block_comment(
     let mut edits = Vec::new();
     let mut delta = 0isize;
     for (_, start, body) in bodies.into_iter().rev() {
-        // At the margin when the language asks for it, for the reason written at
-        // the line-comment version of this.
-        let indent = match margin {
-            true => 0,
-            false => body.chars().take_while(|c| c.is_whitespace()).count(),
-        };
+        let indent = body.chars().take_while(|c| c.is_whitespace()).count();
         let inner: String = body.chars().skip(indent).collect();
         let inner = inner.trim_end();
         let replaced = match wrapped {
@@ -11490,10 +11484,12 @@ fn caret_shift(cursor: usize, at: usize, removed: usize, inserted: usize) -> isi
 /// a line the language wants one step further out — and how far that moves the
 /// caret. `None` for every other keystroke, which is almost all of them.
 ///
-/// Two regex matches on the text before the caret, per character typed. The
-/// patterns are compiled once and the text is one line, so it is nothing beside
-/// what the frame already spends dispatching a highlight — and it is why the
-/// answer is worked out here rather than by re-parsing anything.
+/// **One** regex match on the text before the caret, per character typed, and a
+/// second only on the keystroke that turns out to move the line — the line above
+/// is not looked at until the first one has said yes. The patterns are compiled
+/// once and the text is one line, so this is nothing beside what the frame
+/// already spends dispatching a highlight, and it is why the answer is worked
+/// out here rather than by re-parsing anything.
 ///
 /// **Idempotent by construction**, which is what makes it safe to run on every
 /// keystroke rather than on the one that completes a token: it returns `None`
@@ -11522,7 +11518,22 @@ fn dedent_on_type(
     // Everything before the token, which is what is being replaced. It is
     // whitespace by construction: the patterns all begin `^\s*`, so a line with
     // anything else in front of the token does not match at all.
-    let indent: String = probe.chars().take_while(|c| c.is_whitespace()).collect();
+    //
+    // Clamped to what is *in the rope*, not to what the probe says. The probe
+    // ends in text that has not been inserted yet, and text beginning with a
+    // space — an IME commit, a completion — would put that space in the
+    // whitespace run and leave `removed` describing characters the buffer does
+    // not have there.
+    let width = probe
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .count()
+        .min(at - line_start);
+    let indent: String = doc
+        .text
+        .slice(line_start..line_start + width)
+        .chars()
+        .collect();
 
     let step = match doc.indent_tabs {
         true => "\t".to_string(),
@@ -11573,7 +11584,20 @@ fn dedented_to(
     // the line above is inside the block and this one is a step out of it.
     match rules.opens_block(&text) {
         true => Some(indent),
-        false => Some(indent.strip_suffix(step).unwrap_or("").to_string()),
+        false => Some(match indent.strip_suffix(step) {
+            Some(out) => out.to_string(),
+            // The indent above is not a whole number of this file's steps: a
+            // file indented two columns wide against a four-column tab stop, or
+            // one indented with tabs that was read as spaces. Take one
+            // character off rather than all of them — dedenting by less than a
+            // step is a Shift+Tab away from right, and dropping a tab-indented
+            // line to column one is somebody's nesting thrown away.
+            None => {
+                let mut out = indent;
+                out.pop();
+                out
+            }
+        }),
     }
 }
 
@@ -12553,13 +12577,7 @@ fn build_edits(
             // says so by shipping only a block one, and then a comment is a
             // wrap rather than a prefix.
             let Some(prefix) = line_token else {
-                let rules = rules?;
-                return block_comment(
-                    doc,
-                    caret,
-                    rules.block_comment.as_ref()?,
-                    rules.block_comment_at_margin,
-                );
+                return block_comment(doc, caret, rules?.block_comment.as_ref()?);
             };
             // Sublime writes the trailing space into the token itself (`"// "`)
             // and this editor's own table does not (`"//"`), so the token is
@@ -12648,13 +12666,7 @@ fn build_edits(
             // table of block comments here to be wrong, and a language that has
             // none — Python, every shell — has nothing this command could mean.
             // It is the line comment's counterpart, not a second way to reach it.
-            let rules = doc.syntax_rules.as_deref()?;
-            return block_comment(
-                doc,
-                caret,
-                rules.block_comment.as_ref()?,
-                rules.block_comment_at_margin,
-            );
+            return block_comment(doc, caret, doc.syntax_rules.as_deref()?.block_comment.as_ref()?);
         }
 
         EditOp::SwapQuotes => {
@@ -12940,9 +12952,6 @@ mod tests {
             line_comment: Some("// ".into()),
             line_comment_at_margin: false,
             block_comment: Some(("/*".into(), "*/".into())),
-            // C's own `TM_COMMENT_DISABLE_INDENT_2` says yes, and it is about
-            // the block marker rather than the line one.
-            block_comment_at_margin: true,
             increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
             decrease_indent: Some(r"^(.*\*/)?\s*\}".into()),
             // Cut down from C's own, which is fifty lines of `(?x)` with a
@@ -13193,6 +13202,49 @@ mod tests {
             );
             assert_eq!(out, want, "typing {typed:?} after {text:?}");
         }
+    }
+
+    /// The indent above is not always a whole number of this file's steps — a
+    /// file indented two columns wide against a four-column tab stop, or one
+    /// indented with tabs that was read as spaces. One character comes off, not
+    /// all of them: dedenting by less than a step is a Shift+Tab away from
+    /// right, and dropping a tab-indented line to column one throws away
+    /// somebody's nesting.
+    #[test]
+    fn a_dedent_takes_a_step_off_and_never_the_whole_indent() {
+        let mut doc = Document::new(None, Rope::from_str("if (x) {\n\t\tfoo();\n\t\t"));
+        // Tabs in the file, four spaces as the step: nothing about `\t\t` ends
+        // in one, and the answer is one tab out rather than column one.
+        doc.indent_tabs = false;
+        doc.syntax_rules = Some(std::sync::Arc::new(c_rules()));
+        let at = doc.text.len_chars();
+        let caret = Caret { anchor: at, cursor: at, goal_col: None, primary: true };
+        apply_at_carets(
+            &mut doc,
+            &fold::Folds::default(),
+            &[caret],
+            &EditOp::Insert("}".into()),
+            4,
+            crate::user::settings::DEFAULT_WORD_SEPARATORS,
+            NO_TAGS,
+        )
+        .unwrap();
+        assert_eq!(doc.text.to_string(), "if (x) {\n\t\tfoo();\n\t}");
+    }
+
+    /// Text that begins with a space — a completion, an IME commit — must not
+    /// leave the indent edit describing characters the buffer does not have
+    /// there. `removed` is taken from the rope, never from the text about to go
+    /// into it.
+    #[test]
+    fn an_insert_that_starts_with_a_space_still_matches_the_buffer() {
+        let (text, _) = at_carets_of(
+            "if (x) {\n    foo();\n    ",
+            &[(24, 24)],
+            EditOp::Insert(" }".into()),
+            Some(c_rules()),
+        );
+        assert_eq!(text, "if (x) {\n    foo();\n }");
     }
 
     /// And with no language to ask, typing is typing. A plain text file must not

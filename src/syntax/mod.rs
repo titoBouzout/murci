@@ -557,17 +557,26 @@ pub struct SyntaxRules {
     /// the line's indentation — `TM_COMMENT_DISABLE_INDENT`.
     ///
     /// Two languages say yes and both mean it. Fixed-form Fortran's comment
-    /// marker is a `C` **in column one** and is nothing anywhere else, and a
-    /// Makefile wants its `#` at the margin rather than inside the tab a recipe
-    /// line begins with. Everywhere else the marker follows the code it is
-    /// commenting out, which is what a person reading the diff expects.
+    /// marker is a `C` **in column one** and is nothing anywhere else — a `C`
+    /// further along is a variable — and a Makefile wants its `#` at the margin
+    /// rather than inside the tab a recipe line begins with. Everywhere else the
+    /// marker follows the code it is commenting out, which is what a person
+    /// reading the diff expects.
+    ///
+    /// The **line** marker only, and there is no field for the block one. Ten
+    /// languages set the flag on their `/* */` as well — the C family — and in
+    /// none of them does the column mean anything to a compiler, so the flag
+    /// there is a matter of taste, and the taste it asks for reads
+    /// `/*     foo(); */`, with the markers at the margin and the code left
+    /// where it was. The line marker is the one where it is load-bearing. What
+    /// still keeps the walk honest — the one that works out *which* marker a
+    /// flag belongs to, since C's is on its second — is that C's line answer has
+    /// to come out `false` while its `TM_COMMENT_DISABLE_INDENT_2` says yes.
     pub line_comment_at_margin: bool,
     /// What wraps a comment that does not run to the end of the line. The
     /// answer for a language that has no line comment at all — CSS, and every
     /// XML dialect.
     pub block_comment: Option<(String, String)>,
-    /// The same for the block marker, which ten of them ask for.
-    pub block_comment_at_margin: bool,
     /// A line matching this one opens a block: the line after it is indented
     /// one step further.
     pub increase_indent: Option<String>,
