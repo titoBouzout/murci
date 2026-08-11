@@ -985,6 +985,77 @@ every number in Phase 0 is work rather than noise.
       "`clear_scopes` is applied before `meta_scope` and `meta_content_scope`".
       The lesson is the one this file keeps relearning: read the definition at
       the failing line before believing a family.
+#### Batch File's remaining 161, traced to the construct
+
+Not #684. `meta.command.set.dosbatch` comes from **one** `meta_scope:` in the
+whole definition, and no rule's `scope:` re-states it — so a rule duplicating an
+atom it unwinds, which is #684's premise, cannot be what doubles it here.
+
+Traced by parsing the corpus file line by line and asking when the atom is first
+on the stack twice: **line 4214**, at the `set` keyword — meaning it was *already*
+there from an earlier line. The earliest line that keeps it without a
+continuation is **4204**, and the construct is a line continuation:
+
+```
+   set "foo=b"ar^
+   b)az & echo !foo"
+```
+
+The `^` continues the command; on the next line the `&` at column 8 must end it,
+and everything after is a new command (`meta.command.echo`). We keep
+`meta.command.set` to the end of the line and into the next. The line above it in
+the corpus is the same shape with one more quote — `b)a"z` — where the `&` *is*
+inside a string and correctly does not end the command, so the two differ only by
+quote parity.
+
+**That machinery is `cmd-set-quoted-value-inner`, and it drives the distinction
+with a `fail:`** — a branch point, across lines. So Batch File's remainder is in
+the cross-line branch replay cluster (#655 – #663, #681 – #690), which this file
+already records as the deep end and as still moving under itself. It is not a
+good place to invent a fix, ST or no ST: the state that has to be right is a
+replay of a buffered line.
+
+- [ ] **Leave Batch File's 161 until the replay cluster settles**, and read #657
+      and #659 first if it is picked up — both are about a branch created during a
+      replay of a *past* line, which is exactly the shape here.
+
+#### ShellScript's 893, and a refuted fix
+
+23% of the corpus's remaining failures are in two files, and both are
+`Report::diverged` — the harness's own scope stack stops agreeing with the parser,
+after which every assertion in the file is measured against the wrong scopes.
+Localised exactly. `Bash/tests/syntax_test_scope.bash:4911`, a brace expansion
+split over two lines:
+
+```
+: {foo\
+bar,baz}
+```
+
+The first line emits a `Clear(TopN(1))`. At the end of the second, from a stack
+three deep, the ops come out
+
+```
+@8 Pop(2)   Restore   Pop(2)   Pop(1)   <- one pop too many
+```
+
+**The obvious fix is not the fix.** By change 6's rule — `clear_scopes` is applied
+before the meta scopes — the deeper-frame `Restore` in the `MatchOperation::Pop`
+arm looks misplaced: it is emitted *after* that frame's `Pop`s, which count what
+the frame pushed before anything was cleared. Moving it ahead of them **took
+ShellScript 893 → 897 and left the divergence exactly where it was**, so it was
+reverted. The argument is sound and this is not where it applies; the `Clear` on
+line 4910 belongs to a frame that a *different* rule pops (the `Pop(3)` at byte 3
+of 4911), so its `Restore` never pairs with the unwinding that over-pops.
+
+- [ ] **Find which rule owns that `Clear`.** The op dump above is the whole of
+      what is known; the next step is which context each of those four pops
+      belongs to, which means printing the stack's context names beside the ops
+      rather than just the counts.
+- [ ] **And fix the divergence before trusting the 893.** 599 of Zsh's and 294 of
+      Bash's failures are downstream of three ops. The real colouring error in
+      those two files is unknown and probably small.
+
 - [ ] **The remaining 161 are a different family.** 101 of them want
       `- meta.command` and get it anyway, **81 of those with the atom pushed
       twice** — so `meta.command.set.dosbatch` is both surviving a pop it should
