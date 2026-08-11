@@ -129,8 +129,9 @@ cycle to detect is the one a fail restores, so the count has to survive the
 fail to converge.
 
 This is upstream's diagnosis and upstream's fix, from the open PR **#692**,
-taken alone — that PR sits on a chain of unmerged branches and carries several
-other changes. `syntax_test_perl.pl` goes from an infinite hang to 16,537
+taken alone — that PR sits on a chain of unmerged branches and carries one
+other change, which we did not take and which is written down under “The half
+of #692 we did not take” below. `syntax_test_perl.pl` goes from an infinite hang to 16,537
 assertions and none failing. **It comes back out when upstream merges #692.**
 
 ## 4. A `fail` with nowhere to rewind to is a rule, not a full stop — `parser.rs`
@@ -152,7 +153,8 @@ the rule is routed there at all — in `parse_next_token` and again in
 now falls through to the ordinary path, where `MatchOperation::Fail` is already
 a no-op. `a_fail_for_a_branch_point_nobody_opened_has_no_effect` is the test.
 
-Worth reporting upstream; it is not in their tracker.
+Worth reporting upstream; it is not in their tracker — still not, as of the
+reading below, where the place to send it is named.
 
 ## 5. `extends` resolves to the last matching path, not the first — `syntax_set.rs`
 
@@ -189,68 +191,179 @@ unresolved rather than how many.
 
 **This one is worth sending upstream.** It is a one-line inconsistency, the
 warning that fires is theirs, and nothing about it is specific to this editor.
+Still absent from their tracker as of the reading below; upstream's #673 is in
+this function's neighbourhood and is a different question.
 
-## Upstream's tracker: what to review and confirm
+## Upstream's tracker: issue #631 and the stack under it
 
-Read on the day of writing; every one of these was **open**. The point of the
-list is that the fork's two corrections came out of it and there is more in
-there — this is a place to look before writing anything new, not a backlog.
+Everything open upstream that matters to this fork is one issue and one
+person's stack of pull requests under it: **#631, "Track Remaining Syntest
+Failures After #630"**, opened April 2026, milestone syntect 6.0.0. #630 is
+"Modern syntax definition support" — the commit that made this fork's upgrade
+to master worth doing — and #631 is the list of the failure clusters #630 left
+out of scope, one PR per cluster, 52 of them.
 
-Nothing below is a change we have made. Each says what to confirm.
+Read the issue before any of the PRs. It is the map, and it is kept current.
 
-### Confirm on the next upgrade — ours comes out when theirs lands
+**Its shape is what to understand first, because it decides what taking one
+costs.** The PRs are a *stack*, ordered bottom-up, each based on the one below
+it, and they are cross-fork — so a PR's own diff on GitHub contains every
+ancestor's commits too. #692 is +6,647/-1,016 across 15 files as GitHub shows
+it, and a couple of hundred lines as a change. **Every body carries an
+"isolated diff" compare link**, and that link is the change; the PR diff is the
+stack. That is how change 3 above was taken alone, and it is how any of these
+is read or taken.
 
-- **#692 — the Perl hang.** Change 3 above *is* this PR, taken alone. When it
-  merges, delete `zero_width_escape_fires`, `ZERO_WIDTH_ESCAPE_FIRE_LIMIT` and
-  the block that reads them, and check `TEXTEDITOR_CORPUS=Perl make conformance`
-  still parses and still passes 16,537 assertions.
+Where the stack stands, as read on the day of writing:
+
+- **Merged, and in this copy.** #630, then #636, #635, #638, #639, #640, #641,
+  #642, #643, #644, #651, #645. `4aa7803` is the merge of #645 and was master's
+  tip; nothing has merged since, so this copy is not behind.
+- **Open and out of draft — #646 through #667.** Seventeen PRs, review-ready,
+  the author's own numbers in each body.
+- **Open and draft — #668 through #692.** Twenty-four, and the further up the
+  further speculative.
+
+### Ours comes out when theirs lands
+
+- **#692 — the Perl hang.** Change 3 above *is* this PR's first change, taken
+  alone. When it merges, delete `zero_width_escape_fires`,
+  `ZERO_WIDTH_ESCAPE_FIRE_LIMIT` and the block that reads them, and check
+  `TEXTEDITOR_CORPUS=Perl make conformance` still parses and still passes
+  16,537 assertions. It is the top of the stack and draft, so this is not soon.
 - **#650** is the issue behind it, and worth reading first: it is the clearest
   account anywhere of how `embed` escapes and branch rewinds interact.
 
-### Probably ours to fix — a hang we can reach, and did not use to be able to
+### What is worth working on, for us
 
-- **#656 / #691 — the non-consuming multi-context push guard.** This was
-  checked against the *old* fork and correctly dismissed: with only `pop: true`
-  the guard's `self.stack.len() + 1` is right, because it should arm on the pop
-  that returns to the pre-push depth, not on the first of K.
-  **Master changed that and nobody re-checked.** It has `MatchOperation::Pop(usize)`,
-  and:
-  - the guard still stores `self.stack.len() + 1` and arms only at exactly that
-    depth, so a `pop: 3` from `D+3` lands at `D` and is never armed;
-  - the action is gated on `matches!(op, MatchOperation::Pop(1))`, so a
-    `Pop(3)` at the armed depth is not flagged either.
+Ranked by what it is worth to this editor, not by where it sits in the stack.
 
-  `parse_line_inner_from` has no outer iteration cap, so that is an unbounded
-  loop — the same class of bug as #650, which an editor cannot survive.
-  **Latent, not live:** 220 files of upstream's corpus parse without hanging,
-  so nothing Sublime ships reaches it today. But 22 of their definitions use
-  `pop: 2`/`3`/`4` — CSS, JavaScript, Markdown, Bash, C++, Java, Python among
-  them — and a definition of the *user's* is not bounded by what upstream
-  ships. Confirm with a definition built for it before deciding.
+- **#664 — fall through to the parent on branch_point exhaustion.** Ready, not
+  draft. Upstream measures **Java 9,774 → 1,987 assertions failing (−80%)**,
+  JSP 39 → 0, Zsh 604 → 410. Java is this fork's worst offender at 22,035, and
+  this is by a wide margin the largest single mover in the stack. It also
+  *settles the question* `a_branch_whose_readings_run_out_still_finishes_the_line`
+  deliberately hedges: the answer upstream has arrived at is rewind to the
+  branch point's position and skip the same-name pattern on retry. **Start
+  here.** Confirm with `make corpus LANG=Java`.
+- **#675 — bypass the search cache on truncated searches at an embed/escape
+  boundary.** Draft, and the one that most likely explains our Bash regression:
+  its worked example *is* a Bash syntest failure, where a `done(?!cmd_char)`
+  lookahead searched at the outer level with full-line text failed, was cached,
+  and the cached `None` then short-circuited the clipped search inside the
+  backtick embed. Truncated searches arrived with native `embed`, which is
+  exactly when Bash went 12,440 → 24,284 here. **And it is the one PR in the
+  stack that is about our machinery too:** change 1 puts a prefilter in front
+  of both engines on the same searches this caches. Read it against
+  `make corpus LANG=Bash`.
+- **#648 — `captures: N` inside a lookaround, clipped to the match bounds.**
+  Ready. Names **ASP 53 → 0**, C# Generics 3 → 0, Rails ERB 23 → 0. ASP joined
+  our worst-offenders list in the upgrade; this is a named fix for it.
+- **#673 — own beats inherited in a multi-`extends` parent merge.** Draft.
+  **Markdown 31 → 1**, via `Zsh (for Markdown)` — the same definition change 5
+  is about, and Markdown is our second-worst offender at 18,985. Live for us
+  since `desugar.rs` was deleted and `extends` became the linker's. Distinct
+  from change 5, which is about *which parent a path lookup finds*; this is
+  about which of two found parents wins a clash. Neither supersedes the other.
+- **#652 — a nested embed leaking scope on the outer escape's pop.** Ready.
+  LaTeX 76 → 0. Embed-shaped, so worth reading with #675 and #649.
+- **#653 — `apply_prototype` puts the external prototype before the target's
+  main.** Ready, and a small, self-contained ordering fix with a clear
+  argument: `find_best_match`'s strict `<` tie-break made the prototype lose
+  every tie. HAML 65 → 0.
+- **#672 — no `embed_scope_replaces` for fragment embeds.** Draft. Python
+  32 → 0, and the reasoning is plain: the dedup is only correct when the embed
+  enters through `main`.
+- **#649, #676, #646, #665, #671, #683** — the `pop: N` + `set:`/`embed:`
+  clear-scopes and meta-scope order cluster. #649 (ready, JSP 44 → 39) and
+  #646 (ready, Batch File) are self-contained; the rest are draft refinements
+  of the same few lines. Small numbers each. Take them as a group or not at
+  all.
+- **#655, #657 – #663, #666, #667, #681 – #690** — the cross-line replay and
+  branch-point arbitration cluster, the deep end of the stack. Read #664, and
+  then stop unless a real file needs it: #690 forces a specific Java
+  `class-members` alternative on a composite discriminator that names the
+  context by string, which is the shape of a fix that is still looking for its
+  root cause. Nothing here is worth carrying as a patch.
 
-### Worth reading against our own regressions
+### Ours to fix, and upstream has now confirmed the diagnosis
 
-The upgrade left Bash at 24,284 failing assertions where it had 12,440, and put
-HTML, Clojure, Ruby and ASP on the worst-offenders list. Nobody has looked into
-why. These are open PRs on exactly the machinery that changed, and any of them
-could be the answer — confirm against `TEXTEDITOR_CORPUS=<language>` before
-believing it:
+- **#656 / #691 — the non-consuming multi-context push guard.** The reading in
+  the note above is upstream's too, and **#691's body confirms both halves**:
+  the guard stored `pre_push_depth + 1` for a `push:` of K contexts, and a
+  multi-level pop chain can unwind `D+3 → D+2 → D` without ever visiting
+  `D+1`, so it never arms and `parse_line_inner_from` — which has no outer
+  iteration cap — re-enters the empty push forever. #644 (merged, in this copy)
+  narrowed the *action* to `Pop(1)`, which is right for K=1 and is the second
+  half of why a `Pop(3)` is not flagged. #691 widens the armed range to
+  `(pre, post]` and flags any non-consuming `Pop(N)` landing back at
+  `pre_push_depth`, subsuming #644.
+  **Latent, and upstream says why:** every multi-push Sublime ships ends with
+  `pop: 1` in the topmost context, which lands at `D+1` and trips the existing
+  guard. So nothing in the corpus reaches it — but a definition in
+  `<install>/user/syntaxes/` is not bounded by what Sublime ships, and this is
+  an unbounded loop on the highlight worker, the one class of bug an editor
+  cannot survive. It is draft and sits on top of #686 – #690, so **taking the
+  isolated diff is the whole point**: it is a widening of one tuple and one
+  comparison.
 
-- **#675** — the search cache on *truncated* searches at an embed/escape
-  boundary. Truncated searches are new with native `embed`, they interact with
-  our prefilter, and Bash and HTML are embed-heavy. Read this one first.
-- **#652** — a nested embed leaking scope on the outer escape's pop.
-- **#649**, **#672** — `pop` + `embed`, and `embed_scope` on fragment embeds.
-- **#676** — a non-topmost `set` target's `clear_scopes` at the trigger
-  position; the old fork measured this shape at ~600 assertions.
-- **#664** — what should happen when a branch point's alternatives run out.
-  Our `a_branch_whose_readings_run_out_still_finishes_the_line` deliberately
-  asserts only what holds under any of the three readings on offer, because
-  this is unsettled upstream.
-- **#673** — which parent wins a clash in a multi-`extends` merge. This is live
-  for us now: `extends` is the linker's since `desugar.rs` was deleted.
-- **#653**, **#648** — `apply_prototype` ordering, and `captures: N` inside a
-  lookaround.
+### The half of #692 we did not take
+
+Change 3 is #692 "taken alone", and #692 carries **two** changes. The one we
+have is the zero-width escape fire counter. The one we do not is in the same
+PR: `exec_escape`'s branch-point prune retains on `bp.stack_depth <=
+stack.len()`, which **falsely prunes a still-valid `pop: N + branch_point`
+(N ≥ 2)** after an embed escape pops back to the alternative's frame depth, and
+a later `fail` then silently does nothing. Upstream guards it with
+`escape_prune_keeps_pop_n_branch_point_so_fail_still_rewinds`.
+
+That is the same failure mode as change 4 — a `fail` that quietly stops meaning
+anything — and upstream calls it latent on the current corpus. Worth taking
+next to change 4 if either is ever revisited; not carried today, and this
+paragraph is the record that it was a choice.
+
+### Still not in their tracker: our two corrections
+
+Both were searched for again, by mechanism and by function name:
+
+- **Change 4**, a `fail` naming a branch point nobody opened being a rule
+  rather than a full stop, is nowhere in the tracker. Upstream's #643 (merged)
+  is the neighbouring problem — a *stale same-name* branch point in the
+  fail-retry lookup — and not this one.
+- **Change 5**, `find_parent_index` taking the first matching path where
+  everything else in `syntect` takes the last, is nowhere either. #673 is in
+  the same function's neighbourhood and is a different question, as above.
+
+Both remain worth sending upstream, and #631 is the place to send them: the
+issue asks for one cluster per PR with a minimal synthetic repro, which is what
+`a_fail_for_a_branch_point_nobody_opened_has_no_effect` already is.
+
+### Our conformance number has error bars, in both directions
+
+Three of the stack's PRs fix upstream's *own* syntax-test harness, not the
+parser, and our conformance harness is a separate implementation of the same
+format that may share the bugs:
+
+- **#654** (ready) — ST's `text_point` overflows a past-EOL column onto the
+  next row, so a past-EOL assertion is about the *next line's* column. Their
+  harness was testing it against the consumed `\n`. It closed 17 git-config
+  and one Clojure assertion — and **Clojure is on our regression list**.
+- **#674** (draft) — ST only allows assertions on comment-only lines; a
+  testtoken appearing mid-code is coincidental, and treating it as an assertion
+  both invents failures and pins the next real assertion to the wrong line.
+- **#678** (draft) — a shebang header's tail as `testtoken_end`.
+
+Together with **#647**, already noted below, that means some of the 22.2% we
+count as failing was never asked, and some of what we count as passing was
+never checked. Before chasing a language's number, check the harness agrees
+about what the file is asserting.
+
+- **#679, #680** — dropping a Haskell file from their baseline, and pinning
+  `testdata/Packages` to the `v4202` tag. Theirs, not ours: our corpus comes
+  from `make syntaxes`, keyed by its own commit. But #680 says which Packages
+  version every number in this stack is measured against, and it is chosen to
+  sit before the C# v2 migration and the regex embed grammar — so a definition
+  set newer than that is not what these PRs were tested on.
 
 ### Not ours, confirmed
 
@@ -267,6 +380,9 @@ believing it:
   wrote: the compiled set is rebuilt by `build.rs`, and the user's merged-folder
   cache is fingerprinted and rebuilt when it does not match. A format change
   costs a rebuild, not a compatibility problem.
+- **#651** (merged, in this copy) — closing the fancy-regex / Oniguruma
+  baseline gap. We build with onig, so this is upstream making the other
+  backend agree with ours.
 
 ### Worth having, not urgent
 
@@ -291,7 +407,7 @@ believing it:
    the commit. Name what changed.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the four changes **by hand**, reading them out of this file. By
+3. Re-apply the five changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because
