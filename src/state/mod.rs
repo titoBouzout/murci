@@ -11390,7 +11390,6 @@ fn block_comment(
     let first = text.char_to_line(sel_start.min(text.len_chars()));
     let last = text.char_to_line(sel_end.min(text.len_chars()));
     let (open, close) = (open.trim(), close.trim());
-    let cursor_line = text.char_to_line(caret.cursor.min(text.len_chars()));
 
     // What a line looks like with its wrapper off, when it has one.
     //
@@ -11430,7 +11429,7 @@ fn block_comment(
 
     let mut edits = Vec::new();
     let mut delta = 0isize;
-    for (line, start, body) in bodies.into_iter().rev() {
+    for (_, start, body) in bodies.into_iter().rev() {
         let indent = body.chars().take_while(|c| c.is_whitespace()).count();
         let inner: String = body.chars().skip(indent).collect();
         let inner = inner.trim_end();
@@ -11440,9 +11439,16 @@ fn block_comment(
         };
         let at = start + indent;
         let removed: String = text.slice(at..at + inner.chars().count()).chars().collect();
-        if line == cursor_line {
-            delta = replaced.chars().count() as isize - removed.chars().count() as isize;
-        }
+        // Every edit at or before the caret, for the reason written at the
+        // line-comment version of this: the caret's own line is not the only
+        // line that moves it, and a blank line it is sitting on is not one of
+        // the lines being edited at all.
+        delta += caret_shift(
+            caret.cursor,
+            at,
+            removed.chars().count(),
+            replaced.chars().count(),
+        );
         edits.push(Edit {
             start: at,
             removed,
@@ -11451,6 +11457,27 @@ fn block_comment(
     }
     let after = (caret.cursor as isize + delta).max(0) as usize;
     Some((edits, after))
+}
+
+/// How far a caret at `cursor` moves when `removed` characters at `at` become
+/// `inserted` ones.
+///
+/// Nothing when the edit is after it, the whole difference when the edit is
+/// before it, and back to the front of the edit when the caret was standing
+/// inside what the edit replaced — a caret between the two slashes of a `//`
+/// being taken off has nowhere else to be.
+///
+/// Signed, and summed over the edits of one operation, which is exact because
+/// those edits are disjoint: at most one of them can be the one the caret was
+/// standing in, and every other contributes its difference or nothing.
+fn caret_shift(cursor: usize, at: usize, removed: usize, inserted: usize) -> isize {
+    if cursor <= at {
+        return 0;
+    }
+    if cursor >= at + removed {
+        return inserted as isize - removed as isize;
+    }
+    (at + inserted) as isize - cursor as isize
 }
 
 /// The line's leading whitespace replaced, because what was just typed made it
@@ -12557,6 +12584,11 @@ fn build_edits(
                     continue;
                 }
                 let indent = body.chars().take_while(|c| c.is_whitespace()).count();
+                // Every edit the caret is at or past moves it, not only the
+                // one on its own line: a caret sitting on a blank line in the
+                // middle of a commented selection is shifted by all the lines
+                // above it, and a caret at column 0 of an indented line is
+                // shifted by none — the marker goes in after it.
                 if all_commented {
                     let rest: String = body.chars().skip(indent).collect();
                     let mut n = prefix.chars().count();
@@ -12568,9 +12600,7 @@ fn build_edits(
                         removed: slice(start + indent, start + indent + n),
                         inserted: String::new(),
                     });
-                    if line == text.char_to_line(cursor_before) {
-                        delta = -(n as isize);
-                    }
+                    delta += caret_shift(cursor_before, start + indent, n, 0);
                 } else {
                     let inserted = format!("{prefix} ");
                     let n = inserted.chars().count();
@@ -12579,9 +12609,7 @@ fn build_edits(
                         removed: String::new(),
                         inserted,
                     });
-                    if line == text.char_to_line(cursor_before) {
-                        delta = n as isize;
-                    }
+                    delta += caret_shift(cursor_before, start + indent, 0, n);
                 }
             }
             if edits.is_empty() {
@@ -12934,6 +12962,34 @@ mod tests {
             Some(rules),
         );
         assert_eq!(text, "  a { b: c }\n");
+    }
+
+    /// A caret on a blank line inside a commented selection is moved by the
+    /// lines above it, which are the only lines being edited. Set against the
+    /// caret's own line alone — which is what this did — it stayed where it was
+    /// while the text under it grew, and ended up in the wrong column.
+    #[test]
+    fn a_caret_on_a_blank_line_moves_with_the_lines_above_it() {
+        let rules = crate::syntax::SyntaxRules {
+            line_comment: Some("# ".into()),
+            ..Default::default()
+        };
+        // Three lines, the middle one blank, selected end to end. Two `# ` go
+        // in, and the caret at the end has both of them in front of it.
+        let (text, carets) = at_carets_of(
+            "a\n\nb\n",
+            &[(0, 5)],
+            EditOp::ToggleComment,
+            Some(rules.clone()),
+        );
+        assert_eq!(text, "# a\n\n# b\n");
+        assert_eq!(carets, [(9, 9)], "past both markers, not past neither");
+
+        // And the caret at column 0 of an indented line is not moved at all:
+        // the marker goes in after it.
+        let (text, carets) = at_carets_of("    a\n", &[(0, 0)], EditOp::ToggleComment, Some(rules));
+        assert_eq!(text, "    # a\n");
+        assert_eq!(carets, [(0, 0)], "still in front of the indent");
     }
 
     /// A language that has answered is not second-guessed by the table, and CSS
