@@ -11384,6 +11384,7 @@ fn block_comment(
     doc: &Document,
     caret: &Caret,
     (open, close): &(String, String),
+    margin: bool,
 ) -> Option<(Vec<Edit>, usize)> {
     let text = &doc.text;
     let (sel_start, sel_end) = caret.range();
@@ -11430,7 +11431,12 @@ fn block_comment(
     let mut edits = Vec::new();
     let mut delta = 0isize;
     for (_, start, body) in bodies.into_iter().rev() {
-        let indent = body.chars().take_while(|c| c.is_whitespace()).count();
+        // At the margin when the language asks for it, for the reason written at
+        // the line-comment version of this.
+        let indent = match margin {
+            true => 0,
+            false => body.chars().take_while(|c| c.is_whitespace()).count(),
+        };
         let inner: String = body.chars().skip(indent).collect();
         let inner = inner.trim_end();
         let replaced = match wrapped {
@@ -12547,7 +12553,13 @@ fn build_edits(
             // says so by shipping only a block one, and then a comment is a
             // wrap rather than a prefix.
             let Some(prefix) = line_token else {
-                return block_comment(doc, caret, rules?.block_comment.as_ref()?);
+                let rules = rules?;
+                return block_comment(
+                    doc,
+                    caret,
+                    rules.block_comment.as_ref()?,
+                    rules.block_comment_at_margin,
+                );
             };
             // Sublime writes the trailing space into the token itself (`"// "`)
             // and this editor's own table does not (`"//"`), so the token is
@@ -12558,6 +12570,17 @@ fn build_edits(
             let last = text.char_to_line(sel_end);
 
             // Uncomment only if every non-blank line is already commented.
+            // Fixed-form Fortran's marker is a `C` in column one and is nothing
+            // anywhere else; a Makefile wants its `#` at the margin rather than
+            // inside the tab a recipe line starts with. Everywhere else the
+            // marker follows the code, which is what a reader of the diff
+            // expects. `TM_COMMENT_DISABLE_INDENT` is the language saying which.
+            let margin = rules.is_some_and(|rules| rules.line_comment_at_margin);
+            let column = |body: &str| match margin {
+                true => 0,
+                false => body.chars().take_while(|c| c.is_whitespace()).count(),
+            };
+
             let mut all_commented = true;
             let mut any = false;
             for line in first..=last {
@@ -12567,7 +12590,8 @@ fn build_edits(
                     continue;
                 }
                 any = true;
-                if !body.trim_start().starts_with(prefix) {
+                let at: String = body.chars().skip(column(&body)).collect();
+                if !at.starts_with(prefix) {
                     all_commented = false;
                 }
             }
@@ -12583,7 +12607,7 @@ fn build_edits(
                 if body.trim().is_empty() {
                     continue;
                 }
-                let indent = body.chars().take_while(|c| c.is_whitespace()).count();
+                let indent = column(&body);
                 // Every edit the caret is at or past moves it, not only the
                 // one on its own line: a caret sitting on a blank line in the
                 // middle of a commented selection is shifted by all the lines
@@ -12624,7 +12648,13 @@ fn build_edits(
             // table of block comments here to be wrong, and a language that has
             // none — Python, every shell — has nothing this command could mean.
             // It is the line comment's counterpart, not a second way to reach it.
-            return block_comment(doc, caret, doc.syntax_rules.as_deref()?.block_comment.as_ref()?);
+            let rules = doc.syntax_rules.as_deref()?;
+            return block_comment(
+                doc,
+                caret,
+                rules.block_comment.as_ref()?,
+                rules.block_comment_at_margin,
+            );
         }
 
         EditOp::SwapQuotes => {
@@ -12908,7 +12938,11 @@ mod tests {
     fn c_rules() -> crate::syntax::SyntaxRules {
         crate::syntax::SyntaxRules {
             line_comment: Some("// ".into()),
+            line_comment_at_margin: false,
             block_comment: Some(("/*".into(), "*/".into())),
+            // C's own `TM_COMMENT_DISABLE_INDENT_2` says yes, and it is about
+            // the block marker rather than the line one.
+            block_comment_at_margin: true,
             increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
             decrease_indent: Some(r"^(.*\*/)?\s*\}".into()),
             // Cut down from C's own, which is fifty lines of `(?x)` with a
@@ -12962,6 +12996,33 @@ mod tests {
             Some(rules),
         );
         assert_eq!(text, "  a { b: c }\n");
+    }
+
+    /// Two languages put the marker in column one and mean it: fixed-form
+    /// Fortran, where a `C` is a comment there and nothing anywhere else, and
+    /// Makefile, which wants its `#` outside the tab a recipe line starts with.
+    #[test]
+    fn a_comment_marker_can_belong_at_the_margin() {
+        let rules = crate::syntax::SyntaxRules {
+            line_comment: Some("# ".into()),
+            line_comment_at_margin: true,
+            ..Default::default()
+        };
+        let (text, _) = at_carets_of(
+            "\tcc -o a a.c\n",
+            &[(1, 1)],
+            EditOp::ToggleComment,
+            Some(rules.clone()),
+        );
+        assert_eq!(text, "# \tcc -o a a.c\n", "at the margin, not inside the tab");
+        // And found there again on the way back off.
+        let (text, _) = at_carets_of(
+            "# \tcc -o a a.c\n",
+            &[(0, 0)],
+            EditOp::ToggleComment,
+            Some(rules),
+        );
+        assert_eq!(text, "\tcc -o a a.c\n");
     }
 
     /// A caret on a blank line inside a commented selection is moved by the

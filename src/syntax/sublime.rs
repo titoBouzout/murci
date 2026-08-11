@@ -407,8 +407,40 @@ impl Syntaxes {
                 .filter(|(_, set)| !set.selector_string.trim().is_empty())
                 .find_map(|(_, set)| what(&set.items))
         };
+        // Which of `TM_COMMENT_START`, `_2` and `_3` the two tokens came out of,
+        // so that the `TM_COMMENT_DISABLE_INDENT` beside each can be found.
+        //
+        // The same walk `syntect`'s own `get_line_comment_marker` and
+        // `get_block_comment_markers` make, in the same order, because the
+        // answer has to be about the marker it actually gave us: a language
+        // whose *second* marker is the block one — which is most of the C
+        // family — has the flag on `_2`, and reading the unsuffixed one would
+        // answer about its line comment instead. They are private, so this
+        // mirrors them; `a_comment_marker_can_belong_at_the_margin` is what
+        // notices if the two ever stop agreeing.
+        let at_margin = |wants_end: bool| -> bool {
+            scoped
+                .items
+                .iter()
+                .filter(|(_, set)| !set.selector_string.trim().is_empty())
+                .find_map(|(_, set)| {
+                    let vars = &set.items.shell_variables;
+                    let suffix = ["", "_2", "_3"].into_iter().find(|suffix| {
+                        vars.contains_key(&format!("TM_COMMENT_START{suffix}"))
+                            && vars.contains_key(&format!("TM_COMMENT_END{suffix}")) == wants_end
+                    })?;
+                    Some(
+                        vars.get(&format!("TM_COMMENT_DISABLE_INDENT{suffix}"))
+                            .is_some_and(|value| value == "yes"),
+                    )
+                })
+                .unwrap_or(false)
+        };
+
         crate::syntax::SyntaxRules {
             line_comment: first(&|items| items.line_comment.as_ref().and_then(usable)),
+            line_comment_at_margin: at_margin(false),
+            block_comment_at_margin: at_margin(true),
             block_comment: scoped
                 .items
                 .iter()
@@ -1145,6 +1177,36 @@ mod tests {
             Some(("<!-- ".to_string(), " -->".to_string())),
             "HTML's comment token came back empty: the CDATA rewrite is gone"
         );
+    }
+
+    /// And the flag beside the marker, read off the real set: Makefile and
+    /// fixed-form Fortran ask for column one, C asks for it on its *block*
+    /// marker and not its line one, and Rust asks for it on neither.
+    ///
+    /// The C row is the one that matters: its `TM_COMMENT_DISABLE_INDENT_2` is
+    /// about the `/* */` and not the `//`, so reading the unsuffixed key would
+    /// answer about the wrong marker. This is what says the suffix walk still
+    /// agrees with the one `syntect` makes privately to pick each token.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_comment_marker_can_belong_at_the_margin() {
+        let syntaxes = syntaxes();
+        for (file, line, block) in [
+            ("Makefile", true, false),
+            ("main.f", true, false),
+            ("main.c", false, true),
+            ("main.rs", false, false),
+        ] {
+            let path = std::path::PathBuf::from(file);
+            let found = syntaxes.resolve(None, Language::PlainText, Some(&path), "");
+            let rules = syntaxes.rules_for(found.syntax);
+            assert_eq!(
+                (rules.line_comment_at_margin, rules.block_comment_at_margin),
+                (line, block),
+                "{file} came out as {:?}",
+                found.syntax.name
+            );
+        }
     }
 
     /// And a language that has no line comment at all says so, rather than

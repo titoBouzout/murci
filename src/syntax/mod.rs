@@ -553,10 +553,21 @@ pub struct SyntaxRules {
     /// writes `// ` for C and `# ` for Python, and that space is theirs to
     /// decide, not ours to trim.
     pub line_comment: Option<String>,
+    /// Whether that marker belongs at the very start of the line rather than at
+    /// the line's indentation — `TM_COMMENT_DISABLE_INDENT`.
+    ///
+    /// Two languages say yes and both mean it. Fixed-form Fortran's comment
+    /// marker is a `C` **in column one** and is nothing anywhere else, and a
+    /// Makefile wants its `#` at the margin rather than inside the tab a recipe
+    /// line begins with. Everywhere else the marker follows the code it is
+    /// commenting out, which is what a person reading the diff expects.
+    pub line_comment_at_margin: bool,
     /// What wraps a comment that does not run to the end of the line. The
     /// answer for a language that has no line comment at all — CSS, and every
     /// XML dialect.
     pub block_comment: Option<(String, String)>,
+    /// The same for the block marker, which ten of them ask for.
+    pub block_comment_at_margin: bool,
     /// A line matching this one opens a block: the line after it is indented
     /// one step further.
     pub increase_indent: Option<String>,
