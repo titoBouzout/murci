@@ -41,8 +41,8 @@
 //!
 //! It is not a claim that the editor should pass everything. It does not:
 //! `report` below is a number to move, not a bar that is met. Some of what
-//! fails is a definition we skipped, some is `two-face` answering for a
-//! language Sublime also ships tests for, and some is real. The value is that
+//! fails is a definition we skipped, some is a third-party definition
+//! answering for a language Sublime also ships tests for, and some is real. The value is that
 //! the number is *there* — a change that makes the colouring worse in a
 //! language nobody opened this week now has something to fail.
 
@@ -259,7 +259,7 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
     let first = text.lines().next()?;
     let header = header(first)?;
     // By path first — the header names the file, and that is exact. By the
-    // file's stem otherwise, which is how a definition `two-face` supplied
+    // file's stem otherwise, which is how a third-party definition
     // answers for a language Sublime also ships tests for.
     let syntax = set.find_syntax_by_path(header.syntax).or_else(|| {
         let stem = Path::new(header.syntax).file_stem()?.to_string_lossy();

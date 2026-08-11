@@ -222,7 +222,7 @@ impl Tree {
 /// was emitted from: `Yaml` is `PartialEq`, and equal is the whole claim.
 ///
 /// A definition that does not round trip is an error, which the build reports
-/// and skips. Skipping costs that one language its own definition — two-face's
+/// and skips. Skipping costs that one language its own definition — the third-party
 /// copy or plain text — and that is the cheap side of this trade: the
 /// expensive side is a definition that is subtly not the one upstream wrote,
 /// and nothing anywhere saying so.

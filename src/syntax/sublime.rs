@@ -1023,14 +1023,13 @@ mod tests {
     /// Every definition in the set can be parsed with, whichever set it came
     /// out of.
     ///
-    /// This is the guard on the merge. `two-face`'s definitions arrive already
-    /// linked — every context reference in them is a pair of indices into the
-    /// set they were built in — and `build.rs` renumbers all of them to sit in
-    /// ours. Get that arithmetic wrong by one and nothing fails to build,
-    /// nothing fails to load, and some language quietly parses with another
-    /// language's contexts. So every syntax is asked to parse a few lines of
-    /// something, and a reference that landed anywhere it should not have is a
-    /// context id the set cannot resolve.
+    /// This is the guard on the merge. Two folders of definitions are linked
+    /// into one set, and a reference that resolves to the wrong context is a
+    /// failure nothing else catches: nothing fails to build, nothing fails to
+    /// load, and some language quietly parses with another language's
+    /// contexts. So every syntax is asked to parse a few lines of something,
+    /// and a reference that landed anywhere it should not have is a context id
+    /// the set cannot resolve.
     #[test]
     fn every_definition_in_the_set_can_parse() {
         if without_sublimes_definitions("every_definition_in_the_set_can_parse") {
@@ -1145,7 +1144,7 @@ mod tests {
         // to, and a constant compared against a literal is an assertion the
         // compiler answers rather than the set.
         let (underneath, total) = (SUBLIME_FROM, syntaxes.count());
-        assert!(underneath > 100, "only {underneath} came from two-face");
+        assert!(underneath > 100, "only {underneath} are third-party");
         assert!(
             total - underneath > 150,
             "only {} came from Sublime",
@@ -1479,7 +1478,7 @@ mod tests {
     /// is the file the user put there.
     ///
     /// It holds with or without upstream: the set underneath is Sublime's Rust
-    /// or `two-face`'s, and the user's beats either.
+    /// or the third-party set's, and the user's beats either.
     #[test]
     fn a_definition_of_the_users_stands_in_for_the_one_we_ship() {
         let root = std::env::temp_dir().join(format!(
@@ -1530,7 +1529,7 @@ mod tests {
 
     /// The languages Sublime maintains itself are coloured by Sublime's own
     /// definitions, which is the whole point of fetching them: a definition
-    /// that lost to `two-face`'s older copy would be a tier that does nothing.
+    /// that lost to a third-party copy would be a tier that does nothing.
     #[test]
     fn sublime_answers_for_the_languages_it_ships() {
         if without_sublimes_definitions("sublime_answers_for_the_languages_it_ships") {
@@ -1558,10 +1557,10 @@ mod tests {
     }
 
     /// And the ones it does not ship come from underneath, which is the other
-    /// half: dropping `two-face` for being older would drop a hundred
+    /// half: dropping the third-party set for being older would drop a hundred
     /// languages Sublime has never had a definition for.
     #[test]
-    fn two_face_answers_for_what_sublime_does_not() {
+    fn the_third_party_set_answers_for_what_sublime_does_not() {
         let syntaxes = syntaxes();
         for (file, expected) in [
             ("a.zig", "Zig"),
@@ -1583,7 +1582,7 @@ mod tests {
     /// this must not fail for that. What it catches is the build quietly
     /// producing nothing — no network and no cache, a rewrite that started
     /// throwing away every file — which otherwise shows up as a language
-    /// nobody noticed had gone back to `two-face`'s copy.
+    /// nobody noticed had gone back to the third-party copy.
     #[test]
     fn the_build_kept_what_it_fetched() {
         if without_sublimes_definitions("the_build_kept_what_it_fetched") {
@@ -2291,7 +2290,7 @@ contexts:
     ///
     /// **A number to move, not a bar that is met.** The floor is set below
     /// where it stands, because the point is to notice a change: some of what
-    /// fails is a definition the build skipped, some is `two-face` answering
+    /// fails is a definition the build skipped, some is a third-party one answering
     /// for a language Sublime ships tests for, and some is real work not done.
     /// Raise the floor when the number goes up, and never lower it to make a
     /// change pass.
@@ -2575,8 +2574,13 @@ contexts:
     /// or by scope — that is how the ones Sublime also ships stop being carried
     /// twice — but one that something still kept refers to stays, because a
     /// reference to a syntax that is not in the set is a context the parser
-    /// cannot enter. In the real set that is `two-face`'s Vue reaching
-    /// `two-face`'s HTML through an index baked in long before we saw it.
+    /// cannot enter.
+    ///
+    /// Nothing calls this any more — the third-party definitions arrive as
+    /// YAML and are linked like any other, so there is no already-linked set
+    /// to append. It is tested until the upgrade takes it out, because a fork
+    /// change that is neither used nor covered is one nobody will notice
+    /// breaking.
     #[test]
     fn append_linked_drops_what_it_is_told_and_keeps_what_is_still_needed() {
         let embedded = r#"%YAML 1.2

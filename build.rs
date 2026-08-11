@@ -71,10 +71,9 @@ const REF: &str = "https://api.github.com/repos/sublimehq/Packages/commits/maste
 /// Cloning it is how those pins are honoured without asking GitHub about each
 /// of eighty repositories in turn.
 ///
-/// `bat`'s own patches under `assets/patches/` are *not* applied. Half of them
-/// work around bugs in `syntect` — one says so in a comment, naming the very
-/// issue this editor's fork exists to fix — and the rest are about how `bat`
-/// renders a file. What is wanted here is the definition its maintainer wrote.
+/// `bat`'s own patches under `assets/patches/` are applied over the *schemes*
+/// and not over the definitions — see [`fetch_extra`], which says why the two
+/// are different.
 const EXTRA: &str = "https://github.com/sharkdp/bat";
 
 fn main() {
@@ -91,7 +90,9 @@ fn main() {
 
     let fetched = fetch(&cache, &packages, &out);
     let extra_at = cache.join("extra");
-    let mut report = vec![fetched, fetch_extra(&cache, &extra_at, &out)];
+    let mut report = vec![fetched];
+    let extra_fetched = fetch_extra(&cache, &extra_at, &out, &mut report);
+    report.push(extra_fetched);
 
     // Flattened and validated into `OUT_DIR`, one file at a time, because
     // `add_from_folder` gives up on the whole folder at the first definition
@@ -208,8 +209,73 @@ fn main() {
         ),
     )
     .expect("writing the syntax boundary");
+    schemes(&cache.join("extra-themes"), &out, &mut report);
+    licences(&cache.join("extra-licences"), &out, &mut report);
+
     std::fs::write(out.join("sublimehq.report"), report.join("\n") + "\n")
         .expect("writing the syntax report");
+}
+
+/// The colour schemes, compiled in as one dump.
+///
+/// A `.tmTheme` is a plist, and reading thirty of them is the sort of work
+/// that has no business happening while somebody waits for a window. So they
+/// are read here and written as a `ThemeSet` dump — `flate2` over `bincode`,
+/// the same shape the syntax set is carried in — and the editor decompresses
+/// it once, the first time somebody opens the scheme switcher.
+///
+/// A folder with none in it is not an error: `syntect`'s own bundled schemes
+/// are still there, so a build with no network has something to colour code
+/// with.
+fn schemes(from: &Path, out: &Path, report: &mut Vec<String>) {
+    let mut set = syntect::highlighting::ThemeSet::new();
+    if from.is_dir()
+        && let Err(e) = set.add_from_folder(from)
+    {
+        println!("cargo:warning=schemes: {e}");
+    }
+    report.push(format!("schemes: {} compiled in", set.themes.len()));
+    syntect::dumps::dump_to_file(&set, out.join("schemes.themedump"))
+        .expect("writing the scheme dump");
+}
+
+/// The licences those schemes and definitions travel under, as one document.
+///
+/// Read once, by somebody who asked to read it, so it is compressed and left
+/// that way: half a megabyte of licence text in the binary that is never
+/// decompressed on any path but that one.
+fn licences(from: &Path, out: &Path, report: &mut Vec<String>) {
+    use std::io::Write;
+    let mut text = String::new();
+    let mut count = 0;
+    for (what, under) in [("Syntax definitions", "syntaxes"), ("Colour schemes", "themes")] {
+        text.push_str(&format!("## {what}\n\n"));
+        let mut files = Vec::new();
+        collect(&from.join(under), &mut files, &|_| true);
+        files.sort();
+        for file in &files {
+            let Ok(rel) = file.strip_prefix(from) else {
+                continue;
+            };
+            let Ok(licence) = std::fs::read_to_string(file) else {
+                continue;
+            };
+            text.push_str(&format!(
+                "### {}\n\n```text\n{}\n```\n\n",
+                rel.display(),
+                licence.trim_end()
+            ));
+            count += 1;
+        }
+    }
+    report.push(format!("licences: {count} compiled in"));
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    gz.write_all(text.as_bytes()).expect("compressing the licences");
+    std::fs::write(
+        out.join("licences.gz"),
+        gz.finish().expect("compressing the licences"),
+    )
+    .expect("writing the licences");
 }
 
 /// Reads every definition under `from`, resolves what it inherits, and writes
@@ -375,7 +441,9 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     // and then found to be unfillable. The rest of the archive is snippets,
     // themes and completions.
     let mut files = Vec::new();
-    collect(&unpacked, &mut files);
+    collect(&unpacked, &mut files, &|path| {
+        path.extension().is_some_and(|e| e == "sublime-syntax")
+    });
     let _ = std::fs::remove_dir_all(packages);
     for file in &files {
         let Ok(rel) = file.strip_prefix(&unpacked) else {
@@ -441,7 +509,9 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
 /// Never fatal, like [`fetch`]: no network and no cache means a set without
 /// these languages in it, which is an editor that colours a `.zig` file as
 /// plain text — not a build that fails.
-fn fetch_extra(cache: &Path, extra: &Path, out: &Path) -> String {
+fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>) -> String {
+    let themes = cache.join("extra-themes");
+    let licences = cache.join("extra-licences");
     let stamp = cache.join("extra-stamp");
     let have = std::fs::read_to_string(&stamp).unwrap_or_default();
     let have = have.trim().to_string();
@@ -485,8 +555,10 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path) -> String {
             "--init",
             "--quiet",
             "--depth=1",
+            "--jobs=8",
             "--",
             "assets/syntaxes/02_Extra",
+            "assets/themes",
         ]))
     });
     if let Err(e) = cloned {
@@ -504,27 +576,108 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path) -> String {
     // when there is something to replace it with. `.tmLanguage` files are left
     // where they are — `add_from_folder` reads `.sublime-syntax` and nothing
     // else, which is also what `bat` builds from.
-    let from = work.join("assets/syntaxes/02_Extra");
+    let syntaxes_at = work.join("assets/syntaxes/02_Extra");
+    let themes_at = work.join("assets/themes");
+
+    // `bat`'s patches, and only the ones over a `.tmTheme`.
+    //
+    // Its patches over *definitions* are not wanted here — half of them work
+    // around bugs in `syntect`, one saying so in a comment and naming the
+    // issue this editor's fork exists to fix, and the rest are about how `bat`
+    // renders a file. Its patches over *schemes* are a different thing: they
+    // teach a scheme the scope names modern Sublime definitions actually
+    // produce. `TwoDark` is the one that matters here, because it is what this
+    // editor comes up in — unpatched, its Classes rule never mentions
+    // `entity.name`, and every type name in every file goes uncoloured.
+    let mut patched = 0;
+    let mut patches = Vec::new();
+    collect(&work.join("assets/patches"), &mut patches, &|path| {
+        path.to_string_lossy().ends_with(".tmTheme.patch")
+    });
+    patches.sort();
+    for patch in &patches {
+        // `patch`, not `git apply`, and this is worth writing down: the schemes
+        // live in submodules, and `git apply` *silently skips* a hunk whose
+        // path is inside one. It exits 0, says nothing, and changes no file —
+        // which is how this shipped once with "4 of 4 patched" in the report
+        // and four unpatched schemes in the dump. `--strip=0` because the
+        // paths in them are already relative to `assets/`.
+        match run(Command::new("patch").current_dir(work.join("assets")).args([
+            "--strip=0",
+            "--silent",
+            "-i",
+            &patch.to_string_lossy(),
+        ])) {
+            Ok(_) => patched += 1,
+            // A patch upstream has since taken into the scheme itself no
+            // longer applies, and that is the good outcome, not a build
+            // failure. It is worth one line in the report either way.
+            Err(e) => report.push(format!(
+                "scheme patch {} did not apply: {e}",
+                patch.file_name().unwrap_or_default().to_string_lossy()
+            )),
+        }
+    }
     let mut files = Vec::new();
-    collect(&from, &mut files);
-    let _ = std::fs::remove_dir_all(extra);
-    for file in &files {
-        let Ok(rel) = file.strip_prefix(&from) else {
+    collect(&syntaxes_at, &mut files, &|path| {
+        path.extension().is_some_and(|e| e == "sublime-syntax")
+    });
+    harvest(&syntaxes_at, extra, &files);
+
+    // The colour schemes, out of the same clone: around thirty `.tmTheme`
+    // files, which is the format every scheme on the internet is written in
+    // and the one the editor already reads out of the user's folder.
+    let mut found = Vec::new();
+    collect(&themes_at, &mut found, &|path| {
+        path.extension().is_some_and(|e| e == "tmTheme")
+    });
+    harvest(&themes_at, &themes, &found);
+
+    // And the licences. These are other people's work, and most of the
+    // licences they are under ask to travel with it — so the file that says so
+    // is fetched beside the definition it is about, and compiled in with it.
+    // `Code -> Acknowledgements` is where it comes out.
+    let mut notices = Vec::new();
+    for (root, into) in [(&syntaxes_at, "syntaxes"), (&themes_at, "themes")] {
+        let mut of = Vec::new();
+        collect(root, &mut of, &|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_uppercase();
+            name.starts_with("LICENSE") || name.starts_with("LICENCE") || name.starts_with("COPYING")
+        });
+        harvest(root, &licences.join(into), &of);
+        notices.extend(of);
+    }
+
+    let _ = std::fs::remove_dir_all(&work);
+    let _ = std::fs::write(&stamp, format!("{want}\n"));
+    format!(
+        "third-party: fetched {} definitions, {} schemes ({patched} of {} \
+         patched) and {} licences at {}",
+        files.len(),
+        found.len(),
+        patches.len(),
+        notices.len(),
+        short(&want)
+    )
+}
+
+/// Copies `files` — all of them under `from` — into `into`, keeping the shape
+/// they had, and replaces whatever was there.
+///
+/// The replacement happens here rather than before the download, so a cache is
+/// only ever emptied once there is something to fill it with.
+fn harvest(from: &Path, into: &Path, files: &[PathBuf]) {
+    let _ = std::fs::remove_dir_all(into);
+    for file in files {
+        let Ok(rel) = file.strip_prefix(from) else {
             continue;
         };
-        let target = extra.join(rel);
+        let target = into.join(rel);
         if let Some(dir) = target.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = std::fs::copy(file, &target);
     }
-    let _ = std::fs::remove_dir_all(&work);
-    let _ = std::fs::write(&stamp, format!("{want}\n"));
-    format!(
-        "third-party: fetched {} definitions at {}",
-        files.len(),
-        short(&want)
-    )
 }
 
 /// Upstream's syntax tests: a file of sample code per language, with the
@@ -546,15 +699,16 @@ fn collect_tests(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+/// Every file under `dir` that `wanted` claims, depth first.
+fn collect(dir: &Path, out: &mut Vec<PathBuf>, wanted: &dyn Fn(&Path) -> bool) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            collect(&path, out);
-        } else if path.extension().is_some_and(|e| e == "sublime-syntax") {
+            collect(&path, out, wanted);
+        } else if wanted(&path) {
             out.push(path);
         }
     }

@@ -49,12 +49,19 @@ syntect = { version = "5.3.0", default-features = false, features = [
     # internet is written in — so this is what lets somebody drop one into
     # `syntaxes-colors/` instead of asking us to ship it.
     "plist-load",
+    # `syntect`'s own bundled schemes, underneath the ones `build.rs` fetches:
+    # `base16-ocean`, `base16-mocha`, `base16-eighties` and `InspiredGitHub`
+    # are here and nowhere else. Five kilobytes.
+    "default-themes",
 ] }
+# The licences the third-party definitions ask to travel with are compressed
+# into the binary by `build.rs` and inflated here, once, by somebody who opened
+# Acknowledgements.
+flate2 = "1.0"
 # The YAML parser `syntect` reads a `.sublime-syntax` with. Named directly
 # because `src/syntax/desugar.rs` rewrites the document before `syntect` sees
 # it, and it has to see the file the same way.
 yaml-rust = "0.4.5"
-two-face = { version = "0.5.1", default-features = false, features = ["syntect-onig"] }
 ureq = { version = "3.3.0", default-features = false, features = ["rustls", "json", "gzip"] }
 csscolorparser = "0.8.3"
 
@@ -96,8 +103,8 @@ zbus = "5.18.0"
 # rather than ignored, the five behaviours `version: 2` corrects, a literal
 # prefilter in front of the regex engine, and a match cache that is not rebuilt
 # every line. `vendor/PATCH.md` carries the diff and how to move it forward.
-# `two-face` resolves through this too, which is the point of patching rather
-# than renaming: there is one `syntect` in the build, and it is ours.
+# Patched rather than renamed so that there is one `syntect` in the build and
+# it is ours, however many crates come to depend on it.
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
 syntect = { path = "vendor/syntect" }
@@ -114,5 +121,11 @@ syntect = { version = "5.3.0", default-features = false, features = [
     "yaml-load",
     "regex-onig",
     "dump-create",
+    # The colour schemes are read here too, out of the same clone the
+    # definitions come from, and written as one dump beside the syntax set.
+    "plist-load",
 ] }
+# The licences the third-party definitions ask to travel with, compressed once
+# here and left compressed in the binary until somebody opens them.
+flate2 = "1.0"
 yaml-rust = "0.4.5"

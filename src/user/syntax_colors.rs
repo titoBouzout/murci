@@ -28,11 +28,12 @@
 //!
 //! Two places they come from:
 //!
-//! - **Compiled in**: the set curated by the `bat` project, through `two-face`
-//!   — Dracula, Nord, gruvbox, Solarized, Catppuccin, Monokai, OneHalf,
-//!   GitHub and the rest. They are a dependency we already had for the syntax
-//!   definitions, and they are maintained by somebody else, which is the whole
-//!   argument for using them rather than writing palettes by hand here.
+//! - **Compiled in**: the set curated by the `bat` project, fetched by
+//!   `build.rs` out of the same clone the third-party definitions come from —
+//!   Dracula, Nord, gruvbox, Solarized, Catppuccin, Monokai, OneHalf, GitHub
+//!   and the rest — with `syntect`'s own bundled schemes underneath them.
+//!   They are maintained by somebody else, which is the whole argument for
+//!   using them rather than writing palettes by hand here.
 //! - **`syntaxes-colors/` in the user folder**: any `.tmTheme` on the internet,
 //!   dropped in. Listed with the `user: ` prefix, like a syntax of theirs.
 //!
@@ -241,16 +242,35 @@ fn key_of(name: &str, rev: u64) -> u64 {
     hasher.finish()
 }
 
-/// The set compiled in, read once.
+/// The schemes `build.rs` fetched, as one compressed dump.
 ///
-/// `two_face::theme::extra()` deserialises a dump every time it is called, and
-/// this is asked whenever a window is dressed — so it is answered once and
-/// kept. The themes inside it are decompressed lazily and individually, so
-/// this costs the index and not thirty-two palettes.
-fn set() -> &'static two_face::theme::EmbeddedLazyThemeSet {
-    static SET: std::sync::OnceLock<two_face::theme::EmbeddedLazyThemeSet> =
-        std::sync::OnceLock::new();
-    SET.get_or_init(two_face::theme::extra)
+/// `.tmTheme` files harvested out of the same clone the third-party
+/// definitions come from — around thirty of them, the ones `bat` curates.
+static COMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/schemes.themedump"));
+
+/// Every licence those schemes and definitions asked to travel with, as one
+/// gzipped document. Compressed in the binary and decompressed only in
+/// [`acknowledgements`] — it is half a megabyte of licence text, wanted once,
+/// by somebody who asked to read it.
+static LICENCES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/licences.gz"));
+
+/// Every scheme compiled in, read once.
+///
+/// Two dumps, joined: the ones fetched above, and `syntect`'s own bundled
+/// schemes underneath them — which is where `base16-ocean`, `base16-mocha`,
+/// `base16-eighties` and `InspiredGitHub` come from, none of which `bat`
+/// carries. Decompressing them is a few milliseconds and this is asked
+/// whenever a window is dressed, so it is answered once and kept.
+fn set() -> &'static ThemeSet {
+    static SET: std::sync::OnceLock<ThemeSet> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        let mut set = ThemeSet::load_defaults();
+        let fetched: ThemeSet = syntect::dumps::from_binary(COMPILED);
+        // Ours on top: where a name is in both, the fetched one is the copy
+        // somebody is still maintaining.
+        set.themes.extend(fetched.themes);
+        set
+    })
 }
 
 /// The compiled-in set, by name. Themes whose colours are ANSI palette indices
@@ -258,11 +278,7 @@ fn set() -> &'static two_face::theme::EmbeddedLazyThemeSet {
 /// are written for a terminal that has its own sixteen colours, and here they
 /// come out as text with no alpha, which is text nobody can see.
 fn built_in(name: &str) -> Option<Theme> {
-    let set = set();
-    let named = two_face::theme::EmbeddedLazyThemeSet::theme_names()
-        .iter()
-        .find(|theme| theme.as_name() == name)?;
-    let theme = set.get(*named);
+    let theme = set().themes.get(name)?;
     is_visible(theme).then(|| theme.clone())
 }
 
@@ -273,13 +289,13 @@ fn is_visible(theme: &Theme) -> bool {
 /// Every scheme there is, the built-ins first and then the user's, each sorted
 /// by name. One directory listing, and only when the switcher is opened.
 pub fn list() -> Vec<Entry> {
-    let set = set();
-    let mut out: Vec<Entry> = two_face::theme::EmbeddedLazyThemeSet::theme_names()
+    let mut out: Vec<Entry> = set()
+        .themes
         .iter()
-        .filter(|name| is_visible(set.get(**name)))
-        .map(|name| Entry {
-            caption: name.as_name().to_string(),
-            name: name.as_name().to_string(),
+        .filter(|(_, theme)| is_visible(theme))
+        .map(|(name, _)| Entry {
+            caption: name.clone(),
+            name: name.clone(),
         })
         .collect();
     out.sort_by_key(|entry| entry.name.to_lowercase());
@@ -350,34 +366,32 @@ fn pick(name: &str, listed: Vec<(String, PathBuf)>) -> Option<PathBuf> {
 
 /// Who the syntax definitions and the colour schemes belong to.
 ///
-/// Around two hundred `.sublime-syntax` files and thirty-odd schemes are
+/// Around three hundred `.sublime-syntax` files and thirty-odd schemes are
 /// compiled into this binary, and several of their licences ask to be carried
-/// with them. `two-face` keeps the ones that *require* acknowledgement beside
-/// the data itself, so this cannot fall out of step with what is actually
-/// shipped the way a hand-written notice would.
+/// with them. `build.rs` harvests every `LICENSE` it finds beside a definition
+/// or a scheme it fetched, so this cannot fall out of step with what is
+/// actually shipped the way a hand-written notice would.
 ///
-/// Deserialised from an embedded blob, which is why it is not done on the UI
-/// thread: it is a few hundred kilobytes of licence text, wanted once, by
-/// somebody who asked to read it.
+/// Inflated from an embedded blob, which is why it is not done on the UI
+/// thread: it is half a megabyte of licence text, wanted once, by somebody who
+/// asked to read it.
 pub fn acknowledgements() -> String {
-    let listing = two_face::acknowledgement::listing();
+    use std::io::Read;
     let mut out = String::from(
-        "# Acknowledgements\n\n         The syntax definitions and the colour schemes compiled into this editor \n         are other people's work, curated by the `bat` project and carried here \n         by the `two-face` crate. These are the licences that ask to travel with \n         them.\n\n         The full listing, including the licences that do not require this notice, \n         is at\n",
+        "# Acknowledgements\n\n\
+         The syntax definitions and the colour schemes compiled into this editor \n\
+         are other people's work. The third-party ones are curated by the `bat` \n\
+         project and fetched from the repositories it pins; these are the \n\
+         licences that ask to travel with them.\n\n\
+         Sublime's own definitions are fetched from `sublimehq/Packages`, and \n\
+         the parser is `syntect`, both under their own licences.\n\n",
     );
-    out.push_str(two_face::acknowledgement::url());
-    out.push_str("\n\n");
-    for (what, licenses) in [
-        ("Syntax definitions", listing.for_syntaxes()),
-        ("Colour schemes", listing.for_themes()),
-    ] {
-        out.push_str(&format!("## {what}\n\n"));
-        for license in licenses {
-            out.push_str(&format!(
-                "### {}\n\n```text\n{}\n```\n\n",
-                license.rel_path.display(),
-                license.text.trim_end()
-            ));
-        }
+    let mut text = String::new();
+    if flate2::read::GzDecoder::new(LICENCES)
+        .read_to_string(&mut text)
+        .is_ok()
+    {
+        out.push_str(&text);
     }
     out
 }
@@ -499,7 +513,7 @@ mod tests {
         let text = acknowledgements();
         assert!(text.contains("## Syntax definitions"));
         assert!(text.contains("## Colour schemes"));
-        assert!(text.contains(two_face::acknowledgement::url()));
+        assert!(text.contains("sublimehq/Packages"));
         // Not an empty list dressed as one: there really are licences in here.
         assert!(text.matches("```text").count() > 4, "{text}");
     }

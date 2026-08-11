@@ -444,10 +444,13 @@ assets/           laid out as the user folder is, so a template and the file it
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
   desktop/        text-editor.{desktop,svg}: Linux desktop integration
-.syntaxes/        the build's cache of upstream's definitions, keyed by the
-                  commit they came from, and `Tests/`, upstream's own sample
-                  code per language — not compiled into anything, read by
-                  `make conformance`. Untracked; `make syntaxes` refreshes
+.syntaxes/        the build's cache: upstream's definitions keyed by the
+                  commit they came from, `Tests/` — upstream's own sample code
+                  per language, not compiled into anything, read by
+                  `make conformance` — and `extra/`, `extra-themes/`,
+                  `extra-licences/`, the third-party definitions, schemes and
+                  licences `bat` curates, keyed by its own commit. Untracked;
+                  `make syntaxes` refreshes both
 vendor/           two dependencies of ours. `egui-winit` is a *patch* — nine
                   lines, so Ctrl+V is visible when the clipboard holds files
                   and no text; `vendor/PATCH.md` is why. `syntect` is a
