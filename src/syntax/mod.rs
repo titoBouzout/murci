@@ -394,13 +394,23 @@ impl Language {
         Some(alias)
     }
 
+    /// What a line comment starts with, for the handful of languages this enum
+    /// has rows for — and **only** as the fallback for a document the colourer
+    /// has not answered about yet. The language's own `.tmPreferences` are the
+    /// answer, through [`SyntaxRules`], and they cover three hundred languages
+    /// where this covers seventeen. Nothing new belongs here.
+    ///
+    /// CSS is not in it, and is worth saying out loud: it used to answer `//`,
+    /// which is not a comment in CSS in any version of it, and a stylesheet
+    /// commented that way silently stops applying. A language whose comment
+    /// does not fit "a token at the front of the line" has no answer here at
+    /// all — `SyntaxRules::block_comment` is where it is.
     pub fn line_comment(self) -> Option<&'static str> {
         match self {
             Language::Rust
             | Language::JavaScript
             | Language::TypeScript
             | Language::Tsx
-            | Language::Css
             | Language::C
             | Language::Cpp
             | Language::Go

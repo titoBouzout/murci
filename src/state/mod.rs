@@ -11392,6 +11392,22 @@ fn block_comment(
     let (open, close) = (open.trim(), close.trim());
     let cursor_line = text.char_to_line(caret.cursor.min(text.len_chars()));
 
+    // What a line looks like with its wrapper off, when it has one.
+    //
+    // A body that still holds a marker once the outer pair is stripped was
+    // never one comment: `/* a */ b /* c */` opens and closes like a wrapped
+    // line and is two comments with code between them, and taking the outer
+    // pair off deletes the user's own markers out of the middle of it. So it is
+    // not a wrapped line, and toggling wraps it again — which is visibly wrong
+    // and undoes, where losing two markers out of the middle is neither.
+    let unwrapped = |body: &'_ str| -> Option<String> {
+        let inner = body.strip_prefix(open)?.strip_suffix(close)?;
+        match inner.contains(open) || inner.contains(close) {
+            true => None,
+            false => Some(inner.trim().to_string()),
+        }
+    };
+
     // Uncomment only when every line that has anything on it is wrapped
     // already, so a half-commented selection comments the rest rather than
     // unwrapping the ones that were done.
@@ -11408,10 +11424,9 @@ fn block_comment(
     if bodies.is_empty() {
         return None;
     }
-    let wrapped = bodies.iter().all(|(_, _, body)| {
-        let body = body.trim();
-        body.starts_with(open) && body.ends_with(close) && body.len() >= open.len() + close.len()
-    });
+    let wrapped = bodies
+        .iter()
+        .all(|(_, _, body)| unwrapped(body.trim()).is_some());
 
     let mut edits = Vec::new();
     let mut delta = 0isize;
@@ -11420,12 +11435,7 @@ fn block_comment(
         let inner: String = body.chars().skip(indent).collect();
         let inner = inner.trim_end();
         let replaced = match wrapped {
-            true => inner
-                .strip_prefix(open)
-                .and_then(|rest| rest.strip_suffix(close))
-                .unwrap_or(inner)
-                .trim()
-                .to_string(),
+            true => unwrapped(inner).unwrap_or_else(|| inner.to_string()),
             false => format!("{open} {inner} {close}"),
         };
         let at = start + indent;
@@ -12352,14 +12362,27 @@ fn build_edits(
         EditOp::ToggleComment => {
             // What *this* language calls a comment, out of the
             // `.tmPreferences` the colourer resolved for it — three hundred
-            // languages rather than the twenty-one `Language::line_comment`
-            // has rows for. The table is the fallback for the frames before
-            // the first colours arrive, and for a composed document, which is
-            // several languages and has no single answer.
-            let rules = doc.syntax_rules.as_deref();
-            let line_token = rules
-                .and_then(|rules| rules.line_comment.as_deref())
-                .or_else(|| doc.language.line_comment());
+            // languages rather than the seventeen `Language::line_comment` has
+            // an answer for.
+            //
+            // A language that has answered wins outright, **including when what
+            // it has is a block comment and no line comment**. The fallback may
+            // not be consulted for the line token alone and then talk over the
+            // language about the rest: `Language::Css` used to sit in the `//`
+            // row of that table, `//` is not a comment in CSS at any point, and
+            // that is exactly the shape of the mistake — the table knowing less
+            // and being asked anyway. It is for a document nothing has answered
+            // about yet: the frames before the first colours arrive, and a
+            // composed document, which is several languages and has no single
+            // answer.
+            let rules = doc
+                .syntax_rules
+                .as_deref()
+                .filter(|rules| rules.line_comment.is_some() || rules.block_comment.is_some());
+            let line_token = match rules {
+                Some(rules) => rules.line_comment.as_deref(),
+                None => doc.language.line_comment(),
+            };
             // A language with no line comment at all — CSS, every XML dialect —
             // says so by shipping only a block one, and then a comment is a
             // wrap rather than a prefix.
@@ -12767,6 +12790,55 @@ mod tests {
             Some(rules),
         );
         assert_eq!(text, "  a { b: c }\n");
+    }
+
+    /// A language that has answered is not second-guessed by the table, and CSS
+    /// is why. `Language::Css` used to answer `//` there, which is not a comment
+    /// in CSS at all — a stylesheet commented that way silently stops applying —
+    /// and the block comment the language itself ships was never reached
+    /// because the fallback got asked first.
+    #[test]
+    fn the_table_does_not_talk_over_a_language_that_has_answered() {
+        let mut doc = Document::new(
+            Some(std::path::PathBuf::from("site.css")),
+            Rope::from_str("a { }\n"),
+        );
+        assert_eq!(doc.language, crate::syntax::Language::Css);
+        doc.syntax_rules = Some(std::sync::Arc::new(crate::syntax::SyntaxRules {
+            block_comment: Some(("/*".into(), "*/".into())),
+            ..Default::default()
+        }));
+        let caret = Caret { anchor: 0, cursor: 0, goal_col: None, primary: true };
+        apply_at_carets(
+            &mut doc,
+            &fold::Folds::default(),
+            &[caret],
+            &EditOp::ToggleComment,
+            4,
+            crate::user::settings::DEFAULT_WORD_SEPARATORS,
+            NO_TAGS,
+        )
+        .unwrap();
+        assert_eq!(doc.text.to_string(), "/* a { } */\n");
+    }
+
+    /// A line that opens and closes with the markers and is *two* comments with
+    /// code between them is not a wrapped line, and the toggle may not take the
+    /// outer pair off it: that deletes markers the user wrote out of the middle
+    /// of their own line. Wrapping it again is wrong and obvious and undoes.
+    #[test]
+    fn uncommenting_never_deletes_a_marker_out_of_the_middle_of_a_line() {
+        let rules = crate::syntax::SyntaxRules {
+            block_comment: Some(("/*".into(), "*/".into())),
+            ..Default::default()
+        };
+        let (text, _) = at_carets_of(
+            "/* a */ b /* c */\n",
+            &[(0, 0)],
+            EditOp::ToggleComment,
+            Some(rules),
+        );
+        assert_eq!(text, "/* /* a */ b /* c */ */\n");
     }
 
     /// Every caret, like everything else here: three lines commented in one
