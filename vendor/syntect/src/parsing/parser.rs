@@ -643,7 +643,7 @@ impl ParseState {
                 // e.g. non-consuming "set" could also result in a loop.
                 if matches!(
                     match_pattern.operation,
-                    MatchOperation::Push(_)
+                    MatchOperation::Push { .. }
                         | MatchOperation::Branch { .. }
                         | MatchOperation::Embed { .. }
                 ) {
@@ -796,7 +796,7 @@ impl ParseState {
 
                         let push_too_deep = matches!(
                             match_pat.operation,
-                            MatchOperation::Push(_)
+                            MatchOperation::Push { .. }
                                 | MatchOperation::Branch { .. }
                                 | MatchOperation::Embed { .. }
                         ) && self.stack.len() >= 100;
@@ -895,7 +895,7 @@ impl ParseState {
             // this is necessary to avoid infinite looping on dumb patterns
             let does_something = match match_pat.operation {
                 MatchOperation::None => match_start != match_end,
-                MatchOperation::Push(_)
+                MatchOperation::Push { .. }
                 | MatchOperation::Branch { .. }
                 | MatchOperation::Embed { .. } => self.stack.len() < 100,
                 _ => true,
@@ -1013,7 +1013,7 @@ impl ParseState {
                         pop_count,
                     }
                 } else {
-                    MatchOperation::Push(vec![alternatives[0].clone()])
+                    MatchOperation::Push { ctx_refs: vec![alternatives[0].clone()], pop_count: 0 }
                 };
             } else {
                 unreachable!()
@@ -1554,7 +1554,10 @@ impl ParseState {
             // - the meta_content_scope of the current context is applied to the matched thing, unlike pop
             // - the clear_scopes are applied after the matched token, unlike push
             // - the interaction with meta scopes means that the token has the meta scopes of both the current scope and the new scope.
-            MatchOperation::Push(ref context_refs)
+            MatchOperation::Push {
+                ctx_refs: ref context_refs,
+                ..
+            }
             | MatchOperation::Set {
                 ctx_refs: ref context_refs,
                 ..
@@ -1564,6 +1567,54 @@ impl ParseState {
                     MatchOperation::Set { pop_count, .. } => pop_count.max(1),
                     _ => 1,
                 };
+                // TEXT-EDITOR FORK: `pop: N + push:` is a *lookahead*, so the
+                // frames it unwinds are unwound **before** the matched text takes
+                // its scope — all of it in the initial phase, where a `set` leaves
+                // the same work until after.
+                //
+                // Sublime: "for `push`, `embed` and `branch` actions, the pop
+                // treats the match as if it were a lookahead, which means the
+                // match will not receive the `meta_scope` of the contexts that are
+                // popped." Asked of ST directly, with three frames and a
+                // `pop: 2 + push:` on the innermost, the trigger token comes out
+                //
+                //     source meta.tail keyword.trigger
+                //
+                // — the target's `meta_scope` and not one atom of the two frames
+                // being popped. The same shape with `set:` comes out
+                //
+                //     source meta.outer meta.mid meta.tail keyword.trigger
+                //
+                // which is every frame plus the target, and is what this parser
+                // already did for `set` — so the second sentence of that
+                // paragraph ("any match will receive the `meta_scope` of the
+                // context being popped *and* the context being pushed") is about
+                // `set`, and upstream's #683, which would take the deeper frames
+                // off a `pop: N + set:` trigger, is contradicted by the
+                // application.
+                let push_pop_count = match *match_op {
+                    MatchOperation::Push { pop_count, .. } => pop_count,
+                    _ => 0,
+                };
+                if initial && push_pop_count > 0 {
+                    // Restore before counting, for the reason change 6 is about:
+                    // `clear_scopes` "is applied before `meta_scope` and
+                    // `meta_content_scope`", and the totals below are what each
+                    // frame pushed on the way in.
+                    let stack_len = self.stack.len();
+                    let unwind = push_pop_count.min(stack_len);
+                    let mut atoms = 0usize;
+                    for depth in 0..unwind {
+                        let ctx = syntax_set.get_context(&self.stack[stack_len - 1 - depth].context)?;
+                        if ctx.clear_scopes.is_some() {
+                            ops.push((index, ScopeStackOp::Restore));
+                        }
+                        atoms += ctx.meta_content_scope.len() + ctx.meta_scope.len();
+                    }
+                    if atoms > 0 {
+                        ops.push((index, ScopeStackOp::Pop(atoms)));
+                    }
+                }
                 // a match pattern that "set"s keeps the meta_content_scope and meta_scope from the previous context
                 if initial {
                     // v2: pop parent's meta_content_scope so matched text does not see it
@@ -1833,7 +1884,7 @@ impl ParseState {
                         pop_count,
                     }
                 } else {
-                    MatchOperation::Push(contexts.clone())
+                    MatchOperation::Push { ctx_refs: contexts.clone(), pop_count: 0 }
                 };
                 return self.push_meta_ops(
                     initial,
@@ -1859,7 +1910,7 @@ impl ParseState {
                         pop_count,
                     }
                 } else {
-                    MatchOperation::Push(alternatives.clone())
+                    MatchOperation::Push { ctx_refs: alternatives.clone(), pop_count: 0 }
                 };
                 return self.push_meta_ops(
                     initial,
@@ -1884,7 +1935,25 @@ impl ParseState {
         syntax_set: &SyntaxSet,
     ) -> Result<bool, ParsingError> {
         let (ctx_refs, old_proto_ids, is_embed) = match pat.operation {
-            MatchOperation::Push(ref ctx_refs) => (ctx_refs, None, false),
+            MatchOperation::Push {
+                ref ctx_refs,
+                pop_count,
+            } => {
+                // TEXT-EDITOR FORK: `pop: N + push:`. The stack effect is a
+                // `Set`'s — pop N, then push — and only the scopes the trigger
+                // token sees differ (see `push_meta_ops`). The prototypes are
+                // *not* carried forward the way `Set` carries them: a `push` is
+                // entering a new context, not replacing the one being left.
+                if pop_count > 0 {
+                    for _ in 0..pop_count {
+                        self.stack.pop();
+                    }
+                    let final_len = self.stack.len() + ctx_refs.len();
+                    self.branch_points.retain(|bp| bp.stack_depth <= final_len);
+                    self.escape_stack.retain(|e| e.stack_depth < final_len);
+                }
+                (ctx_refs, None, false)
+            }
             MatchOperation::Embed {
                 ref contexts,
                 pop_count,

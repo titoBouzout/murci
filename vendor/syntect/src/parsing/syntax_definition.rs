@@ -198,7 +198,21 @@ pub enum ContextReference {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum MatchOperation {
-    Push(Vec<ContextReference>),
+    /// Pushes `ctx_refs`, after first popping `pop_count` contexts.
+    ///
+    /// TEXT-EDITOR FORK: `pop_count` is new, and it is not a `Set`. Sublime
+    /// documents the difference — "for `push`, `embed` and `branch` actions, the
+    /// pop treats the match as if it were a lookahead, which means the match
+    /// will not receive the `meta_scope` of the contexts that are popped",
+    /// whereas a `set` gives the match the meta scopes of both. The stack effect
+    /// is identical, so only the trigger token's scopes tell them apart, which
+    /// is why they need to be different variants rather than one with a count.
+    /// `pop_count == 0` is an ordinary `push:`.
+    Push {
+        ctx_refs: Vec<ContextReference>,
+        #[serde(default)]
+        pop_count: usize,
+    },
     /// Pops `pop_count` contexts off the stack, then pushes `ctx_refs`.
     /// A plain `set:` is `pop_count == 1`; `pop: N + set:` is `pop_count == N`.
     Set {

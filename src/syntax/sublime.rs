@@ -2575,6 +2575,114 @@ contexts:
         );
     }
 
+
+
+    /// `pop: N` + `push:` is a lookahead; `pop: N` + `set:` stacks.
+    ///
+    /// Sublime documents the first half — "for `push`, `embed` and `branch`
+    /// actions, the pop treats the match as if it were a lookahead, which means
+    /// the match will not receive the `meta_scope` of the contexts that are
+    /// popped" — and the sentence after it, about a match receiving the
+    /// `meta_scope` "of the context being popped *and* the context being
+    /// pushed", reads as the `set` case but does not say so.
+    ///
+    /// **So both were asked of Sublime Text**, with
+    /// `tools/sublime-oracle/probes/PopPush.sublime-syntax`, which is this
+    /// definition. Three frames, a `pop: 2` on the innermost, and every frame's
+    /// `meta_scope` distinct so the trigger's stack names exactly which ones
+    /// reached it. ST answers:
+    ///
+    /// - `pop: 2 + push:` -> `source meta.tail keyword.trigger` — the target's
+    ///   `meta_scope`, and not one atom of the two frames being unwound.
+    /// - `pop: 2 + set:`  -> `source meta.outer meta.mid meta.tail
+    ///   keyword.trigger` — every frame it unwinds, plus the target.
+    ///
+    /// The `set` half is what this parser already did, which is evidence against
+    /// upstream's #683: it would take the deeper frames off that trigger. The
+    /// `push` half is upstream's #687, and before it this parser did the exact
+    /// inverse — the popped frames' scopes on the trigger and the target's
+    /// missing — because the loader never recognised `pop: N + push:` at all and
+    /// dropped the push (#667), so the tail context was never entered.
+    #[test]
+    fn a_pop_n_push_is_a_lookahead_and_a_pop_n_set_is_not() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: PopPush
+scope: source.poppush
+version: 2
+file_extensions: [poppush]
+contexts:
+  main:
+    - match: '#'
+      scope: punctuation.definition.comment.poppush
+      push: comment
+    - match: 'p'
+      scope: keyword.begin.push
+      push: p-outer
+    - match: 's'
+      scope: keyword.begin.set
+      push: s-outer
+
+  p-outer:
+    - meta_scope: meta.outer.push
+    - match: 'm'
+      scope: keyword.mid.push
+      push: p-mid
+  p-mid:
+    - meta_scope: meta.mid.push
+    - match: 'X'
+      scope: keyword.trigger.push
+      pop: 2
+      push: p-tail
+  p-tail:
+    - meta_scope: meta.tail.push
+    - match: 'T+'
+      scope: variable.tail.push
+    - match: $
+      pop: true
+
+  s-outer:
+    - meta_scope: meta.outer.set
+    - match: 'n'
+      scope: keyword.mid.set
+      push: s-mid
+  s-mid:
+    - meta_scope: meta.mid.set
+    - match: 'Y'
+      scope: keyword.trigger.set
+      pop: 2
+      set: s-tail
+  s-tail:
+    - meta_scope: meta.tail.set
+    - match: 'U+'
+      scope: variable.tail.set
+    - match: $
+      pop: true
+
+  comment:
+    - meta_scope: comment.line.poppush
+    - match: $
+      pop: true"#]);
+
+        let push = scopes(&set, "PopPush", "pmXTTT\n");
+        assert!(
+            push.iter().any(|s| s == "source.poppush meta.tail.push keyword.trigger.push"),
+            "the `pop: 2 + push:` trigger is not a lookahead: {push:?}"
+        );
+        // And the push happened at all, which is the other half of it.
+        assert!(
+            push.iter().any(|s| s.contains("variable.tail.push")),
+            "the push was dropped, so the tail context was never entered: {push:?}"
+        );
+
+        let set_shape = scopes(&set, "PopPush", "snYUUU\n");
+        assert!(
+            set_shape.iter().any(|s| s
+                == "source.poppush meta.outer.set meta.mid.set meta.tail.set keyword.trigger.set"),
+            "the `pop: 2 + set:` trigger lost a frame it unwinds: {set_shape:?}"
+        );
+    }
+
     /// More branch points on one line than the parser will hold.
     ///
     /// `MAX_BRANCH_POINTS` is 32 and the oldest is dropped to make room, so a

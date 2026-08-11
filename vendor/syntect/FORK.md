@@ -2,7 +2,7 @@
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
 last one is 5.3.0 and everything below is the reason that matters — with
-**six changes**, all in `src/parsing/` and one of them a five-line addition to
+**seven changes**, all in `src/parsing/` and one of them a five-line addition to
 `src/dumps.rs`. Everything else is upstream byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
 reference test data this copy does not carry.
@@ -229,6 +229,55 @@ where `meta.command`, belonging to the frame that was never popped, should be.
 
 This is upstream's **#646**, taken alone, and it **comes back out when that
 merges.**
+
+## 7. `pop: N + push:` is a lookahead, and it was being dropped — `parser.rs`, `yaml_load.rs`, `syntax_definition.rs`
+
+Two bugs at one rule shape, and **Sublime Text answered both of them directly**.
+
+The loader matched `set:`, `branch:` and `embed:` after a `pop:` key and never
+`push:`, so `pop: N + push: X` fell through to a bare `Pop(N)` and **the push was
+silently dropped** — the parser stayed on the outer context instead of entering
+the one the rule names. Four rules in the definitions we ship do it: Java's
+`pop: 2 + push: annotation-parameters-body` and `pop: 1 + push:
+case-label-expression`, and Python's two `pop: 2 + push:` parameter lists. That
+is upstream's #667.
+
+And the scopes differ from a `set`'s. The reference says so — "for `push`, `embed`
+and `branch` actions, the pop treats the match as if it were a lookahead, which
+means the match will not receive the `meta_scope` of the contexts that are
+popped" — but the sentence after it, about a match receiving the `meta_scope` "of
+the context being popped *and* the context being pushed", does not say which case
+it belongs to. So both were **asked of ST**, with
+`tools/sublime-oracle/probes/PopPush.sublime-syntax`: three frames, a `pop: 2` on
+the innermost, every frame's `meta_scope` distinct so the trigger's stack names
+which ones reached it.
+
+| shape | ST says the trigger token is |
+|---|---|
+| `pop: 2 + push:` | `source meta.tail keyword.trigger` |
+| `pop: 2 + set:` | `source meta.outer meta.mid meta.tail keyword.trigger` |
+
+So a `push` gets the *target's* `meta_scope` and not one atom of what it unwinds;
+a `set` gets every frame it unwinds plus the target. Two things follow:
+
+- **The `set` half is what this parser already did**, which makes it evidence
+  *against* upstream's **#683** — that PR takes the deeper frames off a
+  `pop: N + set:` trigger, and the application keeps them.
+- **The `push` half this parser had exactly inverted**: the popped frames' scopes
+  on the trigger, the target's missing, and the target never entered at all.
+
+`MatchOperation::Push` is now `Push { ctx_refs, pop_count }` — a separate variant
+from `Set`, because the stack effect of the two is identical and only the trigger
+token's scopes tell them apart. The unwinding for the lookahead form is emitted
+in the **initial** phase, before the matched text takes its scope, where a `set`
+leaves the same work until after; and the `Restore` for a cleared frame goes
+ahead of the count, for the reason change 6 is about. Upstream's **#687** and
+**#667** together, and both come out when they merge.
+
+**Python 967 → 179 failing assertions.** No other language moved, and Batch File
+did not: it has no `push`/`branch`/`embed` combination anywhere.
+`a_pop_n_push_is_a_lookahead_and_a_pop_n_set_is_not` pins both halves against
+ST's answers, and the probe that produced them is in the repository.
 
 ## Upstream's tracker: issue #631 and the stack under it
 
@@ -493,12 +542,19 @@ as it could have got.
 Ordered, and the order is the argument. Checkboxes so the state of it is on the
 file rather than in somebody's memory.
 
-**The spine of it: we are not porting the stack.** Seventeen ready PRs plus
-twenty-four drafts is not five hand-applied changes — it is a second fork, and
-every one of them is upstream's to land. This fork carries a patch only when
-the alternative is an editor that hangs. So most of what follows is *measuring
-honestly*, *contributing what is ours*, and *waiting*, and the little that is
-cherry-picking is named as such with its reason.
+**The spine has changed, on the user's instruction: we fix these ourselves and
+submit a patch upstream.** This file used to argue the opposite — that seventeen
+ready PRs plus twenty-four drafts is a second fork, and that carrying a patch is
+only for an editor that would otherwise hang. What changed it is that there is a
+**Sublime Text on this machine**, so we are no longer guessing at what upstream
+guessed at: a shape goes into `tools/sublime-oracle/probes/`, ST answers, and the
+answer is ground truth for both the fix and the report. That has already
+contradicted one open PR (#683) and confirmed another (#687) in a single probe.
+
+So drift is expected and fine. What is not fine is drifting *without the
+evidence*: every change from here carries the probe that produced it, the
+per-language number it moved, and the `make bench` figure, so the eventual patch
+is a set of claims somebody else can check.
 
 ### Phase 0 — find out what we are actually measuring
 
@@ -524,7 +580,7 @@ three of the four numbers this fork quotes may not mean what they say.
       `pop of N with M on the stack`.
 - [x] **Then re-read the four numbers.** Swept folder by folder:
       **508,903 assertions, 3,895 failed — 99.23%**, 27 of 44 folders perfect.
-      *(#654, #678 and change 6 have since taken it to 3,783 and 99.26%, 32 of 44.)*
+      *(#654, #678 and changes 6 and 7 have since taken it to 2,995 and 99.41%, 32 of 44.)*
       Against a recorded 77.8% of 584,636. Every regression this file listed was
       an artefact of a stale measurement: **Bash and Zsh 893 of 69,270
       (98.7%)**, not 24,284 — and 599 + 294 of that 893 is downstream of three
@@ -544,7 +600,7 @@ three of the four numbers this fork quotes may not mean what they say.
 - [x] **Only then update `md/syntax.md` §1 and §2.** Done, including the §6
       caveat that predicted all of this — "it is an expectation, not a
       measurement, and it is the first thing to settle."
-- [ ] **Re-set `FLOOR`, which is now 71.0 against a real 99.26%** — a change
+- [ ] **Re-set `FLOOR`, which is now 71.0 against a real 99.41%** — a change
       could halve the colouring and pass. It needs a whole-corpus run (blocked
       on the item above), and it is asserted on narrowed runs too, where one
       folder at 96.5% is not a regression. Both halves want fixing together.
@@ -912,14 +968,23 @@ every number in Phase 0 is work rather than noise.
       favour of the lookahead rule. **Here the lookahead rule does matter** — for
       the *other* languages in that cluster, and possibly for what re-pushes the
       atom here.
-- [ ] **Then the lookahead rule itself**, which nothing yet implements: the
-      loader does not even recognise `pop: N + push:` (it falls through to a
-      plain `Pop(N)` and **silently drops the push** — upstream's #667, four
-      rules in Java and Python), and `Set { pop_count }` conflates the stacking
-      case with the three lookahead ones. Java and Python are where that is
-      worth measuring, and Java has no number until the budget question is
-      settled.
-- [ ] **Probe the one thing the sentence leaves open**, for that cluster: what "the `meta_scope` of
+- [x] **The lookahead rule itself.** Change 7 above. **Python 967 → 179.** Java
+      is the other language with these rules and still has no number until the
+      budget question is settled.
+- [ ] **`embed:` and `branch:` are the same rule and are not done.** The
+      reference puts all three under the lookahead — "for `push`, `embed` and
+      `branch` actions" — and only `push` has been fixed. Both already carry a
+      `pop_count`, so the loader is fine; what neither does is unwind in the
+      initial phase, so their trigger tokens still take the popped frames'
+      `meta_scope`. Probe them the same way before changing anything: the shapes
+      are in `PopPush.sublime-syntax` and adding two more is a few lines.
+- [x] **Probe the one thing the sentence leaves open.** Answered: it is the
+      `set` case, and it means every frame the set unwinds plus the target. See
+      change 7 — and it is what contradicts #683.
+- [ ] **Probe whether ST collapses a rule `scope:` that re-states an atom it is
+      unwinding**, which is #684's premise and the remaining half of Batch File's
+      161. The shape is the one above plus a `scope:` on the trigger that leads
+      with the popped frame's `meta_scope`: what "the `meta_scope` of
       the context being popped *and* the context being pushed" means for `set`,
       where both are on the trigger token. `pop: 2 + push:` against
       `pop: 2 + set:`, each re-stating the popped frame's `meta_scope`, and
@@ -968,7 +1033,7 @@ every number in Phase 0 is work rather than noise.
    the commit. Name what changed.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the six changes **by hand**, reading them out of this file. By
+3. Re-apply the seven changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because

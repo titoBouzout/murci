@@ -392,11 +392,26 @@ impl SyntaxDefinition {
                     ctx_refs: SyntaxDefinition::parse_pushargs(s, state, contexts, namer)?,
                     pop_count: y as usize,
                 }
+            } else if let Ok(s) = get_key(map, "push", Some) {
+                // TEXT-EDITOR FORK: `pop: N + push: X`, which was read as a bare
+                // `Pop(N)` — the push was **silently dropped**, leaving the parser
+                // on the outer context instead of the one the rule names. Four
+                // rules in the definitions we ship do this: Java's
+                // `pop: 2 + push: annotation-parameters-body` and
+                // `pop: 1 + push: case-label-expression`, and Python's two
+                // `pop: 2 + push:` parameter lists. Upstream's #667.
+                MatchOperation::Push {
+                    ctx_refs: SyntaxDefinition::parse_pushargs(s, state, contexts, namer)?,
+                    pop_count: y as usize,
+                }
             } else {
                 MatchOperation::Pop(y as usize)
             }
         } else if let Ok(y) = get_key(map, "push", Some) {
-            MatchOperation::Push(SyntaxDefinition::parse_pushargs(y, state, contexts, namer)?)
+            MatchOperation::Push {
+                ctx_refs: SyntaxDefinition::parse_pushargs(y, state, contexts, namer)?,
+                pop_count: 0,
+            }
         } else if let Ok(y) = get_key(map, "set", Some) {
             MatchOperation::Set {
                 ctx_refs: SyntaxDefinition::parse_pushargs(y, state, contexts, namer)?,
@@ -1211,7 +1226,7 @@ mod tests {
                 use crate::parsing::syntax_definition::ContextReference::*;
 
                 // this is sadly necessary because Context is not Eq because of the Regex
-                let expected = MatchOperation::Push(vec![
+                let expected = MatchOperation::Push { pop_count: 0, ctx_refs: vec![
                     Named("string".to_owned()),
                     ByScope {
                         scope: Scope::new("source.c").unwrap(),
@@ -1223,7 +1238,7 @@ mod tests {
                         sub_context: Some("rule-list-body".to_owned()),
                         with_escape: false,
                     },
-                ]);
+                ] };
                 assert_eq!(
                     format!("{:?}", match_pat.operation),
                     format!("{:?}", expected)
