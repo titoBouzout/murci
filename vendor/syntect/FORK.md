@@ -985,6 +985,58 @@ every number in Phase 0 is work rather than noise.
       "`clear_scopes` is applied before `meta_scope` and `meta_content_scope`".
       The lesson is the one this file keeps relearning: read the definition at
       the failing line before believing a family.
+#### **`replayed` is thrown away, and it is probably most of what is left**
+
+`ParseLineOutput` has three fields and the harness reads one:
+
+```rust
+pub struct ParseLineOutput {
+    pub ops: Vec<(usize, ScopeStackOp)>,
+    /// Ops for previously buffered lines that have now been corrected, in order.
+    /// Non-empty only when a cross-line `fail` just resolved.
+    pub replayed: Vec<Vec<(usize, ScopeStackOp)>>,
+    pub warnings: Vec<String>,
+}
+```
+
+`src/syntax/conformance.rs` takes `.ops` and drops `replayed` on the floor. **So
+every correction a cross-line `fail` makes to a line already handed back is
+invisible to the measurement**, and the harness scores the *uncorrected* reading
+as a failure. `src/workers/highlight.rs` has the same gap and at least says so —
+"nothing reads it yet — taking it would mean rewriting the spans of lines above
+this one in the map being built, which is its own change".
+
+**ST proves this is what is happening**, on a two-line reproduction:
+
+| input | ST says `func` is |
+|---|---|
+| `data Type a = Type1 :$ Type2` + `func` | `meta.declaration.data.haskell variable.other.haskell` |
+| the same, plus a following `     :: Type` | `meta.function.identifier.haskell entity.name.function.haskell` |
+
+So ST **retroactively rewrites** the earlier line once the `::` arrives: the
+`fail: declaration-type-end` in `declaration-type-variable-after` rewinds to the
+branch point on the *previous* line and takes `immediately-pop2`. And our parser
+agrees with ST on the first case exactly — which means the two-line behaviour is
+right and only the correction is missing.
+
+**That reframes the remaining count.** Haskell's 230 data-declaration failures
+and Batch File's 161 are both this, and both were traced to a `fail` that resolves
+across a line boundary. It is not upstream's replay cluster that is wrong for us
+— master computes the corrections and hands them over. **We do not apply them.**
+
+- [ ] **Consume `replayed` in the conformance harness, and measure again before
+      anything else.** This is Phase 0's lesson for the third time: the number is
+      not what it looks like. The work is real — assertions about a line cannot be
+      evaluated until the parser has stopped buffering it, so the harness has to
+      hold pending lines and re-derive their columns when a correction arrives,
+      which is what upstream's own syntest does (#659 is about exactly those
+      buffered snapshots). Expect the remaining 2,995 to fall a long way.
+- [ ] **Then decide about the editor**, which has the same gap by choice. A branch
+      that resolves across a line boundary colours as it did before the upgrade;
+      applying `replayed` means rewriting spans of lines already in the map. That
+      is a real editor bug with a real cost, and it should be judged against a
+      number rather than left as a note in a comment.
+
 #### Batch File's remaining 161, traced to the construct
 
 Not #684. `meta.command.set.dosbatch` comes from **one** `meta_scope:` in the

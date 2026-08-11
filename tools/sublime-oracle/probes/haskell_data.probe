@@ -1,0 +1,6 @@
+-- SYNTAX TEST "Packages/Haskell/Haskell.sublime-syntax"
+data Type a = Type1 :$ Type2
+func
+-- <- impossible.readout
+     :: Type
+-- <- impossible.readout

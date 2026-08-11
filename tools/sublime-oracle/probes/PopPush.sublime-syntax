@@ -46,6 +46,11 @@ contexts:
     - match: 'b'
       scope: keyword.begin.branch
       push: b-outer
+    - match: 'k'
+      scope: keyword.begin.dup
+      push: [k-meta, k-work]
+    - match: 'z'
+      scope: variable.after.dup
 
   # pop: 2 + push:  — documented as a lookahead
   p-outer:
@@ -138,3 +143,24 @@ contexts:
     - meta_scope: meta.alt.branch
     - match: $
       pop: true
+
+  # The `meta` context idiom, and the chain of zero-width pops that leaves it.
+  # Batch File is built out of this: `push: [cmd-set-meta, cmd-set-type]`, where
+  # the *lower* frame carries `meta_scope: meta.command.set.dosbatch` and the
+  # upper one does the work. `eoc-pop` then pops the worker with a zero-width
+  # lookahead at `&`, and the meta frame pops itself with `match: ''`.
+  #
+  # `kjj&zz` walks it: `k` pushes both, the `j`s work inside the meta scope, and
+  # at `&` the worker pops on a lookahead and the meta frame follows on an empty
+  # match. What the `&` and everything after it must NOT have is `meta.dup.k` —
+  # which is exactly what 101 of Batch File's remaining assertions say, 81 of
+  # them with the atom on twice.
+  k-meta:
+    - meta_scope: meta.dup.k
+    - match: ''
+      pop: 1
+  k-work:
+    - match: '(?=&)'
+      pop: 1
+    - match: 'j'
+      scope: keyword.work.dup

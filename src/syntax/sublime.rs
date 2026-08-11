@@ -2653,35 +2653,10 @@ contexts:
 
 
 
-    #[test]
-    fn zz_diag() {
-        use syntect::parsing::{ParseState, ScopeStack, ScopeStackOp};
-        let syn = super::Syntaxes::load();
-        let set = syn.set();
-        let text = include_str!(
-            "../../.syntaxes/Tests/ShellScript/Bash/tests/syntax_test_scope.bash"
-        );
-        let syntax = set.find_syntax_by_name("Bash").expect("bash");
-        let mut state = ParseState::new(syntax);
-        let mut stack = ScopeStack::new();
-        for (n, line) in text.split_inclusive('\n').enumerate() {
-            let ops = state.parse_line(line, set).expect("parses").ops;
-            let show = (4906..=4912).contains(&(n + 1));
-            if show {
-                eprintln!("--- line {} {:?}  depth before {}", n + 1, line.trim_end(), stack.len());
-            }
-            for (at, op) in &ops {
-                if show {
-                    let bad = match op {
-                        ScopeStackOp::Pop(k) => *k > stack.len(),
-                        _ => false,
-                    };
-                    eprintln!("    @{at} {op:?}{}", if bad { "   <<< OVER-POP" } else { "" });
-                }
-                stack.apply(op).ok();
-            }
-        }
-    }
+
+
+
+
 
     /// More branch points on one line than the parser will hold.
     ///
