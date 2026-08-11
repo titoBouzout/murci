@@ -452,6 +452,11 @@ pub enum EditOp {
     Indent,
     Outdent,
     ToggleComment,
+    /// Wrap the lines a caret touches in the language's block comment markers,
+    /// or take them off again — the other half of what a `.tmPreferences` says
+    /// a comment is, and the only way to reach it in a language that has a line
+    /// comment too. A language with no block comment at all is no edit.
+    ToggleBlockComment,
     DeleteSelection,
     /// Recase the selection, or the word under the caret when there is none.
     Case(Case),

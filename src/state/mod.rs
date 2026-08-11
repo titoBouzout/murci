@@ -11697,6 +11697,7 @@ fn line_scoped(op: &EditOp, doc: &Document, caret: &Caret) -> bool {
     match op {
         EditOp::Outdent
         | EditOp::ToggleComment
+        | EditOp::ToggleBlockComment
         | EditOp::DuplicateLines
         | EditOp::DeleteLines
         | EditOp::MoveLines { .. }
@@ -12479,6 +12480,14 @@ fn build_edits(
             (edits, after)
         }
 
+        EditOp::ToggleBlockComment => {
+            // Only the language's own markers, and no fallback: there is no
+            // table of block comments here to be wrong, and a language that has
+            // none — Python, every shell — has nothing this command could mean.
+            // It is the line comment's counterpart, not a second way to reach it.
+            return block_comment(doc, caret, doc.syntax_rules.as_deref()?.block_comment.as_ref()?);
+        }
+
         EditOp::SwapQuotes => {
             // The lines this caret touches, bottom-up so the offsets above
             // stay valid as they are applied. Bounded by the selection, and a
@@ -12938,6 +12947,42 @@ mod tests {
             Some(c_rules()),
         );
         assert_eq!(text, "if (x)\n        foo();\n        \n");
+    }
+
+    /// The block comment as a command of its own, which is the only way to reach
+    /// it in a language that has a line comment too.
+    #[test]
+    fn the_block_comment_command_wraps_and_unwraps() {
+        let (text, _) = at_carets_of("let x = 1;\n", &[(0, 0)], EditOp::ToggleBlockComment, Some(c_rules()));
+        assert_eq!(text, "/* let x = 1; */\n");
+        let (text, _) = at_carets_of("/* let x = 1; */\n", &[(0, 0)], EditOp::ToggleBlockComment, Some(c_rules()));
+        assert_eq!(text, "let x = 1;\n");
+    }
+
+    /// And a language with no block comment at all — Python, every shell — has
+    /// nothing the command could mean, so it is no edit rather than a guess.
+    #[test]
+    fn the_block_comment_command_does_nothing_without_one() {
+        let rules = crate::syntax::SyntaxRules {
+            line_comment: Some("# ".into()),
+            ..Default::default()
+        };
+        let mut doc = Document::new(None, Rope::from_str("x = 1\n"));
+        doc.syntax_rules = Some(std::sync::Arc::new(rules));
+        let caret = Caret { anchor: 0, cursor: 0, goal_col: None, primary: true };
+        assert!(
+            apply_at_carets(
+                &mut doc,
+                &fold::Folds::default(),
+                &[caret],
+                &EditOp::ToggleBlockComment,
+                4,
+                crate::user::settings::DEFAULT_WORD_SEPARATORS,
+                NO_TAGS,
+            )
+            .is_none()
+        );
+        assert_eq!(doc.text.to_string(), "x = 1\n");
     }
 
     /// And with nothing to say about indentation — a plain text file, or the
