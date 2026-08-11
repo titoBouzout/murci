@@ -639,7 +639,7 @@ impl SyntaxRules {
         if matches(&self.disable_indent_next_line, at.line) {
             return None;
         }
-        if matches(&self.increase_indent, at.line) || matches(&self.bracket_indent, at.line) {
+        if self.opens_block(at.line) {
             return deeper();
         }
 
@@ -663,6 +663,18 @@ impl SyntaxRules {
             true => Some(above_indent.to_string()),
             false => None,
         }
+    }
+
+    /// Does `line` open a block — either outright, or by hanging an indent on
+    /// the line after it?
+    ///
+    /// The question `indent_after` asks of the caret's line and `dedent_on_type`
+    /// asks of the line above: they need the same answer and it is one place.
+    pub fn opens_block(&self, line: &str) -> bool {
+        [self.increase_indent.as_deref(), self.bracket_indent.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|pattern| matches_line(pattern, line))
     }
 
     /// Does `line` close a block — a `}` or an `end` that belongs one step out

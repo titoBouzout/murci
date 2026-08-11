@@ -11453,6 +11453,97 @@ fn block_comment(
     Some((edits, after))
 }
 
+/// The line's leading whitespace replaced, because what was just typed made it
+/// a line the language wants one step further out — and how far that moves the
+/// caret. `None` for every other keystroke, which is almost all of them.
+///
+/// Two regex matches on the text before the caret, per character typed. The
+/// patterns are compiled once and the text is one line, so it is nothing beside
+/// what the frame already spends dispatching a highlight — and it is why the
+/// answer is worked out here rather than by re-parsing anything.
+///
+/// **Idempotent by construction**, which is what makes it safe to run on every
+/// keystroke rather than on the one that completes a token: it returns `None`
+/// when the line already has the indent it should, so typing the `e` of `case`
+/// moves the line and typing ` 1:` after it does not. The alternative — firing
+/// only when the line did not match a moment ago — gets `case` wrong, because
+/// `case\b` already matches `case` before the `:` arrives.
+fn dedent_on_type(
+    doc: &Document,
+    at: usize,
+    typed: &str,
+    tab_width: usize,
+) -> Option<(Edit, isize)> {
+    let rules = doc.syntax_rules.as_deref()?;
+    let line = doc.text.char_to_line(at);
+    let (line_start, _) = doc.line_range(line);
+
+    // The line as it will read up to the caret. The patterns are anchored at
+    // the start of the line, so what follows the caret cannot matter, and
+    // nothing has to be spliced to find out.
+    let mut probe: String = doc.text.slice(line_start..at).chars().collect();
+    probe.push_str(typed);
+    if !rules.closes_block(&probe) {
+        return None;
+    }
+    // Everything before the token, which is what is being replaced. It is
+    // whitespace by construction: the patterns all begin `^\s*`, so a line with
+    // anything else in front of the token does not match at all.
+    let indent: String = probe.chars().take_while(|c| c.is_whitespace()).collect();
+
+    let step = match doc.indent_tabs {
+        true => "\t".to_string(),
+        false => " ".repeat(tab_width),
+    };
+    let want = dedented_to(doc, rules, line, &step)?;
+    if want == indent {
+        return None;
+    }
+    let shift = want.chars().count() as isize - indent.chars().count() as isize;
+    Some((
+        Edit {
+            start: line_start,
+            removed: indent,
+            inserted: want,
+        },
+        shift,
+    ))
+}
+
+/// Where a line that closes a block belongs: level with the line that opened
+/// it, or one step in from the line above.
+///
+/// Asked of the nearest line above with anything on it. A blank line says
+/// nothing about indentation and neither does a run of them, so they are walked
+/// past — **and the walk is bounded**, because a bound is the difference between
+/// this and a function whose cost is however many blank lines somebody left.
+/// Past the bound the answer is "leave it alone": a closing brace a screenful
+/// below the thing it closes is not a line anybody is relying on this for.
+fn dedented_to(
+    doc: &Document,
+    rules: &crate::syntax::SyntaxRules,
+    line: usize,
+    step: &str,
+) -> Option<String> {
+    /// A screen of blank lines and a little slack.
+    const REACH: usize = 64;
+
+    let above = (line.saturating_sub(REACH)..line).rev().find(|&above| {
+        let (start, end) = doc.line_range(above);
+        doc.text.slice(start..end).chars().any(|c| !c.is_whitespace())
+    })?;
+    let (start, end) = doc.line_range(above);
+    let text: String = doc.text.slice(start..end).chars().collect();
+    let indent = line_indent(doc, above);
+    // The line above opened the block this one is closing, so this one is level
+    // with it — `if (x) {` and the `}` under it are the same column. Otherwise
+    // the line above is inside the block and this one is a step out of it.
+    match rules.opens_block(&text) {
+        true => Some(indent),
+        false => Some(indent.strip_suffix(step).unwrap_or("").to_string()),
+    }
+}
+
 fn line_indent(doc: &Document, line: usize) -> String {
     let (start, end) = doc.line_range(line);
     doc.text
@@ -11838,7 +11929,27 @@ fn build_edits(
                 inserted: s.clone(),
             };
             let after = sel_start + s.chars().count();
-            (vec![edit], after)
+            // The `}` that has just been typed belongs one step out, and so do
+            // a `case`, a `default:` and a `public:` — `decreaseIndentPattern`
+            // is the language saying which. Typed, not pasted, and not over a
+            // selection: a paste carries its own indentation and replacing a
+            // selection is not somebody starting a line.
+            let reindent = (matches!(op, EditOp::Insert(_)) && !has_sel && !s.contains('\n'))
+                .then(|| dedent_on_type(doc, sel_start, s, tab_width))
+                .flatten();
+            match reindent {
+                // The character first and the indent second: edits are applied
+                // in the order they are given and the indent is at the lower
+                // offset, so putting it last is what keeps the first one's
+                // offset true. They cannot overlap — the indent this replaces
+                // ends exactly where the line's first non-blank character is,
+                // which is at or before what was typed.
+                Some((indent, shift)) => (
+                    vec![edit, indent],
+                    (after as isize + shift).max(0) as usize,
+                ),
+                None => (vec![edit], after),
+            }
         }
 
         EditOp::DeleteSelection => {
@@ -12913,6 +13024,66 @@ mod tests {
         let (text, carets) = at_carets_of("if (x) {}\n", &[(8, 8)], EditOp::Newline, Some(c_rules()));
         assert_eq!(text, "if (x) {\n    \n}\n");
         assert_eq!(carets, [(13, 13)]);
+    }
+
+    /// The `}` typed at the front of a line lands level with the line that
+    /// opened the block, not where the line above it sat. `decreaseIndentPattern`
+    /// is in 53 of Sublime's preference files and this is what it is for.
+    #[test]
+    fn a_closing_brace_finds_its_own_column_as_it_is_typed() {
+        // The line above is inside the block, so the brace is a step out of it.
+        let (text, carets) = at_carets_of(
+            "if (x) {\n    foo();\n    ",
+            &[(24, 24)],
+            EditOp::Insert("}".into()),
+            Some(c_rules()),
+        );
+        assert_eq!(text, "if (x) {\n    foo();\n}");
+        assert_eq!(carets, [(21, 21)], "just past the brace, in its new column");
+
+        // And when the line above is the one that opened it, the brace is level
+        // with that line rather than a step out of it.
+        let (text, _) = at_carets_of(
+            "    if (x) {\n        ",
+            &[(21, 21)],
+            EditOp::Insert("}".into()),
+            Some(c_rules()),
+        );
+        assert_eq!(text, "    if (x) {\n    }");
+    }
+
+    /// Every other keystroke pays nothing and moves nothing — including the ones
+    /// that come after the line has already found its column, which is what lets
+    /// this run on each character rather than on the one that finishes a token.
+    #[test]
+    fn typing_anything_else_leaves_the_indent_alone() {
+        for (text, typed, want) in [
+            ("if (x) {\n    foo(", ")", "if (x) {\n    foo()"),
+            // `case` is the reason this is idempotent rather than edge-triggered:
+            // `case\b` matches before the `:` arrives, so it moves on the `e`
+            // and must not move again afterwards.
+            ("if (x) {\n    case 1", ":", "if (x) {\n    case 1:"),
+            // A brace that is not at the front of a line is not a line closing
+            // anything: the patterns are anchored, and this is what they buy.
+            ("if (x) {\n    foo({", "}", "if (x) {\n    foo({}"),
+        ] {
+            let at = text.chars().count();
+            let (out, _) = at_carets_of(
+                text,
+                &[(at, at)],
+                EditOp::Insert(typed.into()),
+                Some(c_rules()),
+            );
+            assert_eq!(out, want, "typing {typed:?} after {text:?}");
+        }
+    }
+
+    /// And with no language to ask, typing is typing. A plain text file must not
+    /// grow indentation rules from anywhere.
+    #[test]
+    fn typing_a_brace_with_no_rules_is_just_a_brace() {
+        let (text, _) = at_carets_of("{\n    ", &[(6, 6)], EditOp::Insert("}".into()), None);
+        assert_eq!(text, "{\n    }");
     }
 
     /// A braceless `if (x)` hangs an indent on **one** line, and the line after
