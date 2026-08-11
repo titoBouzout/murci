@@ -474,19 +474,46 @@ have one, and none is in their tracker.
 
 ### Settle the two languages whose definitions differ from ST's
 
-- [ ] **C# 263 and JavaScript 230 — 493 of the remaining 1,003 — are not
-      attributable.** Of 95 `.sublime-syntax` files compared, 93 are byte-identical
-      to ST 4206's; these two are not. `TypeScript.sublime-syntax` differs by one
-      line (ST `pop: 1`, ours `set: expression-begin`) and `C#.sublime-syntax` by
-      three (`generic_declaration`'s regex, and `start_char`/`other_char` written
-      `[_[:alpha:]]` where ST has `[_[[:alpha:]]]`). It is version drift, not our
-      rewriting — checked against the *staged* copies under
-      `target/*/build/*/out/packages/`, which match the raw fetch. 4206's changelog
-      says "newly rewritten C# syntax highlighting"; our fetch is sublimehq master.
-      **Give ST our definition rather than its own**: stage it under
-      `Packages/text-editor-oracle/` and point a test file's header at it, exactly
-      how `PopPush.sublime-syntax` runs. Same definition, same test file, both
-      engines.
+- [x] **C# and JavaScript are attributable after all — the definition drift is
+      not the cause.** Our parser was run against **ST 4206's own copies** of both
+      definitions: C# came out 265 against 263 with ours, JavaScript 236 against
+      230. Unchanged, slightly worse. So all 493 are real parser differences and
+      the caveat that stood on them is lifted.
+
+      Two traps in doing that, both worth knowing: `build.rs` only re-runs when
+      `build.rs` or `.syntaxes/stamp` changes, so swapping a definition into
+      `.syntaxes/Packages/` does nothing until the stamp is touched — with
+      `TEXTEDITOR_SYNTAXES_OFFLINE=1`, or the fetch overwrites the swap. And
+      `target/release/build/` holds *many* `text-editor-*` directories; the first
+      one a glob returns is not the live one. Both produced a confident wrong
+      measurement before being caught. `ls -dt … | head -1`.
+- [x] **What C#'s 263 are.** All of them are in **one file**,
+      `syntax_test_scope_C#7.cs`, across 27 lines, and all one construct: C# 7
+      tuple types in signatures — `delegate (int foo, string bar) TypeName(…)`,
+      `Example((int foo, float bar) val, …)`, `var abc = (any<T>(), fn())`. We stay
+      in `meta.class.body.cs meta.block.cs` where `meta.delegate.cs`,
+      `meta.sequence.tuple.cs` and `meta.method.parameters.cs` are wanted.
+
+      **And the construct parses correctly in isolation** — three lines of
+      `class K { delegate (int foo, string bar) TypeName(…); }` comes out exactly
+      as the corpus asserts. So this is state from earlier in the file, as Batch
+      File and Haskell were, and the first failure is at line 381 on
+      `var abc = (any<T>(), fn())`.
+
+      **The mechanism is `parens`, a six-alternative branch point** — `paren-lambda`,
+      `paren-tuple-deconstruction`, `paren-cast`, `paren-group`, `paren-tuple-type`,
+      `tuple-literal` — with `fail: parens` cascading through them. A tuple literal
+      is the *last* alternative, so it takes five fails to reach.
+- [ ] **So the next parser change is #664**, and it is named rather than guessed:
+      "when a same-line `branch_point` exhausts at a zero-width lookahead, rewind
+      the cursor to the branch_point's original position and skip the same-name
+      pattern on retry — letting the parent context's next rule fire". It is
+      **ready for review, not draft**, it is the largest single mover in upstream's
+      chain (their Java 9,774 → 1,987), and it is about exactly the machinery C#'s
+      263 need. It also settles what
+      `a_branch_whose_readings_run_out_still_finishes_the_line` deliberately hedges
+      on, since that test asserts only what holds under any of the three readings
+      upstream was choosing between.
 - [ ] **Then the rest**, none of it looked at since the corrections landed:
       ShellScript 185, Rails 88, LaTeX 76, ASP 71, Python 46, Haskell 43.
 

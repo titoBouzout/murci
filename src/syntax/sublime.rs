@@ -2727,6 +2727,7 @@ contexts:
         );
     }
 
+
     /// More branch points on one line than the parser will hold.
     ///
     /// `MAX_BRANCH_POINTS` is 32 and the oldest is dropped to make room, so a
