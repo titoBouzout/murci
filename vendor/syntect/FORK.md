@@ -488,6 +488,7 @@ three of the four numbers this fork quotes may not mean what they say.
       `pop of N with M on the stack`.
 - [x] **Then re-read the four numbers.** Swept folder by folder:
       **508,903 assertions, 3,895 failed — 99.23%**, 27 of 44 folders perfect.
+      *(#654 and #678 have since taken it to 3,853 and 99.24%, 32 of 44.)*
       Against a recorded 77.8% of 584,636. Every regression this file listed was
       an artefact of a stale measurement: **Bash and Zsh 893 of 69,270
       (98.7%)**, not 24,284 — and 599 + 294 of that 893 is downstream of three
@@ -507,7 +508,7 @@ three of the four numbers this fork quotes may not mean what they say.
 - [x] **Only then update `md/syntax.md` §1 and §2.** Done, including the §6
       caveat that predicted all of this — "it is an expectation, not a
       measurement, and it is the first thing to settle."
-- [ ] **Re-set `FLOOR`, which is now 71.0 against a real 99.23%** — a change
+- [ ] **Re-set `FLOOR`, which is now 71.0 against a real 99.24%** — a change
       could halve the colouring and pass. It needs a whole-corpus run (blocked
       on the item above), and it is asserted on narrowed runs too, where one
       folder at 96.5% is not a regression. Both halves want fixing together.
@@ -610,22 +611,30 @@ same story: ST passes `syntax_test_shebang.d`, we fail 1, and #678 names D
 outright. So these are not "ours might share their bug": ours *does*, twice, and
 the oracle says so.
 
-- [ ] **#654 — past-EOL assertions wrap to the next line.** ST's `text_point`
-      overflows a past-EOL column onto the next row, so the assertion is about
-      the *next line's* column. Ours uses
-      `under_test.get(column).or_else(|| under_test.last())` — the fallback is
-      the old, wrong behaviour. It closed a **Clojure** assertion upstream, and
-      Clojure has exactly 2 failures here.
+- [x] **#654 — past-EOL assertions wrap to the next line.** Done. ST was asked:
+      a `^^^^` run reaching past a two-character line came back scoped as the
+      comment on the line *below*, at `column - last_end`, with `last_end`
+      counting the target's newline. Ours reused the target's last column, which
+      is the consumed `\n`. Fixing it needed the loop to **parse before it
+      asserts**, so the next line's columns exist, and to remember only the
+      *first* line after a target however many assertions follow.
+      **Git Formats 17 → 0 — upstream's own figure for this fix, exactly — plus
+      C++ 11 → 0, Objective-C 11 → 0 and one of Clojure's two.**
 - [ ] **#674 — assertions live on comment-only lines.** A testtoken appearing
       mid-code is coincidental; treating it as an assertion invents failures
       *and* pins the next real assertion to the wrong line.
-- [ ] **#678 — a shebang header's tail is the closing testtoken**, even when it
-      is alphabetic (`dmd`, `clojure`, `dotnet run`), and ST clips each selector
-      at its first occurrence. Ours is `header()` in `conformance.rs`, which
-      filters the tail to punctuation only — the comment there says it is so that
-      `dotnet run` is not taken for a closing token, and that is precisely the
-      case ST says *is* one. **Confirmed by the sweep**: ST passes both shebang
-      files we fail. Small, ours alone, no upstream dependency.
+- [x] **#678 — a shebang header's tail is the closing testtoken.** Done, and
+      both halves of it were probed rather than believed, because they appeared to
+      contradict each other: the tail `clojure` occurs *inside* the first scope
+      name of the very selector it is supposed to clip. ST's answers, from four
+      probe files built so that pass and fail mean different readings:
+      an alphabetic tail is stripped as `-->` is; a multi-word tail (`dotnet run`)
+      is **one** token, not its first word; and the clip is at the **first**
+      occurrence, mangling `keyword.foo.bar` into `keyword.` — which still
+      matches, and is why ST passes a file we failed. **Clojure's other failure
+      and D's one.** `only` had to stop being decided by comparing the leftover
+      to the token, or a clip inside a scope name turns a pure assertion line
+      into "source" and every assertion after it measures the wrong line.
 - [ ] **#647 — the 4201+ test features.** We recognise `@` labels and `>`
       references and do not check them, so some assertions are counted as
       passing that were never asked. Lower bound on our own honesty.

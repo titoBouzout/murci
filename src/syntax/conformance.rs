@@ -208,13 +208,29 @@ fn header(first: &str) -> Option<Header<'_>> {
     let after = &rest[quote + 1..];
     let end = after.find('"')?;
     let syntax = &after[..end];
-    // A closing comment token, if the language needs one: punctuation only, so
-    // that the `dotnet run` in `#! SYNTAX TEST "…" dotnet run` is not taken
-    // for one.
-    let close = after[end + 1..]
-        .split_whitespace()
-        .next()
-        .filter(|word| !word.chars().any(|c| c.is_alphanumeric() || c == '_'));
+    // The closing comment token, if the language needs one: **everything** after
+    // the quoted path, whatever it looks like.
+    //
+    // This used to keep only a first word of pure punctuation, so that the
+    // `dotnet run` in `#! SYNTAX TEST "…" dotnet run` was not taken for a
+    // closing token. That is exactly backwards, and it was upstream's #678 —
+    // asked of Sublime Text rather than argued, with `tools/sublime-oracle/`:
+    //
+    // - a `foo` tail and a selector `keyword.foo.bar foo` **passes**, so an
+    //   alphabetic tail is stripped just as `-->` is;
+    // - a `dotnet run` tail and `keyword.foo.bar dotnet run` **passes**, so a
+    //   multi-word tail is one token;
+    // - a `foo` tail and `keyword.foo.bar variable.other.probe` — where the
+    //   columns have only the first of those — **also passes**, and it can only
+    //   do that if the selector was clipped at the *first* `foo`, leaving
+    //   `keyword.`. Clipping a trailing occurrence instead would have left the
+    //   whole selector, which cannot match.
+    //
+    // So the clip below is at the first occurrence, and mangling a scope name in
+    // the process is not a bug here — it is what ST does, and it is why a file
+    // like Clojure's shebang test passes there and failed here.
+    let tail = after[end + 1..].trim();
+    let close = (!tail.is_empty()).then_some(tail);
     Some(Header {
         token,
         close,
@@ -271,12 +287,19 @@ fn assertion<'a>(header: &Header<'_>, line: &'a str) -> Option<Assertion<'a>> {
         Some(end) => (&rest[..end], rest[end..].trim()),
         None => (rest, ""),
     };
+    // Whether the line is *only* an assertion is decided by what comes before
+    // the comment token and nothing else. It used to also require the leftover
+    // after the clip to be the closing token or nothing, which worked while a
+    // closing token was punctuation at the end of the line; now that the clip
+    // can land inside a scope name, the leftover is arbitrary text
+    // (`foo.bar foo`) and that test would call a pure assertion line "source"
+    // and measure every assertion after it against the wrong line.
+    let _ = tail;
     Some(Assertion {
         from,
         to,
         selector,
-        only: before.trim().is_empty()
-            && (tail.is_empty() || tail == header.close.unwrap_or_default()),
+        only: before.trim().is_empty(),
         reference,
     })
 }
@@ -367,6 +390,10 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
     let mut state = ParseState::new(syntax);
     let mut stack = ScopeStack::new();
     let mut under_test: Vec<Vec<Scope>> = Vec::new();
+    // The columns of the first line *after* the one under test, which is where a
+    // past-EOL column is measured — see the lookup below. `None` until that line
+    // has been parsed, which is why the loop parses before it asserts.
+    let mut after_target: Option<Vec<Vec<Scope>>> = None;
     let mut tested_line = String::new();
     let mut out = FileOutcome {
         assertions: 0,
@@ -380,6 +407,33 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
     for (number, line) in text.split_inclusive('\n').enumerate() {
         let bare = line.trim_end_matches(['\n', '\r']);
         let found = assertion(&header, bare);
+        let only = found.as_ref().is_some_and(|a| a.only);
+
+        // **Parsed before it is asserted**, which is the shape #654 needs: an
+        // assertion can reach past the end of the line it is about, and where it
+        // lands is the *next* line — usually this one. So this line's columns
+        // have to exist before the assertion on it is evaluated.
+        //
+        // A parse error stops this file and is reported as one. It used to be
+        // `.ok()?`, which returned `None` — indistinguishable from a file with
+        // no test header — and threw away every assertion the file had already
+        // passed. The errors are ours, not the corpus's: a missing context, a
+        // popped main, an unresolved reference.
+        let ops = match state.parse_line(line, set) {
+            Ok(parsed) => parsed.ops,
+            Err(why) => {
+                out.stopped = Some(format!("{name}:{}: {why}", number + 1));
+                break;
+            }
+        };
+        let (here_cols, lost) = columns(&ops, line, &mut stack);
+        out.diverged += lost.len();
+        if out.first_divergence.is_none() {
+            if let Some(why) = lost.first() {
+                out.first_divergence = Some(format!("{name}:{}: {why}", number + 1));
+            }
+        }
+
         if let Some(a) = &found
             && !a.reference
             && !under_test.is_empty()
@@ -387,12 +441,31 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
             // `ScopeSelectors` wants an exclusion to start with a space, and
             // upstream writes `^^^-comment` as often as `^^^ - comment`.
             if let Ok(selector) = ScopeSelectors::from_str(&format!(" {}", a.selector)) {
+                // Where a column past the end of the line under test is
+                // measured. ST's `text_point(row, col)` overflows a column
+                // beyond the row into the *next* row, so its syntax tests
+                // evaluate a past-EOL assertion against the corresponding
+                // column there — upstream's #654, and asked of ST rather than
+                // argued: a `^^^^` run reaching past a two-character line came
+                // back scoped as the comment on the line below, at
+                // `column - last_end`, where `last_end` counts the target's
+                // newline. This used to reuse the target's last column, which is
+                // the consumed `\n` and carries whatever the EOL pop chain left.
+                let overflow: &[Vec<Scope>] =
+                    after_target.as_deref().unwrap_or(&here_cols);
+                let last_end = under_test.len();
                 for column in a.from..a.to {
-                    let here = under_test
-                        .get(column)
-                        .or_else(|| under_test.last())
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]);
+                    let here = match column < last_end {
+                        true => under_test.get(column).map(Vec::as_slice).unwrap_or(&[]),
+                        // Nothing beyond one line of overflow: ST would carry on
+                        // into the row after that, and no assertion in the corpus
+                        // reaches so far. An empty stack fails loudly rather than
+                        // matching something by accident.
+                        false => overflow
+                            .get(column - last_end)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]),
+                    };
                     out.assertions += 1;
                     if selector.does_match(here).is_none() {
                         out.failures += 1;
@@ -413,43 +486,17 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
             }
         }
 
-        // Every line is parsed, assertion or not: they are comments in the
-        // file and the state has to go through them. What an assertion line is
-        // not is the line the *next* assertion is about.
-        let only = found.as_ref().is_some_and(|a| a.only);
-        // A parse error stops this file and is reported as one. It used to be
-        // `.ok()?`, which returned `None` — indistinguishable from a file with
-        // no test header — and threw away every assertion the file had already
-        // passed. The errors are ours, not the corpus's: a missing context, a
-        // popped main, an unresolved reference.
-        let ops = match state.parse_line(line, set) {
-            Ok(parsed) => parsed.ops,
-            Err(why) => {
-                out.stopped = Some(format!("{name}:{}: {why}", number + 1));
-                break;
-            }
-        };
-        let lost = match only {
-            true => {
-                let mut lost = Vec::new();
-                for (_, op) in &ops {
-                    if let Err(why) = faithful(&mut stack, op) {
-                        lost.push(why);
-                    }
-                }
-                lost
-            }
+        // Every line is parsed, assertion or not: they are comments in the file
+        // and the state has to go through them. What an assertion line is *not*
+        // is the line the next assertion is about — it is, though, the line a
+        // past-EOL column of the current target lands on, and only the first
+        // such line, however many assertions follow.
+        match only {
+            true => after_target = after_target.or(Some(here_cols)),
             false => {
-                let (seen, lost) = columns(&ops, line, &mut stack);
-                under_test = seen;
+                under_test = here_cols;
                 tested_line = bare.to_string();
-                lost
-            }
-        };
-        out.diverged += lost.len();
-        if out.first_divergence.is_none() {
-            if let Some(why) = lost.first() {
-                out.first_divergence = Some(format!("{name}:{}: {why}", number + 1));
+                after_target = None;
             }
         }
     }
@@ -510,11 +557,18 @@ mod tests {
         assert_eq!(one.syntax, "Packages/Tiny/Tiny.sublime-syntax");
         assert!(one.close.is_none());
 
-        // A closing comment token, and a shebang tail that is not one.
+        // A closing comment token, and — this used to assert the opposite — a
+        // tail of *words* is one too. Sublime Text was asked directly
+        // (`tools/sublime-oracle/`): a `dotnet run` tail strips `dotnet run`
+        // from an assertion's selector exactly as `-->` does, and the whole tail
+        // is one token rather than its first word. The old belief cost D and
+        // Clojure a failing assertion each, on files ST passes.
         let two = header("<!-- SYNTAX TEST \"Tiny.sublime-syntax\" -->").expect("read");
         assert_eq!((two.token, two.close), ("<!--", Some("-->")));
         let three = header("#! SYNTAX TEST \"Tiny.sublime-syntax\" dotnet run").expect("read");
-        assert_eq!(three.close, None, "a word is not a closing comment token");
+        assert_eq!(three.close, Some("dotnet run"), "the whole tail is the token");
+        let four = header("#! SYNTAX TEST \"Tiny.sublime-syntax\" clojure").expect("read");
+        assert_eq!(four.close, Some("clojure"));
         // No space needed before SYNTAX TEST — MultiMarkdown writes `T:`.
         assert_eq!(header("T:SYNTAX TEST \"x\"").expect("read").token, "T:");
 

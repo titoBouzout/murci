@@ -287,6 +287,36 @@ def clojure_shebang():
     return {"text": text}
 
 
+def probes():
+    """The assertion format itself, asked of ST with files built for it.
+
+    Upstream's #678 says a syntax-test header's *tail* is the closing testtoken
+    even when it is alphabetic, and that ST "clips each assertion line's selector
+    at the first substring match". Those two halves disagree on the file this
+    started from: Clojure's header tail is `clojure`, and the first substring
+    match of `clojure` in
+    `comment.line.shebang.clojure punctuation.definition.comment.clojure` is
+    inside the *first scope name*, which would leave `comment.line.shebang.` and
+    mangle a selector ST evidently accepts. Guessing which half is loose is how a
+    harness acquires a bug that looks like a colouring failure, so it is asked.
+
+    `probes/` carries a definition with two unmistakable scopes and one file per
+    question, each built so that **pass and fail mean different readings** rather
+    than "something is wrong":
+
+    - `tail_trailing` — the tail at the end of the selector. Passes if stripped.
+    - `tail_embedded` — the tail only *inside* the first scope name, with the
+      rest of the selector unmatchable. Passes only if ST clipped at the first
+      occurrence; fails if it strips a trailing token only.
+    - `tail_multiword` — `dotnet run`, which #678 says behaves the same.
+    - `past_eol` — columns beyond the end of the line under test, asserted
+      against a scope nothing can have, so that ST's own error message prints the
+      scopes it compared and #654's claim is read rather than predicted.
+    """
+    return {r: sublime.load_resource(r) for r in
+            sorted(sublime.find_resources("*.probe"))}
+
+
 def run():
     """Environment, then every syntax test this installation can actually run.
 
@@ -302,6 +332,8 @@ def run():
     folders are out of reach so the gap is visible rather than inferred.
     """
     guarded("environment", environment)
+    guarded("probe-inputs", probes)
+    run_tests("probes", sorted(sublime.find_resources("*.probe")))
     run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))
 
 

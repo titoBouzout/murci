@@ -258,6 +258,10 @@ oracle:
 	fi
 	install -d $(ORACLE_DIR)
 	install -m 644 tools/sublime-oracle/*.py $(ORACLE_DIR)/
+	@# The probes are a syntax definition and the test files that exercise the
+	@# assertion format against it. They have to be package resources for
+	@# `run_syntax_test` to reach them, so they live beside the plugin.
+	install -m 644 tools/sublime-oracle/probes/* $(ORACLE_DIR)/
 	@# ST reloads a plugin when it sees the file change, and `install` replacing
 	@# it is not a change it notices — a touch afterwards is, and without this
 	@# the reports are the previous run's.
