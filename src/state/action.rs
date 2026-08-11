@@ -688,10 +688,17 @@ pub enum Action {
     SearchResults { generation: u64, hits: Vec<SearchHit>, done: bool, truncated: bool },
     /// Colours for a window of lines, and the name of the Sublime syntax they
     /// came out of — `None` for a composed document, which is several.
+    ///
+    /// `rules` rides along for the same reason the name does: what a language
+    /// calls a comment and how it indents comes out of the `.tmPreferences`
+    /// filed under the scope the colourer just resolved, so the worker is the
+    /// only thing that can answer it — and an edit has to have the answer
+    /// already, not ask for it. `None` for a composed document.
     Highlights {
         doc: DocId,
         version: u64,
         syntax: Option<std::sync::Arc<str>>,
+        rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>,
         map: HighlightMap,
     },
     /// Put a sidebar root at another place in the list: what dragging one up

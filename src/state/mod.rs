@@ -3869,12 +3869,18 @@ impl AppState {
                 doc,
                 version,
                 syntax,
+                rules,
                 map,
             } => {
                 let mut redispatch = false;
                 if let Some(document) = self.docs.get_mut(doc) {
                     if syntax.is_some() {
                         document.syntax = syntax;
+                        // Together, always: the rules are the ones filed under
+                        // the scope of *that* syntax, and a document holding one
+                        // language's comment token beside another's name is the
+                        // shape of Ctrl+/ inserting the wrong thing.
+                        document.syntax_rules = rules;
                     }
                     document.highlights.accept(version, map);
                     document.highlights.inflight = false;
@@ -11362,6 +11368,81 @@ fn split_terminator(text: &str) -> (&str, &str) {
     }
 }
 
+/// Comment the lines a caret touches by wrapping each one, for a language whose
+/// `.tmPreferences` gives a block comment and no line comment: CSS, and every
+/// XML dialect.
+///
+/// Line-oriented like the prefix version, and for the same reason — the lines a
+/// caret touches are what Ctrl+/ is about, and a wrap around a *selection*
+/// would put `/*` in the middle of a line and then have to know whether it is
+/// already inside a comment. Each line's body, from its indent to its end, is
+/// what goes inside the markers.
+///
+/// A space between the marker and the text, unless the language's own token
+/// already carries one — Sublime writes CSS's as `/*` and `*/` bare.
+fn block_comment(
+    doc: &Document,
+    caret: &Caret,
+    (open, close): &(String, String),
+) -> Option<(Vec<Edit>, usize)> {
+    let text = &doc.text;
+    let (sel_start, sel_end) = caret.range();
+    let first = text.char_to_line(sel_start.min(text.len_chars()));
+    let last = text.char_to_line(sel_end.min(text.len_chars()));
+    let (open, close) = (open.trim(), close.trim());
+    let cursor_line = text.char_to_line(caret.cursor.min(text.len_chars()));
+
+    // Uncomment only when every line that has anything on it is wrapped
+    // already, so a half-commented selection comments the rest rather than
+    // unwrapping the ones that were done.
+    let bodies: Vec<(usize, usize, String)> = (first..=last)
+        .filter_map(|line| {
+            let (start, end) = doc.line_range(line);
+            let body: String = text.slice(start..end).chars().collect();
+            match body.trim().is_empty() {
+                true => None,
+                false => Some((line, start, body)),
+            }
+        })
+        .collect();
+    if bodies.is_empty() {
+        return None;
+    }
+    let wrapped = bodies.iter().all(|(_, _, body)| {
+        let body = body.trim();
+        body.starts_with(open) && body.ends_with(close) && body.len() >= open.len() + close.len()
+    });
+
+    let mut edits = Vec::new();
+    let mut delta = 0isize;
+    for (line, start, body) in bodies.into_iter().rev() {
+        let indent = body.chars().take_while(|c| c.is_whitespace()).count();
+        let inner: String = body.chars().skip(indent).collect();
+        let inner = inner.trim_end();
+        let replaced = match wrapped {
+            true => inner
+                .strip_prefix(open)
+                .and_then(|rest| rest.strip_suffix(close))
+                .unwrap_or(inner)
+                .trim()
+                .to_string(),
+            false => format!("{open} {inner} {close}"),
+        };
+        let at = start + indent;
+        let removed: String = text.slice(at..at + inner.chars().count()).chars().collect();
+        if line == cursor_line {
+            delta = replaced.chars().count() as isize - removed.chars().count() as isize;
+        }
+        edits.push(Edit {
+            start: at,
+            removed,
+            inserted: replaced,
+        });
+    }
+    let after = (caret.cursor as isize + delta).max(0) as usize;
+    Some((edits, after))
+}
+
 fn line_indent(doc: &Document, line: usize) -> String {
     let (start, end) = doc.line_range(line);
     doc.text
@@ -11868,19 +11949,50 @@ fn build_edits(
 
         EditOp::Newline => {
             let line = text.char_to_line(sel_start);
+            let (line_start, line_end) = doc.line_range(line);
+            let indent = line_indent(doc, line);
+            let step = match doc.indent_tabs {
+                true => "\t".to_string(),
+                false => " ".repeat(tab_width),
+            };
+            // What the language says about indentation, out of its own
+            // `.tmPreferences` — a C `{` at the end of a line opens a block and
+            // a Python `:` does, and neither of them is anything this editor
+            // knows by itself. `None` is the answer for a language that ships no
+            // indentation rules, and for the frames before the first colours
+            // arrive: then the new line starts where this one starts, which is
+            // what the editor has always done and what a plain text file wants.
+            let rules = doc.syntax_rules.as_deref();
+            // Asked about the part of the line the caret leaves behind, not the
+            // whole line: pressing Return in the middle of `{ x }` opens a block
+            // if the `{` is above the caret and does not if it is below it.
+            let before: String = text.slice(line_start..sel_start).chars().collect();
+            let trailing: String = text.slice(sel_end..line_end.max(sel_end)).chars().collect();
+            let deeper = rules.and_then(|rules| rules.indent_after(&before, &indent, &step));
+
             // The file's own terminator, not `\n`: a CRLF file typed into
             // otherwise grows lines that end differently from the ones above
             // them, and comes out of a save as a whole-file diff.
             let mut inserted = String::from(doc.line_ending.as_str());
-            inserted.push_str(&line_indent(doc, line));
-            let after = sel_start + inserted.chars().count();
+            inserted.push_str(deeper.as_deref().unwrap_or(&indent));
+            let cursor = sel_start + inserted.chars().count();
+            // A block opened above the caret and closed below it — Return
+            // pressed between `{` and `}` — gets the closing brace a line of its
+            // own, back at the indent of the line that opened it. The caret
+            // stays on the empty line between them, which is the whole point.
+            if deeper.is_some()
+                && rules.is_some_and(|rules| rules.closes_block(trailing.trim_start()))
+            {
+                inserted.push_str(doc.line_ending.as_str());
+                inserted.push_str(&indent);
+            }
             (
                 vec![Edit {
                     start: sel_start,
                     removed: slice(sel_start, sel_end),
                     inserted,
                 }],
-                after,
+                cursor,
             )
         }
 
@@ -12238,7 +12350,27 @@ fn build_edits(
         }
 
         EditOp::ToggleComment => {
-            let prefix = doc.language.line_comment()?;
+            // What *this* language calls a comment, out of the
+            // `.tmPreferences` the colourer resolved for it — three hundred
+            // languages rather than the twenty-one `Language::line_comment`
+            // has rows for. The table is the fallback for the frames before
+            // the first colours arrive, and for a composed document, which is
+            // several languages and has no single answer.
+            let rules = doc.syntax_rules.as_deref();
+            let line_token = rules
+                .and_then(|rules| rules.line_comment.as_deref())
+                .or_else(|| doc.language.line_comment());
+            // A language with no line comment at all — CSS, every XML dialect —
+            // says so by shipping only a block one, and then a comment is a
+            // wrap rather than a prefix.
+            let Some(prefix) = line_token else {
+                return block_comment(doc, caret, rules?.block_comment.as_ref()?);
+            };
+            // Sublime writes the trailing space into the token itself (`"// "`)
+            // and this editor's own table does not (`"//"`), so the token is
+            // trimmed to recognise a comment and spaced to write one. Never
+            // both: `"//  "` on every toggle would walk the text right.
+            let prefix = prefix.trim_end();
             let first = text.char_to_line(sel_start);
             let last = text.char_to_line(sel_end);
 
@@ -12543,7 +12675,21 @@ mod tests {
     /// the text ahead of it — get the running offset wrong and the second
     /// caret types into the wrong column.
     fn at_carets(text: &str, carets: &[(usize, usize)], op: EditOp) -> (String, Vec<(usize, usize)>) {
+        at_carets_of(text, carets, op, None)
+    }
+
+    /// The same, for a document whose language has told the editor what it calls
+    /// a comment and how it indents — what the colourer reports with the
+    /// colours, and what every one of these operations reads instead of the
+    /// twenty-one-row table.
+    fn at_carets_of(
+        text: &str,
+        carets: &[(usize, usize)],
+        op: EditOp,
+        rules: Option<crate::syntax::SyntaxRules>,
+    ) -> (String, Vec<(usize, usize)>) {
         let mut doc = Document::new(None, Rope::from_str(text));
+        doc.syntax_rules = rules.map(std::sync::Arc::new);
         let carets: Vec<Caret> = carets
             .iter()
             .map(|&(anchor, cursor)| Caret {
@@ -12563,6 +12709,114 @@ mod tests {
         assert!(doc.undo().is_some());
         assert_eq!(doc.text.to_string(), text, "undo did not restore the text");
         (out, after.iter().map(|c| c.range()).collect())
+    }
+
+    /// The C rules, as Sublime's own `.tmPreferences` write them — the token
+    /// carries its trailing space and the patterns are Oniguruma.
+    fn c_rules() -> crate::syntax::SyntaxRules {
+        crate::syntax::SyntaxRules {
+            line_comment: Some("// ".into()),
+            block_comment: Some(("/*".into(), "*/".into())),
+            increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
+            decrease_indent: Some(r"^(.*\*/)?\s*\}".into()),
+            bracket_indent: None,
+            disable_indent_next_line: None,
+        }
+    }
+
+    /// The whole point of reading `.tmPreferences`: the token comes from the
+    /// language rather than from a table with twenty-one rows in it, and it
+    /// arrives with its own trailing space, which must not be doubled.
+    #[test]
+    fn a_comment_is_what_the_language_says_it_is() {
+        let rules = crate::syntax::SyntaxRules {
+            line_comment: Some("-- ".into()),
+            ..Default::default()
+        };
+        let (text, _) = at_carets_of(
+            "keep\n",
+            &[(0, 0)],
+            EditOp::ToggleComment,
+            Some(rules.clone()),
+        );
+        assert_eq!(text, "-- keep\n");
+        // And back off again, taking the space it put there and nothing else.
+        let (text, _) = at_carets_of("-- keep\n", &[(0, 0)], EditOp::ToggleComment, Some(rules));
+        assert_eq!(text, "keep\n");
+    }
+
+    /// A language with no line comment at all says so by shipping only a block
+    /// one, and then Ctrl+/ wraps rather than prefixes. CSS is the case.
+    #[test]
+    fn a_language_with_only_a_block_comment_wraps_the_line() {
+        let rules = crate::syntax::SyntaxRules {
+            block_comment: Some(("/*".into(), "*/".into())),
+            ..Default::default()
+        };
+        let (text, _) = at_carets_of(
+            "  a { b: c }\n",
+            &[(0, 0)],
+            EditOp::ToggleComment,
+            Some(rules.clone()),
+        );
+        assert_eq!(text, "  /* a { b: c } */\n");
+        let (text, _) = at_carets_of(
+            "  /* a { b: c } */\n",
+            &[(0, 0)],
+            EditOp::ToggleComment,
+            Some(rules),
+        );
+        assert_eq!(text, "  a { b: c }\n");
+    }
+
+    /// Every caret, like everything else here: three lines commented in one
+    /// step, each by its own caret.
+    #[test]
+    fn commenting_happens_at_every_caret() {
+        let rules = crate::syntax::SyntaxRules {
+            line_comment: Some("# ".into()),
+            ..Default::default()
+        };
+        let (text, _) = at_carets_of(
+            "a\nb\nc\n",
+            &[(0, 0), (2, 2), (4, 4)],
+            EditOp::ToggleComment,
+            Some(rules),
+        );
+        assert_eq!(text, "# a\n# b\n# c\n");
+    }
+
+    /// A line that opens a block indents the one after it, by the language's own
+    /// rule and not by anything this editor knows about braces.
+    #[test]
+    fn return_follows_the_languages_indentation_rule() {
+        let (text, carets) = at_carets_of(
+            "    if (x) {\n",
+            &[(12, 12)],
+            EditOp::Newline,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "    if (x) {\n        \n");
+        // On the new line, past the indent it was given.
+        assert_eq!(carets, [(21, 21)]);
+    }
+
+    /// Return between `{` and `}` puts the brace on a line of its own, back at
+    /// the indent of the line that opened it, and leaves the caret between them.
+    #[test]
+    fn return_between_a_brace_pair_opens_a_body() {
+        let (text, carets) = at_carets_of("if (x) {}\n", &[(8, 8)], EditOp::Newline, Some(c_rules()));
+        assert_eq!(text, "if (x) {\n    \n}\n");
+        assert_eq!(carets, [(13, 13)]);
+    }
+
+    /// And with nothing to say about indentation — a plain text file, or the
+    /// frames before the colourer has answered — the new line starts where the
+    /// one above it starts. That is what the editor has always done.
+    #[test]
+    fn return_copies_the_indent_when_the_language_has_no_rule() {
+        let (text, _) = at_carets_of("    plain\n", &[(9, 9)], EditOp::Newline, None);
+        assert_eq!(text, "    plain\n    \n");
     }
 
     #[test]
@@ -17456,7 +17710,7 @@ mod tests {
             ..Default::default()
         };
         state.apply(
-            Action::Highlights { doc, version, syntax: None, map },
+            Action::Highlights { doc, version, syntax: None, rules: None, map },
             &w,
         );
 

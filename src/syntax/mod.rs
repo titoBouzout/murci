@@ -516,3 +516,114 @@ mod tests {
         assert_eq!(map.stacks.len(), 1, "what the text is has not changed");
     }
 }
+
+/// What a language calls a comment, and how it indents — the answers that come
+/// out of a `.tmPreferences` rather than out of a `.sublime-syntax`.
+///
+/// Sublime keeps these beside the definitions, one or more per package, and
+/// ships them for everything it colours: `build.rs` compiles the lot into a
+/// dump beside the syntax set and [`sublime::Syntaxes::rules_for`] answers out
+/// of it. That is the whole reason Ctrl+/ knows what a comment is in Zig, Nix,
+/// Kotlin, Swift, Elixir, Haskell and three hundred others, where the
+/// hand-written table on [`Language`] answered for twenty-one.
+///
+/// **Owned strings, resolved on the worker.** The metadata lives with the
+/// syntax set, which lives on the highlight worker, and the scope selectors
+/// that pick a language's entry out of it are a question only the set can
+/// answer. So the worker resolves it once per document per syntax and sends the
+/// answer over with the colours; an edit then reads it synchronously, off state
+/// it already holds, which is what an edit has to be. The indent patterns
+/// travel as their *pattern text* rather than compiled — Oniguruma's `Regex` is
+/// neither `Send` nor cheap to hand across a channel — and [`indents`] compiles
+/// each of them once, on the thread that asks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SyntaxRules {
+    /// What a whole-line comment starts with: `//`, `#`, `--`, `%`. Includes
+    /// the trailing space when the language's own preferences do — Sublime
+    /// writes `// ` for C and `# ` for Python, and that space is theirs to
+    /// decide, not ours to trim.
+    pub line_comment: Option<String>,
+    /// What wraps a comment that does not run to the end of the line. The
+    /// answer for a language that has no line comment at all — CSS, and every
+    /// XML dialect.
+    pub block_comment: Option<(String, String)>,
+    /// A line matching this one opens a block: the line after it is indented
+    /// one step further.
+    pub increase_indent: Option<String>,
+    /// A line matching this one closes a block, so it belongs one step out.
+    pub decrease_indent: Option<String>,
+    /// The same as `increase_indent`, for a bracket left open at the end of a
+    /// line — an argument list that did not close.
+    pub bracket_indent: Option<String>,
+    /// A line matching this one opens nothing, whatever else it looks like: a
+    /// C `if` with its statement already on it, a one-line block.
+    pub disable_indent_next_line: Option<String>,
+}
+
+impl SyntaxRules {
+    /// The indent the line after `line` should start with, given what `line`
+    /// itself starts with — or `None` when this language has nothing to say and
+    /// the previous line's own indent is the answer.
+    ///
+    /// One step further in when the line opens something, and one step back
+    /// when it does not; never further than the text before it, so a language
+    /// with only a `decrease_indent_pattern` cannot make an indent out of
+    /// nothing.
+    pub fn indent_after(&self, line: &str, indent: &str, step: &str) -> Option<String> {
+        if self
+            .disable_indent_next_line
+            .as_deref()
+            .is_some_and(|p| matches_line(p, line))
+        {
+            return None;
+        }
+        let opens = [self.increase_indent.as_deref(), self.bracket_indent.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|p| matches_line(p, line));
+        match opens {
+            true => Some(format!("{indent}{step}")),
+            false => None,
+        }
+    }
+
+    /// Does `line` close a block — a `}` or an `end` that belongs one step out
+    /// of the line above it?
+    pub fn closes_block(&self, line: &str) -> bool {
+        self.decrease_indent
+            .as_deref()
+            .is_some_and(|p| matches_line(p, line))
+    }
+}
+
+/// Does one of a language's indent patterns match this line?
+///
+/// The patterns are Oniguruma, out of a plist somebody wrote by hand, so a
+/// pattern that will not compile has to be an answer rather than a panic: it is
+/// checked once and remembered as "no". Compiled once per pattern per thread —
+/// a document has at most four of them and they are asked about one line at a
+/// time, which is the whole of what pressing Return costs.
+fn matches_line(pattern: &str, line: &str) -> bool {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    use syntect::parsing::Regex;
+
+    thread_local! {
+        static COMPILED: RefCell<HashMap<String, Option<Rc<Regex>>>> =
+            RefCell::new(HashMap::new());
+    }
+    COMPILED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let regex = cache.entry(pattern.to_string()).or_insert_with(|| {
+            match Regex::try_compile(pattern) {
+                None => Some(Rc::new(Regex::new(pattern.to_string()))),
+                Some(e) => {
+                    eprintln!("indent pattern {pattern:?}: {e}");
+                    None
+                }
+            }
+        });
+        regex.as_ref().is_some_and(|regex| regex.is_match(line))
+    })
+}

@@ -32,6 +32,16 @@ use super::Language;
 /// why they are one set, and how a build with no network still produces one.
 static COMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sublimehq.packdump"));
 
+/// The `.tmPreferences` beside those definitions, as a second dump: what every
+/// one of those languages calls a comment and how it indents.
+///
+/// Separate because a `SyntaxSet` does not carry its metadata through
+/// serialization — the field is `#[serde(skip)]` upstream, and writing it
+/// alongside is upstream's own advice. Thirty kilobytes, read at the same
+/// moment the set is and put straight back onto it, so nothing downstream has
+/// to know there were two files.
+static COMPILED_METADATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sublimehq.metadump"));
+
 // `SYNTECT_UPTO`: where `syntect`'s own end — Plain Text, which is built in
 // code rather than read from a definition anybody wrote.
 //
@@ -219,7 +229,13 @@ impl Syntaxes {
     /// building a set beside it would read the temporary folder too.
     fn load_from(user: Option<&Path>) -> Syntaxes {
         let compiled = || -> SyntaxSet {
-            syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set")
+            let mut set: SyntaxSet = syntect::dumps::from_uncompressed_data(COMPILED)
+                .expect("the compiled-in syntax set");
+            set.set_metadata(
+                syntect::dumps::from_uncompressed_data(COMPILED_METADATA)
+                    .expect("the compiled-in syntax metadata"),
+            );
+            set
         };
         let set = compiled();
         let user_from = set.syntaxes().len();
@@ -346,6 +362,86 @@ impl Syntaxes {
     #[cfg(test)]
     pub fn set(&self) -> &SyntaxSet {
         &self.set
+    }
+
+    /// What this syntax calls a comment, and how it indents.
+    ///
+    /// The answer to a scope, not to a name: a `.tmPreferences` is filed under
+    /// a scope *selector*, so `source.c++` reaches the entry written for
+    /// `source.c++, source.c` and a dialect reaches its parent's. Asked with
+    /// the syntax's own scope and nothing under it — a document is one language
+    /// as far as an edit is concerned, and the caret's full stack is a question
+    /// only the parser can answer, asynchronously, which is no use to a
+    /// keystroke that has to insert text now.
+    ///
+    /// So JavaScript inside a `<script>` block comments the way HTML does. That
+    /// is the known cost of the answer being exact and immediate rather than
+    /// right and a frame late, and it is written here rather than discovered.
+    ///
+    /// Resolved once per document per syntax on the worker and sent over with
+    /// the colours — see [`crate::syntax::SyntaxRules`] — because the metadata lives
+    /// with the set, and the set lives here.
+    pub fn rules_for(&self, syntax: &SyntaxReference) -> crate::syntax::SyntaxRules {
+        use syntect::parsing::MetadataItems;
+
+        let scoped = self.set.metadata().metadata_for_scope(&[syntax.scope]);
+        // A `.tmPreferences` whose scope selector is empty matches every
+        // language and answers for none of them — `build.rs` drops the one
+        // Sublime ships, and this is the same guard for a file of the user's.
+        // An empty token is the same thing said one level down: a comment that
+        // is the empty string is not a comment, and inserting it would leave
+        // the line looking untouched and the file unparseable if it were not.
+        let usable = |text: &String| match text.trim().is_empty() {
+            true => None,
+            false => Some(text.clone()),
+        };
+        // The same rule `ScopedMetadata`'s own accessors follow, per field: the
+        // matches are in order of how specifically they matched, and a field is
+        // whatever the first entry that has one says. An entry written for
+        // `source.c` can carry the comment token while the one written for
+        // `source.c++` carries only the indent patterns.
+        let first = |what: &dyn Fn(&MetadataItems) -> Option<String>| -> Option<String> {
+            scoped
+                .items
+                .iter()
+                .filter(|(_, set)| !set.selector_string.trim().is_empty())
+                .find_map(|(_, set)| what(&set.items))
+        };
+        crate::syntax::SyntaxRules {
+            line_comment: first(&|items| items.line_comment.as_ref().and_then(usable)),
+            block_comment: scoped
+                .items
+                .iter()
+                .filter(|(_, set)| !set.selector_string.trim().is_empty())
+                .find_map(|(_, set)| match set.items.block_comment.as_ref() {
+                    Some((open, close)) => Some((usable(open)?, usable(close)?)),
+                    None => None,
+                }),
+            increase_indent: first(&|items| {
+                items
+                    .increase_indent_pattern
+                    .as_ref()
+                    .and_then(|r| usable(&r.regex_str().to_string()))
+            }),
+            decrease_indent: first(&|items| {
+                items
+                    .decrease_indent_pattern
+                    .as_ref()
+                    .and_then(|r| usable(&r.regex_str().to_string()))
+            }),
+            bracket_indent: first(&|items| {
+                items
+                    .bracket_indent_next_line_pattern
+                    .as_ref()
+                    .and_then(|r| usable(&r.regex_str().to_string()))
+            }),
+            disable_indent_next_line: first(&|items| {
+                items
+                    .disable_indent_next_line_pattern
+                    .as_ref()
+                    .and_then(|r| usable(&r.regex_str().to_string()))
+            }),
+        }
     }
 
     /// The tiers, most specific first: the user's own, then Sublime's, then
@@ -486,11 +582,12 @@ fn fingerprint(dir: &std::path::Path) -> u64 {
     let mut hasher = rustc_hash::FxHasher::default();
     // What the file's *layout* is, so that changing it is not a file this
     // build has to be able to tell from one it wrote. There is one version of
-    // this editor and no migrations: a cache written before the versions table
-    // went into the header simply does not match, and the next start pays the
+    // this editor and no migrations: a cache written before the metadata dump
+    // went in beside the set simply does not match, and the next start pays the
     // four hundred milliseconds once and writes the new one.
-    "mark+versions+dump".hash(&mut hasher);
+    "mark+len+dump+metadump".hash(&mut hasher);
     COMPILED.len().hash(&mut hasher);
+    COMPILED_METADATA.len().hash(&mut hasher);
     let mut files = Vec::new();
     collect_definitions(dir, &mut files, 0);
     files.sort();
@@ -523,7 +620,13 @@ fn collect_definitions(
             collect_definitions(&path, out, depth + 1);
             continue;
         }
-        if path.extension().is_none_or(|e| e != "sublime-syntax") {
+        // The metadata counts: a `.tmPreferences` of the user's says what
+        // Ctrl+/ inserts in their language, and a cache that predates it would
+        // answer with what the set said before they wrote it.
+        if path
+            .extension()
+            .is_none_or(|e| e != "sublime-syntax" && e != "tmPreferences")
+        {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
@@ -543,13 +646,20 @@ fn collect_definitions(
 /// build whose dump format has since changed — is not an error: it is a slow
 /// start and a fresh cache. There is nothing here that cannot be worked out
 /// again.
+/// The two dumps are written one after the other with the length of the first
+/// in front of them, because a `SyntaxSet` and its metadata are two documents
+/// upstream and a `bincode` reader will not tell us where the first one ended.
 fn merged_cache(at: &std::path::Path, mark: u64) -> Option<SyntaxSet> {
     let bytes = std::fs::read(at).ok()?;
-    let (head, rest) = bytes.split_at_checked(8)?;
-    if u64::from_le_bytes(head.try_into().ok()?) != mark {
+    let (head, rest) = bytes.split_at_checked(16)?;
+    if u64::from_le_bytes(head[..8].try_into().ok()?) != mark {
         return None;
     }
-    syntect::dumps::from_uncompressed_data(rest).ok()
+    let len = u64::from_le_bytes(head[8..].try_into().ok()?) as usize;
+    let (set, metadata) = rest.split_at_checked(len)?;
+    let mut set: SyntaxSet = syntect::dumps::from_uncompressed_data(set).ok()?;
+    set.set_metadata(syntect::dumps::from_uncompressed_data(metadata).ok()?);
+    Some(set)
 }
 
 /// Kept in `session/`, with the other two files the editor writes for itself —
@@ -560,8 +670,14 @@ fn save_merged_cache(path: &std::path::Path, mark: u64, set: &SyntaxSet) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let mut set_bytes = Vec::new();
+    if syntect::dumps::dump_uncompressed_to_writer(set, &mut set_bytes).is_err() {
+        return;
+    }
     let mut bytes = mark.to_le_bytes().to_vec();
-    if syntect::dumps::dump_uncompressed_to_writer(set, &mut bytes).is_ok() {
+    bytes.extend_from_slice(&(set_bytes.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&set_bytes);
+    if syntect::dumps::dump_uncompressed_to_writer(set.metadata(), &mut bytes).is_ok() {
         let _ = std::fs::write(path, bytes);
     }
 }
@@ -593,7 +709,13 @@ fn has_definitions(dir: &std::path::Path) -> bool {
     };
     entries.flatten().any(|entry| {
         let path = entry.path();
-        if path.extension().is_some_and(|e| e == "sublime-syntax") {
+        // Or a `.tmPreferences`: a folder holding only one of those is somebody
+        // saying what their comment token is for a language the set already
+        // colours, and merging is what puts it in front of the set's answer.
+        if path
+            .extension()
+            .is_some_and(|e| e == "sublime-syntax" || e == "tmPreferences")
+        {
             return true;
         }
         entry.file_type().is_ok_and(|t| t.is_dir()) && has_definitions(&path)
@@ -940,6 +1062,128 @@ mod tests {
                 language.name()
             );
         }
+    }
+
+    /// The point of compiling the `.tmPreferences` in: a comment token for the
+    /// languages `Language` has no row for, which is three hundred of them.
+    ///
+    /// Each of these is a file somebody has open and presses Ctrl+/ in, and
+    /// before this every one of them did nothing at all. Asked by *file name*
+    /// rather than by `Language`, because the enum is exactly the list this
+    /// test is about not being limited to.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_language_the_editor_has_no_row_for_still_knows_its_comment() {
+        let syntaxes = syntaxes();
+        // What the token is, not merely that there is one: a wrong token is
+        // worse than none, and these are short enough to write down.
+        for (file, token) in [
+            ("main.zig", "//"),
+            ("default.nix", "#"),
+            ("Main.kt", "//"),
+            ("main.swift", "//"),
+            ("mix.exs", "#"),
+            ("Main.hs", "--"),
+            ("Dockerfile", "#"),
+            ("main.lua", "--"),
+            ("CMakeLists.txt", "#"),
+            ("main.tf", "#"),
+        ] {
+            let path = std::path::PathBuf::from(file);
+            let found = syntaxes.resolve(None, Language::PlainText, Some(&path), "");
+            let rules = syntaxes.rules_for(found.syntax);
+            assert_eq!(
+                rules.line_comment.as_deref().map(str::trim_end),
+                Some(token),
+                "{file} came out as {:?}, whose comment token is {:?}",
+                found.syntax.name,
+                rules.line_comment
+            );
+        }
+    }
+
+    /// How much of the set knows what a comment is, as a floor rather than a
+    /// number to hit — this is the change that is invisible when it breaks. A
+    /// fetch that stops keeping `.tmPreferences`, a staging step that stops
+    /// rewriting them, a dump written and not read: every one of those leaves a
+    /// working editor where Ctrl+/ silently does nothing, and no other test
+    /// would notice.
+    ///
+    /// The rest are languages that have no comment to speak of — a CSV, a
+    /// `passwd`, a diff, a manpage — and a handful of third-party definitions
+    /// upstream ships no preferences for. Neither is a gap this editor can fill
+    /// by guessing.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn most_of_the_set_knows_what_a_comment_is() {
+        let syntaxes = syntaxes();
+        let known = syntaxes
+            .set
+            .syntaxes()
+            .iter()
+            .filter(|syntax| !syntax.hidden)
+            .filter(|syntax| {
+                let rules = syntaxes.rules_for(syntax);
+                rules.line_comment.is_some() || rules.block_comment.is_some()
+            })
+            .count();
+        assert!(
+            known >= 150,
+            "only {known} of the set's syntaxes know a comment token"
+        );
+
+        // HTML's is the one worth naming: it is written `<![CDATA[<!-- ]]>`,
+        // which the plist reader skips outright, so it arrived as the empty
+        // string until `build.rs` learnt to unwrap the section. Fifty-four
+        // files are written that way, C++'s and HTML's indentation rules among
+        // them, and every one of them answered for nothing.
+        let path = std::path::PathBuf::from("index.html");
+        let found = syntaxes.resolve(None, Language::PlainText, Some(&path), "");
+        assert_eq!(
+            syntaxes.rules_for(found.syntax).block_comment,
+            Some(("<!-- ".to_string(), " -->".to_string())),
+            "HTML's comment token came back empty: the CDATA rewrite is gone"
+        );
+    }
+
+    /// And a language that has no line comment at all says so, rather than
+    /// answering with something that would leave a `/*` unclosed.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_language_with_no_line_comment_offers_a_block_one() {
+        let syntaxes = syntaxes();
+        let path = std::path::PathBuf::from("site.css");
+        let found = syntaxes.resolve(None, Language::PlainText, Some(&path), "");
+        let rules = syntaxes.rules_for(found.syntax);
+        assert_eq!(rules.line_comment, None, "CSS has no line comment");
+        assert_eq!(
+            rules.block_comment,
+            Some(("/*".to_string(), "*/".to_string()))
+        );
+    }
+
+    /// The indentation rules travel with them, as the pattern text Oniguruma
+    /// will read: this is what makes Return in a C-like language land where the
+    /// language says rather than under the line above.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn the_indentation_rules_come_across_and_compile() {
+        let syntaxes = syntaxes();
+        let path = std::path::PathBuf::from("main.rs");
+        let found = syntaxes.resolve(None, Language::Rust, Some(&path), "");
+        let rules = syntaxes.rules_for(found.syntax);
+        let step = "    ";
+        assert_eq!(
+            rules.indent_after("fn main() {", "", step).as_deref(),
+            Some(step),
+            "a line that opens a block indents the next one"
+        );
+        assert_eq!(
+            rules.indent_after("let x = 1;", "", step),
+            None,
+            "and one that does not, does not"
+        );
+        assert!(rules.closes_block("}"), "and a `}}` closes one");
     }
 
     /// The gap that started all this: a TypeScript file is a real TypeScript

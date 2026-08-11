@@ -447,7 +447,9 @@ assets/           laid out as the user folder is, so a template and the file it
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
   desktop/        text-editor.{desktop,svg}: Linux desktop integration
-.syntaxes/        the build's cache: upstream's definitions keyed by the
+.syntaxes/        the build's cache: upstream's definitions and the
+                  `.tmPreferences` beside them — what each language calls a
+                  comment and how it indents — keyed by the
                   commit they came from, `Tests/` — upstream's own sample code
                   per language, not compiled into anything, read by
                   `make conformance` — and `extra/`, `extra-themes/`,
@@ -677,10 +679,15 @@ even if it compiles.
 - **A language:** usually nothing — around 390 `.sublime-syntax` definitions
   ship with the editor in one set built at compile time, Sublime's own over
   `two-face`'s, and a file finds its own by extension or first line. Add
-  a row to `Language` in `src/syntax/mod.rs` only when it also needs an LSP id,
-  a comment token or a menu entry, and give it a `syntax_name` that the test in
+  a row to `Language` in `src/syntax/mod.rs` only when it also needs an LSP id
+  or a menu entry, and give it a `syntax_name` that the test in
   `src/syntax/sublime.rs` can find. A language nobody has a definition for is a
   `.sublime-syntax` dropped in `<install>/user/syntaxes/`, no rebuild.
+  **Not a comment token, and not an indentation rule**: those come out of the
+  language's own `.tmPreferences`, compiled to a dump beside the set and
+  answered by `Syntaxes::rules_for`. `Language::line_comment` is only the
+  fallback for the frames before the colourer has answered, and nothing new
+  belongs in it.
 - **An LSP server:** one row in `candidates` in `src/workers/lsp.rs` — a list
   per language, best first, and the first one installed wins. The row carries
   the steps that install it into the editor's own prefix — `{root}` is

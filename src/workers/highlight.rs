@@ -28,7 +28,7 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 use crate::state::action::Action;
 use crate::state::document::DocId;
 use crate::syntax::sublime::{Colorer, Proser, Resolved, Scopes, Syntaxes};
-use crate::syntax::{Colored, HighlightMap, Language, Prose, Segment, Span};
+use crate::syntax::{Colored, HighlightMap, Language, Prose, Segment, SyntaxRules, Span};
 
 /// Lines between saved parse states. Small enough that an edit re-runs a
 /// trivial amount of text, large enough that a long file's checkpoints stay a
@@ -171,6 +171,10 @@ struct DocCache {
     /// The syntax these checkpoints were produced by. A document whose
     /// language changed keeps none of them.
     syntax: String,
+    /// What that syntax calls a comment and how it indents, worked out once
+    /// when it was resolved. An `Arc` so that sending it with every window of
+    /// colours is a refcount rather than six strings.
+    rules: std::sync::Arc<crate::syntax::SyntaxRules>,
     /// Checkpoint `i` is the state before line `i * STRIDE`. Contiguous from
     /// zero, always — a gap would be a state nobody can reconstruct.
     checkpoints: Vec<Checkpoint>,
@@ -218,9 +222,9 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             let (doc, version) = (req.doc, req.version);
             match highlight(&syntaxes, &mut docs, req) {
                 Pass::More(req) => resume = Some(req),
-                Pass::Done(map, syntax) => {
+                Pass::Done(map, syntax, rules) => {
                     if actions
-                        .send(Action::Highlights { doc, version, syntax, map })
+                        .send(Action::Highlights { doc, version, syntax, rules, map })
                         .is_err()
                     {
                         return;
@@ -270,12 +274,13 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 let version = req.version;
                 match highlight(&syntaxes, &mut docs, req) {
                     Pass::More(req) => resume = Some(req),
-                    Pass::Done(map, syntax) => {
+                    Pass::Done(map, syntax, rules) => {
                         if actions
                             .send(Action::Highlights {
                                 doc,
                                 version,
                                 syntax,
+                                rules,
                                 map,
                             })
                             .is_err()
@@ -292,7 +297,11 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
 /// What one pass of the colourer produced: the window, or the news that it is
 /// still on its way to it.
 enum Pass {
-    Done(HighlightMap, Option<std::sync::Arc<str>>),
+    Done(
+        HighlightMap,
+        Option<std::sync::Arc<str>>,
+        Option<std::sync::Arc<SyntaxRules>>,
+    ),
     /// The same request, to be given back to `highlight` when the thread is
     /// free. Nothing is sent to the editor for it: the job is still in flight
     /// as far as the state layer is concerned, and the colours on screen are
@@ -331,6 +340,7 @@ fn highlight(
         return Pass::Done(
             highlight_segments(syntaxes, &text, &req.segments),
             None,
+            None,
         );
     }
 
@@ -347,12 +357,15 @@ fn highlight(
 
     let cache = docs.entry(doc).or_insert_with(|| DocCache {
         syntax: syntax.name.clone(),
+        rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
         checkpoints: Vec::new(),
     });
     if cache.syntax != syntax.name {
         cache.syntax = syntax.name.clone();
+        cache.rules = std::sync::Arc::new(syntaxes.rules_for(syntax));
         cache.checkpoints.clear();
     }
+    let rules = cache.rules.clone();
     // Everything the edit could not reach survives. Checkpoint `i` describes
     // the state before line `i * STRIDE`, so it is still true whenever that
     // line is at or before the first line that changed.
@@ -452,6 +465,7 @@ fn highlight(
             ..Default::default()
         },
         Some(name),
+        Some(rules),
     )
 }
 
@@ -489,10 +503,12 @@ fn scope_at(
 
     let cache = docs.entry(doc).or_insert_with(|| DocCache {
         syntax: syntax.name.clone(),
+        rules: std::sync::Arc::new(syntaxes.rules_for(syntax)),
         checkpoints: Vec::new(),
     });
     if cache.syntax != syntax.name {
         cache.syntax = syntax.name.clone();
+        cache.rules = std::sync::Arc::new(syntaxes.rules_for(syntax));
         cache.checkpoints.clear();
     }
     cache.checkpoints.truncate(dirty_from / STRIDE + 1);
@@ -923,7 +939,7 @@ mod tests {
             });
             for pass in 1.. {
                 match highlight(&self.syntaxes, &mut self.docs, req) {
-                    Pass::Done(map, _) => return (map, pass),
+                    Pass::Done(map, ..) => return (map, pass),
                     Pass::More(more) => req = more,
                 }
             }

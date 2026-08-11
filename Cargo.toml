@@ -49,6 +49,11 @@ syntect = { version = "5.3.0", default-features = false, features = [
     # internet is written in — so this is what lets somebody drop one into
     # `syntaxes-colors/` instead of asking us to ship it.
     "plist-load",
+    # `.tmPreferences`: what a language calls a comment, and how it indents.
+    # Sublime ships one per language and `build.rs` compiles them into a dump
+    # beside the syntax set, which is what lets Ctrl+/ answer for three hundred
+    # languages instead of the twenty-one the `Language` enum has rows for.
+    "metadata",
     # `syntect`'s own bundled schemes, underneath the ones `build.rs` fetches:
     # `base16-ocean`, `base16-mocha`, `base16-eighties` and `InspiredGitHub`
     # are here and nowhere else. Five kilobytes.
@@ -115,6 +120,9 @@ syntect = { version = "5.3.0", default-features = false, features = [
     "yaml-load",
     "regex-onig",
     "dump-create",
+    # The `.tmPreferences` beside the definitions, read here and dumped with
+    # them: see the `metadata` note above.
+    "metadata",
     # The colour schemes are read here too, out of the same clone the
     # definitions come from, and written as one dump beside the syntax set.
     "plist-load",

@@ -72,6 +72,11 @@ const REF: &str = "https://api.github.com/repos/sublimehq/Packages/commits/maste
 /// are different.
 const EXTRA: &str = "https://github.com/sharkdp/bat";
 
+/// What a cache of `bat`'s curation holds, beyond the commit it came from.
+/// Changed when this build starts keeping something it used to throw away, so
+/// that a cache filled by the build before it is refetched exactly once.
+const STAMP_SHAPE: &str = "+metadata";
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=.syntaxes/stamp");
@@ -101,8 +106,9 @@ fn main() {
     // about knowing; order of adding is about who wins.
     let staged = out.join("packages");
     let _ = std::fs::remove_dir_all(&staged);
-    let (loaded, skipped, mut ours) =
-        stage(&packages, &staged.join("Packages"), &mut report, &|_, _| false);
+    let sublime = stage(&packages, &staged.join("Packages"), &mut report, &|_, _| false);
+    let (loaded, skipped) = (sublime.loaded, sublime.skipped);
+    let mut ours = sublime.ours;
 
     let mut builder = SyntaxSetBuilder::new();
     // Sublime keeps plain text in the older `.tmLanguage` format, so it is not
@@ -131,13 +137,14 @@ fn main() {
     // lose a lookup.
     let extra_staged = out.join("extra");
     let _ = std::fs::remove_dir_all(&extra_staged);
-    let (extra, extra_skipped, _) = stage(
+    let third_party = stage(
         &extra_at,
         &extra_staged.join("Packages"),
         &mut report,
         &|name, scope| ours.contains(name) || ours.contains(scope),
     );
-    if extra > 0
+    let (extra, extra_skipped) = (third_party.loaded, third_party.skipped);
+    if (extra > 0 || third_party.metadata > 0)
         && let Err(e) = builder.add_from_folder(&extra_staged, true)
     {
         println!("cargo:warning=syntaxes: third-party: {e}");
@@ -153,6 +160,36 @@ fn main() {
     }
 
     let set = builder.build();
+    // What every language calls a comment and how it indents, out of the
+    // `.tmPreferences` staged beside the definitions. `build` merged them
+    // last-writer-wins by scope selector over paths sorted as strings, and
+    // `extra/` sorts before `packages/`, so where the two disagree the answer
+    // is Sublime's — the same order the definitions themselves win in.
+    let mut metadata = set.metadata().clone();
+    // An entry with no scope selector matches *every* language, at a weaker
+    // power than any of their own — so one of them is enough to answer for all
+    // three hundred, and what it answers is nothing.
+    //
+    // That is not hypothetical. `ActionScript/ActionScript.tmPreferences`
+    // writes its strings as `<![CDATA[…]]>`, which the plist reader returns as
+    // empty text: its scope comes out `""` and every comment token in it comes
+    // out `""` too. Left in, CSS's comment token is `""` rather than its block
+    // comment, because CSS ships no line comment of its own and this thing
+    // matched. Dropped here rather than worked around at every read.
+    let scopeless = metadata
+        .scoped_metadata
+        .iter()
+        .filter(|m| m.selector_string.trim().is_empty())
+        .count();
+    metadata
+        .scoped_metadata
+        .retain(|m| !m.selector_string.trim().is_empty());
+    let scoped = metadata.scoped_metadata.len();
+    let comments = metadata
+        .scoped_metadata
+        .iter()
+        .filter(|m| m.items.line_comment.is_some() || m.items.block_comment.is_some())
+        .count();
 
     // A context reference that resolved to nothing: a definition we skipped
     // that another one includes. Not fatal — that context simply matches
@@ -167,6 +204,14 @@ fn main() {
         "{loaded} definitions, {skipped} skipped, {extra} third-party, \
          {unlinked} unlinked contexts"
     );
+    report.push(format!(
+        "metadata: {} + {} files ({} un-CDATA'd) -> {scoped} scopes, \
+         {comments} of them with a comment token, {scopeless} dropped for \
+         having no scope",
+        sublime.metadata,
+        third_party.metadata,
+        sublime.rewritten + third_party.rewritten
+    ));
     if skipped > 0 || unlinked > 0 {
         println!("cargo:warning=syntaxes: {summary}");
     }
@@ -180,11 +225,17 @@ fn main() {
     // are about Sublime's definitions know there are none to be about.
     report.push(format!(
         "counts: definitions={loaded} skipped={skipped} third-party={extra} \
-         unlinked={unlinked}"
+         unlinked={unlinked} scoped-metadata={scoped} comment-tokens={comments}"
     ));
 
     syntect::dumps::dump_to_uncompressed_file(&set, out.join("sublimehq.packdump"))
         .expect("writing the syntax dump");
+    // A dump of its own, because a `SyntaxSet` does not carry its metadata
+    // through serialization — `SyntaxSet::metadata` is `#[serde(skip)]`
+    // upstream, and upstream's own advice is to write it separately. Read at
+    // the same moment the set is, and put back on it there.
+    syntect::dumps::dump_to_uncompressed_file(&metadata, out.join("sublimehq.metadump"))
+        .expect("writing the metadata dump");
     // Where `syntect`'s own definitions end and Sublime's begin, so the editor
     // can prefer a tier by name without having to ask each definition where it
     // came from. Written as source rather than as data because they are
@@ -286,7 +337,21 @@ fn licences(from: &Path, out: &Path, report: &mut Vec<String>) {
 /// without the languages Sublime already answers for. It is asked *after* the
 /// definition has been read, because a name is not knowable from a file name —
 /// `cfml.sublime-syntax` is `ColdFusion`.
-type Staged = (usize, usize, std::collections::HashSet<String>);
+struct Staged {
+    loaded: usize,
+    skipped: usize,
+    /// `.tmPreferences` copied across. Not filtered by `drop_if`: they are
+    /// keyed by scope *selector* and merged last-writer-wins, and staging is
+    /// ordered so that Sublime's copy is the last writer.
+    metadata: usize,
+    /// How many of those had a `<![CDATA[…]]>` section in them, which is a
+    /// section the plist reader downstream would have read as nothing. See
+    /// [`uncdata`].
+    rewritten: usize,
+    /// What this folder turns out to answer for, by name and by scope, so that
+    /// a set staged after it can be asked to leave those out.
+    ours: std::collections::HashSet<String>,
+}
 
 fn stage(
     from: &Path,
@@ -294,18 +359,19 @@ fn stage(
     report: &mut Vec<String>,
     drop_if: &dyn Fn(&str, &str) -> bool,
 ) -> Staged {
+    let mut staged = Staged {
+        loaded: 0,
+        skipped: 0,
+        metadata: 0,
+        rewritten: 0,
+        ours: std::collections::HashSet::new(),
+    };
     if !from.is_dir() {
-        return (0, 0, std::collections::HashSet::new());
+        return staged;
     }
     let mut files = Vec::new();
-    collect(from, &mut files, &|path| {
-        path.extension().is_some_and(|e| e == "sublime-syntax")
-    });
+    collect(from, &mut files, &|path| is_definition(path));
     files.sort();
-    let (mut loaded, mut skipped) = (0, 0);
-    // What this folder turns out to answer for, by name and by scope, so that
-    // a set staged after it can be asked to leave those out.
-    let mut ours = std::collections::HashSet::new();
     for file in &files {
         let Ok(rel) = file.strip_prefix(from) else {
             continue;
@@ -314,7 +380,7 @@ fn stage(
             Ok(text) => text,
             Err(e) => {
                 report.push(format!("skipped {}: {e}", rel.display()));
-                skipped += 1;
+                staged.skipped += 1;
                 continue;
             }
         };
@@ -326,15 +392,15 @@ fn stage(
         match SyntaxDefinition::load_from_str(&text, true, file.to_str()) {
             Ok(definition) => {
                 if drop_if(&definition.name, &definition.scope.build_string()) {
-                    skipped += 1;
+                    staged.skipped += 1;
                     continue;
                 }
-                ours.insert(definition.name);
-                ours.insert(definition.scope.build_string());
+                staged.ours.insert(definition.name);
+                staged.ours.insert(definition.scope.build_string());
             }
             Err(e) => {
                 report.push(format!("skipped {}: {e:?}", rel.display()));
-                skipped += 1;
+                staged.skipped += 1;
                 continue;
             }
         }
@@ -343,9 +409,81 @@ fn stage(
             std::fs::create_dir_all(dir).expect("staging a syntax folder");
         }
         std::fs::write(&target, text).expect("staging a syntax");
-        loaded += 1;
+        staged.loaded += 1;
     }
-    (loaded, skipped, ours)
+
+    // And the metadata, copied rather than read: `add_from_folder` picks a
+    // `.tmPreferences` up out of the folder it is linking, so the two have to
+    // arrive together and keep the shape they had upstream.
+    let mut prefs = Vec::new();
+    collect(from, &mut prefs, &|path| is_metadata(path));
+    prefs.sort();
+    for file in &prefs {
+        let Ok(rel) = file.strip_prefix(from) else {
+            continue;
+        };
+        let target = to.join(rel);
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir).expect("staging a metadata folder");
+        }
+        let Ok(text) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        let text = uncdata(&text);
+        if std::fs::write(&target, text.as_ref()).is_ok() {
+            staged.metadata += 1;
+            staged.rewritten += usize::from(matches!(text, std::borrow::Cow::Owned(_)));
+        }
+    }
+    staged
+}
+
+/// A `<![CDATA[…]]>` section rewritten as the escaped text it stands for.
+///
+/// The `plist` crate reads a plist with `quick-xml` and **skips CDATA events
+/// outright**, so `<string><![CDATA[<!-- ]]></string>` comes back as the empty
+/// string rather than as `<!-- `. Fifty-five of Sublime's `.tmPreferences` are
+/// written that way, and among them are HTML's and XML's comment tokens and
+/// C++'s and HTML's indentation patterns — every one of which arrived empty and
+/// silently answered for nothing. So the section is unwrapped here, where every
+/// definition is already staged and rewritten into what the reader downstream
+/// can read.
+///
+/// Borrowed when there is nothing to do, which is most files.
+///
+/// The one path this does not cover is a `.tmPreferences` of the *user's*:
+/// `add_from_folder` reads those itself, out of their folder, and nothing here
+/// sees them. A hand-written one that needs CDATA — a comment token containing
+/// `<` — has to escape it by hand.
+fn uncdata(text: &str) -> std::borrow::Cow<'_, str> {
+    const OPEN: &str = "<![CDATA[";
+    const CLOSE: &str = "]]>";
+    if !text.contains(OPEN) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(OPEN) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + OPEN.len()..];
+        // An unterminated section is not ours to repair: leave the rest of the
+        // file exactly as it was and let the reader downstream say so.
+        let Some(end) = after.find(CLOSE) else {
+            out.push_str(&rest[at..]);
+            return std::borrow::Cow::Owned(out);
+        };
+        for c in after[..end].chars() {
+            match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                c => out.push(c),
+            }
+        }
+        rest = &after[end + CLOSE.len()..];
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
 }
 
 /// Brings `.syntaxes/Packages` up to date with upstream, and says what it did.
@@ -384,10 +522,17 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
         .trim()
         .to_string(),
     };
-    // The corpus counts as part of being up to date: a cache from before it
-    // was fetched has the definitions and none of the tests, and the download
-    // is what puts them there.
-    if !want.is_empty() && want == have && packages.is_dir() && cache.join("Tests").is_dir() {
+    // The corpus and the metadata count as part of being up to date: a cache
+    // from before either was fetched has the definitions and none of them, and
+    // the download is what puts them there. Asked of the cache rather than
+    // remembered in the stamp — the stamp says which *commit* is here, and
+    // "which files of it" is a question the folder can answer itself.
+    if !want.is_empty()
+        && want == have
+        && packages.is_dir()
+        && cache.join("Tests").is_dir()
+        && has_metadata(packages)
+    {
         return format!("up to date at {}", &want[..want.len().min(12)]);
     }
 
@@ -425,13 +570,13 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
         };
     }
 
-    // The definitions, and only after the download succeeded: the cache is
-    // replaced when there is something to replace it with, never emptied first
-    // and then found to be unfillable. The rest of the archive is snippets,
-    // themes and completions.
+    // The definitions and their metadata, and only after the download
+    // succeeded: the cache is replaced when there is something to replace it
+    // with, never emptied first and then found to be unfillable. The rest of
+    // the archive is snippets, themes and completions.
     let mut files = Vec::new();
     collect(&unpacked, &mut files, &|path| {
-        path.extension().is_some_and(|e| e == "sublime-syntax")
+        is_definition(path) || is_metadata(path)
     });
     let _ = std::fs::remove_dir_all(packages);
     for file in &files {
@@ -468,11 +613,14 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     let _ = std::fs::remove_dir_all(&unpacked);
     let _ = std::fs::remove_file(&archive);
     let _ = std::fs::write(&stamp, format!("{want}\n"));
+    let (definitions, prefs) = files.iter().fold((0, 0), |(d, p), file| match is_definition(file) {
+        true => (d + 1, p),
+        false => (d, p + 1),
+    });
     match want.is_empty() {
-        true => format!("fetched {} definitions from {source}", files.len()),
+        true => format!("fetched {definitions} definitions and {prefs} metadata files from {source}"),
         false => format!(
-            "fetched {} definitions at {}",
-            files.len(),
+            "fetched {definitions} definitions and {prefs} metadata files at {}",
             &want[..want.len().min(12)]
         ),
     }
@@ -521,7 +669,15 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
         .next()
         .unwrap_or_default()
         .to_string();
-    if !want.is_empty() && want == have && extra.is_dir() {
+    // The commit, and what this build knows to keep of it. `bat` curates
+    // definitions and may or may not curate a `.tmPreferences` beside any of
+    // them, so "does the cache hold one" is not a question that can be asked of
+    // the folder the way it can of Sublime's — a fetch that found none would
+    // ask again on every build forever. The token in the stamp says it instead:
+    // a cache filled before this build knew to keep them does not match, and
+    // one filled after does, whether or not there was anything to keep.
+    let want_stamp = format!("{want} {STAMP_SHAPE}");
+    if !want.is_empty() && want_stamp == have && extra.is_dir() {
         return format!("third-party: up to date at {}", short(&want));
     }
 
@@ -609,9 +765,10 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     }
     let mut files = Vec::new();
     collect(&syntaxes_at, &mut files, &|path| {
-        path.extension().is_some_and(|e| e == "sublime-syntax")
+        is_definition(path) || is_metadata(path)
     });
     harvest(&syntaxes_at, extra, &files);
+    let definitions = files.iter().filter(|f| is_definition(f)).count();
 
     // The colour schemes, out of the same clone: around thirty `.tmTheme`
     // files, which is the format every scheme on the internet is written in
@@ -638,11 +795,11 @@ fn fetch_extra(cache: &Path, extra: &Path, out: &Path, report: &mut Vec<String>)
     }
 
     let _ = std::fs::remove_dir_all(&work);
-    let _ = std::fs::write(&stamp, format!("{want}\n"));
+    let _ = std::fs::write(&stamp, format!("{want_stamp}\n"));
     format!(
         "third-party: fetched {} definitions, {} schemes ({patched} of {} \
          patched) and {} licences at {}",
-        files.len(),
+        definitions,
         found.len(),
         patches.len(),
         notices.len(),
@@ -686,6 +843,36 @@ fn collect_tests(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// A `.sublime-syntax`: what a language is coloured by.
+fn is_definition(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "sublime-syntax")
+}
+
+/// A `.tmPreferences`: what a language calls a comment and how it indents.
+///
+/// Sublime keeps these beside the definitions — one per package, sometimes
+/// several — and `syntect` reads them into a `Metadata` keyed by scope
+/// selector. They are the answer to "what does Ctrl+/ insert in a Zig file",
+/// for every language rather than the twenty-one the `Language` enum has rows
+/// for, so they are fetched, staged and dumped exactly like the definitions.
+///
+/// Most of them are about things this editor does not have — symbol lists,
+/// folding — and `syntect` drops those on the way in: a file with none of the
+/// indentation or `shellVariables` keys becomes nothing. Keeping them anyway
+/// is one copy of a small plist and no judgement here about which of upstream's
+/// keys matter.
+fn is_metadata(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "tmPreferences")
+}
+
+/// Is there at least one of them under `dir`? What says a cache was filled by
+/// a build that already knew to keep them.
+fn has_metadata(dir: &Path) -> bool {
+    let mut found = Vec::new();
+    collect(dir, &mut found, &|path| is_metadata(path));
+    !found.is_empty()
 }
 
 /// Every file under `dir` that `wanted` claims, depth first.

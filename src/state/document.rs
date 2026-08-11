@@ -492,6 +492,18 @@ pub struct Document {
     /// syntax. Reported rather than assumed, so the status bar cannot claim a
     /// language the colours disagree with.
     pub syntax: Option<std::sync::Arc<str>>,
+    /// What that syntax says a comment is and how it indents, out of the
+    /// `.tmPreferences` Sublime ships beside its definitions. Reported by the
+    /// colourer with the colours, for the reason written at
+    /// [`crate::syntax::sublime::Syntaxes::rules_for`]: the metadata is filed
+    /// under a scope, and resolving a scope needs the set.
+    ///
+    /// `None` until the first window of colours arrives, and for a composed
+    /// document, which is several languages. Ctrl+/ falls back to
+    /// [`Language::line_comment`] there — the hand-written table for the
+    /// twenty-one languages the enum has rows for, which is what the whole
+    /// editor answered with before this.
+    pub syntax_rules: Option<std::sync::Arc<crate::syntax::SyntaxRules>>,
     /// A syntax somebody named for *this* document, from the status bar. It
     /// beats the extension, the pin on the extension and the first line — it is
     /// the most specific thing anyone has said about this file — and `None` is
@@ -622,6 +634,7 @@ impl Document {
             replaced: false,
             dirty_from: 0,
             highlight_window: (0, 0),
+            syntax_rules: None,
             syntax: None,
             syntax_choice: None,
             lsp_open: false,
