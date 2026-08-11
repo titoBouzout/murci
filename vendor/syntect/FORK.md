@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
-A copy of the `syntect` crate, version **5.3.0**, with **six changes**, all in
-`src/parsing/` and one of them a four-line addition to `src/dumps.rs`.
+A copy of the `syntect` crate, version **5.3.0**, with **seven changes**, all
+in `src/parsing/` and one of them a four-line addition to `src/dumps.rs`.
 Everything else is upstream byte for byte, minus `examples/`, `tests/`,
 `benches/` and their `Cargo.toml` sections, which reference test data the
 published crate does not ship.
@@ -178,6 +178,23 @@ scopes of the context around it. Nothing is gated on the version for those —
 writing a bug into the parser so that version 1 definitions can have it back is
 not worth anybody's time — and each is pinned by a test that runs Sublime's own
 example both ways.
+
+## 7. `{{variables}}` in `first_line_match` — `yaml_load.rs`
+
+One line, and it is upstream's: master expands a definition's variables in
+`first_line_match` the way Sublime does, and 5.3.0 leaves them literal
+(6852c0a). Python's is `^ \#! .* {{shebang_language}}`, so left literal it is a
+pattern that matches no shebang at all and a Python script with no extension
+came out as plain text. Carried here ahead of the upgrade because it was the
+only thing answering that question once the third-party set stopped being a
+prebuilt dump — see `build.rs`.
+
+## A change is marked but no longer used: `append_linked`
+
+Change 4 above is dead code as of the commit that stopped reading `two-face`'s
+dump: nothing appends an already-linked set any more, because every definition
+now arrives as YAML. It is left in place until the upgrade, which is where it
+goes.
 
 ## The next move is an upgrade, not another change here
 

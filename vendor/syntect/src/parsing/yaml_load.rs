@@ -167,9 +167,15 @@ impl SyntaxDefinition {
             scope: top_level_scope,
             file_extensions,
             // TODO maybe cache a compiled version of this Regex
+            // TEXT-EDITOR FORK: `{{variables}}` are expanded here too. Sublime
+            // expands them everywhere a pattern is written, and Python's
+            // `first_line_match` is `^ \#! .* {{shebang_language}}` — left
+            // literal it is a regex that matches no shebang at all, so a
+            // Python script with no extension came out as plain text. Upstream
+            // fixed this on master (6852c0a); this is that one line.
             first_line_match: get_key(h, "first_line_match", |x| x.as_str())
                 .ok()
-                .map(|s| s.to_owned()),
+                .map(|s| Self::resolve_variables(s, &state)),
             hidden: get_key(h, "hidden", |x| x.as_bool()).unwrap_or(false),
 
             variables: state.variables,
