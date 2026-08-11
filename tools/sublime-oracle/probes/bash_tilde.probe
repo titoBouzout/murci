@@ -1,0 +1,5 @@
+# SYNTAX TEST "Packages/ShellScript/Bash.sublime-syntax"
+: ~/
+#  ^ impossible.readout
+: ~/**/[Ff]oo?.bar
+#  ^ impossible.readout

@@ -2,7 +2,7 @@
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
 last one is 5.3.0 and everything below is the reason that matters — with
-**eight changes**, all in `src/parsing/` and one of them a five-line addition to
+**nine changes**, all in `src/parsing/` and one of them a five-line addition to
 `src/dumps.rs`. Everything else is upstream byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
 reference test data this copy does not carry.
@@ -367,6 +367,40 @@ this, to a `fail` resolving across a line boundary** — and both are now zero a
 upstream's replay cluster") was wrong in the most useful way: master computes the
 corrections correctly enough, and the two things wrong were that it could not say
 which line they were for and that we were not asking.
+
+## 9. A single-context `set:` defers its Clear past the leaving meta scopes — `parser.rs`
+
+A `set:` into a target with `clear_scopes` emits that Clear *before* the matched
+text, so the trigger token sees the cleared stack. That is right when what sits on
+top of the visible stack is the parent atom the Clear is meant to strip — and wrong
+when the context being **left** has a `meta_scope` or `meta_content_scope` of its
+own, because then those are on top and the Clear hides them instead. The
+non-initial `Pop` counts from the atoms underneath, and the trailing `Restore` puts
+cur's own scope back exactly where the parent's should have been.
+
+Bash `: ~/` is the case, and ST is the oracle
+(`tools/sublime-oracle/probes/bash_tilde.probe`): the `/` comes out
+
+```
+source.shell.bash meta.function-call.arguments.shell meta.string.glob.shell string.unquoted.shell
+```
+
+where this parser gave `meta.interpolation.tilde.shell` — the tilde
+interpolation's own scope, left behind by the swap. The predicate is shared by
+both phases, so narrowing it in the initial phase moves the Clear to the
+non-initial one and nothing else has to change. Upstream's **#669**.
+
+**ShellScript 769 → 185 failing assertions.** Nothing else moved, and Lisp's
+`defun` and Makefile's `set: [value-to-be-defined, eat-whitespace-then-pop]` —
+the two shapes the comments at that site warn about — stay at zero.
+
+**Its guard is the corpus, not a unit test, and that is worth knowing.** Three
+attempts at a minimal reproduction all passed *with the fix removed*: a synthetic
+three-context version of the shape, `: ~/` against the real Bash definition, and
+one of the corpus's own failing lines. So the bug needs more of Bash's tilde
+machinery than #669's description suggests, and a test that cannot fail is worse
+than none — it was deleted rather than kept. What guards this change is the named
+marker in `the_vendored_parser_is_still_patched` and ShellScript's number.
 
 ## Upstream's tracker: issue #631 and the stack under it
 
@@ -1090,11 +1124,16 @@ across a line boundary. It is not upstream's replay cluster that is wrong for us
 - [x] **Consume `replayed` in the conformance harness.** Done, and it needed a
       parser change to be *possible* — see change 8. **2,995 → 1,587 failures,
       99.41% → 99.69%.**
-- [ ] **The old note said "expect the remaining 2,995 to fall a long way", and it
-      did. What is left is 1,587**, and the two biggest, ShellScript's 769 and
-      C#'s 263, have not been looked at since. ShellScript still has the one
-      scope-stack divergence at `syntax_test_scope.bash:4911`, so part of its 769
-      is still artefact.
+- [x] **ShellScript, and the divergence with it.** Applying the corrections made
+      `syntax_test_scope.bash:4911`'s over-pop go away on its own — it was an
+      artefact of the uncorrected reading, which is why the ordering fix tried
+      against it never worked. Then change 9 took the rest: **893 → 769 → 185**,
+      and **no file in the corpus diverges any more.**
+- [ ] **What is left is 1,003**, and the shape of it has changed: no artefacts, no
+      divergences, and the biggest single block is C#'s 263, which has never been
+      looked at. Then JavaScript 230 (still not attributable — the TypeScript
+      definition differs from ST's and ST fails that file), ShellScript 185,
+      Rails 88, LaTeX 76, ASP 71, Python 46, Haskell 43.
 - [ ] ~~Consume `replayed` in the conformance harness, and measure again before
       anything else.~~ This is Phase 0's lesson for the third time: the number is
       not what it looks like. The work is real — assertions about a line cannot be
@@ -1249,7 +1288,7 @@ of 4911), so its `Restore` never pairs with the unwinding that over-pops.
    the commit. Name what changed.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the eight changes **by hand**, reading them out of this file. By
+3. Re-apply the nine changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because

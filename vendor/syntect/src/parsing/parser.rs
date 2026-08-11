@@ -1705,7 +1705,32 @@ impl ParseState {
                         // eat-whitespace-then-pop]` relies on Clear eating
                         // the last-pushed mcs atom, which Restore then
                         // replaces when eat-whitespace-then-pop pops.
-                        let single_context_set_clear = is_set && context_refs.len() == 1;
+                        // TEXT-EDITOR FORK: not when the context being *left*
+                        // carries meta scopes of its own.
+                        //
+                        // Emitting the target's Clear here is right when the
+                        // visible top of the stack is the parent atom the Clear is
+                        // meant to strip. When `cur_context` has a `meta_scope` or
+                        // `meta_content_scope`, that is what sits on top instead,
+                        // so the Clear hides *those*; the non-initial `Pop` below
+                        // then takes its count from the atoms underneath them, and
+                        // the trailing `Restore` puts cur's own meta scope back —
+                        // exactly where the parent's atom should have been.
+                        //
+                        // Bash `: ~/` is the case. ST scopes the `/` as
+                        // `meta.string.glob.shell string.unquoted.shell`; this
+                        // emitted `meta.interpolation.tilde.shell
+                        // string.unquoted.shell`, the tilde interpolation's own
+                        // scope left behind by that swap. Asked of ST directly,
+                        // `tools/sublime-oracle/probes/bash_tilde.probe`.
+                        //
+                        // Deferring it to the non-initial phase is enough: the two
+                        // phases share this predicate, and the one that does not
+                        // emit here emits there. Upstream's #669.
+                        let single_context_set_clear = is_set
+                            && context_refs.len() == 1
+                            && cur_context.meta_scope.is_empty()
+                            && cur_context.meta_content_scope.is_empty();
                         for r in context_refs.iter() {
                             let ctx = r.resolve(syntax_set)?;
 
@@ -1863,7 +1888,13 @@ impl ParseState {
                             // placed just before that context's own mcs/ms
                             // pushes so it strips the previous iteration's
                             // last-pushed atom, matching Sublime's semantics.
-                            let single_context_set_clear = is_set && context_refs.len() == 1;
+                            // The same predicate as the initial phase, so
+                            // whichever phase does not emit the Clear, the other
+                            // one does — see the reasoning there.
+                            let single_context_set_clear = is_set
+                                && context_refs.len() == 1
+                                && cur_context.meta_scope.is_empty()
+                                && cur_context.meta_content_scope.is_empty();
                             let mut prev_embed_scope_replaces = false;
                             for r in context_refs.iter() {
                                 let ctx = r.resolve(syntax_set)?;

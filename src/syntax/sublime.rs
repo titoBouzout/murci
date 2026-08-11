@@ -1607,6 +1607,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "pub replayed: Vec<(usize, Vec<(usize, ScopeStackOp)>)>",
             ),
+            (
+                "a single-context set deferring its Clear past the leaving meta scopes",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "&& cur_context.meta_content_scope.is_empty();",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1630,7 +1635,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 14,
+            marked >= 15,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
