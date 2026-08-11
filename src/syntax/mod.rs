@@ -439,7 +439,10 @@ impl Language {
             Language::Json => "JSON",
             Language::JavaScript => "JavaScript",
             Language::TypeScript => "TypeScript",
-            Language::Tsx => "TypeScriptReact",
+            // Sublime's own, which is called this. `bat` curates one called
+            // `TypeScriptReact` for the same scope, and that one is dropped on
+            // the way in because Sublime answers for `source.tsx`.
+            Language::Tsx => "TSX",
             Language::Python => "Python",
             Language::Toml => "TOML",
             Language::Html => "HTML",
@@ -453,7 +456,7 @@ impl Language {
             Language::Ruby => "Ruby",
             Language::Php => "PHP",
             Language::Lua => "Lua",
-            Language::Bash => "Bourne Again Shell (bash)",
+            Language::Bash => "Bash",
             Language::Yaml => "YAML",
         })
     }

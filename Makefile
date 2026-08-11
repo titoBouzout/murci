@@ -57,8 +57,10 @@ clipboard:
 
 # Ask upstream what it has now.
 #
-# `build.rs` compiles Sublime's own syntax definitions into the binary, and
-# caches the download in `.syntaxes/` keyed by the commit it came from. Cargo
+# `build.rs` compiles Sublime's own syntax definitions into the binary, along
+# with the third-party ones `bat` curates for the languages Sublime ships none
+# of, and caches both downloads in `.syntaxes/`, each keyed by the commit it
+# came from — which is why there are two stamps to remove here. Cargo
 # re-runs a build script only when something it named changes, so an ordinary
 # build never goes near the network — and never notices that upstream moved.
 # Removing the stamp is what says "look again": the next build checks, fetches
@@ -68,7 +70,7 @@ clipboard:
 # Code -> Update Sublime Syntaxes... — that writes them into `user/syntaxes/`,
 # where they are read at startup instead of compiled in.
 syntaxes:
-	rm -f .syntaxes/stamp
+	rm -f .syntaxes/stamp .syntaxes/extra-stamp
 	$(CARGO) build --release
 
 # What a line of colouring costs. Release, because a debug build measures the

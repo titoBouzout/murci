@@ -115,9 +115,4 @@ syntect = { version = "5.3.0", default-features = false, features = [
     "regex-onig",
     "dump-create",
 ] }
-# Read once, here, and never at runtime: `build.rs` takes the definitions
-# `bat` curates for the languages Sublime ships none for, moves them into the
-# set it is compiling, and dumps the two as one. The binary carries that dump
-# and no longer carries this crate's.
-two-face = { version = "0.5.1", default-features = false, features = ["syntect-onig"] }
 yaml-rust = "0.4.5"

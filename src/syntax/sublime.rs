@@ -27,23 +27,21 @@ use rustc_hash::FxHashMap;
 use super::Language;
 
 /// The whole syntax set, compiled into the binary by `build.rs`: Sublime's own
-/// definitions and, underneath them, the third-party ones `two-face` carries
-/// for the languages Sublime ships none for. See that file for where they come
-/// from, why they are one set, and how a build with no network still produces
-/// one.
+/// definitions and, underneath them, the third-party ones `bat` curates for the
+/// languages Sublime ships none for. See that file for where they come from,
+/// why they are one set, and how a build with no network still produces one.
 static COMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sublimehq.packdump"));
 
 // `SYNTECT_UPTO`: where `syntect`'s own end — Plain Text, which is built in
 // code rather than read from a definition anybody wrote.
 //
 // `SUBLIME_FROM`: where Sublime's own definitions start in the set. Everything
-// between the two is `two-face`'s, everything after it is the user's. Written
+// between the two is the third-party set's, everything after it is the user's. Written
 // by `build.rs`, which is the only thing that knows the order it added them in.
 //
 // `VERSIONS`: the `version:` each of them declared, in the same order. It is
-// here rather than in the dump because a dump is `bincode` and one of the
-// dumps this build reads is `two-face`'s, written against a `SyntaxReference`
-// without the field.
+// here rather than in the dump because `SyntaxReference::version` is
+// `#[serde(skip)]` — see the field, and `vendor/syntect/FORK.md`.
 include!(concat!(env!("OUT_DIR"), "/boundary.rs"));
 
 /// What the build made of them: the commit, the counts, and every definition
@@ -77,8 +75,8 @@ pub fn counted(what: &str) -> usize {
 /// has none, says so on the way past.
 ///
 /// A machine with no network and no cache builds a working editor out of
-/// `two-face`'s definitions alone: that is what the fallback is for, and it
-/// is the right answer there. What was not right is that seven tests about
+/// whatever is cached, down to Plain Text alone: that is what the fallback is
+/// for, and it is the right answer there. What was not right is that seven tests about
 /// Sublime's definitions then failed, with messages that never mentioned the
 /// network — a fresh clone behind a firewall, or CI with a wiped cache, got a
 /// red `cargo test`, and the messages talked about a missing
@@ -88,7 +86,7 @@ pub fn counted(what: &str) -> usize {
 /// So those seven ask this first. It is not a weaker test: on a machine where
 /// there is something to assert they assert exactly what they did, and on one
 /// where there is not they say the reason out loud. The tests that hold either
-/// way — a language `two-face` supplies, the tier order among what is there,
+/// way — a language the third-party set supplies, the tier order among what is there,
 /// the merged user folder — do not ask, and still run.
 #[cfg(test)]
 pub fn without_sublimes_definitions(test: &str) -> bool {
@@ -97,7 +95,7 @@ pub fn without_sublimes_definitions(test: &str) -> bool {
     }
     eprintln!(
         "{test}: nothing to test — this build fetched none of Sublime's \
-         definitions and the set is `two-face`'s alone. The editor is fine \
+         definitions and the set is the third-party one alone. The editor is fine \
          like this; run `make syntaxes` on a machine with a network to get \
          the rest. The build said:\n{REPORT}"
     );
@@ -121,7 +119,7 @@ pub struct Resolved<'a> {
 /// read in one go.
 ///
 /// The order inside it is load-bearing and is decided by `build.rs`:
-/// `two-face`'s definitions first, Sublime's on top of them, and the user's —
+/// the third-party definitions first, Sublime's on top of them, and the user's —
 /// if they keep any — appended last. That is the order `syntect` resolves a
 /// `scope:` reference in, since `find_id` takes the last syntax that answers;
 /// so Sublime's HTML embedding `scope:source.js` reaches Sublime's JavaScript,
@@ -135,18 +133,19 @@ pub struct Resolved<'a> {
 ///
 /// Four answers, and they are four different projects with four different ideas
 /// of how current a language is: Sublime's own, fetched at build time; the
-/// third-party ones `two-face` curates for the languages Sublime ships none
-/// for; `syntect`'s own; and a file the user dropped in. Two of them can carry
-/// a definition for the same language, and which one is colouring a file is
-/// exactly the question somebody opening this menu is asking.
+/// third-party ones `bat` curates for the languages Sublime ships none for,
+/// fetched from the repositories it pins; `syntect`'s own; and a file the user
+/// dropped in. Two of them can carry a definition for the same language, and
+/// which one is colouring a file is exactly the question somebody opening this
+/// menu is asking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
     /// A file of the user's own, from `<install>/user/syntaxes/`.
     User,
     /// <https://github.com/sublimehq/Packages>, fetched by `build.rs`.
     Sublime,
-    /// The third-party definitions `two-face` carries.
-    TwoFace,
+    /// The third-party definitions `bat` curates, from their own repositories.
+    Bat,
     /// Built into `syntect`: Plain Text, and nothing else.
     Syntect,
 }
@@ -160,7 +159,7 @@ impl Source {
         match self {
             Source::User => "user: ",
             Source::Sublime => "ST: ",
-            Source::TwoFace => "two-face: ",
+            Source::Bat => "bat: ",
             Source::Syntect => "syntect: ",
         }
     }
@@ -283,7 +282,7 @@ impl Syntaxes {
     ///
     /// One row per *name*, and where two sources answer to the same one the row
     /// is the source that would actually win the lookup — [`Syntaxes::tiers`]
-    /// says which, and a menu offering `two-face: JavaScript` that then colours
+    /// says which, and a menu offering `bat: JavaScript` that then colours
     /// the file with Sublime's would be the row lying about itself.
     pub fn names(&self) -> Vec<SyntaxName> {
         let mut names: Vec<(usize, SyntaxName)> = self
@@ -305,7 +304,7 @@ impl Syntaxes {
         // find — the tier first, and inside a tier the lower index, which is
         // what `first` takes. So the row `dedup_by` keeps is the row that
         // answers. `Plain Text` is the case that makes this more than
-        // pedantry: `syntect`'s own and `two-face`'s are in the same tier, and
+        // pedantry: `syntect`'s own and the third-party one's are in the same tier, and
         // the one that wins is the one that was added first.
         names.sort_unstable_by(|(a_at, a), (b_at, b)| {
             (a.name.to_lowercase(), self.tier_rank(*a_at), *a_at).cmp(&(
@@ -333,7 +332,7 @@ impl Syntaxes {
         match at {
             _ if at >= self.user_from => Source::User,
             _ if at >= SUBLIME_FROM => Source::Sublime,
-            _ if at >= SYNTECT_UPTO => Source::TwoFace,
+            _ if at >= SYNTECT_UPTO => Source::Bat,
             _ => Source::Syntect,
         }
     }
@@ -395,9 +394,9 @@ impl Syntaxes {
         match self.source_at(self.index_of(found)) {
             Source::User => "user",
             Source::Sublime => "sublime",
-            // Plain Text is `syntect`'s and sits under `two-face`'s, in the
-            // same tier as far as a lookup is concerned.
-            Source::TwoFace | Source::Syntect => "two-face",
+            // Plain Text is `syntect`'s and sits under the third-party ones,
+            // in the same tier as far as a lookup is concerned.
+            Source::Bat | Source::Syntect => "third-party",
         }
     }
 
@@ -1061,24 +1060,24 @@ mod tests {
         assert!(checked > 300, "only {checked} definitions in the set");
     }
 
-    /// And the renumbered ones still colour what they are for.
+    /// And the third-party ones still colour what they are for.
     ///
     /// The test above would pass on a set where every reference happened to
     /// resolve to *something*. This one says the something is right: a
-    /// language `two-face` supplies has to come out with its own scopes, and
+    /// language Sublime ships none of has to come out with its own scopes, and
     /// one that embeds another has to reach it.
     #[test]
-    fn the_definitions_that_were_renumbered_still_work() {
+    fn the_third_party_definitions_still_work() {
         let syntaxes = syntaxes();
         let cases: [(&str, Language, &str, &str); 4] = [
             ("a.zig", Language::PlainText, "const x = 1;\n", "source.zig"),
-            ("a.kt", Language::PlainText, "val x = \"s\"\n", "source.Kotlin"),
+            ("a.kt", Language::PlainText, "val x = \"s\"\n", "source.kotlin"),
             ("a.scss", Language::PlainText, "$a: red;\n", "source.scss"),
             ("a.nix", Language::PlainText, "{ a = 1; }\n", "source.nix"),
         ];
         for (file, language, source, root) in cases {
             let found = syntaxes.resolve(None, language, Some(Path::new(file)), "");
-            assert_eq!(syntaxes.tier_of(&found), "two-face", "{file}");
+            assert_eq!(syntaxes.tier_of(&found), "third-party", "{file}");
             let mut state = syntect::parsing::ParseState::new(found.syntax);
             let mut stack = ScopeStack::new();
             let ops = state.parse_line(source, found.set).expect("parses");
@@ -1152,16 +1151,17 @@ mod tests {
             "only {} came from Sublime",
             total - underneath
         );
-        // Some definitions *are* carried twice: `build.rs` drops the ones
-        // Sublime also has, but keeps any that something else still points
-        // at — `two-face`'s Vue embeds `two-face`'s HTML by a reference that
-        // was baked into an index long before we saw it, and there is no
-        // re-pointing it at Sublime's copy, whose contexts are numbered
-        // differently.
+        // No name is carried twice. It used to be: the third-party set arrived
+        // as a linked dump, and a definition of its that another one pointed
+        // at by index had to be kept even where Sublime answered for the same
+        // language, because there was no re-pointing a baked-in index at
+        // Sublime's copy. Read from YAML there is nothing baked in, so the
+        // ones Sublime answers for are simply never staged.
         //
-        // What must hold is that none of them is ever the answer to a lookup.
-        // That is the whole of what the tiers are for, and it is the thing
-        // that would break silently if the order in `build.rs` moved.
+        // The assertion is kept the other way round, and the loop under it
+        // with it: if a duplicate ever comes back, it must still lose every
+        // lookup. That is the whole of what the tiers are for, and it is the
+        // thing that would break silently if the order in `build.rs` moved.
         let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for syntax in syntaxes.set().syntaxes() {
             *seen.entry(syntax.name.as_str()).or_default() += 1;
@@ -1172,8 +1172,8 @@ mod tests {
             .map(|(name, _)| *name)
             .collect();
         assert!(
-            !doubled.is_empty(),
-            "no duplicates at all — has the merge stopped happening?"
+            doubled.is_empty(),
+            "{doubled:?} are in the set twice — one definition per language was the point"
         );
         for name in doubled {
             let found = syntaxes
@@ -1372,12 +1372,17 @@ mod tests {
                 .all(|syntax| syntax.version == 1 || syntax.version == 2),
             "a version nobody has defined got in"
         );
-        // `two-face`'s are version 1: `bat` built that dump against the
-        // version 1 semantics, whatever the definitions said at the time.
-        let older = &syntaxes.set().syntaxes()[..SUBLIME_FROM];
+        // The third-party ones say for themselves now, and some of them say
+        // 2 — they are read from YAML like Sublime's, so `version:` reaches
+        // the parser rather than being whatever a dump was built against.
+        // That is the point of fetching them as source, and this is where it
+        // shows: nothing in this range is allowed to be a version *nobody*
+        // declared, and the range is not allowed to be empty.
+        let older = &syntaxes.set().syntaxes()[SYNTECT_UPTO..SUBLIME_FROM];
+        assert!(!older.is_empty(), "no third-party definitions in the set");
         assert!(
-            older.iter().all(|syntax| syntax.version == 1),
-            "a definition from two-face claims to be version 2"
+            older.iter().all(|syntax| syntax.version == 1 || syntax.version == 2),
+            "a third-party definition came out with a version nobody declared"
         );
 
         // And through the user's folder, which is the other dump. The
@@ -1568,7 +1573,7 @@ mod tests {
         ] {
             let found = syntaxes.resolve(None, Language::PlainText, Some(Path::new(file)), "");
             assert_eq!(found.syntax.name, expected, "{file}");
-            assert_eq!(syntaxes.tier_of(&found), "two-face", "{file}");
+            assert_eq!(syntaxes.tier_of(&found), "third-party", "{file}");
         }
     }
 
@@ -2680,8 +2685,8 @@ mod list_tests {
             .find(|n| &*n.name == "Plain Text")
             .expect("Plain Text is in the list");
         assert_eq!(plain.source, Source::Syntect);
-        // Sublime ships JavaScript and `two-face` does not get to answer for
-        // it; it ships nothing for Zig, so that one is `two-face`'s. Both hold
+        // Sublime ships JavaScript and the third-party set does not get to
+        // answer for it; it ships nothing for Zig, so that one is `bat`'s. Both hold
         // only where upstream was actually fetched — a build with no network
         // has neither.
         if super::REPORT.contains("definitions=0") {
@@ -2689,7 +2694,35 @@ mod list_tests {
         }
         let of = |name: &str| names.iter().find(|n| &*n.name == name).map(|n| n.source);
         assert_eq!(of("JavaScript"), Some(Source::Sublime));
-        assert_eq!(of("Zig"), Some(Source::TwoFace));
+        assert_eq!(of("Zig"), Some(Source::Bat));
+    }
+
+    /// The languages Sublime ships nothing for are still here.
+    ///
+    /// These used to arrive as a `bincode` dump from the `two-face` crate, and
+    /// they now arrive as YAML from the repositories `bat` pins — which is what
+    /// freed the parser underneath from having to keep the shape that dump was
+    /// written in. The list is what somebody would notice losing: a Dockerfile,
+    /// a `Cargo.toml`, a Svelte component. If one of them stops being fetched,
+    /// it comes out as plain text and nothing else says so.
+    #[test]
+    fn the_languages_sublime_ships_none_of_are_still_here() {
+        let syntaxes = super::Syntaxes::load();
+        let names = syntaxes.names();
+        for name in [
+            "CMake", "CoffeeScript", "Crystal", "Dart", "Dockerfile", "DotENV", "Elixir",
+            "Elm", "Fortran (Modern)", "GDScript (Godot Engine)", "GLSL", "GraphQL",
+            "Julia", "Kotlin", "Less", "Lean 4", "nginx", "Nim", "Nix", "Odin",
+            "Protocol Buffer", "Puppet", "QML", "Racket", "SCSS", "Solidity", "Svelte",
+            "Swift", "SystemVerilog", "TOML", "Terraform", "Typst", "VimL",
+            "Vue Component", "WGSL", "Zig",
+        ] {
+            assert!(
+                names.iter().any(|n| &*n.name == name),
+                "no `{name}` in the set — {} definitions from the third-party folder",
+                crate::syntax::sublime::counted("third-party")
+            );
+        }
     }
 
     /// A name two sources answer to is offered once, as the source that wins.

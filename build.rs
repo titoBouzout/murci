@@ -1,7 +1,7 @@
 //! Compiles the syntax set into the binary, from Sublime Text's own
 //! definitions.
 //!
-//! `syntect` ships a set, and `two-face` ships a wider one on top of it, but
+//! `syntect` ships a set, and `two-face` shipped a wider one on top of it, but
 //! both are snapshots: they are cut when a release of those crates is cut, and
 //! the definitions themselves move far more often than that. Sublime's are
 //! maintained at <https://github.com/sublimehq/Packages> and are the ones the
@@ -12,29 +12,36 @@
 //! linking six thousand contexts happens here, once, and starting the editor
 //! is a `bincode` read of a few milliseconds.
 //!
-//! `two-face`'s definitions go in the same dump, after Sublime's: Sublime ships
-//! none for Zig, Nix, Kotlin, Swift, Terraform, Svelte or a hundred other
-//! things, and those are the third-party ones `bat` curates. The ones Sublime
-//! *does* ship are dropped on the way in — carrying two copies of JavaScript
-//! is a megabyte of binary and a second answer to every lookup — so what comes
-//! out is one set with one definition per language, Sublime's wherever there
-//! is a choice.
+//! Sublime ships none for Zig, Nix, Kotlin, Swift, Terraform, Svelte or a
+//! hundred other things, so a second set goes in the same dump underneath
+//! theirs: the third-party definitions `bat` curates, fetched from `bat` the
+//! same way Sublime's are fetched from `sublimehq`. The ones Sublime *does*
+//! ship are dropped on the way in — carrying two copies of JavaScript is a
+//! megabyte of binary and a second answer to every lookup — so what comes out
+//! is one set with one definition per language, Sublime's wherever there is a
+//! choice.
 //!
-//! One set rather than two on purpose. Two meant two dumps read at startup,
-//! two answers to keep in a precedence order, and a definition of the user's
-//! that could only `include` from the one it was merged into. It also meant
-//! `two-face`'s dump had to keep the shape an unmodified `syntect` wrote it
-//! in, which is what blocked adding anything to a serialized type. Read here,
-//! and the fork is free.
+//! **From their YAML, never from a dump.** `two-face` publishes that same
+//! curation as a `bincode` dump built by an unmodified `syntect`, which is
+//! where these used to come from, and it was a rope tying the parser's
+//! serialized types to whatever shape that crate's `syntect` wrote them in: a
+//! field added to `Context` or a variant inserted into `MatchOperation` made
+//! the dump unreadable, which is what stood between this editor and every
+//! correction upstream has made since 5.3.0. Read as YAML there is nothing to
+//! be compatible with, and the parser underneath is free to change.
+//!
+//! One set rather than two, and one dump rather than two: two meant two reads
+//! at startup, two answers to keep in a precedence order, and a definition of
+//! the user's that could only `include` from the one it was merged into.
 //!
 //! ### The network
 //!
-//! A build that cannot reach GitHub is not a build that fails. The download is
-//! cached in `.syntaxes/` beside this file, keyed by the commit it came from,
-//! and a build with a cache and no network uses the cache. A build with
-//! neither says so — one `cargo:warning` — and produces an empty upstream set,
-//! which leaves `two-face` answering for everything, exactly as before this
-//! existed. `TEXTEDITOR_SYNTAXES_OFFLINE=1` skips the check outright.
+//! A build that cannot reach GitHub is not a build that fails. Both downloads
+//! are cached in `.syntaxes/` beside this file, each keyed by the commit it
+//! came from, and a build with a cache and no network uses the cache. A build
+//! with neither says so — one `cargo:warning` — and produces a set with Plain
+//! Text in it and nothing else, which is a working editor that colours
+//! nothing. `TEXTEDITOR_SYNTAXES_OFFLINE=1` skips both checks outright.
 //!
 //! Cargo only re-runs this when this file, `src/syntax/desugar.rs` or the stamp
 //! changes, so an ordinary build never touches the network. `make syntaxes`
@@ -56,6 +63,20 @@ const SOURCE: &str = "https://codeload.github.com/sublimehq/Packages/tar.gz/refs
 /// does not download eight megabytes to find out it has it.
 const REF: &str = "https://api.github.com/repos/sublimehq/Packages/commits/master";
 
+/// The third-party definitions, where they are curated.
+///
+/// `bat` is the project that keeps this list — around eighty `.sublime-syntax`
+/// definitions for the languages Sublime ships none of — and it keeps it as
+/// submodules pinned to a commit each, plus a few dozen files of its own.
+/// Cloning it is how those pins are honoured without asking GitHub about each
+/// of eighty repositories in turn.
+///
+/// `bat`'s own patches under `assets/patches/` are *not* applied. Half of them
+/// work around bugs in `syntect` — one says so in a comment, naming the very
+/// issue this editor's fork exists to fix — and the rest are about how `bat`
+/// renders a file. What is wanted here is the definition its maintainer wrote.
+const EXTRA: &str = "https://github.com/sharkdp/bat";
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/syntax/desugar.rs");
@@ -69,16 +90,23 @@ fn main() {
     let packages = cache.join("Packages");
 
     let fetched = fetch(&cache, &packages, &out);
-    let mut report = vec![fetched];
+    let extra_at = cache.join("extra");
+    let mut report = vec![fetched, fetch_extra(&cache, &extra_at, &out)];
 
     // Flattened and validated into `OUT_DIR`, one file at a time, because
     // `add_from_folder` gives up on the whole folder at the first definition
     // it cannot read — and one definition upstream (`ActionScript`) uses a
     // scope with more atoms than `syntect` can hold. Staging the ones that do
     // load keeps the other 197.
+    //
+    // Sublime's are staged *first*, though they are added to the set second,
+    // because staging is what says which languages Sublime answers for and the
+    // third-party ones are then staged without those. Order of staging is
+    // about knowing; order of adding is about who wins.
     let staged = out.join("packages");
     let _ = std::fs::remove_dir_all(&staged);
-    let (loaded, skipped, mut ours) = stage(&packages, &staged.join("Packages"), &mut report);
+    let (loaded, skipped, mut ours) =
+        stage(&packages, &staged.join("Packages"), &mut report, &|_, _| false);
 
     let mut builder = SyntaxSetBuilder::new();
     // Sublime keeps plain text in the older `.tmLanguage` format, so it is not
@@ -94,30 +122,32 @@ fn main() {
     // where Sublime's begin rather than guessed at as "index zero".
     let syntect_upto = builder.syntaxes().len();
 
-    // `two-face`'s go in *first*, and Sublime's on top of them, because that
-    // is the order `syntect` resolves a `scope:` reference in: `find_id` takes
-    // the last syntax that answers, so that a definition added later can stand
-    // in for one added earlier. Put this way round, `embed: scope:source.js`
+    // The third-party ones go in *first*, and Sublime's on top of them, because
+    // that is the order `syntect` resolves a `scope:` reference in: `find_id`
+    // takes the last syntax that answers, so that a definition added later can
+    // stand in for one added earlier. Put this way round, `embed: scope:source.js`
     // inside Sublime's HTML reaches Sublime's JavaScript; the other way round
-    // it reached `two-face`'s older copy, and C++ asking `source.c` for a
-    // context that copy does not have came out unlinked.
+    // it reached the third-party copy, and C++ asking `source.c` for a context
+    // that copy does not have came out unlinked.
     //
-    // Which is also why the ones Sublime already answers for are dropped here,
-    // by name and by scope, rather than left to lose a lookup.
-    let before = two_face::syntax::extra_newlines().syntaxes().len();
-    let duplicates = two_face::syntax::extra_newlines()
-        .syntaxes()
-        .iter()
-        .filter(|s| ours.contains(&s.name) || ours.contains(&s.scope.build_string()))
-        .count();
-    let extra = builder.append_linked(two_face::syntax::extra_newlines(), |name, scope| {
-        ours.contains(name) || ours.contains(&scope.build_string())
-    });
+    // Which is also why the ones Sublime already answers for never reach the
+    // staging folder at all, by name and by scope, rather than being left to
+    // lose a lookup.
+    let extra_staged = out.join("extra");
+    let _ = std::fs::remove_dir_all(&extra_staged);
+    let (extra, extra_skipped, _) = stage(
+        &extra_at,
+        &extra_staged.join("Packages"),
+        &mut report,
+        &|name, scope| ours.contains(name) || ours.contains(scope),
+    );
+    if extra > 0
+        && let Err(e) = builder.add_from_folder(&extra_staged, true)
+    {
+        println!("cargo:warning=syntaxes: third-party: {e}");
+    }
     report.push(format!(
-        "two-face: {before} definitions, {duplicates} of them Sublime also has, \
-         {} dropped and {} kept because something else needs them",
-        before - extra,
-        duplicates - (before - extra),
+        "third-party: {extra} definitions, {extra_skipped} skipped or already Sublime's"
     ));
     let sublime_from = builder.syntaxes().len();
     if loaded > 0
@@ -138,7 +168,7 @@ fn main() {
     }
     let unlinked = unlinked.len();
     let summary = format!(
-        "{loaded} definitions, {skipped} skipped, {extra} from two-face, \
+        "{loaded} definitions, {skipped} skipped, {extra} third-party, \
          {unlinked} unlinked contexts"
     );
     if skipped > 0 || unlinked > 0 {
@@ -150,10 +180,10 @@ fn main() {
     // so rewording a sentence cannot break a test and a test cannot hold a
     // sentence still. It also says, to anything that asks, whether upstream
     // arrived at all: a machine with no network and no cache builds a set out
-    // of `two-face` alone, and `definitions=0` is how the tests that are about
-    // Sublime's definitions know there are none to be about.
+    // of the third-party set alone, and `definitions=0` is how the tests that
+    // are about Sublime's definitions know there are none to be about.
     report.push(format!(
-        "counts: definitions={loaded} skipped={skipped} from-two-face={extra} \
+        "counts: definitions={loaded} skipped={skipped} third-party={extra} \
          unlinked={unlinked}"
     ));
 
@@ -163,11 +193,11 @@ fn main() {
     // prefer them by name without having to ask each one where it came from.
     //
     // And the `version:` each of them declared, in set order. It travels
-    // beside the dump rather than in it: a dump is `bincode`, so a field added
-    // to `SyntaxReference` cannot be read out of one written before it — and
-    // `two-face`'s dump, read a few lines above, is exactly such a dump. Both
-    // are written as source rather than as data because they are constants the
-    // editor should not have to parse anything to know.
+    // beside the dump rather than in it: `SyntaxReference::version` is
+    // `#[serde(skip)]`, left over from when a dump written by an unmodified
+    // `syntect` had to stay readable. Both are written as source rather than as
+    // data because they are constants the editor should not have to parse
+    // anything to know.
     std::fs::write(
         out.join("boundary.rs"),
         format!(
@@ -190,9 +220,20 @@ fn main() {
 /// `Packages/HTML/HTML.sublime-syntax`, and `syntect` resolves that by
 /// matching the end of the path a file was loaded from. `to` therefore ends in
 /// `Packages/`, and everything keeps the place it had upstream.
+///
+/// `drop_if` is asked about each definition by name and by scope, and the ones
+/// it claims are never written: that is how the third-party set is staged
+/// without the languages Sublime already answers for. It is asked *after* the
+/// definition has been read, because a name is not knowable from a file name —
+/// `cfml.sublime-syntax` is `ColdFusion`.
 type Staged = (usize, usize, std::collections::HashSet<String>);
 
-fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> Staged {
+fn stage(
+    from: &Path,
+    to: &Path,
+    report: &mut Vec<String>,
+    drop_if: &dyn Fn(&str, &str) -> bool,
+) -> Staged {
     if !from.is_dir() {
         return (0, 0, std::collections::HashSet::new());
     }
@@ -229,6 +270,10 @@ fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> Staged {
         // other 197 definitions down with it.
         match SyntaxDefinition::load_from_str(&text, true, file.to_str()) {
             Ok(definition) => {
+                if drop_if(&definition.name, &definition.scope.build_string()) {
+                    skipped += 1;
+                    continue;
+                }
                 ours.insert(definition.name);
                 ours.insert(definition.scope.build_string());
             }
@@ -251,8 +296,8 @@ fn stage(from: &Path, to: &Path, report: &mut Vec<String>) -> Staged {
 /// Brings `.syntaxes/Packages` up to date with upstream, and says what it did.
 ///
 /// Never fatal: everything here is a best effort over a network that may not
-/// be there, and the cache — or, failing that, `two-face` alone — is always a
-/// working answer.
+/// be there, and the cache — or, failing that, the third-party set alone — is
+/// always a working answer.
 fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     let stamp = cache.join("stamp");
     let have = std::fs::read_to_string(&stamp).unwrap_or_default();
@@ -263,7 +308,7 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
     if std::env::var_os("TEXTEDITOR_SYNTAXES_OFFLINE").is_some() {
         return match packages.is_dir() {
             true => format!("offline, cached {have}"),
-            false => "offline with no cache: two-face only".into(),
+            false => "offline with no cache: the third-party set only".into(),
         };
     }
 
@@ -319,7 +364,7 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
         return match packages.is_dir() {
             true => format!("fetch failed ({e}), cached {have}"),
             false => {
-                println!("cargo:warning=syntaxes: {e}; building with two-face's set alone");
+                println!("cargo:warning=syntaxes: {e}; building with the third-party set alone");
                 format!("fetch failed ({e}), no cache")
             }
         };
@@ -374,6 +419,112 @@ fn fetch(cache: &Path, packages: &Path, out: &Path) -> String {
             &want[..want.len().min(12)]
         ),
     }
+}
+
+/// Brings `.syntaxes/extra` up to date with `bat`'s curation, and says what it
+/// did.
+///
+/// Eighty-odd definitions for the languages Sublime ships none of, each
+/// maintained in a repository of its own and pinned by `bat` to a commit. That
+/// pinning is the reason this is a `git clone` and not eighty downloads: one
+/// command honours eighty pins, and asking GitHub about eighty repositories one
+/// at a time is both slower and rate-limited. `01_Packages` is left
+/// uninitialised — it is Sublime's own, which [`fetch`] already has, and it is
+/// the largest submodule of the lot.
+///
+/// What is kept is the YAML and nothing else: the clone is a few hundred
+/// megabytes of repositories carrying documentation, screenshots and tests,
+/// and what this build needs out of it is around eighty files of a few
+/// kilobytes each. So the clone goes in `OUT_DIR` and is deleted, and the cache
+/// holds the definitions alone.
+///
+/// Never fatal, like [`fetch`]: no network and no cache means a set without
+/// these languages in it, which is an editor that colours a `.zig` file as
+/// plain text — not a build that fails.
+fn fetch_extra(cache: &Path, extra: &Path, out: &Path) -> String {
+    let stamp = cache.join("extra-stamp");
+    let have = std::fs::read_to_string(&stamp).unwrap_or_default();
+    let have = have.trim().to_string();
+    let short = |sha: &str| sha[..sha.len().min(12)].to_string();
+
+    if std::env::var_os("TEXTEDITOR_SYNTAXES_OFFLINE").is_some() {
+        return match extra.is_dir() {
+            true => format!("third-party: offline, cached {}", short(&have)),
+            false => "third-party: offline with no cache, none of them".into(),
+        };
+    }
+
+    // Forty characters rather than the clone, for the same reason `fetch` asks
+    // for a commit before it asks for a tarball.
+    let want = run(Command::new("git").args(["ls-remote", EXTRA, "HEAD"]))
+        .unwrap_or_default()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    if !want.is_empty() && want == have && extra.is_dir() {
+        return format!("third-party: up to date at {}", short(&want));
+    }
+
+    let work = out.join("bat");
+    let _ = std::fs::remove_dir_all(&work);
+    let at = work.to_string_lossy().into_owned();
+    let cloned = run(Command::new("git").args([
+        "clone",
+        "--quiet",
+        "--depth=1",
+        EXTRA,
+        &at,
+    ]))
+    .and_then(|_| {
+        run(Command::new("git").args([
+            "-C",
+            &at,
+            "submodule",
+            "update",
+            "--init",
+            "--quiet",
+            "--depth=1",
+            "--",
+            "assets/syntaxes/02_Extra",
+        ]))
+    });
+    if let Err(e) = cloned {
+        let _ = std::fs::remove_dir_all(&work);
+        return match extra.is_dir() {
+            true => format!("third-party: fetch failed ({e}), cached {}", short(&have)),
+            false => {
+                println!("cargo:warning=syntaxes: {e}; building without the third-party set");
+                format!("third-party: fetch failed ({e}), no cache")
+            }
+        };
+    }
+
+    // Only the YAML, and only after the clone succeeded: the cache is replaced
+    // when there is something to replace it with. `.tmLanguage` files are left
+    // where they are — `add_from_folder` reads `.sublime-syntax` and nothing
+    // else, which is also what `bat` builds from.
+    let from = work.join("assets/syntaxes/02_Extra");
+    let mut files = Vec::new();
+    collect(&from, &mut files);
+    let _ = std::fs::remove_dir_all(extra);
+    for file in &files {
+        let Ok(rel) = file.strip_prefix(&from) else {
+            continue;
+        };
+        let target = extra.join(rel);
+        if let Some(dir) = target.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::copy(file, &target);
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    let _ = std::fs::write(&stamp, format!("{want}\n"));
+    format!(
+        "third-party: fetched {} definitions at {}",
+        files.len(),
+        short(&want)
+    )
 }
 
 /// Upstream's syntax tests: a file of sample code per language, with the

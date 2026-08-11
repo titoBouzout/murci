@@ -500,10 +500,10 @@ fn syntax_menu(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Actio
 /// rows the pointer can see and nothing else.
 ///
 /// Every row says where its definition came from — `ST: JavaScript`,
-/// `two-face: Zig`, `user: Foo` — because the name alone does not, and which
+/// `bat: Zig`, `user: Foo` — because the name alone does not, and which
 /// project's idea of a language is colouring a file is the question this menu
 /// exists to answer. The filter above matches against that whole caption, so
-/// `two-face` is a query like any other.
+/// `bat` is a query like any other.
 fn list(
     state: &AppState,
     ui: &mut egui::Ui,
@@ -793,8 +793,8 @@ mod tests {
     }
 
     /// The filter matches against the whole row — the source as well as the
-    /// name — which is what makes "everything two-face answers for" a query
-    /// somebody can type.
+    /// name — which is what makes "everything the third-party set answers for"
+    /// a query somebody can type.
     ///
     /// It is the palette's own matcher, so what it scores is already tested;
     /// what is tested here is that the string the rows are matched against is
@@ -802,12 +802,12 @@ mod tests {
     #[test]
     fn the_filter_matches_the_source_as_well_as_the_name() {
         use crate::ui::palette::score;
-        let rows = ["ST: JavaScript", "two-face: Zig", "user: Foo"];
+        let rows = ["ST: JavaScript", "bat: Zig", "user: Foo"];
         let kept = |query: &str| -> Vec<&str> {
             rows.iter().copied().filter(|row| score(query, row).is_some()).collect()
         };
-        assert_eq!(kept("two-face"), ["two-face: Zig"]);
-        assert_eq!(kept("zig"), ["two-face: Zig"]);
+        assert_eq!(kept("bat"), ["bat: Zig"]);
+        assert_eq!(kept("zig"), ["bat: Zig"]);
         assert_eq!(kept("user"), ["user: Foo"]);
         assert_eq!(kept(""), rows);
         assert!(kept("nothing like this").is_empty());
@@ -815,7 +815,7 @@ mod tests {
         // ranked, and "ST: JavaScript" is what somebody typing `javascript`
         // means.
         assert!(
-            score("javascript", "ST: JavaScript") > score("javascript", "two-face: Zig"),
+            score("javascript", "ST: JavaScript") > score("javascript", "bat: Zig"),
             "the name has to outrank a coincidence in the prefix"
         );
     }
