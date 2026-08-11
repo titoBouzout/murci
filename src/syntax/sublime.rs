@@ -1597,6 +1597,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
                 "path_syntaxes.iter().rev()",
             ),
+            (
+                "the Restore before the Pop when a `pop: N + set:` unwinds more than one frame",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "let restore_first = restore && set_pop_count > 1",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1620,7 +1625,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 11,
+            marked >= 12,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -2510,6 +2515,63 @@ contexts:
         assert!(
             seen.iter().any(|s| s.contains("keyword.up")),
             "the line stopped at the fail: {seen:?}"
+        );
+    }
+
+    /// `clear_scopes` is applied before the meta scopes, so a `pop: N + set:`
+    /// restores before it pops.
+    ///
+    /// Sublime documents the order — `clear_scopes` "is applied before
+    /// `meta_scope` and `meta_content_scope`" — and the parser counts each
+    /// unwound frame's *full* meta scopes when it pops them. With a
+    /// `clear_scopes:` on the context being left, part of that total is in
+    /// `clear_stack` rather than on the live stack, so popping the full count
+    /// takes atoms from frames *below* the ones being popped.
+    ///
+    /// This is the shape Batch File hits, minus the batch: three frames, the
+    /// innermost clearing a scope, and a rule that pops two of them and sets a
+    /// third. `meta.command` belongs to the outermost frame, which is not being
+    /// popped, and it is what an over-pop eats.
+    #[test]
+    fn a_pop_n_set_restores_cleared_scopes_before_it_pops() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: PopSet
+scope: source.popset
+version: 2
+file_extensions: [popset]
+contexts:
+  main:
+    - match: 'c'
+      scope: keyword.open
+      push: outer
+  outer:
+    - meta_content_scope: meta.command
+    - match: 's'
+      push: mid
+  mid:
+    - meta_content_scope: meta.mid
+    - match: 'q'
+      push: inner-end
+  inner-end:
+    - clear_scopes: 1
+    - match: '"'
+      scope: punctuation.end
+      pop: 2
+      set: tail
+  tail:
+    - match: 'T+'
+      scope: variable.tail
+"#]);
+        let seen = scopes(&set, "PopSet", "csq\"TTT\n");
+        let tail: Vec<_> = seen.iter().filter(|s| s.contains("variable.tail")).collect();
+        assert!(!tail.is_empty(), "the tail was never reached: {seen:?}");
+        // The outermost frame was not popped, so its `meta_content_scope` is
+        // still on the stack over the tail. Without the Restore-before-Pop it is
+        // what the over-pop consumed.
+        assert!(
+            tail.iter().all(|s| s.contains("meta.command")),
+            "the frame below the popped ones lost its meta_content_scope: {tail:?}"
         );
     }
 

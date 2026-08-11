@@ -1702,6 +1702,44 @@ impl ParseState {
                             }
                         }
 
+                        // TEXT-EDITOR FORK: for `pop: N + set:` with N > 1, the
+                        // Restore comes *before* the Pop.
+                        //
+                        // Sublime documents the order: `clear_scopes` "is applied
+                        // before `meta_scope` and `meta_content_scope`". So by the
+                        // time the meta scopes of the frames being unwound are
+                        // accounted for, the atoms `clear_scopes` took must be
+                        // back where they were — and `num_to_pop` above counts
+                        // each frame's *full* `meta_scope` + `meta_content_scope`,
+                        // which is what those frames pushed before anything was
+                        // cleared. With a `clear_scopes:` on the leaving context,
+                        // part of that total is sitting in `clear_stack` rather
+                        // than on the live stack, so a Pop of the full count eats
+                        // that many *live* atoms and takes them from frames below
+                        // the ones being popped.
+                        //
+                        // Batch File is where it shows: `cmd-set-quoted-value-
+                        // inner-end` has `clear_scopes: 1` and fires
+                        // `pop: 2, set: ignored-tail-outer`, and every
+                        // `set "var"=...` line lost `meta.command.set.dosbatch`
+                        // over its trailing content — 231 failing assertions in
+                        // one file, the whole of that language's failures.
+                        //
+                        // Plain `set:` keeps Pop-then-Restore. There is nothing
+                        // below its single frame for an over-Pop to reach, and the
+                        // order there is load-bearing the other way: the restored
+                        // atoms are meant to land *below* the target's upcoming
+                        // meta_scope push, which is what
+                        // `v2_set_to_target_with_clear_scopes_clears_parent_meta_content_scope`
+                        // (the Lisp `defun` shape) pins.
+                        //
+                        // This is upstream's #646, taken alone.
+                        let restore = is_set && cur_context.clear_scopes.is_some();
+                        let restore_first = restore && set_pop_count > 1;
+                        if restore_first {
+                            ops.push((index, ScopeStackOp::Restore));
+                        }
+
                         // do all the popping as one operation
                         if num_to_pop > 0 {
                             ops.push((index, ScopeStackOp::Pop(num_to_pop)));
@@ -1711,7 +1749,7 @@ impl ParseState {
                         // cur.meta_scope and the initial phase's target.meta_scope
                         // push have been popped off. The restored atoms land below
                         // the target's upcoming meta_scope / meta_content_scope push.
-                        if is_set && cur_context.clear_scopes.is_some() {
+                        if restore && !restore_first {
                             ops.push((index, ScopeStackOp::Restore));
                         }
 

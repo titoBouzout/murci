@@ -2,7 +2,7 @@
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
 last one is 5.3.0 and everything below is the reason that matters — with
-**five changes**, all in `src/parsing/` and one of them a five-line addition to
+**six changes**, all in `src/parsing/` and one of them a five-line addition to
 `src/dumps.rs`. Everything else is upstream byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
 reference test data this copy does not carry.
@@ -193,6 +193,42 @@ unresolved rather than how many.
 warning that fires is theirs, and nothing about it is specific to this editor.
 Still absent from their tracker as of the reading below; upstream's #673 is in
 this function's neighbourhood and is a different question.
+
+## 6. `clear_scopes` comes before the meta scopes, so a `pop: N + set:` restores before it pops — `parser.rs`
+
+Sublime documents the order, in one sentence in Meta Patterns: `clear_scopes`
+"is applied before `meta_scope` and `meta_content_scope`". The parser did it the
+other way round for a `set:` that unwinds more than one frame.
+
+`push_meta_ops`'s non-initial `Set` branch counts each unwound frame's **full**
+`meta_scope` + `meta_content_scope` — what those frames pushed on the way in —
+and emits one compound `Pop` of the total. When the context being left has a
+`clear_scopes:`, part of that total is no longer on the live stack; it is in
+`clear_stack`, waiting for a `Restore` that used to be emitted *after* the Pop.
+So the Pop removed that many *live* atoms and took the difference from frames
+**below** the ones being unwound.
+
+Batch File is where it shows. `cmd-set-quoted-value-inner-end` carries
+`clear_scopes: 1` and fires `pop: 2, set: ignored-tail-outer`, and every
+`set "var"=...` line lost `meta.command.set.dosbatch` across its trailing
+content: **231 failing assertions in one file, and the whole of that language's
+failures.** Fixing the order took it to 161, with no other language moving.
+
+The `Restore` moves ahead of the `Pop` only when `set_pop_count > 1`. A plain
+`set:` keeps Pop-then-Restore: there is nothing below its single frame for an
+over-pop to reach, and the order is load-bearing the other way round there —
+the restored atoms are meant to land *below* the target's upcoming `meta_scope`
+push, which
+`v2_set_to_target_with_clear_scopes_clears_parent_meta_content_scope` (the Lisp
+`defun` shape) pins.
+
+`a_pop_n_set_restores_cleared_scopes_before_it_pops` is the guard: three frames,
+the innermost clearing a scope, a rule that pops two and sets a third. Without
+the fix the tail comes out carrying `meta.mid` — the *popped* frame's scope —
+where `meta.command`, belonging to the frame that was never popped, should be.
+
+This is upstream's **#646**, taken alone, and it **comes back out when that
+merges.**
 
 ## Upstream's tracker: issue #631 and the stack under it
 
@@ -488,7 +524,7 @@ three of the four numbers this fork quotes may not mean what they say.
       `pop of N with M on the stack`.
 - [x] **Then re-read the four numbers.** Swept folder by folder:
       **508,903 assertions, 3,895 failed — 99.23%**, 27 of 44 folders perfect.
-      *(#654 and #678 have since taken it to 3,853 and 99.24%, 32 of 44.)*
+      *(#654, #678 and change 6 have since taken it to 3,783 and 99.26%, 32 of 44.)*
       Against a recorded 77.8% of 584,636. Every regression this file listed was
       an artefact of a stale measurement: **Bash and Zsh 893 of 69,270
       (98.7%)**, not 24,284 — and 599 + 294 of that 893 is downstream of three
@@ -508,7 +544,7 @@ three of the four numbers this fork quotes may not mean what they say.
 - [x] **Only then update `md/syntax.md` §1 and §2.** Done, including the §6
       caveat that predicted all of this — "it is an expectation, not a
       measurement, and it is the first thing to settle."
-- [ ] **Re-set `FLOOR`, which is now 71.0 against a real 99.24%** — a change
+- [ ] **Re-set `FLOOR`, which is now 71.0 against a real 99.26%** — a change
       could halve the colouring and pass. It needs a whole-corpus run (blocked
       on the item above), and it is asserted on narrowed runs too, where one
       folder at 96.5% is not a regression. Both halves want fixing together.
@@ -858,14 +894,32 @@ every number in Phase 0 is work rather than noise.
       in the language we understand best is a documented rule the parser does
       not follow** — which is Phase 5's method arriving at the same place from
       the other end.
-- [ ] **Fix the cause, which the documentation names.** The reference says
-      `pop: N` combined with `push`, `embed` or `branch` treats the match as a
-      lookahead and the matched text does not receive the popped contexts'
-      `meta_scope`; only `pop: N + set:` stacks. Syntect makes all four
-      `Set { pop_count }`. So this is #687's premise, documented — and #684's
-      dedup is a symptom fix. See "What the reference already settles" under
-      Phase 5.
-- [ ] **Probe the one thing the sentence leaves open**: what "the `meta_scope` of
+- [x] **231 → 161, by the documented `clear_scopes` order.** Change 6 above.
+      **And a correction: the lookahead rule is not what Batch File needed.**
+      Reading the definition rather than the theory, Batch File uses `pop: 2`
+      with `set:` in five rules and **no** `push`/`branch`/`embed` combination
+      anywhere — so `pop: N + push:` being a lookahead cannot be its bug. It is
+      the `set` ordering, which the reference settles just as plainly with
+      "`clear_scopes` is applied before `meta_scope` and `meta_content_scope`".
+      The lesson is the one this file keeps relearning: read the definition at
+      the failing line before believing a family.
+- [ ] **The remaining 161 are a different family.** 101 of them want
+      `- meta.command` and get it anyway, **81 of those with the atom pushed
+      twice** — so `meta.command.set.dosbatch` is both surviving a pop it should
+      not and being re-stated. That is #683 (pop the deeper frames' meta_scope
+      before the trigger token sees its scope) and #684 (collapse a rule `scope:`
+      that re-states a meta_scope it is unwinding), with #687 deleting #684 in
+      favour of the lookahead rule. **Here the lookahead rule does matter** — for
+      the *other* languages in that cluster, and possibly for what re-pushes the
+      atom here.
+- [ ] **Then the lookahead rule itself**, which nothing yet implements: the
+      loader does not even recognise `pop: N + push:` (it falls through to a
+      plain `Pop(N)` and **silently drops the push** — upstream's #667, four
+      rules in Java and Python), and `Set { pop_count }` conflates the stacking
+      case with the three lookahead ones. Java and Python are where that is
+      worth measuring, and Java has no number until the budget question is
+      settled.
+- [ ] **Probe the one thing the sentence leaves open**, for that cluster: what "the `meta_scope` of
       the context being popped *and* the context being pushed" means for `set`,
       where both are on the trigger token. `pop: 2 + push:` against
       `pop: 2 + set:`, each re-stating the popped frame's `meta_scope`, and
@@ -914,7 +968,7 @@ every number in Phase 0 is work rather than noise.
    the commit. Name what changed.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the five changes **by hand**, reading them out of this file. By
+3. Re-apply the six changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because
