@@ -31,7 +31,7 @@ CARGO       ?= cargo
 BIN         := text-editor
 TARGET      := target/release/$(BIN)
 
-.PHONY: all build run check bench clipboard syntax-tests syntax-if-touched clean install install-bin install-desktop uninstall icons syntaxes
+.PHONY: all build run check bench clipboard syntax-tests syntax-if-touched corpus clean install install-bin install-desktop uninstall icons syntaxes
 
 all: build
 
@@ -141,9 +141,35 @@ syntax-if-touched:
 	  echo "--- syntax sources untouched: skipping the syntax tests (\`make syntax\` runs them)"; \
 	fi
 
+# How long the whole corpus may take before something is wrong with it.
+#
+# It is a *budget*, not a timeout to tune upwards. The corpus is 241 files and
+# 155,000 lines; on a release build that is a couple of minutes, and the run
+# that went past half an hour was a parser pathology, not a slow machine. When
+# this fires, the rule is in CLAUDE.md: kill it, find out what is wrong, and do
+# not run the corpus again until you know.
+CORPUS_BUDGET ?= 300
+
 conformance:
-	$(CARGO) test --release -- --ignored --nocapture upstreams_own_tests_say_what_this_colours
-	$(CARGO) test -- --ignored --nocapture the_parser_agrees_with_the_engine
+	timeout $(CORPUS_BUDGET) $(CARGO) test --release -- --ignored --nocapture upstreams_own_tests_say_what_this_colours \
+	  || { echo "*** corpus exceeded $(CORPUS_BUDGET)s — see 'the corpus has a budget' in CLAUDE.md"; exit 1; }
+	timeout $(CORPUS_BUDGET) $(CARGO) test -- --ignored --nocapture the_parser_agrees_with_the_engine \
+	  || { echo "*** prefilter check exceeded $(CORPUS_BUDGET)s — see 'the corpus has a budget' in CLAUDE.md"; exit 1; }
+
+# One language of the corpus, with a budget of its own: `make corpus LANG=Java`.
+#
+# Always through `cargo test`, never by reaching into `target/`. The release
+# directory holds the *editor* binary next to the test harnesses, they are
+# named alike, and picking the newest by hand gets you the editor — which
+# ignores the arguments, never exits, and looks exactly like the parser
+# hanging. That mistake cost three separate measurements.
+LANG ?=
+CORPUS_TEST = syntax::sublime::fork_tests::upstreams_own_tests_say_what_this_colours_correctly
+corpus:
+	@test -n "$(LANG)" || { echo "usage: make corpus LANG=Markdown"; exit 2; }
+	TEXTEDITOR_CORPUS="$(LANG)" timeout $(CORPUS_BUDGET) \
+	  $(CARGO) test --release -- --ignored --nocapture --exact $(CORPUS_TEST) \
+	  || echo "*** $(LANG) exceeded $(CORPUS_BUDGET)s, or failed the >150-files assertion a single language cannot meet"
 
 clean:
 	$(CARGO) clean

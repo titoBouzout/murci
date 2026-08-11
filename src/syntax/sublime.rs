@@ -2280,7 +2280,14 @@ contexts:
         for example in report.examples.iter().take(60) {
             eprintln!("    {example}");
         }
-        assert!(report.files > 150, "only {} files ran", report.files);
+        // Only when the whole corpus was asked for. `TEXTEDITOR_CORPUS=Java`
+        // is one folder on purpose — it is how a file that is behaving badly
+        // gets looked at on its own — and failing it for not being the whole
+        // corpus turns `make corpus` into a command that always reports
+        // failure and buries the number it was run for.
+        if std::env::var_os("TEXTEDITOR_CORPUS").is_none() {
+            assert!(report.files > 150, "only {} files ran", report.files);
+        }
         assert!(
             report.rate() >= FLOOR,
             "conformance fell to {:.1}%, from a floor of {FLOOR}%",

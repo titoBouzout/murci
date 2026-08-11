@@ -565,6 +565,34 @@ it. A `.md` beside the code is a second place to be wrong. So: read them for
 what is *not done yet*, put anything worth keeping into a comment at the site
 or into `CLAUDE.md`, and shrink the file rather than growing it.
 
+## The corpus has a budget, and going over it means stop
+
+`make conformance` and `make corpus LANG=X` run under `timeout
+$(CORPUS_BUDGET)`, 300 seconds. The corpus is 241 files and 155,000 lines; on
+a release build that is a couple of minutes. **When the budget fires it is not
+a slow machine — it is a parser pathology, and the rule is:**
+
+1. **Kill it.** A run that is going to take half an hour tells you nothing you
+   cannot learn faster.
+2. **Find out what is wrong**, with something bounded: `make corpus LANG=Java`
+   is one language and the same budget. `TEXTEDITOR_CORPUS` narrows the run;
+   the per-language numbers are what found upstream's Markdown pathology, where
+   one 9,939-line file was 28 seconds of a 35-second run.
+3. **Only then run the corpus again.** Raising `CORPUS_BUDGET` to make it pass
+   is the one thing that is never the answer.
+
+**Always go through `cargo test`. Never reach into `target/release/deps/`.**
+The editor binary sits there next to the test harnesses under names that differ
+only by hash; picking the newest by hand gets you the *editor*, which ignores
+the arguments, never exits, and is indistinguishable from the parser hanging.
+That mistake produced three separate bogus measurements in one session —
+including a sweep where all 46 languages "timed out" — and each one looked like
+data. `make corpus` exists so the path is never guessed: cargo builds the
+harness and cargo runs it.
+
+**And that is also why the binary must always be built before it is measured.**
+A stale harness answers questions about code you no longer have.
+
 ## The syntax tests are on demand, and `make check` decides
 
 **Every test that loads the compiled syntax set is `#[ignore]`d.** That is the
