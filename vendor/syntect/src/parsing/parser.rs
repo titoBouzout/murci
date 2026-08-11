@@ -1005,10 +1005,16 @@ impl ParseState {
                         .unwrap_or_default(),
                 };
                 self.branch_points.push(bp);
-                // When pop_count > 0 (pop + branch), use Set semantics to
-                // pop the current context before pushing the first alternative.
+                // TEXT-EDITOR FORK: `pop: N + branch:` is a lookahead, like
+                // `pop: N + push:` and not like `set`. This built a synthetic
+                // `Set`, which gave the trigger token the meta scopes of every
+                // frame it was unwinding. Asked of ST with a three-frame probe,
+                // `bgWQQQ` in `PopPush.sublime-syntax`, the trigger comes out
+                // `source meta.tail.branch keyword.trigger.branch` — the target's
+                // `meta_scope` alone. So the synthetic is a `Push` carrying the
+                // count, which is where the lookahead unwinding lives.
                 synthetic_op = if pop_count > 0 {
-                    MatchOperation::Set {
+                    MatchOperation::Push {
                         ctx_refs: vec![alternatives[0].clone()],
                         pop_count,
                     }
@@ -1875,11 +1881,14 @@ impl ParseState {
                 pop_count,
                 ..
             } => {
-                // When pop_count > 0 (pop + embed), use Set semantics to handle
-                // popping the current context's meta scopes before pushing the
-                // embedded contexts' meta scopes.
+                // TEXT-EDITOR FORK: `pop: N + embed:` is a lookahead too — the
+                // reference names all three, "for `push`, `embed` and `branch`
+                // actions" — so the synthetic is a `Push` carrying the count and
+                // not a `Set`. ST, on `efZVVV` in `PopPush.sublime-syntax`:
+                // `source meta.tail.embed keyword.trigger.embed`, with neither
+                // unwound frame's `meta_scope` on the trigger.
                 let synthetic = if pop_count > 0 {
-                    MatchOperation::Set {
+                    MatchOperation::Push {
                         ctx_refs: contexts.clone(),
                         pop_count,
                     }
@@ -1901,11 +1910,13 @@ impl ParseState {
                 pop_count,
                 ..
             } => {
-                // Branch acts like Push for meta ops purposes (or Set when pop_count > 0).
-                // At exec time, Branch is transformed into a synthetic Push/Set before
-                // calling push_meta_ops, so this arm is a safety fallback.
+                // Branch acts like Push for meta ops purposes, with the count
+                // when there is one (TEXT-EDITOR FORK: it used to become a `Set`
+                // — see the exec-time site above for what ST says). At exec time
+                // Branch is transformed into a synthetic Push before calling
+                // push_meta_ops, so this arm is a safety fallback.
                 let synthetic = if pop_count > 0 {
-                    MatchOperation::Set {
+                    MatchOperation::Push {
                         ctx_refs: alternatives.clone(),
                         pop_count,
                     }

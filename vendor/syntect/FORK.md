@@ -276,8 +276,34 @@ ahead of the count, for the reason change 6 is about. Upstream's **#687** and
 
 **Python 967 → 179 failing assertions.** No other language moved, and Batch File
 did not: it has no `push`/`branch`/`embed` combination anywhere.
-`a_pop_n_push_is_a_lookahead_and_a_pop_n_set_is_not` pins both halves against
-ST's answers, and the probe that produced them is in the repository.
+
+**`embed:` and `branch:` are the same rule, and are now the same code.** The
+reference names all three together, and ST agrees to the atom — `efZVVV` and
+`bgWQQQ` in the same probe come out `source meta.tail.embed
+keyword.trigger.embed` and `source meta.tail.branch keyword.trigger.branch`.
+Three sites built a synthetic **`Set`** when `pop_count > 0` (branch at exec
+time, and embed and branch in `push_meta_ops`), which gave those triggers every
+frame they were unwinding; all three now build a `Push` carrying the count.
+
+**And that moved nothing at all: 2,995 failures before and after.** No definition
+in the corpus exercises `pop: N + embed:` or `pop: N + branch:` in a way any
+assertion notices. The change is right by the reference and by the application
+and worth having in the patch, and its justification is the probe rather than a
+number — which is the honest way round to say it.
+
+`a_pop_n_push_is_a_lookahead_and_a_pop_n_set_is_not` pins all four shapes, and
+it `include_str!`s **the probe file ST is given** rather than a copy of it. A
+copy went stale the first time the probe grew the embed and branch shapes, and a
+stale copy is the worst kind of failure here: the test asserts what ST said about
+a definition it is no longer testing.
+
+**A gap this change ran into.** Upstream's own test suite cannot run in this
+copy — `testdata/` and the dev-dependencies were dropped when vendoring, so
+`cargo test -p syntect` does not compile. For a change to a core variant like
+`MatchOperation`, that leaves the corpus's 508,903 assertions and the fork tests
+as the whole of the local coverage. It is a reason to keep the per-language
+numbers in every commit, and a thing the eventual upstream patch will be tested
+against properly for the first time.
 
 ## Upstream's tracker: issue #631 and the stack under it
 
@@ -971,13 +997,9 @@ every number in Phase 0 is work rather than noise.
 - [x] **The lookahead rule itself.** Change 7 above. **Python 967 → 179.** Java
       is the other language with these rules and still has no number until the
       budget question is settled.
-- [ ] **`embed:` and `branch:` are the same rule and are not done.** The
-      reference puts all three under the lookahead — "for `push`, `embed` and
-      `branch` actions" — and only `push` has been fixed. Both already carry a
-      `pop_count`, so the loader is fine; what neither does is unwind in the
-      initial phase, so their trigger tokens still take the popped frames'
-      `meta_scope`. Probe them the same way before changing anything: the shapes
-      are in `PopPush.sublime-syntax` and adding two more is a few lines.
+- [x] **`embed:` and `branch:` too.** Probed first, then changed; both match ST.
+      **No corpus movement** — nothing shipped exercises them — so this one is in
+      the patch on the strength of the probe alone.
 - [x] **Probe the one thing the sentence leaves open.** Answered: it is the
       `set` case, and it means every frame the set unwinds plus the target. See
       change 7 — and it is what contradicts #683.

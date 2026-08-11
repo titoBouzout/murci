@@ -2603,66 +2603,16 @@ contexts:
     /// inverse — the popped frames' scopes on the trigger and the target's
     /// missing — because the loader never recognised `pop: N + push:` at all and
     /// dropped the push (#667), so the tail context was never entered.
+    /// **The definition is the probe file itself**, `include_str!`d rather than
+    /// copied. A copy went stale the first time the probe grew two more shapes,
+    /// and a stale copy makes this test meaningless in the worst way: it asserts
+    /// what ST said about a definition it is no longer testing. The file ST is
+    /// given and the file this parses have to be the same bytes.
     #[test]
     fn a_pop_n_push_is_a_lookahead_and_a_pop_n_set_is_not() {
-        let set = set_of(&[r#"%YAML 1.2
----
-name: PopPush
-scope: source.poppush
-version: 2
-file_extensions: [poppush]
-contexts:
-  main:
-    - match: '#'
-      scope: punctuation.definition.comment.poppush
-      push: comment
-    - match: 'p'
-      scope: keyword.begin.push
-      push: p-outer
-    - match: 's'
-      scope: keyword.begin.set
-      push: s-outer
-
-  p-outer:
-    - meta_scope: meta.outer.push
-    - match: 'm'
-      scope: keyword.mid.push
-      push: p-mid
-  p-mid:
-    - meta_scope: meta.mid.push
-    - match: 'X'
-      scope: keyword.trigger.push
-      pop: 2
-      push: p-tail
-  p-tail:
-    - meta_scope: meta.tail.push
-    - match: 'T+'
-      scope: variable.tail.push
-    - match: $
-      pop: true
-
-  s-outer:
-    - meta_scope: meta.outer.set
-    - match: 'n'
-      scope: keyword.mid.set
-      push: s-mid
-  s-mid:
-    - meta_scope: meta.mid.set
-    - match: 'Y'
-      scope: keyword.trigger.set
-      pop: 2
-      set: s-tail
-  s-tail:
-    - meta_scope: meta.tail.set
-    - match: 'U+'
-      scope: variable.tail.set
-    - match: $
-      pop: true
-
-  comment:
-    - meta_scope: comment.line.poppush
-    - match: $
-      pop: true"#]);
+        let set = set_of(&[include_str!(
+            "../../tools/sublime-oracle/probes/PopPush.sublime-syntax"
+        )]);
 
         let push = scopes(&set, "PopPush", "pmXTTT\n");
         assert!(
@@ -2675,6 +2625,21 @@ contexts:
             "the push was dropped, so the tail context was never entered: {push:?}"
         );
 
+        // `embed:` and `branch:` are the same rule — the reference names all
+        // three — and ST answers the same way for both.
+        for (input, kind) in [("efZVVV\n", "embed"), ("bgWQQQ\n", "branch")] {
+            let seen = scopes(&set, "PopPush", input);
+            assert!(
+                seen.iter()
+                    .any(|s| *s == format!("source.poppush meta.tail.{kind} keyword.trigger.{kind}")),
+                "the `pop: 2 + {kind}:` trigger is not a lookahead: {seen:?}"
+            );
+            assert!(
+                seen.iter().any(|s| s.contains(&format!("variable.tail.{kind}"))),
+                "`pop: 2 + {kind}:` never entered its target: {seen:?}"
+            );
+        }
+
         let set_shape = scopes(&set, "PopPush", "snYUUU\n");
         assert!(
             set_shape.iter().any(|s| s
@@ -2682,6 +2647,7 @@ contexts:
             "the `pop: 2 + set:` trigger lost a frame it unwinds: {set_shape:?}"
         );
     }
+
 
     /// More branch points on one line than the parser will hold.
     ///

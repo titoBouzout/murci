@@ -40,6 +40,12 @@ contexts:
     - match: 's'
       scope: keyword.begin.set
       push: s-outer
+    - match: 'e'
+      scope: keyword.begin.embed
+      push: e-outer
+    - match: 'b'
+      scope: keyword.begin.branch
+      push: b-outer
 
   # pop: 2 + push:  — documented as a lookahead
   p-outer:
@@ -87,5 +93,48 @@ contexts:
 
   comment:
     - meta_scope: comment.line.poppush
+    - match: $
+      pop: true
+
+  # pop: 2 + embed:  — the reference puts embed under the same lookahead as push
+  e-outer:
+    - meta_scope: meta.outer.embed
+    - match: 'f'
+      scope: keyword.mid.embed
+      push: e-mid
+  e-mid:
+    - meta_scope: meta.mid.embed
+    - match: 'Z'
+      scope: keyword.trigger.embed
+      pop: 2
+      embed: e-tail
+      escape: $
+  e-tail:
+    - meta_scope: meta.tail.embed
+    - match: 'V+'
+      scope: variable.tail.embed
+
+  # pop: 2 + branch:  — and so is branch. Two alternatives because the reference
+  # asks for "two or more"; the first one is the one that is taken.
+  b-outer:
+    - meta_scope: meta.outer.branch
+    - match: 'g'
+      scope: keyword.mid.branch
+      push: b-mid
+  b-mid:
+    - meta_scope: meta.mid.branch
+    - match: 'W'
+      scope: keyword.trigger.branch
+      pop: 2
+      branch_point: probe-bp
+      branch: [b-tail, b-alt]
+  b-tail:
+    - meta_scope: meta.tail.branch
+    - match: 'Q+'
+      scope: variable.tail.branch
+    - match: $
+      pop: true
+  b-alt:
+    - meta_scope: meta.alt.branch
     - match: $
       pop: true

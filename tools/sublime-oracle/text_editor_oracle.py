@@ -182,8 +182,12 @@ def run_tests(name, resources, done=None):
                     "failures": len(messages),
                     # Truncated for the report only. `failures` is counted before
                     # this, because truncating the list and then counting it is
-                    # how the previous run lost the number it was for.
-                    "messages": messages[:3],
+                    # how the previous run lost the number it was for. Twelve
+                    # rather than three because a probe file's messages *are* the
+                    # result — each one is a forced failure whose "actual:" block
+                    # is the readout — and a probe with seven questions lost four
+                    # of its answers to a cap meant for the corpus.
+                    "messages": messages[:12],
                     "bytes": same_as_corpus(resource),
                 }
             sublime.set_timeout(step, 10)
