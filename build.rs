@@ -87,6 +87,12 @@ fn main() {
     builder.add_plain_text_syntax();
     ours.insert("Plain Text".to_string());
     ours.insert("text.plain".to_string());
+    // Everything up to here came out of `syntect` itself rather than out of a
+    // definition anybody wrote: today that is Plain Text and nothing else. The
+    // status bar names the source of every syntax it offers, and "syntect" is
+    // one of the four answers, so where its own end is written down beside
+    // where Sublime's begin rather than guessed at as "index zero".
+    let syntect_upto = builder.syntaxes().len();
 
     // `two-face`'s go in *first*, and Sublime's on top of them, because that
     // is the order `syntect` resolves a `scope:` reference in: `find_id` takes
@@ -165,7 +171,8 @@ fn main() {
     std::fs::write(
         out.join("boundary.rs"),
         format!(
-            "pub const SUBLIME_FROM: usize = {sublime_from};\n\
+            "pub const SYNTECT_UPTO: usize = {syntect_upto};\n\
+             pub const SUBLIME_FROM: usize = {sublime_from};\n\
              pub const VERSIONS: &[u8] = &{:?};\n",
             set.versions()
         ),

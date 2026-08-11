@@ -440,8 +440,18 @@ fn syntax_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
 /// `Language` enum: the enum knows twenty names and the set knows two hundred.
 fn syntax_menu(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     let mut actions = Vec::new();
-    let mut run = |ui: &mut egui::Ui, mark: super::menu::Mark, caption: &str, command: Command| {
-        if super::menu::item(state, ui, mark, caption).clicked() {
+    // `prefix` is drawn in front of the caption, in the dim, and is only ever
+    // where a definition came from — see [`list`].
+    let mut run = |ui: &mut egui::Ui,
+                   mark: super::menu::Mark,
+                   prefix: Option<&str>,
+                   caption: &str,
+                   command: Command| {
+        let row = match prefix {
+            Some(prefix) => super::menu::item_prefixed(state, ui, mark, prefix, caption),
+            None => super::menu::item(state, ui, mark, caption),
+        };
+        if row.clicked() {
             ui.close();
             actions.extend(command.to_action_for(state, &Target::None));
         }
@@ -488,27 +498,65 @@ fn syntax_menu(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Actio
 /// program, and laying out two hundred buttons to show fifteen of them is
 /// exactly the shape of work this editor does not do. `show_rows` asks for the
 /// rows the pointer can see and nothing else.
+///
+/// Every row says where its definition came from — `ST: JavaScript`,
+/// `two-face: Zig`, `user: Foo` — because the name alone does not, and which
+/// project's idea of a language is colouring a file is the question this menu
+/// exists to answer. The filter above matches against that whole caption, so
+/// `two-face` is a query like any other.
 fn list(
     state: &AppState,
     ui: &mut egui::Ui,
     current: Option<&str>,
     automatic: &str,
     command: impl Fn(Option<String>) -> Command,
-    run: &mut impl FnMut(&mut egui::Ui, super::menu::Mark, &str, Command),
+    run: &mut impl FnMut(&mut egui::Ui, super::menu::Mark, Option<&str>, &str, Command),
 ) {
     use super::menu::Mark;
     if state.syntax_names.is_empty() {
         super::menu::note(state, ui, "still reading the definitions…");
         return;
     }
+    // Above `Automatic`, because it is about the list and `Automatic` is one of
+    // the answers in it.
+    let query = filter(ui);
     // "Automatic" is one of the answers, so it wears the same radio button the
     // named ones do, and is the one in force when nothing was chosen by hand.
-    run(ui, Mark::Radio(current.is_none()), automatic, command(None));
+    // It is never filtered out: it is the way back, and a query that hid it
+    // would be a query you could not undo.
+    run(ui, Mark::Radio(current.is_none()), None, automatic, command(None));
     ui.separator();
     // This list builds its own scroll area rather than going through
     // `menu::scrolled`, because it is the one menu long enough to need its rows
     // virtualised — so the width rule it would have inherited is set here.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    // Which rows the query leaves, best match first. `None` while there is no
+    // query, which is the ordinary case: the whole list, in the order the
+    // worker sorted it, with nothing allocated to say so.
+    //
+    // Scoring is the one thing here proportional to the *set* rather than to
+    // the window, and it is three hundred short captions — a fixed bound that
+    // does not grow with the user's project, the document or anything else,
+    // and only while somebody is typing into the field.
+    let shown: Option<Vec<usize>> = (!query.trim().is_empty()).then(|| {
+        let mut hits: Vec<(i32, usize)> = state
+            .syntax_names
+            .iter()
+            .enumerate()
+            .filter_map(|(at, syntax)| {
+                super::palette::score(&query, &syntax.caption).map(|score| (score, at))
+            })
+            .collect();
+        // Best first, and ties in the order they already were — which is
+        // alphabetical, so a query that cannot choose does not shuffle.
+        hits.sort_by(|a, b| b.0.cmp(&a.0));
+        hits.into_iter().map(|(_, at)| at).collect()
+    });
+    let total = shown.as_ref().map_or(state.syntax_names.len(), Vec::len);
+    if total == 0 {
+        super::menu::note(state, ui, "nothing by that name");
+        return;
+    }
     // One row, *without* the gap under it: `show_rows` reserves
     // `rows × (row + item_spacing.y)` and adds that gap itself, so counting it
     // here counts it twice and reserves a spacing's worth of nothing per
@@ -523,21 +571,61 @@ fn list(
     // Whatever room is left where this list sits: the caller has already capped
     // the menu at the window, and the rows above this one have had their share.
     let room = ui.available_height();
-    egui::ScrollArea::vertical().max_height(room).show_rows(
-        ui,
-        row,
-        state.syntax_names.len(),
-        |ui, rows| {
-            for name in &state.syntax_names[rows] {
+    egui::ScrollArea::vertical()
+        .max_height(room)
+        .show_rows(ui, row, total, |ui, rows| {
+            for at in rows {
+                // The row the scroll area asked for is a position in what is
+                // *shown*; the query decides what that is a position in.
+                let at = shown.as_ref().map_or(at, |kept| kept[at]);
+                let syntax = &state.syntax_names[at];
                 run(
                     ui,
-                    Mark::Radio(current == Some(&**name)),
-                    name,
-                    command(Some(name.to_string())),
+                    Mark::Radio(current == Some(&*syntax.name)),
+                    Some(syntax.source.prefix()),
+                    &syntax.name,
+                    // The caption is what is read; the *name* is what is
+                    // chosen. A pin carrying "ST: JavaScript" would answer to
+                    // nothing in the set.
+                    command(Some(syntax.name.to_string())),
                 );
             }
-        },
+        });
+}
+
+/// The field above the list, and what is in it.
+///
+/// It lives in egui's own per-widget memory rather than in `AppState`: it is
+/// not a fact about the document, the window or the program — it is what
+/// somebody is halfway through typing into a menu that is on screen right now,
+/// and it stops existing when the menu does.
+///
+/// Which is the reason for the pass number. `insert_temp` outlives the popup,
+/// so a query left behind would still be filtering the list the next time the
+/// menu is opened, with nothing on screen saying why most of the definitions
+/// are missing. A list that was not drawn on the pass before this one is a menu
+/// that was closed and opened again, and it starts empty — with the keyboard,
+/// because a filter you have to click before you can type into is a filter that
+/// wasted the click that opened the menu.
+fn filter(ui: &mut egui::Ui) -> String {
+    let id = ui.id().with("syntax-filter");
+    let now = ui.ctx().cumulative_pass_nr();
+    // egui may run more than one pass for a frame, so "the pass before this
+    // one" is a small gap rather than exactly one.
+    let (mut query, open) = ui
+        .data(|d| d.get_temp::<(String, u64)>(id))
+        .filter(|(_, last)| now.saturating_sub(*last) <= 2)
+        .map_or((String::new(), false), |(query, _)| (query, true));
+    let edit = ui.add(
+        egui::TextEdit::singleline(&mut query)
+            .desired_width(f32::INFINITY)
+            .hint_text("filter…"),
     );
+    if !open {
+        edit.request_focus();
+    }
+    ui.data_mut(|d| d.insert_temp(id, (query.clone(), now)));
+    query
 }
 
 /// Everything the language server has to say, in one run to the left of the
@@ -702,5 +790,33 @@ mod tests {
         assert_eq!(size(1024 * 999), "999 KB");
         assert_eq!(size(1024 * 1024 * 3 / 2), "1.5 MB");
         assert_eq!(size(8 * 1024 * 1024 * 1024), "8.0 GB");
+    }
+
+    /// The filter matches against the whole row — the source as well as the
+    /// name — which is what makes "everything two-face answers for" a query
+    /// somebody can type.
+    ///
+    /// It is the palette's own matcher, so what it scores is already tested;
+    /// what is tested here is that the string the rows are matched against is
+    /// the one they are drawn with.
+    #[test]
+    fn the_filter_matches_the_source_as_well_as_the_name() {
+        use crate::ui::palette::score;
+        let rows = ["ST: JavaScript", "two-face: Zig", "user: Foo"];
+        let kept = |query: &str| -> Vec<&str> {
+            rows.iter().copied().filter(|row| score(query, row).is_some()).collect()
+        };
+        assert_eq!(kept("two-face"), ["two-face: Zig"]);
+        assert_eq!(kept("zig"), ["two-face: Zig"]);
+        assert_eq!(kept("user"), ["user: Foo"]);
+        assert_eq!(kept(""), rows);
+        assert!(kept("nothing like this").is_empty());
+        // And the name beats the source when both could match: a query is
+        // ranked, and "ST: JavaScript" is what somebody typing `javascript`
+        // means.
+        assert!(
+            score("javascript", "ST: JavaScript") > score("javascript", "two-face: Zig"),
+            "the name has to outrank a coincidence in the prefix"
+        );
     }
 }

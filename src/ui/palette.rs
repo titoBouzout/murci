@@ -248,7 +248,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
 /// start of a word score higher, which is what makes "sav as" find "Save As…"
 /// ahead of "Show Search Panel". Cost is the length of one caption, and there
 /// is a fixed number of captions.
-fn score(query: &str, text: &str) -> Option<i32> {
+pub(super) fn score(query: &str, text: &str) -> Option<i32> {
     if query.trim().is_empty() {
         return Some(0);
     }

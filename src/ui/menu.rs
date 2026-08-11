@@ -71,14 +71,30 @@ impl Mark {
 /// none — so a caption is safe here even where the surrounding style was never
 /// told.
 pub fn item(state: &AppState, ui: &mut egui::Ui, mark: Mark, caption: &str) -> egui::Response {
-    ui.add(egui::Button::new(label(state, ui, mark, caption)))
+    ui.add(egui::Button::new(label(state, ui, mark, None, caption)))
+}
+
+/// The same row, with something in front of the caption that is *about* it
+/// rather than part of it — drawn in the dim so the eye lands on the caption.
+///
+/// One caller: the syntax list, where every row says which project the
+/// definition came from. Three hundred rows all beginning `ST: ` is a column
+/// of noise if it is drawn in the colour of the thing being read.
+pub fn item_prefixed(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    mark: Mark,
+    prefix: &str,
+    caption: &str,
+) -> egui::Response {
+    ui.add(egui::Button::new(label(state, ui, mark, Some(prefix), caption)))
 }
 
 /// The same row, greyed: something the menu has to say rather than something to
 /// pick. "No folders yet" is a sentence in the shape of an entry, not an entry
 /// that happens to be unavailable.
 pub fn note(state: &AppState, ui: &mut egui::Ui, caption: &str) {
-    let label = label(state, ui, Mark::None, caption);
+    let label = label(state, ui, Mark::None, None, caption);
     ui.add_enabled(false, egui::Button::new(label));
 }
 
@@ -89,7 +105,7 @@ pub fn submenu<R>(
     caption: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) {
-    let label = label(state, ui, Mark::None, caption);
+    let label = label(state, ui, Mark::None, None, caption);
     ui.menu_button(label, |ui| {
         scrolled(state, ui, |ui| {
             add(ui);
@@ -106,7 +122,7 @@ pub fn submenu_scrolling<R>(
     caption: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) {
-    let label = label(state, ui, Mark::None, caption);
+    let label = label(state, ui, Mark::None, None, caption);
     ui.menu_button(label, |ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         ui.set_max_height(room(state, ui));
@@ -120,6 +136,7 @@ fn label(
     state: &AppState,
     ui: &egui::Ui,
     mark: Mark,
+    prefix: Option<&str>,
     caption: &str,
 ) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Button.resolve(ui.style());
@@ -142,6 +159,9 @@ fn label(
         // findable there without reading a single caption.
         run(glyph, if on { state.theme().accent } else { state.theme().text_dim });
         run(" ", text);
+    }
+    if let Some(prefix) = prefix {
+        run(prefix, state.theme().text_dim);
     }
     run(caption, text);
     job

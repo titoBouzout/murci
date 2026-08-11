@@ -33,9 +33,12 @@ use super::Language;
 /// one.
 static COMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sublimehq.packdump"));
 
+// `SYNTECT_UPTO`: where `syntect`'s own end — Plain Text, which is built in
+// code rather than read from a definition anybody wrote.
+//
 // `SUBLIME_FROM`: where Sublime's own definitions start in the set. Everything
-// before it is `two-face`'s, everything after it is the user's. Written by
-// `build.rs`, which is the only thing that knows the order it added them in.
+// between the two is `two-face`'s, everything after it is the user's. Written
+// by `build.rs`, which is the only thing that knows the order it added them in.
 //
 // `VERSIONS`: the `version:` each of them declared, in the same order. It is
 // here rather than in the dump because a dump is `bincode` and one of the
@@ -127,6 +130,64 @@ pub struct Resolved<'a> {
 /// Looking a syntax up *by name or extension* is the other way round — the
 /// user's first, then Sublime's, then the rest — and that is this file's job
 /// rather than `syntect`'s, which is what [`Syntaxes::tiers`] is.
+/// Where a definition came from, which is the one thing a name on its own does
+/// not say.
+///
+/// Four answers, and they are four different projects with four different ideas
+/// of how current a language is: Sublime's own, fetched at build time; the
+/// third-party ones `two-face` curates for the languages Sublime ships none
+/// for; `syntect`'s own; and a file the user dropped in. Two of them can carry
+/// a definition for the same language, and which one is colouring a file is
+/// exactly the question somebody opening this menu is asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    /// A file of the user's own, from `<install>/user/syntaxes/`.
+    User,
+    /// <https://github.com/sublimehq/Packages>, fetched by `build.rs`.
+    Sublime,
+    /// The third-party definitions `two-face` carries.
+    TwoFace,
+    /// Built into `syntect`: Plain Text, and nothing else.
+    Syntect,
+}
+
+impl Source {
+    /// What the menu writes in front of the name, separator and all — so that
+    /// a row is drawn from a `&'static str` and a name, with nothing built per
+    /// frame. Short on purpose: it is repeated down three hundred rows, and the
+    /// name is the thing being read.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Source::User => "user: ",
+            Source::Sublime => "ST: ",
+            Source::TwoFace => "two-face: ",
+            Source::Syntect => "syntect: ",
+        }
+    }
+}
+
+/// A syntax the editor can colour with, and where it came from.
+#[derive(Clone, Debug)]
+pub struct SyntaxName {
+    pub name: std::sync::Arc<str>,
+    pub source: Source,
+    /// `<source>: <name>`, built once here rather than once a frame per row:
+    /// this is what the filter matches against, and a query is scored against
+    /// every row in the set. The menu *draws* the two halves separately, in two
+    /// colours, out of `source.prefix()` and `name`.
+    pub caption: std::sync::Arc<str>,
+}
+
+impl SyntaxName {
+    fn new(name: &str, source: Source) -> SyntaxName {
+        SyntaxName {
+            name: std::sync::Arc::from(name),
+            source,
+            caption: std::sync::Arc::from(format!("{}{name}", source.prefix()).as_str()),
+        }
+    }
+}
+
 pub struct Syntaxes {
     set: SyntaxSet,
     /// Where the user's own definitions start. Equal to the length when there
@@ -211,19 +272,25 @@ impl Syntaxes {
         Syntaxes { set, user_from }
     }
 
-    /// Every syntax the editor can colour with, by name, in alphabetical
-    /// order.
+    /// Every syntax the editor can colour with, by name and by where it came
+    /// from, in alphabetical order.
     ///
     /// Sent to the UI thread once when the set is built, because that is the
     /// only thread the set lives on: the status bar's menu has to be able to
     /// list what the colourer can actually do, and three hundred short names
     /// is a list, not a walk of anything. Definitions the user dropped in are
     /// in it like any other.
-    pub fn names(&self) -> Vec<std::sync::Arc<str>> {
-        let mut names: Vec<std::sync::Arc<str>> = self
+    ///
+    /// One row per *name*, and where two sources answer to the same one the row
+    /// is the source that would actually win the lookup — [`Syntaxes::tiers`]
+    /// says which, and a menu offering `two-face: JavaScript` that then colours
+    /// the file with Sublime's would be the row lying about itself.
+    pub fn names(&self) -> Vec<SyntaxName> {
+        let mut names: Vec<(usize, SyntaxName)> = self
             .set
             .syntaxes()
             .iter()
+            .enumerate()
             // Not the ones a definition marks `hidden`. Those are the pieces
             // other definitions `include` — the regular expression inside a
             // JavaScript file, the string inside a shell script — and they are
@@ -231,12 +298,44 @@ impl Syntaxes {
             // with one. Sublime's own syntax menu leaves them out for the same
             // reason. Nothing else is filtered: a definition that says it can
             // colour a file is offered, however obscure the file.
-            .filter(|s| !s.hidden)
-            .map(|s| std::sync::Arc::from(s.name.as_str()))
+            .filter(|(_, s)| !s.hidden)
+            .map(|(at, s)| (at, SyntaxName::new(&s.name, self.source_at(at))))
             .collect();
-        names.sort_unstable_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
-        names.dedup();
-        names
+        // By name, and within a name by whichever of them a lookup would
+        // find — the tier first, and inside a tier the lower index, which is
+        // what `first` takes. So the row `dedup_by` keeps is the row that
+        // answers. `Plain Text` is the case that makes this more than
+        // pedantry: `syntect`'s own and `two-face`'s are in the same tier, and
+        // the one that wins is the one that was added first.
+        names.sort_unstable_by(|(a_at, a), (b_at, b)| {
+            (a.name.to_lowercase(), self.tier_rank(*a_at), *a_at).cmp(&(
+                b.name.to_lowercase(),
+                self.tier_rank(*b_at),
+                *b_at,
+            ))
+        });
+        names.dedup_by(|(_, a), (_, b)| a.name == b.name);
+        names.into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// Which tier an index is in, most specific first. The tiers are
+    /// [`Syntaxes::tiers`]; this is the same answer as a number to sort by.
+    fn tier_rank(&self, at: usize) -> usize {
+        self.tiers()
+            .iter()
+            .position(|tier| tier.contains(&at))
+            .unwrap_or(usize::MAX)
+    }
+
+    /// Which of the four this index came out of. The order is `build.rs`'s and
+    /// is written down by it; see the constants at the top of this file.
+    fn source_at(&self, at: usize) -> Source {
+        match at {
+            _ if at >= self.user_from => Source::User,
+            _ if at >= SUBLIME_FROM => Source::Sublime,
+            _ if at >= SYNTECT_UPTO => Source::TwoFace,
+            _ => Source::Syntect,
+        }
     }
 
     /// How many definitions there are, hidden ones included. What `names()` is
@@ -293,11 +392,12 @@ impl Syntaxes {
     /// does not care where it came from.
     #[cfg(test)]
     pub fn tier_of(&self, found: &Resolved<'_>) -> &'static str {
-        let at = self.index_of(found);
-        match at {
-            _ if at >= self.user_from => "user",
-            _ if at >= SUBLIME_FROM => "sublime",
-            _ => "two-face",
+        match self.source_at(self.index_of(found)) {
+            Source::User => "user",
+            Source::Sublime => "sublime",
+            // Plain Text is `syntect`'s and sits under `two-face`'s, in the
+            // same tier as far as a lookup is concerned.
+            Source::TwoFace | Source::Syntect => "two-face",
         }
     }
 
@@ -832,7 +932,7 @@ mod tests {
         let syntaxes = syntaxes();
         for name in ["Diff", "Git Commit"] {
             assert!(
-                syntaxes.names().iter().any(|n| &**n == name),
+                syntaxes.names().iter().any(|n| &*n.name == name),
                 "no `{name}` syntax in the set"
             );
         }
@@ -884,10 +984,13 @@ mod tests {
         // resolves to the syntax it names.
         let names = syntaxes.names();
         assert!(names.len() > 100, "{} syntaxes", names.len());
-        for name in &names {
+        for syntax in &names {
             assert_eq!(
-                syntaxes.resolve(Some(name), Language::PlainText, None, "").syntax.name,
-                **name
+                syntaxes
+                    .resolve(Some(&syntax.name), Language::PlainText, None, "")
+                    .syntax
+                    .name,
+                *syntax.name
             );
         }
     }
@@ -2548,9 +2651,74 @@ mod list_tests {
     fn the_syntax_list_leaves_the_fragments_out() {
         let syntaxes = super::Syntaxes::load();
         let names = syntaxes.names();
-        assert!(names.iter().any(|n| &**n == "JavaScript"));
-        assert!(!names.iter().any(|n| n.starts_with("Regular Expressions")));
+        assert!(names.iter().any(|n| &*n.name == "JavaScript"));
+        assert!(!names.iter().any(|n| n.name.starts_with("Regular Expressions")));
         assert!(names.len() < syntaxes.count());
+    }
+
+    /// Every row says where its definition came from, and the caption the menu
+    /// draws is that answer in front of the name.
+    ///
+    /// The four sources are four different projects, and two of them can carry
+    /// a definition for the same language — which is the whole reason a row
+    /// says. `Plain Text` is `syntect`'s own and the only thing in that tier,
+    /// which is what makes it the one row here that can be named outright.
+    #[test]
+    fn every_syntax_says_where_it_came_from() {
+        use super::Source;
+        let syntaxes = super::Syntaxes::load();
+        let names = syntaxes.names();
+        for syntax in &names {
+            assert_eq!(
+                *syntax.caption,
+                format!("{}{}", syntax.source.prefix(), syntax.name),
+                "{}", syntax.name
+            );
+        }
+        let plain = names
+            .iter()
+            .find(|n| &*n.name == "Plain Text")
+            .expect("Plain Text is in the list");
+        assert_eq!(plain.source, Source::Syntect);
+        // Sublime ships JavaScript and `two-face` does not get to answer for
+        // it; it ships nothing for Zig, so that one is `two-face`'s. Both hold
+        // only where upstream was actually fetched — a build with no network
+        // has neither.
+        if super::REPORT.contains("definitions=0") {
+            return;
+        }
+        let of = |name: &str| names.iter().find(|n| &*n.name == name).map(|n| n.source);
+        assert_eq!(of("JavaScript"), Some(Source::Sublime));
+        assert_eq!(of("Zig"), Some(Source::TwoFace));
+    }
+
+    /// A name two sources answer to is offered once, as the source that wins.
+    ///
+    /// The menu is a list of answers, and the answer to `JavaScript` is
+    /// whichever definition `resolve` reaches. Offering the other one under a
+    /// label saying `two-face:` would be a row that colours the file with
+    /// something else the moment it is clicked.
+    #[test]
+    fn a_name_is_offered_once_as_the_source_that_answers_it() {
+        let syntaxes = super::Syntaxes::load();
+        let names = syntaxes.names();
+        let mut seen = std::collections::HashSet::new();
+        for syntax in &names {
+            assert!(seen.insert(syntax.name.clone()), "{} twice", syntax.name);
+            let found = syntaxes.resolve(
+                Some(&syntax.name),
+                crate::syntax::Language::PlainText,
+                None,
+                "",
+            );
+            assert_eq!(
+                syntaxes.source_at(syntaxes.index_of(&found)),
+                syntax.source,
+                "{} is offered as {:?} and resolves elsewhere",
+                syntax.name,
+                syntax.source
+            );
+        }
     }
 }
 

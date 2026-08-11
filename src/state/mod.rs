@@ -251,9 +251,9 @@ pub struct AppState {
     /// Every syntax the colourer can use, by name, alphabetically. Told to us
     /// by the highlight worker, which is the only thread the definitions live
     /// on; empty until it has read them, which is the first thing it does.
-    /// Around two hundred short names — a list to pick from, never walked for
-    /// anything else.
-    pub syntax_names: Vec<std::sync::Arc<str>>,
+    /// Around two hundred short names, each with the source it came from —
+    /// a list to pick from, never walked for anything else.
+    pub syntax_names: Vec<crate::syntax::sublime::SyntaxName>,
     pub should_quit: bool,
     /// Quitting in order to come straight back: a preference changed that can
     /// only be answered when a window is made.

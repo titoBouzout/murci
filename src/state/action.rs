@@ -395,9 +395,10 @@ pub enum Action {
     /// extension worth the name — `Makefile`, `.bashrc` — and the extension
     /// otherwise.
     PinSyntax(Option<std::sync::Arc<str>>),
-    /// What the highlight worker can colour with, by name. Sent once when the
-    /// set is built and again whenever it is rebuilt.
-    SyntaxesListed(Vec<std::sync::Arc<str>>),
+    /// What the highlight worker can colour with, by name and by where the
+    /// definition came from. Sent once when the set is built and again whenever
+    /// it is rebuilt.
+    SyntaxesListed(Vec<crate::syntax::sublime::SyntaxName>),
 
     // ---- editor ----------------------------------------------------------
     Edit { tab: TabId, op: EditOp },
