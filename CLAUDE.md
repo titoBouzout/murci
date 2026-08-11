@@ -551,6 +551,54 @@ test fails if an entry is undescribed or the shipped template has drifted
 Anything new the user should be able to configure belongs here, as a template
 in `assets/` plus a loader in `src/user/`.
 
+## `md/` is scaffolding, not documentation
+
+`md/syntax.md` and `md/syntax-plan.md` are working notes on the syntax work
+that is still open, and they are **meant to be deleted**, not maintained. Each
+has been cut down to what is genuinely outstanding; when the last of it is
+addressed the file goes, and nothing is left behind describing code that has
+moved on.
+
+That is this project's rule about documents generally — the rationale lives in
+the comments at the code it explains, where it cannot drift out of step with
+it. A `.md` beside the code is a second place to be wrong. So: read them for
+what is *not done yet*, put anything worth keeping into a comment at the site
+or into `CLAUDE.md`, and shrink the file rather than growing it.
+
+## The syntax tests are on demand, and `make check` decides
+
+**Every test that loads the compiled syntax set is `#[ignore]`d.** That is the
+whole rule, and it is the one to apply to a new test: *does it load the set?*
+Loading it is a few megabytes of `bincode` and there are two dozen such tests.
+Measured: `cargo test` goes 16.6s to 11.7s, and `make syntax-tests` is ~22s on
+its own. That is a third off the run somebody working on the tab bar waits for
+— worth having, and less than it might look like, which is why the second
+reason matters more: it gives the syntax work a *named* thing to run, and
+`make check` runs it exactly when it is relevant.
+
+- **`make syntax-tests` runs them.** It is `cargo test -- --ignored` minus the five
+  that have targets of their own — the two that read upstream's 8 MB corpus
+  (`make conformance`), the two benchmarks (`make bench`) and the one that
+  takes the user's clipboard (`make clipboard`).
+- **`make check` runs them for you when they are relevant**, and says either
+  way. It asks `git status` about `build.rs`, `src/syntax/`,
+  `src/workers/highlight.rs`, `src/user/syntax_colors.rs` and `vendor/syntect/`
+  — the `SYNTAX_SOURCES` list in the Makefile — and runs `make syntax-tests` if any
+  of them is modified. So working on syntax runs the syntax tests without
+  anybody having to remember, and working on anything else does not pay for
+  them.
+- **The reason is in the attribute**, not only here: the tests read
+  `#[ignore = "loads the syntax set; run with `make syntax-tests`"]`, so a person who
+  meets one in the file is told what to run.
+- **A test that does not load the set is not ignored.** The `fork_tests` build
+  a set of one or two definitions out of a few lines of YAML, which costs
+  nothing; they run on every `cargo test` like anything else, and they are the
+  ones that pin the parser's behaviour.
+
+The cost of this arrangement is that a bare `cargo test` no longer proves the
+syntax pipeline. `make check` is the gate that does, which is what workflow
+rule 4 already asks for.
+
 ## Non-negotiable invariants
 
 These are what keep the editor from freezing; a change that breaks one is a bug
@@ -636,7 +684,9 @@ even if it compiles.
 ```sh
 make            # release build
 make run        # build, then open this folder in the editor
-make check      # debug build + clippy
+make check      # debug build + clippy, and the syntax tests if you have
+                # touched anything they are about
+make syntax-tests   # the syntax tests, which `cargo test` no longer runs
 make bench      # what a line of colouring costs, in microseconds
 make conformance # upstream's own test corpus: what this colours the way
                 # Sublime says, and the prefilter checked against the engine

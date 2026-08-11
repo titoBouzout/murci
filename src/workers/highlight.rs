@@ -1175,6 +1175,7 @@ mod tests {
     /// fenced block is TypeScript and whose prose is markdown, each coloured
     /// by its own syntax.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_composed_document_colours_each_segment_with_its_own_syntax() {
         let source = "function greet(name: string): void\n\nGreets **someone**.\n";
         let segments = vec![

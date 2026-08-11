@@ -31,7 +31,7 @@ CARGO       ?= cargo
 BIN         := text-editor
 TARGET      := target/release/$(BIN)
 
-.PHONY: all build run check bench clipboard clean install install-bin install-desktop uninstall icons syntaxes
+.PHONY: all build run check bench clipboard syntax-tests syntax-if-touched clean install install-bin install-desktop uninstall icons syntaxes
 
 all: build
 
@@ -43,6 +43,7 @@ run: build
 
 check:
 	$(CARGO) build && $(CARGO) clippy --all-targets 2>/dev/null || true
+	@$(MAKE) --no-print-directory syntax-if-touched
 
 # Cut, copy and paste against the *real* clipboard: what a file manager puts
 # there, what the sidebar puts there, and what each means to a paste. Marked
@@ -85,11 +86,63 @@ bench:
 # way Sublime says it should, and whether the parser and the prefilter ever
 # disagree about a search that was skipped.
 #
-# Debug on purpose: the prefilter's self-check is a `debug_assert`, and a
-# release build has no assertion in it. `#[ignore]`d and named, because a
-# minute is too long to spend on every `cargo test`.
+# One in release and one in debug, and the split is the whole point. The
+# prefilter's self-check is a `debug_assert`, so the question "do the parser
+# and the prefilter ever disagree" can only be asked of a debug build — and
+# asking it costs every skipped search a run through the engine anyway, which
+# is what it is *for*. The first question is about scopes and needs none of
+# that, so it runs at full speed: half a minute against the best part of
+# twenty, on the same corpus.
+#
+# (It was two debug runs until the parser came from upstream's master, which
+# does materially more work per line. `make conformance` went past half an
+# hour, and a check nobody will wait for is a check nobody runs.)
+#
+# `#[ignore]`d and named, because neither belongs in every `cargo test`.
+# The syntax tests, on demand.
+#
+# Every test that loads the compiled syntax set is `#[ignore]`d: loading it is
+# a few megabytes of `bincode` and there are two dozen such tests. Measured,
+# that is `cargo test` 16.6s -> 11.7s, and this target ~22s on its own — a
+# third off the run somebody working on the tab bar waits for, not the
+# order-of-magnitude it might look like. The rule is worth it anyway for the
+# second reason: it is a *named* thing to run when you are working on syntax,
+# and `make check` runs it for you then.
+#
+# The rule is the whole point — *does the test load the set?* — because it is
+# the question a person can answer without measuring anything.
+#
+# `make check` runs this automatically when the working tree has touched
+# anything under SYNTAX_SOURCES, so working on syntax runs the syntax tests
+# without anybody having to remember. Run it by hand for the same reason you
+# would run `cargo test`.
+#
+# The five skipped by name are the ones with a target of their own: two read
+# upstream's 8 MB corpus (`make conformance`), two are benchmarks
+# (`make bench`), and the last takes the user's clipboard (`make clipboard`).
+syntax-tests:
+	$(CARGO) test -- --ignored \
+	  --skip upstreams_own_tests --skip the_parser_agrees \
+	  --skip what_a_line_costs --skip how_long_does \
+	  --skip through_the_real_clipboard
+
+# Whatever the syntax tests are about. A change under any of these is a change
+# the syntax tests have an opinion on; a change anywhere else is not.
+SYNTAX_SOURCES = build.rs src/syntax src/workers/highlight.rs src/user/syntax_colors.rs vendor/syntect
+
+# Run them if — and only if — the working tree has touched them. One `git
+# status` against the paths above, which costs nothing and fires exactly while
+# somebody is working on syntax.
+syntax-if-touched:
+	@if [ -n "$$(git status --porcelain -- $(SYNTAX_SOURCES) 2>/dev/null)" ]; then \
+	  echo "--- syntax sources are modified: running the syntax tests"; \
+	  $(MAKE) --no-print-directory syntax; \
+	else \
+	  echo "--- syntax sources untouched: skipping the syntax tests (\`make syntax\` runs them)"; \
+	fi
+
 conformance:
-	$(CARGO) test -- --ignored --nocapture upstreams_own_tests_say_what_this_colours
+	$(CARGO) test --release -- --ignored --nocapture upstreams_own_tests_say_what_this_colours
 	$(CARGO) test -- --ignored --nocapture the_parser_agrees_with_the_engine
 
 clean:

@@ -835,6 +835,7 @@ mod tests {
     /// The two lists are one selector each, in the syntax the rest of the
     /// world writes them in: commas divide and ` - ` excludes.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn one_string_says_what_a_list_used_to() {
         let syntaxes = syntaxes();
         let mut proser = Proser::new("comment, text.html.markdown - markup.raw", "");
@@ -912,6 +913,7 @@ mod tests {
     /// is a tab that quietly colours as plain text, which is the sort of thing
     /// nobody notices for a year.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn the_syntaxes_named_in_code_are_in_the_set() {
         let syntaxes = syntaxes();
         for name in ["Diff", "Git Commit"] {
@@ -925,6 +927,7 @@ mod tests {
     /// Every language the editor names has to exist in the set — a rename
     /// upstream would otherwise quietly downgrade that language to plain text.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn every_language_names_a_syntax_that_exists() {
         let syntaxes = syntaxes();
         for language in Language::ALL {
@@ -942,6 +945,7 @@ mod tests {
     /// The gap that started all this: a TypeScript file is a real TypeScript
     /// file, not a handful of type names on an uncoloured page.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn typescript_is_a_first_class_syntax() {
         let syntaxes = syntaxes();
         let syntax = syntaxes.resolve(None, Language::TypeScript, None, "");
@@ -953,6 +957,7 @@ mod tests {
     /// A name nothing answers to falls through rather than leaving the file
     /// uncoloured: a definition can be taken back out of the user folder.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_named_syntax_wins_and_an_unknown_one_gets_out_of_the_way() {
         let syntaxes = syntaxes();
         let rs = Some(Path::new("x.rs"));
@@ -981,6 +986,7 @@ mod tests {
 
     /// Resolution walks explicit language, then name, then first line.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn resolution_falls_through_to_the_first_line() {
         let syntaxes = syntaxes();
         assert_eq!(
@@ -1016,6 +1022,7 @@ mod tests {
     /// and a reference that landed anywhere it should not have is a context id
     /// the set cannot resolve.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn every_definition_in_the_set_can_parse() {
         if without_sublimes_definitions("every_definition_in_the_set_can_parse") {
             return;
@@ -1051,6 +1058,7 @@ mod tests {
     /// language Sublime ships none of has to come out with its own scopes, and
     /// one that embeds another has to reach it.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn the_third_party_definitions_still_work() {
         let syntaxes = syntaxes();
         let cases: [(&str, Language, &str, &str); 4] = [
@@ -1093,6 +1101,7 @@ mod tests {
     /// Python and Ruby a context each, and the only sign was three lines in
     /// the build report.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn an_embed_reaches_sublimes_definition_and_not_the_older_one() {
         if without_sublimes_definitions("an_embed_reaches_sublimes_definition_and_not_the_older_one") {
             return;
@@ -1120,6 +1129,7 @@ mod tests {
     /// stay sane. A floor and a ceiling rather than exact counts: upstream
     /// adds and removes definitions and this must not fail for that.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn the_set_is_one_set_and_sublime_is_most_of_it() {
         if without_sublimes_definitions("the_set_is_one_set_and_sublime_is_most_of_it") {
             return;
@@ -1256,6 +1266,7 @@ mod tests {
     /// is done once per state of that folder, and a start that finds the
     /// folder as it left it reads a dump instead.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_merged_folder_is_only_merged_once() {
         let root = std::env::temp_dir().join("text-editor-syntax-cache");
         let _ = crate::workers::delete::dir_all(&root);
@@ -1314,6 +1325,7 @@ mod tests {
     /// first and not the second would work perfectly on every install with an
     /// empty `syntaxes/` folder, which is nearly all of them.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_definition_carries_the_version_it_was_written_against() {
         if without_sublimes_definitions("a_definition_carries_the_version_it_was_written_against") {
             return;
@@ -1397,6 +1409,7 @@ mod tests {
     /// common case for that folder is somebody writing a definition, which
     /// means getting it wrong at least once.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_user_definition_that_does_not_load_costs_only_itself() {
         let root = std::env::temp_dir().join(format!(
             "text-editor-syntax-broken-{}",
@@ -1450,6 +1463,7 @@ mod tests {
     /// It holds with or without upstream: the set underneath is Sublime's Rust
     /// or the third-party set's, and the user's beats either.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_definition_of_the_users_stands_in_for_the_one_we_ship() {
         let root = std::env::temp_dir().join(format!(
             "text-editor-syntax-override-{}",
@@ -1501,6 +1515,7 @@ mod tests {
     /// definitions, which is the whole point of fetching them: a definition
     /// that lost to a third-party copy would be a tier that does nothing.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn sublime_answers_for_the_languages_it_ships() {
         if without_sublimes_definitions("sublime_answers_for_the_languages_it_ships") {
             return;
@@ -1530,6 +1545,7 @@ mod tests {
     /// half: dropping the third-party set for being older would drop a hundred
     /// languages Sublime has never had a definition for.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn the_third_party_set_answers_for_what_sublime_does_not() {
         let syntaxes = syntaxes();
         for (file, expected) in [
@@ -1571,6 +1587,7 @@ mod tests {
     /// A file with no extension the editor knows still gets coloured, because
     /// the syntax set is far wider than the `Language` menu.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_language_the_enum_never_heard_of_still_colours() {
         let syntaxes = syntaxes();
         for (file, expected) in [("main.zig", "Zig"), ("flake.nix", "Nix"), ("a.kt", "Kotlin")] {
@@ -2481,6 +2498,7 @@ mod list_tests {
     /// fragments the definitions include in each other — `Regular Expressions
     /// (Javascript)` is a piece of the JavaScript definition, never a file.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn the_syntax_list_leaves_the_fragments_out() {
         let syntaxes = super::Syntaxes::load();
         let names = syntaxes.names();
@@ -2497,6 +2515,7 @@ mod list_tests {
     /// says. `Plain Text` is `syntect`'s own and the only thing in that tier,
     /// which is what makes it the one row here that can be named outright.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn every_syntax_says_where_it_came_from() {
         use super::Source;
         let syntaxes = super::Syntaxes::load();
@@ -2534,6 +2553,7 @@ mod list_tests {
     /// a `Cargo.toml`, a Svelte component. If one of them stops being fetched,
     /// it comes out as plain text and nothing else says so.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn the_languages_sublime_ships_none_of_are_still_here() {
         let syntaxes = super::Syntaxes::load();
         let names = syntaxes.names();
@@ -2560,6 +2580,7 @@ mod list_tests {
     /// label saying `two-face:` would be a row that colours the file with
     /// something else the moment it is clicked.
     #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_name_is_offered_once_as_the_source_that_answers_it() {
         let syntaxes = super::Syntaxes::load();
         let names = syntaxes.names();

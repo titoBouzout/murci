@@ -37,8 +37,9 @@ better, everything that was worth carrying:
 | `{{variables}}` in `first_line_match` | 6852c0a, the same one line |
 | `extends` / `meta_prepend` / `meta_append`, as a build-time YAML rewrite in `desugar.rs` | #638, in the linker |
 
-What that cost and bought, measured: `make conformance` went from **71.9% to
-77.8%** of upstream's own assertions, and from 73 files failing something to
+What that cost and bought, measured at the commit that did it — before
+`desugar.rs` was deleted, which moved the build to 198 definitions with none
+skipped: `make conformance` went from **71.9% to 77.8%** of upstream's own assertions, and from 73 files failing something to
 45. Java's failures went 34,106 → 22,035, Markdown's 20,303 → 18,985, and
 MySQL, TypeScript, JavaScript, Go and C++ left the worst-offenders list
 outright. `make bench` went the other way: **46.1 / 44.4 / 21.6 → 51.4 / 46.4 /
@@ -153,12 +154,105 @@ a no-op. `a_fail_for_a_branch_point_nobody_opened_has_no_effect` is the test.
 
 Worth reporting upstream; it is not in their tracker.
 
+## Upstream's tracker: what to review and confirm
+
+Read on the day of writing; every one of these was **open**. The point of the
+list is that the fork's two corrections came out of it and there is more in
+there — this is a place to look before writing anything new, not a backlog.
+
+Nothing below is a change we have made. Each says what to confirm.
+
+### Confirm on the next upgrade — ours comes out when theirs lands
+
+- **#692 — the Perl hang.** Change 3 above *is* this PR, taken alone. When it
+  merges, delete `zero_width_escape_fires`, `ZERO_WIDTH_ESCAPE_FIRE_LIMIT` and
+  the block that reads them, and check `TEXTEDITOR_CORPUS=Perl make conformance`
+  still parses and still passes 16,537 assertions.
+- **#650** is the issue behind it, and worth reading first: it is the clearest
+  account anywhere of how `embed` escapes and branch rewinds interact.
+
+### Probably ours to fix — a hang we can reach, and did not use to be able to
+
+- **#656 / #691 — the non-consuming multi-context push guard.** This was
+  checked against the *old* fork and correctly dismissed: with only `pop: true`
+  the guard's `self.stack.len() + 1` is right, because it should arm on the pop
+  that returns to the pre-push depth, not on the first of K.
+  **Master changed that and nobody re-checked.** It has `MatchOperation::Pop(usize)`,
+  and:
+  - the guard still stores `self.stack.len() + 1` and arms only at exactly that
+    depth, so a `pop: 3` from `D+3` lands at `D` and is never armed;
+  - the action is gated on `matches!(op, MatchOperation::Pop(1))`, so a
+    `Pop(3)` at the armed depth is not flagged either.
+
+  `parse_line_inner_from` has no outer iteration cap, so that is an unbounded
+  loop — the same class of bug as #650, which an editor cannot survive.
+  **Latent, not live:** 220 files of upstream's corpus parse without hanging,
+  so nothing Sublime ships reaches it today. But 22 of their definitions use
+  `pop: 2`/`3`/`4` — CSS, JavaScript, Markdown, Bash, C++, Java, Python among
+  them — and a definition of the *user's* is not bounded by what upstream
+  ships. Confirm with a definition built for it before deciding.
+
+### Worth reading against our own regressions
+
+The upgrade left Bash at 24,284 failing assertions where it had 12,440, and put
+HTML, Clojure, Ruby and ASP on the worst-offenders list. Nobody has looked into
+why. These are open PRs on exactly the machinery that changed, and any of them
+could be the answer — confirm against `TEXTEDITOR_CORPUS=<language>` before
+believing it:
+
+- **#675** — the search cache on *truncated* searches at an embed/escape
+  boundary. Truncated searches are new with native `embed`, they interact with
+  our prefilter, and Bash and HTML are embed-heavy. Read this one first.
+- **#652** — a nested embed leaking scope on the outer escape's pop.
+- **#649**, **#672** — `pop` + `embed`, and `embed_scope` on fragment embeds.
+- **#676** — a non-topmost `set` target's `clear_scopes` at the trigger
+  position; the old fork measured this shape at ~600 assertions.
+- **#664** — what should happen when a branch point's alternatives run out.
+  Our `a_branch_whose_readings_run_out_still_finishes_the_line` deliberately
+  asserts only what holds under any of the three readings on offer, because
+  this is unsettled upstream.
+- **#673** — which parent wins a clash in a multi-`extends` merge. This is live
+  for us now: `extends` is the linker's since `desugar.rs` was deleted.
+- **#653**, **#648** — `apply_prototype` ordering, and `captures: N` inside a
+  lookaround.
+
+### Not ours, confirmed
+
+- **#704 — CVE-2019-16163.** Affects `onig ^5.0` as resolved by syntect 3.x and
+  4.x. We resolve onig 6.5.3 / onig_sys 69.9.3. Not affected.
+- **#574 — merging two syntax sets panics.** The report adds syntaxes from
+  *another* set's builder. The user-folder merge is `into_builder()` on our own
+  set plus `add_from_folder`, which is the supported path. Worth re-checking if
+  that merge ever starts taking definitions from a second set.
+- **#297 — `ParseState` is not `Send`/`Sync` with onig.** Checkpoints are
+  created and read on the highlight worker and never cross a thread. If one
+  ever needs to, this is why it will not compile.
+- **#623, #606 — `bincode` is unmaintained.** Every dump we read is one we
+  wrote: the compiled set is rebuilt by `build.rs`, and the user's merged-folder
+  cache is fingerprinted and rebuilt when it does not match. A format change
+  costs a rebuild, not a compatibility problem.
+
+### Worth having, not urgent
+
+- **#647 — the syntax test features of Sublime 4201+.** Our conformance harness
+  recognises `@` labels and `>` references and does not check them, so a few
+  thousand assertions are counted as passing that were never asked.
+- **#418 — read `.tmLanguage` natively.** `bat` curates several languages that
+  only exist as plists; `add_from_folder` reads `.sublime-syntax` and nothing
+  else, so we skip them, as `bat` does.
+- **#541, #481** — delaying `parse_regex`'s transformations, and comments in
+  regexes bloating the set. Both are size and load-time, which is 8.3 ms today.
+
 ## Moving it to a new version
 
 1. Clone upstream, copy `src/`, `assets/`, `Cargo.toml`, `Readme.md`,
    `CHANGELOG.md`, `DESIGN.md` and `LICENSE.txt` over `vendor/syntect`, and
    drop the `[dev-dependencies]` and `[[bench]]` sections from its
    `Cargo.toml`. Keep `assets/`: `default-syntaxes` includes it.
+   **Do not `git add` the folder wholesale.** `vendor/syntect/target/` is a
+   cargo build directory that the root `.gitignore` does not cover, and a
+   `git add -A vendor/syntect` sweeps several hundred fingerprint files into
+   the commit. Name what changed.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
 3. Re-apply the four changes **by hand**, reading them out of this file. By
