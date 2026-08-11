@@ -523,6 +523,17 @@ already have one, and neither is in their tracker.
       where `find_id` and the `name_to_index` fallback both take the last.
       `a_real_update_lands_a_set_that_links` is the repro. Say that it is
       distinct from #673, in the same function's neighbourhood.
+- [ ] **Send the `unIndentedLinePattern` spelling.** One line, found while
+      compiling the `.tmPreferences` in. `MetadataItems` is
+      `#[serde(rename_all = "camelCase")]` over a field spelled
+      `unindented_line_pattern`, which comes to `unindentedLinePattern`; the key
+      in every one of these files is `unIndentedLinePattern`, capital I.
+      `KEYS_WE_USE` has it right, so the file loads and that one key is dropped
+      in silence — **0 of the 145 scopes in our dump carry it**, against 59 that
+      carry an increase pattern, and `ScopedMetadata::unindented_line` can never
+      answer `true`. The repro is any C `Indentation Rules.tmPreferences`. Not
+      patched here: the cost of not having it is that `#define FOO {` opens a
+      block, which is not an editor that hangs.
 - [ ] **Report the #675 / prefilter interaction** if Phase 0 confirms Bash. Our
       prefilter sits in front of the searches #675's cache is caching, and we
       have a debug assertion that puts every rejection to the engine — which is

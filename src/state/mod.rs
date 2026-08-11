@@ -11978,7 +11978,22 @@ fn build_edits(
             // if the `{` is above the caret and does not if it is below it.
             let before: String = text.slice(line_start..sel_start).chars().collect();
             let trailing: String = text.slice(sel_end..line_end.max(sel_end)).chars().collect();
-            let deeper = rules.and_then(|rules| rules.indent_after(&before, &indent, &step));
+            // And about the line above, which is what says whether this line's
+            // indent was hung on it by a braceless `if` — one line, and only
+            // when there is one, so this is a lookup and not a walk.
+            let above = line.checked_sub(1).map(|above| {
+                let (start, end) = doc.line_range(above);
+                let text: String = doc.text.slice(start..end).chars().collect();
+                (text, line_indent(doc, above))
+            });
+            let deeper = rules.and_then(|rules| {
+                rules.indent_after(&crate::syntax::Indenting {
+                    line: &before,
+                    indent: &indent,
+                    above: above.as_ref().map(|(t, i)| (t.as_str(), i.as_str())),
+                    step: &step,
+                })
+            });
 
             // The file's own terminator, not `\n`: a CRLF file typed into
             // otherwise grows lines that end differently from the ones above
@@ -11990,9 +12005,15 @@ fn build_edits(
             // pressed between `{` and `}` — gets the closing brace a line of its
             // own, back at the indent of the line that opened it. The caret
             // stays on the empty line between them, which is the whole point.
-            if deeper.is_some()
-                && rules.is_some_and(|rules| rules.closes_block(trailing.trim_start()))
-            {
+            //
+            // Only when the new line went *deeper*: `indent_after` also answers
+            // with a shallower indent, for the line after a braceless `if`, and
+            // there is no body being opened there to give a closing brace a line
+            // of its own.
+            let opened = deeper
+                .as_deref()
+                .is_some_and(|new| new.chars().count() > indent.chars().count());
+            if opened && rules.is_some_and(|rules| rules.closes_block(trailing.trim_start())) {
                 inserted.push_str(doc.line_ending.as_str());
                 inserted.push_str(&indent);
             }
@@ -12742,7 +12763,10 @@ mod tests {
             block_comment: Some(("/*".into(), "*/".into())),
             increase_indent: Some(r##"^.*\{[^}"']*$"##.into()),
             decrease_indent: Some(r"^(.*\*/)?\s*\}".into()),
-            bracket_indent: None,
+            // Cut down from C's own, which is fifty lines of `(?x)` with a
+            // subexpression call in it: a braceless `if (…)` or `else`, and
+            // nothing on the line after it.
+            bracket_indent: Some(r"^\s*(?:else|(?:else\s+)?if|while|for)\b[^;]*$".into()),
             disable_indent_next_line: None,
         }
     }
@@ -12880,6 +12904,40 @@ mod tests {
         let (text, carets) = at_carets_of("if (x) {}\n", &[(8, 8)], EditOp::Newline, Some(c_rules()));
         assert_eq!(text, "if (x) {\n    \n}\n");
         assert_eq!(carets, [(13, 13)]);
+    }
+
+    /// A braceless `if (x)` hangs an indent on **one** line, and the line after
+    /// that comes back out. That is the whole difference between
+    /// `bracketIndentNextLinePattern` and `increaseIndentPattern`, and treating
+    /// the two the same left every line after a braceless `if` indented forever.
+    #[test]
+    fn a_hanging_indent_comes_back_out_on_the_line_after_it() {
+        // The statement is indented for the `if`.
+        let (text, _) = at_carets_of("if (x)\n", &[(6, 6)], EditOp::Newline, Some(c_rules()));
+        assert_eq!(text, "if (x)\n    \n");
+        // And the line after the statement is not.
+        let (text, carets) = at_carets_of(
+            "if (x)\n    foo();\n",
+            &[(17, 17)],
+            EditOp::Newline,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "if (x)\n    foo();\n\n");
+        assert_eq!(carets, [(18, 18)], "at the start of the new line");
+    }
+
+    /// But only when the indent it is coming back out of is the one we hung
+    /// there. Anything else the user typed, and a pattern two lines up is no
+    /// reason to undo somebody's own indentation.
+    #[test]
+    fn a_hanging_indent_does_not_undo_an_indent_of_the_users() {
+        let (text, _) = at_carets_of(
+            "if (x)\n        foo();\n",
+            &[(21, 21)],
+            EditOp::Newline,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "if (x)\n        foo();\n        \n");
     }
 
     /// And with nothing to say about indentation — a plain text file, or the

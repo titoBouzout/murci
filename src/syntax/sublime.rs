@@ -441,6 +441,7 @@ impl Syntaxes {
                     .as_ref()
                     .and_then(|r| usable(&r.regex_str().to_string()))
             }),
+
         }
     }
 
@@ -1173,17 +1174,78 @@ mod tests {
         let found = syntaxes.resolve(None, Language::Rust, Some(&path), "");
         let rules = syntaxes.rules_for(found.syntax);
         let step = "    ";
+        let at = |line: &'static str| crate::syntax::Indenting {
+            line,
+            indent: "",
+            above: None,
+            step,
+        };
         assert_eq!(
-            rules.indent_after("fn main() {", "", step).as_deref(),
+            rules.indent_after(&at("fn main() {")).as_deref(),
             Some(step),
             "a line that opens a block indents the next one"
         );
         assert_eq!(
-            rules.indent_after("let x = 1;", "", step),
+            rules.indent_after(&at("let x = 1;")),
             None,
             "and one that does not, does not"
         );
         assert!(rules.closes_block("}"), "and a `}}` closes one");
+
+        // C's are the ones worth putting a real engine to: fifty lines of
+        // `(?x)` with a named group and a `\g<…>` subexpression call in them,
+        // which Oniguruma reads and `regex-syntax` would not — the reason these
+        // are matched with `syntect`'s engine and not a second one.
+        let path = std::path::PathBuf::from("main.c");
+        let found = syntaxes.resolve(None, Language::C, Some(&path), "");
+        let rules = syntaxes.rules_for(found.syntax);
+        assert!(rules.bracket_indent.is_some(), "C hangs an indent on an `if`");
+        // And nothing carries an `unIndentedLinePattern`, because `syntect`
+        // cannot read the key — see the note beside `SyntaxRules`. Asserted
+        // rather than assumed: the day upstream fixes the spelling, this fails
+        // and the field is worth adding.
+        let metadata = self_metadata(&syntaxes);
+        assert_eq!(
+            metadata.0, 0,
+            "`unIndentedLinePattern` reads now: add the field back"
+        );
+        assert!(metadata.1 > 40, "and the patterns that do read, still do");
+        assert_eq!(
+            rules
+                .indent_after(&crate::syntax::Indenting {
+                    line: "if (x)",
+                    indent: "",
+                    above: None,
+                    step,
+                })
+                .as_deref(),
+            Some(step),
+            "a braceless `if` indents the line after it"
+        );
+        assert_eq!(
+            rules.indent_after(&crate::syntax::Indenting {
+                line: "    bar();",
+                indent: "    ",
+                above: Some(("if (x)", "")),
+                step,
+            }),
+            Some(String::new()),
+            "and the line after that comes back out"
+        );
+    }
+
+    /// How many of the dump's scopes carry an `unIndentedLinePattern`, and how
+    /// many carry an increase pattern — the second number being there so that
+    /// "none of them" cannot pass by the metadata being empty.
+    fn self_metadata(syntaxes: &Syntaxes) -> (usize, usize) {
+        let md = syntaxes.set.metadata();
+        let count = |f: &dyn Fn(&syntect::parsing::MetadataItems) -> bool| {
+            md.scoped_metadata.iter().filter(|m| f(&m.items)).count()
+        };
+        (
+            count(&|i| i.unindented_line_pattern.is_some()),
+            count(&|i| i.increase_indent_pattern.is_some()),
+        )
     }
 
     /// The gap that started all this: a TypeScript file is a real TypeScript

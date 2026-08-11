@@ -562,43 +562,105 @@ pub struct SyntaxRules {
     pub increase_indent: Option<String>,
     /// A line matching this one closes a block, so it belongs one step out.
     pub decrease_indent: Option<String>,
-    /// The same as `increase_indent`, for a bracket left open at the end of a
-    /// line — an argument list that did not close.
+    /// A line matching this one indents the next line *and only the next line*:
+    /// a braceless `if (x)`, an `else`, a `for` with its body on the line
+    /// below. The line after that comes back out to where this one was, which
+    /// is the difference between it and `increase_indent` and the whole reason
+    /// it is a separate pattern.
     pub bracket_indent: Option<String>,
     /// A line matching this one opens nothing, whatever else it looks like: a
     /// C `if` with its statement already on it, a one-line block.
     pub disable_indent_next_line: Option<String>,
 }
 
+// There is no `unindented_line` here, and it is not an omission. Sublime's
+// `unIndentedLinePattern` is the answer to "this line is not part of the
+// indentation at all" — a C preprocessor directive, a `template<…>` header, an
+// ObjC `@end` — and **`syntect` cannot read it.** `MetadataItems` is
+// `#[serde(rename_all = "camelCase")]` over a field spelled
+// `unindented_line_pattern`, which comes to `unindentedLinePattern`; the key in
+// every one of these files is `unIndentedLinePattern`, with a capital I.
+// `KEYS_WE_USE` has the spelling right, so the file is accepted and that one
+// key is dropped in silence: 0 of the 145 scopes in the dump carry it, against
+// 59 that carry an increase pattern, and upstream's own
+// `ScopedMetadata::unindented_line` can never answer `true`.
+//
+// One line to fix, in their struct, and not ours to fix: this fork carries a
+// patch when the alternative is an editor that hangs, and the cost of not
+// having this is that `#define FOO {` opens a block. Sent upstream instead —
+// see `vendor/syntect/FORK.md`, Phase 2.
+
+/// The two lines the indent of a new line is worked out from.
+///
+/// Two, because [`SyntaxRules::bracket_indent`] is about the line *above* the
+/// one the caret is on: it hangs an indent on exactly one line, and knowing
+/// whether to come back out means knowing whether that is where this line's
+/// indent came from.
+pub struct Indenting<'a> {
+    /// What the caret leaves behind on its own line — up to the caret, not the
+    /// whole line, so Return in the middle of `{ x }` opens a block when the
+    /// brace is above the caret and not when it is below it.
+    pub line: &'a str,
+    /// That line's leading whitespace.
+    pub indent: &'a str,
+    /// The whole of the line above, and its leading whitespace. `None` at the
+    /// top of the document.
+    pub above: Option<(&'a str, &'a str)>,
+    /// One step of this file's indentation: a tab, or a tab stop of spaces.
+    pub step: &'a str,
+}
+
 impl SyntaxRules {
-    /// One step deeper than `indent`, when `line` opens something — or `None`,
-    /// which means the line after it starts exactly where this one does.
+    /// The indent the line after this one starts with — or `None`, which means
+    /// it starts exactly where this one does.
     ///
-    /// `None` is the answer for three different things and deliberately does not
-    /// distinguish them: this language ships no indentation rules, or it does
-    /// and this line opens nothing, or it opens something and
-    /// `disableIndentNextLinePattern` says otherwise. All three come to "carry
+    /// `None` is the answer for several different things and deliberately does
+    /// not distinguish them: this language ships no indentation rules, or it
+    /// does and this line opens nothing, or it opens something and
+    /// `disableIndentNextLinePattern` says otherwise. All of them come to "carry
     /// the indent down", which is what the editor did before any of this and
     /// what a plain text file wants.
     ///
-    /// It only ever goes *deeper*. Coming back out is what
-    /// [`SyntaxRules::closes_block`] is for, and its one caller is Return
-    /// pressed between a brace pair; nothing here re-indents a line because of
-    /// what was typed into it.
-    pub fn indent_after(&self, line: &str, indent: &str, step: &str) -> Option<String> {
-        if self
-            .disable_indent_next_line
-            .as_deref()
-            .is_some_and(|p| matches_line(p, line))
-        {
+    /// It goes deeper for a line that opens a block, and **back out** for the
+    /// line after one that only hung an indent — a braceless `if (x)` indents
+    /// its statement and nothing after it. Coming back out is the one place a
+    /// pattern of the language moves an indent *left*; `decreaseIndentPattern`
+    /// is about the line being typed rather than the next one, and its one
+    /// caller is Return pressed between a brace pair
+    /// ([`SyntaxRules::closes_block`]).
+    pub fn indent_after(&self, at: &Indenting<'_>) -> Option<String> {
+        let matches = |pattern: &Option<String>, line: &str| {
+            pattern.as_deref().is_some_and(|p| matches_line(p, line))
+        };
+        let deeper = || Some(format!("{}{}", at.indent, at.step));
+
+        // "This line opens nothing, whatever else it looks like", asked before
+        // the patterns that say it does.
+        if matches(&self.disable_indent_next_line, at.line) {
             return None;
         }
-        let opens = [self.increase_indent.as_deref(), self.bracket_indent.as_deref()]
-            .into_iter()
-            .flatten()
-            .any(|p| matches_line(p, line));
-        match opens {
-            true => Some(format!("{indent}{step}")),
+        if matches(&self.increase_indent, at.line) || matches(&self.bracket_indent, at.line) {
+            return deeper();
+        }
+
+        // Nothing about this line asks for an indent, so the question is
+        // whether the one it *has* was hung on it by the line above — a
+        // braceless `if (x)` — in which case this is where it comes back out.
+        let (above, above_indent) = at.above?;
+        if !matches(&self.bracket_indent, above) {
+            return None;
+        }
+        // A line that opens a block outright is not hanging anything: `if (x) {`
+        // matches both patterns in some languages, and the brace wins.
+        if matches(&self.increase_indent, above) {
+            return None;
+        }
+        // And only when this line's indent is exactly the one that hang would
+        // have produced. Anything else the user typed themselves, and undoing
+        // somebody's own indentation because of a pattern two lines up is worse
+        // than leaving a braceless `if` one step in.
+        match at.indent == format!("{above_indent}{}", at.step) {
+            true => Some(above_indent.to_string()),
             false => None,
         }
     }
