@@ -610,7 +610,47 @@ theirs was wrong.
       references and do not check them, so some assertions are counted as
       passing that were never asked. Lower bound on our own honesty.
 
-### Phase 5 — deliberately not doing
+### Phase 5 — audit against what Sublime documents
+
+Sublime documents the syntax format, and a documented rule is a thing that can
+be checked one at a time without an oracle, a corpus or a copy of the app. Worth
+doing, and **worth more now than it looked before Phase 0**: at 99.23% the
+corpus has little headroom left to find bugs in, so the specification becomes the
+next best source of them. It is also the only method that can find a bug **no
+test file exercises** — which is exactly what change 4 is, found by reading the
+sentence "if a `fail` action specifies a `branch_point` that was never pushed on
+the stack, or has already been popped off of it, it will have no effect" and
+noticing that `handle_fail` answered it with "stop parsing this line".
+
+- [ ] **Take the syntax reference a section at a time** — `match`, `push`, `pop`,
+      `set`, `embed`/`escape`, `branch`/`fail`, `with_prototype`,
+      `meta_scope`/`meta_content_scope`, `clear_scopes`, `captures`,
+      `variables`, `contexts` inheritance — and for each statement that reads as
+      a *rule*, find the code that implements it and the test that pins it. Where
+      there is no test, write one from the documented sentence.
+- [ ] **Quote the sentence in the test name or comment.** That is what makes it
+      an audit rather than an opinion, and it is how change 4's write-up reads.
+- [ ] **Send what it finds upstream**, per Phase 2. A documented rule the parser
+      breaks is upstream's bug by definition, not a preference of ours.
+
+**What it will not do is explain the 3,895 failures that are left**, and it is
+worth knowing that before starting. Those are questions about *interaction
+order* — when a `pop: 2 + set:` fires into a target with `clear_scopes` and a
+`meta_scope`, in what order do the popped frames' meta scopes, the clear, and
+the trigger token's own scope apply — and Sublime documents each feature on its
+own, not the cross-product. The evidence is upstream's own PRs: #649 "ST ground
+truth was probed via a minimal sublime-syntax probe", #684 "confirmed via
+sublime-mcp against `syntax_test_java.java:10108`", #678 "verified empirically
+against `sublime_api.run_syntax_test`", #654 "ST behaviour was confirmed via
+`view.scope_name(view.text_point(row, col))`". Four separate clusters where the
+documentation did not answer and the application had to be asked.
+
+**And we cannot ask it.** There is no Sublime Text on this machine, so for every
+question the documentation leaves open, upstream — who can probe — is the only
+oracle there is. That is a further reason the stack is theirs to land and not
+ours to port.
+
+### Phase 6 — deliberately not doing
 
 - [ ] Nothing to do; here so it is not rediscovered. **The replay arbitration
       cluster** (#655 – #663, #666, #681 – #690) is not ours to carry: #687
