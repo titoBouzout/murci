@@ -651,6 +651,87 @@ sentence "if a `fail` action specifies a `branch_point` that was never pushed on
 the stack, or has already been popped off of it, it will have no effect" and
 noticing that `handle_fail` answered it with "stop parsing this line".
 
+#### What the reference already settles, read on the day
+
+<https://www.sublimetext.com/docs/syntax.html>, and it is worth more than the
+audit-in-the-abstract this phase was written as. Four things came straight out
+of it, and the first one answers the largest open question in this file.
+
+**1. The `pop` combination rule is documented, and it is the cause of Batch
+File's 81.** Verbatim, from Match Patterns:
+
+> The `pop` key can be combined with `push`, `set`, `embed` and `branch`. When
+> combined, the specified number of contexts will be popped off of the stack
+> before the other action is performed. For `push`, `embed` and `branch`
+> actions, the pop treats the match as if it were a lookahead, which means the
+> match will not receive the `meta_scope` of the contexts that are popped. Any
+> match will receive the `meta_scope` of the context being popped *and* the
+> context being pushed.
+
+So `pop: N + push:`, `+ embed:` and `+ branch:` are **lookaheads** — the matched
+text does not get the popped contexts' `meta_scope` — and only `pop: N + set:`
+stacks. Syntect represents all four as `Set { pop_count }`, which is precisely
+#687's premise, and it means **#684's scope-dedup is a symptom fix and #687 is
+the cause**. That was worked out from a symptom (a doubled
+`meta.command.set.dosbatch`) and from the shape of two competing PRs; the
+documentation says it outright.
+
+The last sentence needs reading *in situ* before it is relied on — it sits next
+to a build-4075 note and the summary that fetched it may have detached it from
+its subsection. It reads as the `set` case, which is the coherent one.
+
+**2. `clear_scopes` has a documented order.** From Meta Patterns: "It is applied
+before `meta_scope` and `meta_content_scope`." That single sentence is the rule
+the whole #646 / #665 / #671 / #683 cluster is about — every one of them is a
+`Restore`, `Pop` and `Clear` emitted in the wrong order — and it is a fixed point
+to check each against rather than following upstream's reasoning case by case.
+
+**3. Version 2 is a checklist of six specified behaviours**, in Compatibility,
+not the "three behaviours" this fork's history recorded: `embed_scope` stacking
+with the embedded syntax's scope; `set` with `meta_content_scope`; `set` into a
+target with `clear_scopes`; an embed escape match and meta scopes; multiple
+target push actions with `clear_scopes`; and **capture group order** — version 1
+fails to scope a lower-numbered group occurring after a higher-numbered one.
+Five are behind `version >= 2` gates in `parser.rs`. The sixth is not gated at
+all: `build_capture_ops` sorts by position unconditionally, so a *version 1*
+definition gets version 2's behaviour here.
+- [ ] **Decide whether the ungated capture order is deliberate.** The twelfth
+      rule says there is one version of *ours*, but `version:` is a property of
+      somebody else's file, and a v1 definition written around the documented v1
+      order would be coloured differently here than in ST. One gate, or one
+      comment saying why not.
+
+**4. The 128-line rewind bound is documented**, not just an implementation
+detail: "because highlighting with branches requires reprocessing an entire
+branch upon each change to the document, the highlighting engine will not rewind
+more than 128 lines when a fail occurs." Syntect has it, as branch-point expiry
+(`parser.rs`, "Prune branch points older than 128 lines"). What it does *not*
+bound is `pending_lines`, which is `md/syntax.md` §2's candidate fix for the
+Markdown and Java budget overruns — and that idea now has the documentation
+behind it rather than being an analogy.
+
+#### And from the dev channel
+
+<https://www.sublimetext.com/dev>. Three entries change what a number here means.
+
+- **Build 4087: "Renamed TypeScript to TSX, and added a new vanilla TypeScript
+  syntax."** That is the one definition of the 49 checked that is *not*
+  byte-identical to ST 4206's, and therefore part of why JavaScript's 422 is not
+  yet attributable. It is a rename upstream, not drift in our fetch.
+- **Build 4181: "Improved performance of custom regex engine used for syntax
+  highlighting."** ST does not use Oniguruma. So ST's speed is not a target
+  Oniguruma can be tuned towards, and no per-line comparison against it means
+  anything — worth knowing before anyone reads §13 of `md/syntax.md` as a gap to
+  close.
+- **Build 4173: "Improved accuracy of scope selectors."** Our selector matching
+  is syntect's `ScopeSelectors`, and a difference there looks exactly like a
+  colouring failure while being neither the parser nor the definition. It is the
+  one part of the comparison the probes have not controlled for.
+- Builds **4130** ("Added syntax-based code folding") and **4087** ("Added symbol
+  indexing tests") are why the corpus carries `Fold.tmPreferences` and
+  `partial-symbols` test files. Neither is ours, and it confirms the 33 files
+  skipped above are skipped for the right reason.
+
 - [ ] **Take the syntax reference a section at a time** — `match`, `push`, `pop`,
       `set`, `embed`/`escape`, `branch`/`fail`, `with_prototype`,
       `meta_scope`/`meta_content_scope`, `clear_scopes`, `captures`,
@@ -777,14 +858,19 @@ every number in Phase 0 is work rather than noise.
       in the language we understand best is a documented rule the parser does
       not follow** — which is Phase 5's method arriving at the same place from
       the other end.
-- [ ] **Ask ST which reading is right, with a probe definition.** Two shapes,
-      one file: `pop: 2 + push:` and `pop: 2 + set:`, each from a context whose
-      `meta_scope` the rule's own `scope:` re-states. `view.scope_name` on the
-      trigger token says whether Sublime drops the popped frames' atoms before
-      the token sees its scope (#683), collapses the duplicate (#684), or treats
-      the text as a lookahead (#687) — three PRs whose premises differ, settled
-      by one probe. **This is the first question in this file that could not be
-      answered before today.**
+- [ ] **Fix the cause, which the documentation names.** The reference says
+      `pop: N` combined with `push`, `embed` or `branch` treats the match as a
+      lookahead and the matched text does not receive the popped contexts'
+      `meta_scope`; only `pop: N + set:` stacks. Syntect makes all four
+      `Set { pop_count }`. So this is #687's premise, documented — and #684's
+      dedup is a symptom fix. See "What the reference already settles" under
+      Phase 5.
+- [ ] **Probe the one thing the sentence leaves open**: what "the `meta_scope` of
+      the context being popped *and* the context being pushed" means for `set`,
+      where both are on the trigger token. `pop: 2 + push:` against
+      `pop: 2 + set:`, each re-stating the popped frame's `meta_scope`, and
+      `view.scope_name` on the trigger token. That separates #683 from #687,
+      which the documentation does not.
 - [ ] **Then Python's 967**, the largest block, which appears nowhere in #631's
       stack — upstream's Python work is #672, claiming 32 → 0. Ours to diagnose,
       and now diagnosable.
