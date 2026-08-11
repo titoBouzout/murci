@@ -1602,6 +1602,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "let restore_first = restore && set_pop_count > 1",
             ),
+            (
+                "a cross-line correction saying which line it is for",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "pub replayed: Vec<(usize, Vec<(usize, ScopeStackOp)>)>",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1625,7 +1630,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 12,
+            marked >= 14,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -2658,6 +2663,65 @@ contexts:
 
 
 
+
+    /// A cross-line `fail` says *which* line each correction is for.
+    ///
+    /// The parser buffers lines while a branch point is open, and a `fail` two
+    /// lines later rewinds and re-parses them under the other alternative. Those
+    /// corrections come back in `ParseLineOutput::replayed`, and upstream hands
+    /// them out positionally — the i-th entry for the i-th buffered line — while
+    /// also *appending* a second run when a second fail fires on the same line.
+    /// Both cannot hold, and the consequence is measurable: pairing by position
+    /// put one line's ops on another's text and took ShellScript from 893
+    /// failing assertions to 2,691. Tagged with the line, the same corpus goes
+    /// the other way, to 769.
+    ///
+    /// So this pins the tag rather than the colouring: `d` opens a branch, `q`
+    /// is buffered under the first alternative, and `z` on the third line fails
+    /// it — which must correct lines 1 and 2, and say so.
+    #[test]
+    fn a_cross_line_fail_names_the_lines_it_corrects() {
+        use syntect::parsing::ParseState;
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: Late
+scope: source.late
+file_extensions: [late]
+contexts:
+  main:
+    - match: 'd'
+      scope: keyword.d
+      branch_point: bp
+      branch:
+        - alt-a
+        - alt-b
+  alt-a:
+    - meta_scope: meta.a
+    - match: '(?=z)'
+      fail: bp
+    - match: '\S'
+      scope: other.a
+  alt-b:
+    - meta_scope: meta.b
+    - match: '\S'
+      scope: other.b
+"#]);
+        let syntax = set.find_syntax_by_name("Late").expect("late");
+        let mut state = ParseState::new(syntax);
+        let mut corrected: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (n, line) in "d\nq\nz\n".split_inclusive('\n').enumerate() {
+            let out = state.parse_line(line, &set).expect("parses");
+            if !out.replayed.is_empty() {
+                corrected.push((n + 1, out.replayed.iter().map(|(at, _)| *at).collect()));
+            }
+        }
+        assert_eq!(
+            corrected,
+            vec![(3, vec![1, 2])],
+            "the fail on line 3 should correct lines 1 and 2, and name them"
+        );
+    }
+
     /// More branch points on one line than the parser will hold.
     ///
     /// `MAX_BRANCH_POINTS` is 32 and the oldest is dropped to make room, so a
@@ -2793,6 +2857,12 @@ contexts:
         // the list below is an artefact of one bad `pop`, not a language that
         // is coloured badly. Reading the ranking without reading these is how
         // 22,035 failures get attributed to Java's definition.
+        if report.corrected > 0 {
+            eprintln!(
+                "{} lines were corrected by a cross-line fail and measured as corrected",
+                report.corrected
+            );
+        }
         if !report.stopped.is_empty() {
             eprintln!(
                 "{} files stopped on a parse error — ours, not the corpus's:",

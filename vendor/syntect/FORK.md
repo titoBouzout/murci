@@ -2,7 +2,7 @@
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
 last one is 5.3.0 and everything below is the reason that matters — with
-**seven changes**, all in `src/parsing/` and one of them a five-line addition to
+**eight changes**, all in `src/parsing/` and one of them a five-line addition to
 `src/dumps.rs`. Everything else is upstream byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
 reference test data this copy does not carry.
@@ -304,6 +304,69 @@ copy — `testdata/` and the dev-dependencies were dropped when vendoring, so
 as the whole of the local coverage. It is a reason to keep the per-language
 numbers in every commit, and a thing the eventual upstream patch will be tested
 against properly for the first time.
+
+## 8. A cross-line correction says which line it is for — `parser.rs`
+
+`ParseLineOutput::replayed` carries the ops of lines the parser has already
+handed back and has since decided differently about: a `fail` two lines later
+rewinds to a branch point above and re-parses what was buffered. Upstream hands
+those out **positionally** — the i-th entry for the i-th buffered line — and, in
+the same function, *appends* a second run when a second cross-line `fail` fires
+on the same `parse_line`, with the comment "in case multiple cross-line fails
+fire on the same parse_line call". Both cannot be right, and #655 is the bug
+report: one line's ops land on another line's text.
+
+It is not academic. Consuming `replayed` positionally took **ShellScript from 893
+failing assertions to 2,691**, off 41 corrections — each mis-placed correction
+derails the stack for everything after it. Tagging each correction with the
+parser's own 1-based line number takes the same corpus to **769**, and appending
+becomes harmless: a later correction for a line simply replaces an earlier one,
+and no consumer has to reconstruct which lines were buffered.
+
+`flushed_ops` and `replayed` are `Vec<(usize, Vec<(usize, ScopeStackOp)>)>`, and
+the line is computed where the replay happens — the current line, less the
+buffered lines before it, plus the offset into that buffer.
+`a_cross_line_fail_names_the_lines_it_corrects` pins it on three lines: `d` opens
+a branch, `q` is buffered, `z` fails it, and the corrections must be for lines 1
+and 2 and say so.
+
+**This one is worth sending upstream on its own.** It is a better shape than
+#655's fix — that one keeps the positional contract and dedups the appends, this
+one removes the ambiguity — and the report writes itself, since the positional
+contract and the appending comment are ten lines apart in the same file.
+
+### And the harness now applies them
+
+`src/syntax/conformance.rs` read `.ops` and dropped `replayed`, so every
+correction was invisible and the *provisional* reading — the one the parser had
+already abandoned — was what got scored. Applying them needed two passes, because
+an assertion about a line cannot be evaluated while a branch opened before it is
+still open, and nothing outside the parser knows when that is: the file is parsed
+to the end first, then the assertions run against the ops as they finally stand.
+
+The effect, swept a folder at a time:
+
+| | before | after |
+|---|---|---|
+| the corpus | 2,995 failed, 99.41% | **1,587 failed, 99.69%** |
+| PHP | 415 | **1** |
+| Batch File | 161 | **0** |
+| Haskell | 269 | 43 |
+| JavaScript | 422 | 230 |
+| Python | 179 | 46 |
+| C# | 393 | 263 |
+| ShellScript | 893 | 769 |
+| Scala, SQL | 24, 4 | **0, 0** |
+
+Nothing regressed, and 35 of 44 folders now pass every assertion. `make bench`
+is 51.5–51.9 / 45.8–47.1 / 30.8–31.0 µs per line, unchanged.
+
+**Batch File's 161 and Haskell's 230 were both traced, separately and before
+this, to a `fail` resolving across a line boundary** — and both are now zero and
+43. The conclusion those traces were heading towards ("the remaining failures are
+upstream's replay cluster") was wrong in the most useful way: master computes the
+corrections correctly enough, and the two things wrong were that it could not say
+which line they were for and that we were not asking.
 
 ## Upstream's tracker: issue #631 and the stack under it
 
@@ -1024,8 +1087,16 @@ and Batch File's 161 are both this, and both were traced to a `fail` that resolv
 across a line boundary. It is not upstream's replay cluster that is wrong for us
 — master computes the corrections and hands them over. **We do not apply them.**
 
-- [ ] **Consume `replayed` in the conformance harness, and measure again before
-      anything else.** This is Phase 0's lesson for the third time: the number is
+- [x] **Consume `replayed` in the conformance harness.** Done, and it needed a
+      parser change to be *possible* — see change 8. **2,995 → 1,587 failures,
+      99.41% → 99.69%.**
+- [ ] **The old note said "expect the remaining 2,995 to fall a long way", and it
+      did. What is left is 1,587**, and the two biggest, ShellScript's 769 and
+      C#'s 263, have not been looked at since. ShellScript still has the one
+      scope-stack divergence at `syntax_test_scope.bash:4911`, so part of its 769
+      is still artefact.
+- [ ] ~~Consume `replayed` in the conformance harness, and measure again before
+      anything else.~~ This is Phase 0's lesson for the third time: the number is
       not what it looks like. The work is real — assertions about a line cannot be
       evaluated until the parser has stopped buffering it, so the harness has to
       hold pending lines and re-derive their columns when a correction arrives,
@@ -1178,7 +1249,7 @@ of 4911), so its `Restore` never pairs with the unwinding that over-pops.
    the commit. Name what changed.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the seven changes **by hand**, reading them out of this file. By
+3. Re-apply the eight changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because

@@ -68,9 +68,15 @@ pub enum ParsingError {
 pub struct ParseLineOutput {
     /// Ops for the current line.
     pub ops: Vec<(usize, ScopeStackOp)>,
-    /// Ops for previously buffered lines that have now been corrected, in order.
-    /// Non-empty only when a cross-line `fail` just resolved.
-    pub replayed: Vec<Vec<(usize, ScopeStackOp)>>,
+    /// Corrections to lines already handed back, each tagged with the 1-based
+    /// number of the line it replaces. Non-empty only when a cross-line `fail`
+    /// just resolved.
+    ///
+    /// TEXT-EDITOR FORK: the line number is ours. Upstream's is positional, and
+    /// a second cross-line fail on one `parse_line` appends another run to it, so
+    /// pairing the i-th entry with the i-th buffered line puts one line's ops on
+    /// another's text.
+    pub replayed: Vec<(usize, Vec<(usize, ScopeStackOp)>)>,
     /// Warnings collected during parsing (e.g. branch point expiry).
     pub warnings: Vec<String>,
 }
@@ -127,7 +133,22 @@ pub struct ParseState {
     zero_width_escape_fires: HashMap<usize, u32>,
     /// Corrected ops produced by a cross-line `fail` replay, to be returned
     /// as `ParseLineOutput::replayed` at the end of `parse_line`.
-    flushed_ops: Vec<Vec<(usize, ScopeStackOp)>>,
+    /// TEXT-EDITOR FORK: each correction says which line it is for — the
+    /// parser's own 1-based `line_number` — instead of being positional.
+    ///
+    /// Upstream appends here, with the comment "in case multiple cross-line
+    /// fails fire on the same parse_line call", and hands the result out as a
+    /// bare `Vec<Vec<_>>` whose i-th entry the consumer is expected to pair with
+    /// the i-th buffered line. Those two cannot both be right: a second fail on
+    /// the same line appends a second run, so the positional mapping slides ops
+    /// from one line onto another's text. Upstream's #655 is that bug, reported
+    /// as a panic; measured here it turned ShellScript from 893 failing
+    /// assertions into 2,691, off 41 corrections.
+    ///
+    /// Naming the line removes the whole class: a later correction for a line
+    /// simply replaces an earlier one, and no consumer has to reconstruct which
+    /// lines were buffered.
+    flushed_ops: Vec<(usize, Vec<(usize, ScopeStackOp)>)>,
     /// Warnings accumulated during parsing, drained into `ParseLineOutput`.
     warnings: Vec<String>,
     /// Active escape patterns from embed operations. The escape regex takes
@@ -1190,7 +1211,7 @@ impl ParseState {
                 // buffered lines.
                 let truncated_lines: Vec<String> =
                     self.pending_lines[pending_lines_snapshot_len..].to_vec();
-                let mut replayed_ops: Vec<Vec<(usize, ScopeStackOp)>> =
+                let mut replayed_ops: Vec<(usize, Vec<(usize, ScopeStackOp)>)> =
                     Vec::with_capacity(truncated_lines.len());
                 for (i, replay_line) in truncated_lines.iter().enumerate() {
                     let line_ops = if i == 0 {
@@ -1209,7 +1230,15 @@ impl ParseState {
                     } else {
                         self.parse_line_inner(replay_line, syntax_set)?
                     };
-                    replayed_ops.push(line_ops);
+                    replayed_ops.push((
+                        // The line `pending_lines[snapshot + i]` is: the current
+                        // line, less the buffered ones before it, plus the offset
+                        // into that buffer.
+                        self.line_number - self.pending_lines.len()
+                            + pending_lines_snapshot_len
+                            + i,
+                        line_ops,
+                    ));
                 }
                 self.flushed_ops.extend(replayed_ops);
 
@@ -1316,7 +1345,7 @@ impl ParseState {
             let truncated_lines: Vec<String> =
                 self.pending_lines[pending_lines_snapshot_len..].to_vec();
 
-            let mut replayed_ops: Vec<Vec<(usize, ScopeStackOp)>> =
+            let mut replayed_ops: Vec<(usize, Vec<(usize, ScopeStackOp)>)> =
                 Vec::with_capacity(truncated_lines.len());
             for (i, replay_line) in truncated_lines.iter().enumerate() {
                 let line_ops = if i == 0 {
@@ -1359,10 +1388,14 @@ impl ParseState {
                 } else {
                     self.parse_line_inner(replay_line, syntax_set)?
                 };
-                replayed_ops.push(line_ops);
+                replayed_ops.push((
+                    self.line_number - self.pending_lines.len() + pending_lines_snapshot_len + i,
+                    line_ops,
+                ));
             }
-            // Append (rather than overwrite) in case multiple cross-line fails
-            // fire on the same parse_line call.
+            // Appending is safe now that each correction names its line: a second
+            // cross-line fail on this same `parse_line` adds its own entries, and
+            // a later one for a line already in the list simply wins.
             self.flushed_ops.extend(replayed_ops);
 
             // Restart the current line from the beginning.

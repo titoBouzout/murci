@@ -87,6 +87,11 @@ pub struct Report {
     /// main, or an unresolved reference, and none of those are the test file's
     /// fault.
     pub stopped: Vec<String>,
+    /// Lines the parser corrected after handing them back, because a cross-line
+    /// `fail` rewound to a branch point above them. Applying these is the
+    /// difference between measuring what the file comes out as and measuring a
+    /// provisional reading the parser itself had already abandoned.
+    pub corrected: usize,
     /// Files where this harness's copy of the scope stack stopped agreeing
     /// with the parser's, worst first: how many ops, and the first one.
     ///
@@ -132,6 +137,7 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
         assertions: 0,
         failures: 0,
         stopped: Vec::new(),
+        corrected: 0,
         diverged: Vec::new(),
         worst: Vec::new(),
         examples: Vec::new(),
@@ -150,6 +156,7 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
                 report.assertions += one.assertions;
                 report.failures += one.failures;
                 report.stopped.extend(one.stopped);
+                report.corrected += one.corrected;
                 if let Some(first) = one.first_divergence {
                     report.diverged.push((name.clone(), one.diverged, first));
                 }
@@ -177,6 +184,8 @@ struct FileOutcome {
     /// first of them.
     diverged: usize,
     first_divergence: Option<String>,
+    /// Lines whose ops a cross-line `fail` rewrote after the fact.
+    corrected: usize,
 }
 
 /// The header: which definition, which comment token, and whether this is a
@@ -387,14 +396,6 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
         set.find_syntax_by_name(&stem)
     })?;
 
-    let mut state = ParseState::new(syntax);
-    let mut stack = ScopeStack::new();
-    let mut under_test: Vec<Vec<Scope>> = Vec::new();
-    // The columns of the first line *after* the one under test, which is where a
-    // past-EOL column is measured — see the lookup below. `None` until that line
-    // has been parsed, which is why the loop parses before it asserts.
-    let mut after_target: Option<Vec<Vec<Scope>>> = None;
-    let mut tested_line = String::new();
     let mut out = FileOutcome {
         assertions: 0,
         failures: 0,
@@ -402,31 +403,83 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
         stopped: None,
         diverged: 0,
         first_divergence: None,
+        corrected: 0,
     };
 
-    for (number, line) in text.split_inclusive('\n').enumerate() {
-        let bare = line.trim_end_matches(['\n', '\r']);
-        let found = assertion(&header, bare);
-        let only = found.as_ref().is_some_and(|a| a.only);
-
-        // **Parsed before it is asserted**, which is the shape #654 needs: an
-        // assertion can reach past the end of the line it is about, and where it
-        // lands is the *next* line — usually this one. So this line's columns
-        // have to exist before the assertion on it is evaluated.
-        //
+    // **Pass one: what the parser finally says about each line.**
+    //
+    // A cross-line `fail` rewinds to a branch point on an earlier line and takes
+    // another alternative, which changes the scopes of lines *already handed
+    // back*. The parser reports that in `ParseLineOutput::replayed`, and this
+    // used to be dropped — so a Haskell `data` declaration followed by
+    //
+    //     func
+    //          :: Type
+    //
+    // was measured with `func` still inside `meta.declaration.data`, which is
+    // what the uncorrected reading says and not what the file comes out as. ST
+    // rewrites that line when the `::` arrives (probed: without the `::` it
+    // agrees with the uncorrected reading, and our parser agrees with it there
+    // too), so the correction is the answer and dropping it counted a right
+    // parse as wrong.
+    //
+    // Hence two passes. No assertion can be evaluated while a branch opened
+    // before its line is still open, and nothing here knows when that is, so the
+    // file is parsed to the end first. `replayed` carries one vector per
+    // buffered line, oldest first, and the buffered run ends at the line before
+    // the one being parsed — measured, not assumed: a three-line reproduction
+    // reports `replayed=[3]` on the line holding the `::`, for the single line
+    // above it.
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut per_line: Vec<Vec<(usize, ScopeStackOp)>> = Vec::with_capacity(lines.len());
+    let mut state = ParseState::new(syntax);
+    for (number, line) in lines.iter().enumerate() {
         // A parse error stops this file and is reported as one. It used to be
         // `.ok()?`, which returned `None` — indistinguishable from a file with
         // no test header — and threw away every assertion the file had already
         // passed. The errors are ours, not the corpus's: a missing context, a
         // popped main, an unresolved reference.
-        let ops = match state.parse_line(line, set) {
-            Ok(parsed) => parsed.ops,
+        let parsed = match state.parse_line(line, set) {
+            Ok(parsed) => parsed,
             Err(why) => {
                 out.stopped = Some(format!("{name}:{}: {why}", number + 1));
                 break;
             }
         };
-        let (here_cols, lost) = columns(&ops, line, &mut stack);
+        // Each correction names the line it replaces, so it is placed rather
+        // than counted off the end. Positional pairing is a trap: a second
+        // cross-line `fail` on one `parse_line` appends a second run, and the
+        // i-th entry stops being the i-th buffered line — measured, that put one
+        // line's ops on another's text and took ShellScript from 893 failing
+        // assertions to 2,691.
+        for (at, corrected) in parsed.replayed {
+            // The parser counts from one.
+            if let Some(slot) = at.checked_sub(1).and_then(|i| per_line.get_mut(i)) {
+                out.corrected += 1;
+                *slot = corrected;
+            }
+        }
+        per_line.push(parsed.ops);
+    }
+
+    // **Pass two: the assertions, against those ops.**
+    let mut stack = ScopeStack::new();
+    let mut under_test: Vec<Vec<Scope>> = Vec::new();
+    // The columns of the first line *after* the one under test, which is where a
+    // past-EOL column is measured — see the lookup below. `None` until that line
+    // has been parsed, which is why the loop parses before it asserts.
+    let mut after_target: Option<Vec<Vec<Scope>>> = None;
+    let mut tested_line = String::new();
+
+    for (number, line) in lines.iter().enumerate().take(per_line.len()) {
+        let bare = line.trim_end_matches(['\n', '\r']);
+        let found = assertion(&header, bare);
+        let only = found.as_ref().is_some_and(|a| a.only);
+
+        // The ops come from the first pass, so they are the parser's *final*
+        // word on this line — a cross-line `fail` may have rewritten them long
+        // after the line went by.
+        let (here_cols, lost) = columns(&per_line[number], line, &mut stack);
         out.diverged += lost.len();
         if out.first_divergence.is_none() {
             if let Some(why) = lost.first() {
