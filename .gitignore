@@ -2,3 +2,4 @@
 /local.mk
 md
 /.syntaxes
+vendor/*/target
