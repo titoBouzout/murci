@@ -285,9 +285,9 @@ menu. That is the single most useful fact in #631.
 - **#658, #659 — Markdown link-reference-definition leaks.** #659's symptom is
   `meta.link.reference.def.markdown` leaking past back-to-back link definitions
   and polluting **every following paragraph, code block, blockquote and
-  autolink for the rest of the file**. A whole-file systematic leak is what our
-  Markdown number looks like, and see the measurement caveat below before
-  attributing it to anything else.
+  autolink for the rest of the file**. Still the best guess at Markdown — but
+  Markdown has no measured number here at all, because it cannot finish inside
+  the budget, so this stays a guess until it can.
 - **#655 — dedup `flushed_ops` across multi-fail `parse_line` calls.** Two
   cross-line branches failing on one line grew `flushed_ops` *by append*, so
   `ParseLineOutput::replayed` doubled. Growth by append in the replay buffer is
@@ -295,16 +295,19 @@ menu. That is the single most useful fact in #631.
   on 60 `embed:` rules interacting with `pending_lines` and `handle_fail`
   cloning its tail on every fire. Not the same bug, adjacent machinery.
 - **#675 — bypass the search cache on truncated searches at an embed/escape
-  boundary.** Draft, and still the best candidate for Bash: its worked example
-  *is* a Bash failure, where `done(?!cmd_char)` searched at the outer level with
-  full-line text failed, the `None` was cached, and the cached `None` then
-  short-circuited the clipped search inside the backtick embed. Truncated
-  searches arrived with native `embed`, which is exactly when Bash went 12,440
-  → 24,284 here. **And it is the one PR in the stack about our machinery too:**
-  change 1 puts a prefilter in front of the same searches this caches.
+  boundary.** Draft, and **no longer the thing to read first — measured, the
+  reason for putting it there does not exist.** It was picked because Bash was
+  the worst regression on the list and #675's worked example is a Bash failure;
+  Bash is at 98.7% and most of what it fails is downstream of one bad `pop`. Its
+  mechanism is still worth knowing — a full-line `None` cached at the outer
+  level short-circuiting the clipped search inside a backtick embed — and it is
+  still **the one PR in the stack about our machinery too:** change 1 puts a
+  prefilter in front of the same searches this caches. Read it for that, not for
+  Bash.
 - **#648 — `captures: N` inside a lookaround, clipped to the match bounds.**
-  Ready. ASP 53 → 0, C# Generics 3 → 0, Rails ERB 23 → 0. ASP joined our
-  worst-offenders list at the upgrade.
+  Ready. ASP 53 → 0, C# Generics 3 → 0, Rails ERB 23 → 0. Ours are ASP 71 of
+  5,606, C# 393, Rails 88 — so this is real but small, and ASP being on our
+  "worst offenders" list only ever meant that most files are perfect.
 - **#672 — no `embed_scope_replaces` for fragment embeds.** Draft. Python
   32 → 0, and the argument is plain: the dedup is only correct when the embed
   enters through `main`.
@@ -402,11 +405,15 @@ count as failing was never asked, and some of what we count as passing was
 never checked. Before chasing a language's number, check the harness agrees
 about what the file is asserting.
 
-**And ours has two failure modes of its own that are worse than any of those**,
-because they are silent: a parse error discards the whole file into `skipped`,
-and a scope-stack op that cannot apply diverges the stack so every remaining
-assertion in the file fails. Both are Phase 0 of the plan below, and until they
-are fixed no number here can be attributed to a PR.
+**Ours had two failure modes of its own that were worse than any of those**,
+because they were silent: a parse error discarded the whole file into `skipped`,
+and a divergent scope stack failed every remaining assertion in the file. Both
+are fixed (Phase 0), and the answer was that **the numbers this file quoted were
+stale, not merely uncertain**: 99.23% rather than 77.8%, with Bash at 98.7%
+rather than doubled, and Ruby and HTML failing nothing. The two of upstream's
+harness bugs that touch us are now the *entirety* of Clojure's failures — 2
+assertions, both #654 and #678 — which is as neat a confirmation of this section
+as it could have got.
 
 - **#679, #680** — dropping a Haskell file from their baseline, and pinning
   `testdata/Packages` to the `v4202` tag. Theirs, not ours: our corpus comes
@@ -463,30 +470,50 @@ Nothing below this line should be attributed to any PR until this is done. Our
 own harness has two silent failure modes and the corpus does not finish, so
 three of the four numbers this fork quotes may not mean what they say.
 
-- [ ] **Stop the harness swallowing a parse error.** `check` in
-      `src/syntax/conformance.rs:319` is `state.parse_line(line, set).ok()?` —
-      an `Err` mid-file returns `None`, the file lands in `report.skipped`, and
-      **every assertion it had already passed is discarded**. A file that dies
-      on line 624 is indistinguishable from a file with no test header. Report
-      the error, the file and the line instead.
-- [ ] **Stop the harness swallowing a scope-stack error.** `columns`
-      (`conformance.rs:247`) and the `only` arm (`:323`) both do
-      `let _ = stack.apply(op)`. When an op cannot apply — a pop below the
-      bottom, which is *precisely* what #660, #665 and #671 describe — the
-      stack silently diverges and **every remaining assertion in that file
-      fails**. That is the exact shape of Java at 22,035 and Bash at 24,284.
-      Count and report these separately from colouring failures.
-- [ ] **Then re-read the four numbers.** With both reported, find out per
-      language whether the run completed, errored, or diverged. Upstream's
-      Markdown baseline is **158** where ours is **18,985** on the same parser
-      version — a 120× gap that is far likelier to be our harness or our
-      unfinished run than the parser. Same question for Bash and Java.
-- [ ] **Decide what to do about Markdown not finishing.** `md/syntax.md` §2 is
-      the write-up and the decision is still open: fix the `embed`/`pending_lines`
-      pathology, or bring back the narrow `desugar.rs` for `embed` alone. Until
-      it finishes, any Markdown number is a floor of an aborted run.
-- [ ] **Only then update `md/syntax.md` §1 and §2** with what the numbers turn
-      out to be, and correct the "known regression, unexplained" paragraph.
+- [x] **Stop the harness swallowing a parse error.** Was
+      `state.parse_line(line, set).ok()?` — an `Err` mid-file returned `None`,
+      the file landed in `report.skipped` indistinguishably from a file with no
+      test header, and **every assertion it had already passed was discarded**.
+      Now `Report::stopped`, with the file, the line and the error. *Nothing in
+      the corpus trips it*: syntect degrades an unresolved reference to a no-op
+      rather than erroring, so this closed a class of silent loss rather than a
+      live one.
+- [x] **Stop the harness swallowing a scope-stack error.** And writing it turned
+      up that the case worth catching **is not an `Err` at all**.
+      `ScopeStack::apply` reports only `NoClearedScopesToRestore`; a `Pop(n)`
+      deeper than the stack is `Vec::pop` on an empty `Vec`, and a `Clear` of
+      more than is there is clamped upstream on purpose. So the divergence that
+      matters is *silent*, and `faithful` looks for it by comparing the count
+      against the depth before applying. **Seven files diverge**, all
+      `pop of N with M on the stack`.
+- [x] **Then re-read the four numbers.** Swept folder by folder:
+      **508,903 assertions, 3,895 failed — 99.23%**, 27 of 44 folders perfect.
+      Against a recorded 77.8% of 584,636. Every regression this file listed was
+      an artefact of a stale measurement: **Bash and Zsh 893 of 69,270
+      (98.7%)**, not 24,284 — and 599 + 294 of that 893 is downstream of three
+      divergences, so 23% of every failure in the sweep is not colouring at all.
+      **Ruby and HTML fail nothing. Clojure fails 2 of 8,568**, and both are
+      upstream's own harness bugs (#654 and #678, one in the shebang file #678
+      names). **ASP 71 of 5,606.** What actually fails: Python 967, JavaScript
+      422, PHP 415, C# 393, Haskell 269, Batch File 231.
+- [ ] **Decide what to do about Markdown not finishing — and Java, which is the
+      same problem and was not known to be.** `syntax_test_java.java`, 11,553
+      lines, is **past 280 s on its own**, so Java has no current number either;
+      the other three files in its folder finish in seconds and
+      `syntax_test_jsp.jsp` comes out at 44, which is upstream's figure for that
+      file exactly. `md/syntax.md` §2 is the write-up and the decision is still
+      the user's: fix the `embed`/`pending_lines` pathology, or bring back the
+      narrow `desugar.rs` for `embed` alone.
+- [x] **Only then update `md/syntax.md` §1 and §2.** Done, including the §6
+      caveat that predicted all of this — "it is an expectation, not a
+      measurement, and it is the first thing to settle."
+- [ ] **Re-set `FLOOR`, which is now 71.0 against a real 99.23%** — a change
+      could halve the colouring and pass. It needs a whole-corpus run (blocked
+      on the item above), and it is asserted on narrowed runs too, where one
+      folder at 96.5% is not a regression. Both halves want fixing together.
+- [ ] **Find out what the 33 skipped files are**, 15 of them in ShellScript
+      alone. `skipped` now means only "no header, a modifier, or a definition
+      this set does not have" — but nobody has looked at which.
 
 ### Phase 1 — the two hangs, which are the only things worth patching for
 
