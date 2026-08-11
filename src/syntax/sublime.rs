@@ -2675,7 +2675,17 @@ contexts:
             };
             eprintln!("  {name}: {failed} of {total}{mark}");
         }
-        for example in report.examples.iter().take(60) {
+        // A narrowed run keeps every failure rather than two per file, and then
+        // printing only sixty of them takes that back: 231 failures came out as
+        // 60, which is enough to see a shape and not enough to know it is the
+        // only one. So the cap applies to the whole corpus, where the list is
+        // six figures long and nobody reads it, and not to the one language
+        // somebody asked about.
+        let cap = match std::env::var_os("TEXTEDITOR_CONFORMANCE").is_some() {
+            true => usize::MAX,
+            false => 60,
+        };
+        for example in report.examples.iter().take(cap) {
             eprintln!("    {example}");
         }
         // Only when the whole corpus was asked for. `TEXTEDITOR_CORPUS=Java`
