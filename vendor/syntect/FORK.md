@@ -686,6 +686,12 @@ harnesses' numbers means nothing:**
 - **The definitions are the same bytes.** 48 of the 49 `.sublime-syntax` files
   across the languages checked are byte-identical to ST 4206's shipped copies.
   The one that differs is `JavaScript/TypeScript.sublime-syntax`.
+- **And the CSS override is gone.** The user deleted it, which took ST's
+  failures on its own corpus from **486 to 103** — confirming that 383 of them
+  were that one file. What is left is 74 in the JavaScript template test, 26 in
+  HTML's conflict test, 2 in Markdown and 1 in PackageDev. **ST now passes Batch
+  File, Python, ShellScript, PHP, C#, Haskell, Perl, CSS and SQL completely**,
+  which is every block we fail on.
 - **The units are not the same, and that matters twice over.** ST counts an
   assertion *region* — a `^^^^^` run is one — where this harness counts a
   *column*, five. Our 508,903 to ST's 134,226 is that ratio, 3.79×. Upstream's
@@ -718,13 +724,37 @@ differently, not a harness misreading the format: ST passes, on the same bytes,
 what we fail. That is the thing this phase existed to establish, and it means
 every number in Phase 0 is work rather than noise.
 
-- [ ] **Batch File is the cleanest target in the whole plan.** ST passes
-      `syntax_test_batch_file.bat` completely; the definition and the test file
-      are both byte-identical to ours; and we fail **231**. One language, one
-      file, an oracle that answers, and upstream's #646 is already about this
-      definition (`cmd-set-quoted-value-inner-end`, `pop: 2 + set:` with
-      `clear_scopes`). Nothing else in this plan has that little standing
-      between a number and its cause.
+- [x] **Batch File, diagnosed.** ST passes `syntax_test_batch_file.bat`
+      completely, the definition and the test file are byte-identical to ours,
+      and we fail **231** across **83 source lines** — so all of it is ours.
+      Grouped by what we wrongly emit:
+
+      | count | we emit | family |
+      |---|---|---|
+      | 81 | `meta.command.set.dosbatch` **twice** | #683 / #684 / #687 |
+      | 55 | `string.unquoted` + `comment.line.ignored` past the value | #646 |
+      | 15 | the set scope plus `keyword.operator.logical` | same as the 81 |
+      | 10 | `string.unquoted` + `meta.redirection` | #646 |
+
+      **The dominant symptom is a duplicated `meta_scope`, not #646.** A rule
+      that unwinds a frame and re-states that frame's `meta_scope` in its own
+      `scope:` gets both copies on the matched text. That is #684's subject, and
+      #687 then *deletes* #684's dedup as no longer load-bearing by fixing the
+      cause instead: Sublime documents that "for `push`, `embed` and `branch`
+      actions, the pop happens first and the matched text is treated as if it
+      were a lookahead", and only `pop: N + set:` is stacking. Syntect conflates
+      all four as `Set { pop_count }`. **So the largest single block of failures
+      in the language we understand best is a documented rule the parser does
+      not follow** — which is Phase 5's method arriving at the same place from
+      the other end.
+- [ ] **Ask ST which reading is right, with a probe definition.** Two shapes,
+      one file: `pop: 2 + push:` and `pop: 2 + set:`, each from a context whose
+      `meta_scope` the rule's own `scope:` re-states. `view.scope_name` on the
+      trigger token says whether Sublime drops the popped frames' atoms before
+      the token sees its scope (#683), collapses the duplicate (#684), or treats
+      the text as a lookahead (#687) — three PRs whose premises differ, settled
+      by one probe. **This is the first question in this file that could not be
+      answered before today.**
 - [ ] **Then Python's 967**, the largest block, which appears nowhere in #631's
       stack — upstream's Python work is #672, claiming 32 → 0. Ours to diagnose,
       and now diagnosable.
