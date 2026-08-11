@@ -656,12 +656,9 @@ plugins and `.sublime-syntax` definitions may be written for it. That removes th
 argument this section used to end on — that upstream, who can probe, was the only
 oracle there is — and it changes what is answerable here:
 
-- [ ] **Settle the harness against ST rather than inferring it.**
-      `sublime_api.run_syntax_test` runs a test file the way ST does, so the
-      whole of Phase 4 stops being an argument from upstream's PRs and becomes a
-      comparison: any file where ST's count and ours disagree is a bug in one of
-      the two harnesses, and the 99.23% itself rests on this. Do this before
-      chasing any language's number, for the same reason Phase 0 came first.
+- [x] **Settle the harness against ST rather than inferring it.** Done, and it
+      came out in our favour — with two caveats about this installation that are
+      part of the result. `make oracle`; the numbers are below.
 - [ ] **Answer the interaction-order questions with a probe.** A minimal
       definition plus `view.scope_name(view.text_point(row, col))` is how
       upstream established ground truth in #649, #654, #678 and #684. It is what
@@ -676,6 +673,75 @@ oracle there is — and it changes what is answerable here:
 The ninth hard rule still holds for *our* window — nothing here drives the
 user's desktop or takes a screenshot of it. Asking them to run a probe in ST is
 the user doing the looking, which is what that rule reserves to them.
+
+### What asking ST settled
+
+`make oracle` runs `sublime_api.run_syntax_test` over every syntax test ST can
+reach. **The controls come first, because without them a comparison of two
+harnesses' numbers means nothing:**
+
+- **The test files are the same bytes.** ST ships them inside its
+  `.sublime-package` archives and the probe compares each against
+  `.syntaxes/Tests/`; every file it could pair was identical.
+- **The definitions are the same bytes.** 48 of the 49 `.sublime-syntax` files
+  across the languages checked are byte-identical to ST 4206's shipped copies.
+  The one that differs is `JavaScript/TypeScript.sublime-syntax`.
+- **The units are not the same, and that matters twice over.** ST counts an
+  assertion *region* — a `^^^^^` run is one — where this harness counts a
+  *column*, five. Our 508,903 to ST's 134,226 is that ratio, 3.79×. Upstream's
+  syntest counts columns as we do ("Java syntest baseline drops 75 → 0 cols"),
+  so **our numbers are comparable to theirs and neither is comparable to ST's**
+  without dividing.
+
+Then the answer, and it is not the one Phase 4 was braced for:
+
+- **Our harness is right to skip what it skips.** The comparison first looked
+  like a large gap — ST runs 20 ShellScript files where we run 5, and 26 files
+  overall that we skip. Every one of them turned out to carry a header modifier:
+  `reindent`, `reindent-unchanged`, `partial-symbols`. They are indentation and
+  symbol tests, not scope tests, and skipping them is correct. **ST running more
+  files is not us measuring less.**
+- **ST fails 486 of its own 134,226 assertions**, across 16 files, and almost
+  all of it is one cause: 184 + 82 in CSS, and then everything that embeds
+  CSS — HTML 56 + 1, the JavaScript and TypeScript template tests 89 + 36, Go's
+  template tests 7 + 6, and even Perl's 12, which are `meta.block.conflict`
+  assertions inside embedded CSS in a heredoc. **This installation has a user
+  override at `Packages/CSS/CSS.sublime-syntax`**, which shadows the shipped one
+  the tests were written against. So CSS and anything embedding it are *not*
+  authoritative here; the rest is.
+- **What is left of ST's failures is single figures per file** — Haskell 1,
+  JSP 1, Rails 1 and 1, Markdown 4, PHP 4 — where ours are 269, 44, 88, unknown
+  and 415. Even after dividing by 3.79 those are an order of magnitude apart.
+
+**So the 3,895 failures are ours.** Not corpus drift, not a definition we build
+differently, not a harness misreading the format: ST passes, on the same bytes,
+what we fail. That is the thing this phase existed to establish, and it means
+every number in Phase 0 is work rather than noise.
+
+- [ ] **Batch File is the cleanest target in the whole plan.** ST passes
+      `syntax_test_batch_file.bat` completely; the definition and the test file
+      are both byte-identical to ours; and we fail **231**. One language, one
+      file, an oracle that answers, and upstream's #646 is already about this
+      definition (`cmd-set-quoted-value-inner-end`, `pop: 2 + set:` with
+      `clear_scopes`). Nothing else in this plan has that little standing
+      between a number and its cause.
+- [ ] **Then Python's 967**, the largest block, which appears nowhere in #631's
+      stack — upstream's Python work is #672, claiming 32 → 0. Ours to diagnose,
+      and now diagnosable.
+
+### Two things about this installation, for whoever asks it next
+
+- **`ignored_packages` decides what ST can be asked**, and it is the user's
+  setting. This one ignored 31 packages; 28 were languages, including most of
+  the ones we fail on, and with them ignored the sweep saw 155 test files rather
+  than 259 — Clojure, Java, C#, Haskell and ASP simply absent. The user
+  re-enabled the 28 languages; `DocBlockr`, `T800` and `Vintage` stay ignored,
+  Vintage especially, since loading it would change their keys. The original
+  list is worth restoring when this is done.
+- **A package override silently replaces a shipped syntax.** `Packages/CSS/`
+  holds one file, `CSS.sublime-syntax`, and it is why ST fails its own CSS
+  tests here. Any answer about CSS, or about a language that embeds CSS, has to
+  account for it — moving it aside is the user's call, not the probe's.
 
 ### Phase 6 — deliberately not doing
 
