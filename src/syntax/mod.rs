@@ -535,7 +535,7 @@ mod tests {
 /// dump beside the syntax set and [`sublime::Syntaxes::rules_for`] answers out
 /// of it. That is the whole reason Ctrl+/ knows what a comment is in Zig, Nix,
 /// Kotlin, Swift, Elixir, Haskell and three hundred others, where the
-/// hand-written table on [`Language`] answered for twenty-one.
+/// hand-written table on [`Language::line_comment`] answered for seventeen.
 ///
 /// **Owned strings, resolved on the worker.** The metadata lives with the
 /// syntax set, which lives on the highlight worker, and the scope selectors
@@ -544,8 +544,8 @@ mod tests {
 /// answer over with the colours; an edit then reads it synchronously, off state
 /// it already holds, which is what an edit has to be. The indent patterns
 /// travel as their *pattern text* rather than compiled — Oniguruma's `Regex` is
-/// neither `Send` nor cheap to hand across a channel — and [`indents`] compiles
-/// each of them once, on the thread that asks.
+/// neither `Send` nor cheap to hand across a channel — and [`matches_line`]
+/// compiles each of them once, on the thread that asks.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SyntaxRules {
     /// What a whole-line comment starts with: `//`, `#`, `--`, `%`. Includes
@@ -571,14 +571,20 @@ pub struct SyntaxRules {
 }
 
 impl SyntaxRules {
-    /// The indent the line after `line` should start with, given what `line`
-    /// itself starts with — or `None` when this language has nothing to say and
-    /// the previous line's own indent is the answer.
+    /// One step deeper than `indent`, when `line` opens something — or `None`,
+    /// which means the line after it starts exactly where this one does.
     ///
-    /// One step further in when the line opens something, and one step back
-    /// when it does not; never further than the text before it, so a language
-    /// with only a `decrease_indent_pattern` cannot make an indent out of
-    /// nothing.
+    /// `None` is the answer for three different things and deliberately does not
+    /// distinguish them: this language ships no indentation rules, or it does
+    /// and this line opens nothing, or it opens something and
+    /// `disableIndentNextLinePattern` says otherwise. All three come to "carry
+    /// the indent down", which is what the editor did before any of this and
+    /// what a plain text file wants.
+    ///
+    /// It only ever goes *deeper*. Coming back out is what
+    /// [`SyntaxRules::closes_block`] is for, and its one caller is Return
+    /// pressed between a brace pair; nothing here re-indents a line because of
+    /// what was typed into it.
     pub fn indent_after(&self, line: &str, indent: &str, step: &str) -> Option<String> {
         if self
             .disable_indent_next_line
@@ -616,24 +622,27 @@ impl SyntaxRules {
 fn matches_line(pattern: &str, line: &str) -> bool {
     use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::rc::Rc;
     use syntect::parsing::Regex;
 
     thread_local! {
-        static COMPILED: RefCell<HashMap<String, Option<Rc<Regex>>>> =
-            RefCell::new(HashMap::new());
+        static COMPILED: RefCell<HashMap<String, Option<Regex>>> = RefCell::new(HashMap::new());
     }
     COMPILED.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let regex = cache.entry(pattern.to_string()).or_insert_with(|| {
-            match Regex::try_compile(pattern) {
-                None => Some(Rc::new(Regex::new(pattern.to_string()))),
-                Some(e) => {
-                    eprintln!("indent pattern {pattern:?}: {e}");
-                    None
-                }
+        // Looked up before it is inserted, so the ordinary call — the pattern is
+        // already here, because it was here the last time Return was pressed —
+        // does not allocate a `String` to find that out. `entry` would.
+        if let Some(regex) = cache.borrow().get(pattern) {
+            return regex.as_ref().is_some_and(|regex| regex.is_match(line));
+        }
+        let compiled = match Regex::try_compile(pattern) {
+            None => Some(Regex::new(pattern.to_string())),
+            Some(e) => {
+                eprintln!("indent pattern {pattern:?}: {e}");
+                None
             }
-        });
-        regex.as_ref().is_some_and(|regex| regex.is_match(line))
+        };
+        let answer = compiled.as_ref().is_some_and(|regex| regex.is_match(line));
+        cache.borrow_mut().insert(pattern.to_string(), compiled);
+        answer
     })
 }

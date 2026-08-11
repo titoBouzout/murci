@@ -170,12 +170,14 @@ fn main() {
     // power than any of their own — so one of them is enough to answer for all
     // three hundred, and what it answers is nothing.
     //
-    // That is not hypothetical. `ActionScript/ActionScript.tmPreferences`
-    // writes its strings as `<![CDATA[…]]>`, which the plist reader returns as
-    // empty text: its scope comes out `""` and every comment token in it comes
-    // out `""` too. Left in, CSS's comment token is `""` rather than its block
-    // comment, because CSS ships no line comment of its own and this thing
-    // matched. Dropped here rather than worked around at every read.
+    // `uncdata` is why that count is zero today, and this is why it is still
+    // counted. `ActionScript/ActionScript.tmPreferences` used to produce one:
+    // its scope is written `<![CDATA[source.as]]>`, the plist reader dropped the
+    // section, the scope came out `""`, and CSS's comment token came out `""`
+    // along with every other language's — because CSS has no line comment of
+    // its own and that thing matched. A file upstream could arrive with a
+    // genuinely empty scope tomorrow, and the report saying `0 dropped` is what
+    // makes the day it stops being zero visible.
     let scopeless = metadata
         .scoped_metadata
         .iter()
@@ -442,12 +444,16 @@ fn stage(
 ///
 /// The `plist` crate reads a plist with `quick-xml` and **skips CDATA events
 /// outright**, so `<string><![CDATA[<!-- ]]></string>` comes back as the empty
-/// string rather than as `<!-- `. Fifty-five of Sublime's `.tmPreferences` are
-/// written that way, and among them are HTML's and XML's comment tokens and
-/// C++'s and HTML's indentation patterns — every one of which arrived empty and
-/// silently answered for nothing. So the section is unwrapped here, where every
-/// definition is already staged and rewritten into what the reader downstream
-/// can read.
+/// string rather than as `<!-- `. Fifty-four of the `.tmPreferences` staged here
+/// are written that way, and among them are HTML's and XML's comment tokens,
+/// C++'s and HTML's indentation patterns and ActionScript's *scope* — every one
+/// of which arrived empty and silently answered for nothing. So the section is
+/// unwrapped here, where every definition is already staged and rewritten into
+/// what the reader downstream can read.
+///
+/// The `.tmTheme` schemes go through the same reader and are *not* rewritten:
+/// checked, and not one of the twenty-seven has a CDATA section in it. The one
+/// that greps as having one has the words "XML CDATA Tag" in a rule name.
 ///
 /// Borrowed when there is nothing to do, which is most files.
 ///
