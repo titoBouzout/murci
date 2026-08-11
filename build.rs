@@ -6,8 +6,7 @@
 //! the definitions themselves move far more often than that. Sublime's are
 //! maintained at <https://github.com/sublimehq/Packages> and are the ones the
 //! format is defined by, so those are the ones the editor should be colouring
-//! with. This fetches them, flattens the constructs `syntect` cannot read
-//! (see `src/syntax/desugar.rs`), links the set, and writes it out as a binary dump
+//! with. This fetches them, links the set, and writes it out as a binary dump
 //! that the binary carries — so the work of reading two hundred YAML files and
 //! linking six thousand contexts happens here, once, and starting the editor
 //! is a `bincode` read of a few milliseconds.
@@ -43,12 +42,9 @@
 //! Text in it and nothing else, which is a working editor that colours
 //! nothing. `TEXTEDITOR_SYNTAXES_OFFLINE=1` skips both checks outright.
 //!
-//! Cargo only re-runs this when this file, `src/syntax/desugar.rs` or the stamp
-//! changes, so an ordinary build never touches the network. `make syntaxes`
+//! Cargo only re-runs this when this file or the stamp changes, so an ordinary
+//! build never touches the network. `make syntaxes`
 //! removes the stamp, which is what asks for a fresh look.
-
-#[path = "src/syntax/desugar.rs"]
-mod desugar;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,7 +74,6 @@ const EXTRA: &str = "https://github.com/sharkdp/bat";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/syntax/desugar.rs");
     println!("cargo:rerun-if-changed=.syntaxes/stamp");
     println!("cargo:rerun-if-env-changed=TEXTEDITOR_SYNTAXES_OFFLINE");
     println!("cargo:rerun-if-env-changed=TEXTEDITOR_SYNTAXES_SOURCE");
@@ -302,16 +297,20 @@ fn stage(
     if !from.is_dir() {
         return (0, 0, std::collections::HashSet::new());
     }
-    let mut tree = desugar::Tree::read(from);
+    let mut files = Vec::new();
+    collect(from, &mut files, &|path| {
+        path.extension().is_some_and(|e| e == "sublime-syntax")
+    });
+    files.sort();
     let (mut loaded, mut skipped) = (0, 0);
-    // What Sublime turns out to answer for, by name and by scope, so that the
-    // set underneath can be asked to leave those out.
+    // What this folder turns out to answer for, by name and by scope, so that
+    // a set staged after it can be asked to leave those out.
     let mut ours = std::collections::HashSet::new();
-    for file in tree.files() {
+    for file in &files {
         let Ok(rel) = file.strip_prefix(from) else {
             continue;
         };
-        let flattened = match tree.compile(&file) {
+        let text = match std::fs::read_to_string(file) {
             Ok(text) => text,
             Err(e) => {
                 report.push(format!("skipped {}: {e}", rel.display()));
@@ -319,20 +318,11 @@ fn stage(
                 continue;
             }
         };
-        let text = match flattened {
-            Some(text) => text,
-            None => match std::fs::read_to_string(&file) {
-                Ok(text) => text,
-                Err(e) => {
-                    report.push(format!("skipped {}: {e}", rel.display()));
-                    skipped += 1;
-                    continue;
-                }
-            },
-        };
         // Parsed here and thrown away: this is the question "will the set
         // still build with this in it", asked before the answer can take the
-        // other 197 definitions down with it.
+        // other 197 definitions down with it. A definition that `extends`
+        // another still passes — what it inherits is resolved by the linker,
+        // in `build`, and this is only asking whether the document reads.
         match SyntaxDefinition::load_from_str(&text, true, file.to_str()) {
             Ok(definition) => {
                 if drop_if(&definition.name, &definition.scope.build_string()) {

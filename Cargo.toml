@@ -58,10 +58,6 @@ syntect = { version = "5.3.0", default-features = false, features = [
 # into the binary by `build.rs` and inflated here, once, by somebody who opened
 # Acknowledgements.
 flate2 = "1.0"
-# The YAML parser `syntect` reads a `.sublime-syntax` with. Named directly
-# because `src/syntax/desugar.rs` rewrites the document before `syntect` sees
-# it, and it has to see the file the same way.
-yaml-rust = "0.4.5"
 ureq = { version = "3.3.0", default-features = false, features = ["rustls", "json", "gzip"] }
 csscolorparser = "0.8.3"
 
@@ -110,11 +106,9 @@ egui-winit = { path = "vendor/egui-winit" }
 syntect = { path = "vendor/syntect" }
 
 # The syntax set is built here rather than at startup: `build.rs` reads
-# upstream's definitions, flattens the inheritance `syntect` cannot, links the
-# set and dumps it. `dump-create` is the writing half of that and is wanted
-# only here — the binary reads dumps (`default-syntaxes` implies `dump-load`)
-# and never writes one. `yaml-rust` is the same parser `syntect` reads a
-# `.sublime-syntax` with, so the flattening sees the file the way it will.
+# upstream's definitions, links the set and dumps it. `dump-create` is the
+# writing half of that and is wanted only here — the binary reads dumps
+# (`default-syntaxes` implies `dump-load`) and never writes one.
 [build-dependencies]
 syntect = { version = "5.3.0", default-features = false, features = [
     "parsing",
@@ -128,4 +122,3 @@ syntect = { version = "5.3.0", default-features = false, features = [
 # The licences the third-party definitions ask to travel with, compressed once
 # here and left compressed in the binary until somebody opens them.
 flate2 = "1.0"
-yaml-rust = "0.4.5"

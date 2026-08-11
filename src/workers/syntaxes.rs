@@ -108,12 +108,6 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str) -> Result<usize, S
         .find(|path| path.is_dir())
         .ok_or_else(|| "the archive unpacked to nothing".to_string())?;
 
-    // Rewritten before anything is looked at, over the whole tree at once:
-    // `extends` reaches across packages — `HTML` inherits `HTML (Plain)`, the
-    // Go embeddings inherit the definitions they embed — so a package cannot
-    // be resolved on its own.
-    let mut tree = crate::syntax::desugar::Tree::read(&root);
-
     let destination = dir.join("Packages");
     // Replaced wholesale rather than merged: a definition deleted upstream
     // that lingers here would go on shadowing the built-in one forever.
@@ -122,7 +116,7 @@ fn update(actions: &Sender<Action>, dir: &Path, source: &str) -> Result<usize, S
         copied,
         taken,
         skipped,
-    } = copy_syntaxes(&mut tree, &root, &destination)?;
+    } = copy_syntaxes(&root, &destination)?;
     let _ = crate::workers::delete::dir_all(&staging);
 
     if copied == 0 {
@@ -174,11 +168,7 @@ struct Report {
 /// that works, while the embedded definitions it delegates to are missing. A
 /// language coloured half-right by a definition we chose over a working one is
 /// worse than leaving the working one alone.
-fn copy_syntaxes(
-    tree: &mut crate::syntax::desugar::Tree,
-    root: &Path,
-    destination: &Path,
-) -> Result<Report, String> {
+fn copy_syntaxes(root: &Path, destination: &Path) -> Result<Report, String> {
     let mut report = Report {
         copied: 0,
         taken: Vec::new(),
@@ -197,7 +187,7 @@ fn copy_syntaxes(
             continue;
         };
         let mut files = Vec::new();
-        let readable = collect(tree, &package, &mut files, 0);
+        let readable = collect(&package, &mut files, 0);
         if files.is_empty() {
             continue;
         }
@@ -235,12 +225,7 @@ const MAX_DEPTH: usize = 8;
 /// every other file in it. What is checked is therefore the rewritten text —
 /// the bytes that will actually be written — and not what came out of the
 /// archive.
-fn collect(
-    tree: &mut crate::syntax::desugar::Tree,
-    from: &Path,
-    files: &mut Vec<(PathBuf, String)>,
-    depth: usize,
-) -> bool {
+fn collect(from: &Path, files: &mut Vec<(PathBuf, String)>, depth: usize) -> bool {
     if depth > MAX_DEPTH {
         return false;
     }
@@ -254,18 +239,17 @@ fn collect(
         // followed: an archive is not a thing to chase pointers out of.
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
-            readable &= collect(tree, &path, files, depth + 1);
+            readable &= collect(&path, files, depth + 1);
             continue;
         }
         if !kind.is_file() || path.extension().is_none_or(|e| e != "sublime-syntax") {
             continue;
         }
-        let source = match tree.compile(&path) {
-            // Nothing to rewrite: the file goes across as it is.
-            Ok(None) => std::fs::read_to_string(&path).ok(),
-            Ok(Some(text)) => Some(text),
-            Err(_) => None,
-        };
+        // The file goes across as it is. `extends`, `meta_prepend` and
+        // `meta_append` used to be flattened here, because the parser could not
+        // read them; it reads them now, and what it inherits is resolved when
+        // the set is linked rather than by rewriting the document.
+        let source = std::fs::read_to_string(&path).ok();
         match source {
             Some(source)
                 if SyntaxDefinition::load_from_str(&source, true, path.to_str()).is_ok() =>
@@ -376,19 +360,30 @@ mod tests {
         let mut builder = crate::syntax::sublime::compiled_set().into_builder();
         builder.add_from_folder(&dir, true).expect("the folder loads");
         let set = builder.build();
-        // The ones the build already reports are Ruby, Ruby (Rails) and Ruby
-        // (for HAML) asking for a `text.html` no definition declares —
-        // Sublime's HTML is `text.html.basic`. A *new* one is what this is
-        // watching for, so it is the unresolved scope that is asserted and not
-        // a count: upstream adding a fourth `text.html` reference is not a
-        // regression, and one definition losing a reference to another is,
-        // however the two happen to add up.
+        // What the build itself reports and accepts is allowed here too, and
+        // nothing else. A *new* unresolved reference is what this is watching
+        // for, so it is the unresolved *scope* that is asserted and not a
+        // count: upstream adding another reference to a scope nobody declares
+        // is not a regression, and one definition losing a reference to
+        // another is, however the two happen to add up.
+        //
+        // - `<text.html>`: Ruby and its Rails/HAML variants ask for it, and
+        //   Sublime's HTML declares `text.html.basic`. Several 3-atom
+        //   candidates tie, so guessing one embeds Markdown in a heredoc.
+        // - `<source.json>`: `Dockerfile (with bash)`, a third-party
+        //   definition, wants a sub-context of JSON that Sublime's JSON does
+        //   not have.
         let unlinked = set.find_unlinked_contexts();
+        let known = ["<text.html>", "<source.json>"];
         let strays: Vec<&String> = unlinked
             .iter()
-            .filter(|one| !one.contains("<text.html>"))
+            .filter(|one| !known.iter().any(|scope| one.contains(scope)))
             .collect();
-        assert!(strays.is_empty(), "unlinked contexts: {strays:?}");
+        assert!(
+            strays.is_empty(),
+            "unlinked contexts: {strays:?}\n\nwhat the linker said: {:?}",
+            set.warnings()
+        );
 
         // And the editor still knows every language it names.
         for language in crate::syntax::Language::ALL {
@@ -425,8 +420,7 @@ mod tests {
         .unwrap();
 
         let archive = root.join("archive");
-        let mut tree = crate::syntax::desugar::Tree::read(&archive);
-        let report = copy_syntaxes(&mut tree, &archive, &root.join("out")).unwrap();
+        let report = copy_syntaxes(&archive, &root.join("out")).unwrap();
         assert_eq!(report.taken, vec!["Whole".to_string()]);
         assert_eq!(report.skipped, vec!["Half".to_string()]);
         assert_eq!(report.copied, 1);
