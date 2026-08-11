@@ -594,6 +594,12 @@ Upstream found three bugs in their *own* syntax-test harness. Ours is a
 separate implementation of the same format and has no reason to be right where
 theirs was wrong.
 
+Phase 0 turned this from a worry into a finding: **both of Clojure's two failures
+are these bugs** — #654 and #678, one of them in the very shebang file #678
+names — so the effect is real and measured. And it is now *settleable* rather
+than argued, because there is a Sublime Text on this machine to compare against;
+see the last item of Phase 5, which should come before the four below.
+
 - [ ] **#654 — past-EOL assertions wrap to the next line.** ST's `text_point`
       overflows a past-EOL column onto the next row, so the assertion is about
       the *next line's* column. Ours uses
@@ -645,10 +651,31 @@ against `sublime_api.run_syntax_test`", #654 "ST behaviour was confirmed via
 `view.scope_name(view.text_point(row, col))`". Four separate clusters where the
 documentation did not answer and the application had to be asked.
 
-**And we cannot ask it.** There is no Sublime Text on this machine, so for every
-question the documentation leaves open, upstream — who can probe — is the only
-oracle there is. That is a further reason the stack is theirs to land and not
-ours to port.
+**And we can ask it: there is a Sublime Text installation on this machine**, and
+plugins and `.sublime-syntax` definitions may be written for it. That removes the
+argument this section used to end on — that upstream, who can probe, was the only
+oracle there is — and it changes what is answerable here:
+
+- [ ] **Settle the harness against ST rather than inferring it.**
+      `sublime_api.run_syntax_test` runs a test file the way ST does, so the
+      whole of Phase 4 stops being an argument from upstream's PRs and becomes a
+      comparison: any file where ST's count and ours disagree is a bug in one of
+      the two harnesses, and the 99.23% itself rests on this. Do this before
+      chasing any language's number, for the same reason Phase 0 came first.
+- [ ] **Answer the interaction-order questions with a probe.** A minimal
+      definition plus `view.scope_name(view.text_point(row, col))` is how
+      upstream established ground truth in #649, #654, #678 and #684. It is what
+      turns "the docs are silent" from a dead end into a measurement — and it is
+      the only way the failures that are *ours* rather than upstream's get
+      diagnosed at all.
+- [ ] **Check a suspected parser bug against ST before reporting it.** #691's
+      loop is the immediate case: if ST hangs on the same definition then the
+      definition is invalid, and if it does not then the guard is genuinely
+      wrong. Either answer is worth having on the PR.
+
+The ninth hard rule still holds for *our* window — nothing here drives the
+user's desktop or takes a screenshot of it. Asking them to run a probe in ST is
+the user doing the looking, which is what that rule reserves to them.
 
 ### Phase 6 — deliberately not doing
 
