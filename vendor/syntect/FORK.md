@@ -511,9 +511,12 @@ three of the four numbers this fork quotes may not mean what they say.
       could halve the colouring and pass. It needs a whole-corpus run (blocked
       on the item above), and it is asserted on narrowed runs too, where one
       folder at 96.5% is not a regression. Both halves want fixing together.
-- [ ] **Find out what the 33 skipped files are**, 15 of them in ShellScript
-      alone. `skipped` now means only "no header, a modifier, or a definition
-      this set does not have" — but nobody has looked at which.
+- [x] **Find out what the 33 skipped files are.** Every one carries a header
+      modifier — `reindent`, `reindent-unchanged` or `partial-symbols` — so they
+      are indentation and symbol tests and skipping them is correct. ST runs
+      them, which is why it reports 259 files to our 199 and 20 ShellScript files
+      to our 5. **ST running more files is not us measuring less**, and that
+      looked like a 26-file gap until the headers were read.
 
 ### Phase 1 — the two hangs, which are the only things worth patching for
 
@@ -600,18 +603,29 @@ names — so the effect is real and measured. And it is now *settleable* rather
 than argued, because there is a Sublime Text on this machine to compare against;
 see the last item of Phase 5, which should come before the four below.
 
+**Confirmed against ST, and now the cheapest real work in this file.** The sweep
+puts `Clojure/tests/syntax_test_shebang.clj` at **0 failures in ST** on
+byte-identical bytes, where we fail 1 — and the whole of Clojure is 2. `D` is the
+same story: ST passes `syntax_test_shebang.d`, we fail 1, and #678 names D
+outright. So these are not "ours might share their bug": ours *does*, twice, and
+the oracle says so.
+
 - [ ] **#654 — past-EOL assertions wrap to the next line.** ST's `text_point`
       overflows a past-EOL column onto the next row, so the assertion is about
       the *next line's* column. Ours uses
       `under_test.get(column).or_else(|| under_test.last())` — the fallback is
       the old, wrong behaviour. It closed a **Clojure** assertion upstream, and
-      Clojure is on our regression list.
+      Clojure has exactly 2 failures here.
 - [ ] **#674 — assertions live on comment-only lines.** A testtoken appearing
       mid-code is coincidental; treating it as an assertion invents failures
       *and* pins the next real assertion to the wrong line.
 - [ ] **#678 — a shebang header's tail is the closing testtoken**, even when it
-      is alphabetic (`dmd`, `clojure`, `dotnet run`), and ST clips each
-      selector at its first occurrence. Affects D and Clojure.
+      is alphabetic (`dmd`, `clojure`, `dotnet run`), and ST clips each selector
+      at its first occurrence. Ours is `header()` in `conformance.rs`, which
+      filters the tail to punctuation only — the comment there says it is so that
+      `dotnet run` is not taken for a closing token, and that is precisely the
+      case ST says *is* one. **Confirmed by the sweep**: ST passes both shebang
+      files we fail. Small, ours alone, no upstream dependency.
 - [ ] **#647 — the 4201+ test features.** We recognise `@` labels and `>`
       references and do not check them, so some assertions are counted as
       passing that were never asked. Lower bound on our own honesty.
@@ -686,6 +700,13 @@ harnesses' numbers means nothing:**
 - **The definitions are the same bytes.** 48 of the 49 `.sublime-syntax` files
   across the languages checked are byte-identical to ST 4206's shipped copies.
   The one that differs is `JavaScript/TypeScript.sublime-syntax`.
+- **Two languages are not fully controlled, and both are ones we fail on.**
+  `JavaScript/TypeScript.sublime-syntax` is the one definition of the 49 that is
+  *not* byte-identical to ST 4206's, and ST still fails 74 assertions in
+  `syntax_test_js_template.js` and 26 in HTML's conflict test. So of our
+  JavaScript 422, some is measured against a definition we do not share and some
+  against a file the oracle itself fails. **Do not attribute JavaScript's number
+  until that is separated** — the same discipline Phase 0 applied to Bash.
 - **And the CSS override is gone.** The user deleted it, which took ST's
   failures on its own corpus from **486 to 103** — confirming that 383 of them
   were that one file. What is left is 74 in the JavaScript template test, 26 in
