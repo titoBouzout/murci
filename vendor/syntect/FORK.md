@@ -2,7 +2,7 @@
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
 last one is 5.3.0 and everything below is the reason that matters — with
-**four changes**, all in `src/parsing/` and one of them a five-line addition to
+**five changes**, all in `src/parsing/` and one of them a five-line addition to
 `src/dumps.rs`. Everything else is upstream byte for byte, minus `examples/`,
 `tests/`, `benches/`, `testdata/` and their `Cargo.toml` sections, which
 reference test data this copy does not carry.
@@ -18,10 +18,10 @@ grep -rn "TEXT-EDITOR FORK" vendor/syntect/src/
 ```
 
 `the_vendored_parser_is_still_patched` (in `src/syntax/sublime.rs`) looks for
-each change by name in the file it lives in, and counts the markers. Three of
-the four are invisible when they are lost — the build succeeds, the set loads,
+each change by name in the file it lives in, and counts the markers. Four of
+the five are invisible when they are lost — the build succeeds, the set loads,
 and files simply come out coloured worse or a line costs twice what it should.
-The fourth is not invisible at all: without it the editor hangs on a Perl file.
+The other is not invisible at all: without it the editor hangs on a Perl file.
 
 ## What the upgrade to master took away
 
@@ -153,6 +153,42 @@ now falls through to the ordinary path, where `MatchOperation::Fail` is already
 a no-op. `a_fail_for_a_branch_point_nobody_opened_has_no_effect` is the test.
 
 Worth reporting upstream; it is not in their tracker.
+
+## 5. `extends` resolves to the last matching path, not the first — `syntax_set.rs`
+
+`find_parent_index` walks `path_syntaxes` looking for a path that ends with
+what the child's `extends:` names, and takes the **first** it finds. Everything
+else in `syntect` takes the **last**: `find_id` does, and the `name_to_index`
+fallback in the same function does, because it is built by inserting every name
+in order so a later definition overwrites an earlier one. Only this loop
+disagreed, with itself as much as with anything else.
+
+It costs nothing until one builder holds two copies of a package, and the
+editor does exactly that: `Syntaxes::load_from` layers the user's `Packages`
+folder — what *Update Sublime Syntaxes…* downloads — on top of the compiled
+set. `TSX` at `<user>/Packages/JavaScript/TSX.sublime-syntax` extends several
+parents; first-match found the *compiled* `JSX` for one and the user's for
+another, upstream's own consistency check saw parents deriving from different
+base syntaxes, and it dropped the inheritance entirely:
+
+```
+syntax 'TSX' extends parents that derive from different base syntaxes;
+extends will not be applied
+```
+
+— which left every `jsx-*` context TSX inherits unresolved, and `Zsh (for
+Markdown)` the same. A context the parser cannot enter is a language that
+quietly stops being coloured properly, and it only happens to a user who
+updated their definitions, which is the worst possible audience for a silent
+failure.
+
+`.iter().rev()`, and the child's own copy wins. Guarded by
+`a_real_update_lands_a_set_that_links`, which downloads the real archive,
+layers it the way the editor does and asserts on *which* references are
+unresolved rather than how many.
+
+**This one is worth sending upstream.** It is a one-line inconsistency, the
+warning that fires is theirs, and nothing about it is specific to this editor.
 
 ## Upstream's tracker: what to review and confirm
 

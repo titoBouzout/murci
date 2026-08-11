@@ -1188,11 +1188,11 @@ mod tests {
 
     /// `vendor/syntect` is still the patched copy.
     ///
-    /// Every one of the three changes is invisible when it is lost: the build
+    /// Every one of the five changes is invisible when it is lost: the build
     /// succeeds, the set loads, and files simply come out coloured worse — or,
-    /// for the third of them, an editor that hangs on a Perl file. So each is
-    /// looked for by name, in the file it lives in, and re-vendoring without
-    /// one of them fails here rather than a year from now.
+    /// for one of them, an editor that hangs on a Perl file. So each is looked
+    /// for by name, in the file it lives in, and re-vendoring without one of
+    /// them fails here rather than a year from now.
     ///
     /// `vendor/syntect/FORK.md` says what each change is and how to put it
     /// back, and every change site is marked `TEXT-EDITOR FORK` so that what
@@ -1220,6 +1220,16 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "ZERO_WIDTH_ESCAPE_FIRE_LIMIT",
             ),
+            (
+                "a `fail` with nowhere to rewind to being a rule, not a full stop",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "fn can_rewind_to",
+            ),
+            (
+                "`extends` resolving to the last matching path, not the first",
+                include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
+                "path_syntaxes.iter().rev()",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1243,7 +1253,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 9,
+            marked >= 11,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );

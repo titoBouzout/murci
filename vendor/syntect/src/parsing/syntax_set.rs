@@ -1086,8 +1086,24 @@ impl SyntaxSetBuilder {
         let normalized = extends_path.replace('\\', "/");
 
         // First try matching against path_syntaxes (path ends with extends value)
+        //
+        // TEXT-EDITOR FORK: last match, not first.
+        //
+        // Everything else in `syntect` resolves a reference to the *last*
+        // definition that answers — `find_id` does, and the `name_to_index`
+        // fallback below does, because it is built by inserting every name in
+        // order. Only this loop took the first, and the difference shows the
+        // moment one builder holds two copies of a package: the editor layers
+        // the user's `Packages` on top of the compiled set, so `TSX` at
+        // `<user>/Packages/JavaScript/TSX.sublime-syntax` would find the
+        // *compiled* `JSX` for one of its parents and the user's for another.
+        // Upstream's own check then sees parents deriving from different base
+        // syntaxes and drops the inheritance entirely — "syntax 'TSX' extends
+        // parents that derive from different base syntaxes; extends will not
+        // be applied" — and every `jsx-*` context TSX inherits goes
+        // unresolved.
         let slash_normalized = format!("/{}", normalized);
-        for (path, idx) in path_syntaxes {
+        for (path, idx) in path_syntaxes.iter().rev() {
             let path_normalized = path.replace('\\', "/");
             if path_normalized.ends_with(&slash_normalized) || path_normalized == normalized {
                 return Some(*idx);
