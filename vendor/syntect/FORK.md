@@ -238,53 +238,97 @@ Where the stack stands, as read on the day of writing:
 
 Ranked by what it is worth to this editor, not by where it sits in the stack.
 
-- **#664 — fall through to the parent on branch_point exhaustion.** Ready, not
-  draft. Upstream measures **Java 9,774 → 1,987 assertions failing (−80%)**,
-  JSP 39 → 0, Zsh 604 → 410. Java is this fork's worst offender at 22,035, and
-  this is by a wide margin the largest single mover in the stack. It also
-  *settles the question* `a_branch_whose_readings_run_out_still_finishes_the_line`
-  deliberately hedges: the answer upstream has arrived at is rewind to the
-  branch point's position and skip the same-name pattern on retry. **Start
-  here.** Confirm with `make corpus LANG=Java`.
+**First, the correction that a full reading forced.** An earlier pass through
+this list picked #664 as the place to start and read the rest as independent
+reports. Both were wrong. #654 – #667 is **one chain**, and its lower half
+fixes *panics* — #655 a byte-77 panic in Java, #657 an out-of-bounds panic in
+Java and Markdown — while #660 notes that master (this copy) masks its own bug
+behind a "Scope stack error on line 624" early bailout. Taking #664 off the top
+of that would give none of its numbers, because its parents are what make the
+file parse at all.
+
+Read the chain by its running Java baseline, which is the clearest signal in
+the whole issue:
+
+| PR | Java syntest baseline | ready? |
+|---|---|---|
+| master (this copy) | ~18,953, behind an early bailout | — |
+| #655, #657, #658, #659 | panics and Markdown LRD leaks cleared | ready |
+| #660 | **18,953 → 9,956** | ready |
+| #662 | 9,956 → 9,935 | ready |
+| #663 | 9,935 → 9,774 | ready |
+| #664 | **9,774 → 1,987** | ready |
+| #665 | **1,987 → 949** | ready |
+| #666, #667 | 641 → 245 | ready |
+| #681 – #690 | 245 → 0, by increasingly narrow discriminators | draft |
+
+So the ready-for-review block is Java 18,953 → 245 — and it is a chain, not a
+menu. That is the single most useful fact in #631.
+
+- **#660 — subtract `bp.pop_count` in the branch_point retain predicate.** The
+  largest single mover in the stack (Java −9,000), and the mechanism is one we
+  already know: a `pop: N + branch_point` snapshots `stack_depth` *pre-pop*, the
+  retain predicate compares it post-pop, the fresh branch point is dropped at
+  creation, and the alternative's `fail:` becomes a **no-op**. That is change 4's
+  failure mode for the third time in this file, and it is the same predicate
+  #692's second change fixes in `exec_escape`.
+- **#664 — fall through to the parent on branch_point exhaustion.** Java
+  9,774 → 1,987. It also *settles the question*
+  `a_branch_whose_readings_run_out_still_finishes_the_line` deliberately hedges:
+  rewind to the branch point's position and skip the same-name pattern on retry,
+  so the parent context's next rule fires.
+- **#665, #667** — Java −1,038 and −396. #667 is the cheapest real bug in the
+  stack: the YAML loader matched `set:`, `branch:` and `embed:` after `pop:` but
+  **never `push:`**, so every `pop: N + push: X` rule silently lost its push and
+  left the parser on the outer context. Four rules in Java and Python. It is a
+  loader fix, in `yaml_load.rs`, independent of the replay machinery above it.
+- **#658, #659 — Markdown link-reference-definition leaks.** #659's symptom is
+  `meta.link.reference.def.markdown` leaking past back-to-back link definitions
+  and polluting **every following paragraph, code block, blockquote and
+  autolink for the rest of the file**. A whole-file systematic leak is what our
+  Markdown number looks like, and see the measurement caveat below before
+  attributing it to anything else.
+- **#655 — dedup `flushed_ops` across multi-fail `parse_line` calls.** Two
+  cross-line branches failing on one line grew `flushed_ops` *by append*, so
+  `ParseLineOutput::replayed` doubled. Growth by append in the replay buffer is
+  worth reading against our Markdown budget overrun, which `md/syntax.md` pins
+  on 60 `embed:` rules interacting with `pending_lines` and `handle_fail`
+  cloning its tail on every fire. Not the same bug, adjacent machinery.
 - **#675 — bypass the search cache on truncated searches at an embed/escape
-  boundary.** Draft, and the one that most likely explains our Bash regression:
-  its worked example *is* a Bash syntest failure, where a `done(?!cmd_char)`
-  lookahead searched at the outer level with full-line text failed, was cached,
-  and the cached `None` then short-circuited the clipped search inside the
-  backtick embed. Truncated searches arrived with native `embed`, which is
-  exactly when Bash went 12,440 → 24,284 here. **And it is the one PR in the
-  stack that is about our machinery too:** change 1 puts a prefilter in front
-  of both engines on the same searches this caches. Read it against
-  `make corpus LANG=Bash`.
+  boundary.** Draft, and still the best candidate for Bash: its worked example
+  *is* a Bash failure, where `done(?!cmd_char)` searched at the outer level with
+  full-line text failed, the `None` was cached, and the cached `None` then
+  short-circuited the clipped search inside the backtick embed. Truncated
+  searches arrived with native `embed`, which is exactly when Bash went 12,440
+  → 24,284 here. **And it is the one PR in the stack about our machinery too:**
+  change 1 puts a prefilter in front of the same searches this caches.
 - **#648 — `captures: N` inside a lookaround, clipped to the match bounds.**
-  Ready. Names **ASP 53 → 0**, C# Generics 3 → 0, Rails ERB 23 → 0. ASP joined
-  our worst-offenders list in the upgrade; this is a named fix for it.
-- **#673 — own beats inherited in a multi-`extends` parent merge.** Draft.
-  **Markdown 31 → 1**, via `Zsh (for Markdown)` — the same definition change 5
-  is about, and Markdown is our second-worst offender at 18,985. Live for us
-  since `desugar.rs` was deleted and `extends` became the linker's. Distinct
-  from change 5, which is about *which parent a path lookup finds*; this is
-  about which of two found parents wins a clash. Neither supersedes the other.
-- **#652 — a nested embed leaking scope on the outer escape's pop.** Ready.
-  LaTeX 76 → 0. Embed-shaped, so worth reading with #675 and #649.
-- **#653 — `apply_prototype` puts the external prototype before the target's
-  main.** Ready, and a small, self-contained ordering fix with a clear
-  argument: `find_best_match`'s strict `<` tie-break made the prototype lose
-  every tie. HAML 65 → 0.
+  Ready. ASP 53 → 0, C# Generics 3 → 0, Rails ERB 23 → 0. ASP joined our
+  worst-offenders list at the upgrade.
 - **#672 — no `embed_scope_replaces` for fragment embeds.** Draft. Python
-  32 → 0, and the reasoning is plain: the dedup is only correct when the embed
+  32 → 0, and the argument is plain: the dedup is only correct when the embed
   enters through `main`.
-- **#649, #676, #646, #665, #671, #683** — the `pop: N` + `set:`/`embed:`
-  clear-scopes and meta-scope order cluster. #649 (ready, JSP 44 → 39) and
-  #646 (ready, Batch File) are self-contained; the rest are draft refinements
-  of the same few lines. Small numbers each. Take them as a group or not at
-  all.
-- **#655, #657 – #663, #666, #667, #681 – #690** — the cross-line replay and
-  branch-point arbitration cluster, the deep end of the stack. Read #664, and
-  then stop unless a real file needs it: #690 forces a specific Java
-  `class-members` alternative on a composite discriminator that names the
-  context by string, which is the shape of a fix that is still looking for its
-  root cause. Nothing here is worth carrying as a patch.
+- **#673 — own beats inherited in a multi-`extends` parent merge.** Draft.
+  Markdown 31 → 1 on *their* baseline, via `Zsh (for Markdown)` — the same
+  definition change 5 is about. Live for us since `desugar.rs` was deleted and
+  `extends` became the linker's. Distinct from change 5, which is about which
+  parent a path lookup *finds*; this is which of two found parents wins a clash.
+- **#652 — a nested embed leaking scope on the outer escape's pop.** Ready,
+  LaTeX 76 → 0. **#653 — `apply_prototype` before the target's main.** Ready,
+  HAML 65 → 0, and a small self-contained ordering fix: `find_best_match`'s
+  strict `<` tie-break made the prototype lose every tie. **#649 — drop cur
+  `meta_scope` on `pop` + `embed` match text.** Ready, JSP 44 → 39.
+- **#646, #669, #670, #671, #676, #683, #684** — the `pop: N` +
+  `set:`/`embed:` clear-scopes and meta-scope-order cluster: small numbers each,
+  the same few lines of `push_meta_ops`, and #687 later reworks the IR under
+  them. A group or nothing.
+- **#655 – #663, #666, #681 – #690 — the cross-line replay arbitration
+  cluster.** The deep end. #687 splits `MatchOperation::Push` into a struct
+  variant and deletes #684's scope-dedup hack as no longer load-bearing, which
+  says the cluster is still moving under itself; #690 forces a specific Java
+  `class-members` alternative on a discriminator that matches the context **by
+  name as a string**. Read #664 and #660, then stop. Nothing above #667 is
+  worth carrying as a patch.
 
 ### Ours to fix, and upstream has now confirmed the diagnosis
 
@@ -358,6 +402,12 @@ count as failing was never asked, and some of what we count as passing was
 never checked. Before chasing a language's number, check the harness agrees
 about what the file is asserting.
 
+**And ours has two failure modes of its own that are worse than any of those**,
+because they are silent: a parse error discards the whole file into `skipped`,
+and a scope-stack op that cannot apply diverges the stack so every remaining
+assertion in the file fails. Both are Phase 0 of the plan below, and until they
+are fixed no number here can be attributed to a PR.
+
 - **#679, #680** — dropping a Haskell file from their baseline, and pinning
   `testdata/Packages` to the `v4202` tag. Theirs, not ours: our corpus comes
   from `make syntaxes`, keyed by its own commit. But #680 says which Packages
@@ -394,6 +444,146 @@ about what the file is asserting.
   else, so we skip them, as `bat` does.
 - **#541, #481** — delaying `parse_regex`'s transformations, and comments in
   regexes bloating the set. Both are size and load-time, which is 8.3 ms today.
+
+## The plan of work
+
+Ordered, and the order is the argument. Checkboxes so the state of it is on the
+file rather than in somebody's memory.
+
+**The spine of it: we are not porting the stack.** Seventeen ready PRs plus
+twenty-four drafts is not five hand-applied changes — it is a second fork, and
+every one of them is upstream's to land. This fork carries a patch only when
+the alternative is an editor that hangs. So most of what follows is *measuring
+honestly*, *contributing what is ours*, and *waiting*, and the little that is
+cherry-picking is named as such with its reason.
+
+### Phase 0 — find out what we are actually measuring
+
+Nothing below this line should be attributed to any PR until this is done. Our
+own harness has two silent failure modes and the corpus does not finish, so
+three of the four numbers this fork quotes may not mean what they say.
+
+- [ ] **Stop the harness swallowing a parse error.** `check` in
+      `src/syntax/conformance.rs:319` is `state.parse_line(line, set).ok()?` —
+      an `Err` mid-file returns `None`, the file lands in `report.skipped`, and
+      **every assertion it had already passed is discarded**. A file that dies
+      on line 624 is indistinguishable from a file with no test header. Report
+      the error, the file and the line instead.
+- [ ] **Stop the harness swallowing a scope-stack error.** `columns`
+      (`conformance.rs:247`) and the `only` arm (`:323`) both do
+      `let _ = stack.apply(op)`. When an op cannot apply — a pop below the
+      bottom, which is *precisely* what #660, #665 and #671 describe — the
+      stack silently diverges and **every remaining assertion in that file
+      fails**. That is the exact shape of Java at 22,035 and Bash at 24,284.
+      Count and report these separately from colouring failures.
+- [ ] **Then re-read the four numbers.** With both reported, find out per
+      language whether the run completed, errored, or diverged. Upstream's
+      Markdown baseline is **158** where ours is **18,985** on the same parser
+      version — a 120× gap that is far likelier to be our harness or our
+      unfinished run than the parser. Same question for Bash and Java.
+- [ ] **Decide what to do about Markdown not finishing.** `md/syntax.md` §2 is
+      the write-up and the decision is still open: fix the `embed`/`pending_lines`
+      pathology, or bring back the narrow `desugar.rs` for `embed` alone. Until
+      it finishes, any Markdown number is a floor of an aborted run.
+- [ ] **Only then update `md/syntax.md` §1 and §2** with what the numbers turn
+      out to be, and correct the "known regression, unexplained" paragraph.
+
+### Phase 1 — the two hangs, which are the only things worth patching for
+
+- [ ] **#691 — the non-consuming multi-push guard.** Unbounded loop, no outer
+      iteration cap, reachable by a definition in `<install>/user/syntaxes/`
+      which nothing bounds. Upstream confirms the diagnosis and confirms it is
+      latent on the shipped corpus. Take the **isolated diff**: it widens
+      `non_consuming_push_at` from `(pos, depth)` to
+      `(pos, pre_push_depth, post_push_depth)` and flags any non-consuming
+      `Pop(N)` landing back at `pre_push_depth`. It subsumes #644, which is in
+      this copy. Mark it `TEXT-EDITOR FORK`, add it to
+      `the_vendored_parser_is_still_patched`, and write the reason at the site.
+- [ ] **The other half of #692.** `exec_escape`'s branch-point prune retains on
+      `bp.stack_depth <= stack.len()`, falsely pruning a still-valid
+      `pop: N + branch_point` (N ≥ 2), so a later `fail` silently does nothing.
+      Same predicate bug as #660, same failure mode as change 4. Latent
+      upstream; take it beside change 3, which came from the same PR.
+- [ ] **Build a definition that reaches #691's loop** before or with it, as a
+      test of ours. "Latent" is upstream's reading of *their* corpus, and the
+      thing this guards is a user's own file.
+
+### Phase 2 — what is ours to send upstream
+
+#631 asks for one cluster per PR, with a minimal synthetic repro. Both of ours
+already have one, and neither is in their tracker.
+
+- [ ] **Send change 4** — a `fail` naming a branch point nobody opened is a
+      rule, not a full stop. `a_fail_for_a_branch_point_nobody_opened_has_no_effect`
+      is the repro; CSS's `- match: ';' fail: property-or-selector` is the real
+      file. Note the relationship to #660 and to #692's second change: three
+      predicates, one class of bug — a `fail` that quietly stops meaning
+      anything.
+- [ ] **Send change 5** — `find_parent_index` takes the first matching path
+      where `find_id` and the `name_to_index` fallback both take the last.
+      `a_real_update_lands_a_set_that_links` is the repro. Say that it is
+      distinct from #673, in the same function's neighbourhood.
+- [ ] **Report the #675 / prefilter interaction** if Phase 0 confirms Bash. Our
+      prefilter sits in front of the searches #675's cache is caching, and we
+      have a debug assertion that puts every rejection to the engine — which is
+      the machinery to *check* a cache-versus-bound bug with. That is worth
+      saying on the PR whether or not we carry anything.
+
+### Phase 3 — the upgrade, when the chain lands
+
+Not now. #654 – #667 is where our Java and Markdown numbers are, and it is
+seventeen PRs of one author's stack: it is worth an upgrade, not a port.
+
+- [ ] **Watch for #654 – #667 merging** and re-vendor then, following "Moving
+      it to a new version" below. Expect the chain, not one PR.
+- [ ] **On that upgrade, drop change 3** (`zero_width_escape_fires`,
+      `ZERO_WIDTH_ESCAPE_FIRE_LIMIT`) if #692 went in with it, and drop the
+      #691 and #692-second-half patches from Phase 1 the same way. Check
+      `TEXTEDITOR_CORPUS=Perl make conformance` still parses and still passes
+      16,537 assertions.
+- [ ] **Re-check change 1 against the new `search` paths.** #675 and #687 both
+      move what a search is bounded by; a prefilter is a *necessary condition*
+      and must stay one on both engines and on truncated searches.
+- [ ] **Re-check change 5 against #673** if it lands: both are in
+      `resolve_extends`, and ours may need restating rather than reapplying.
+- [ ] **`make bench` and `make conformance` on that upgrade**, with before and
+      after in the commit (workflow rule 5). HTML at 30.7 µs a line is the
+      number to watch: it is where native `embed` is paid for.
+
+### Phase 4 — harness parity, which is cheap and changes the number
+
+Upstream found three bugs in their *own* syntax-test harness. Ours is a
+separate implementation of the same format and has no reason to be right where
+theirs was wrong.
+
+- [ ] **#654 — past-EOL assertions wrap to the next line.** ST's `text_point`
+      overflows a past-EOL column onto the next row, so the assertion is about
+      the *next line's* column. Ours uses
+      `under_test.get(column).or_else(|| under_test.last())` — the fallback is
+      the old, wrong behaviour. It closed a **Clojure** assertion upstream, and
+      Clojure is on our regression list.
+- [ ] **#674 — assertions live on comment-only lines.** A testtoken appearing
+      mid-code is coincidental; treating it as an assertion invents failures
+      *and* pins the next real assertion to the wrong line.
+- [ ] **#678 — a shebang header's tail is the closing testtoken**, even when it
+      is alphabetic (`dmd`, `clojure`, `dotnet run`), and ST clips each
+      selector at its first occurrence. Affects D and Clojure.
+- [ ] **#647 — the 4201+ test features.** We recognise `@` labels and `>`
+      references and do not check them, so some assertions are counted as
+      passing that were never asked. Lower bound on our own honesty.
+
+### Phase 5 — deliberately not doing
+
+- [ ] Nothing to do; here so it is not rediscovered. **The replay arbitration
+      cluster** (#655 – #663, #666, #681 – #690) is not ours to carry: #687
+      deletes #684's hack as no longer load-bearing and #690 discriminates on a
+      context's name as a string, so it is still moving. **#679 and #680** are
+      upstream's own test data — but #680 pins Packages at `v4202`, deliberately
+      before the C# v2 migration and the regex embed grammar, which is the
+      version every number in this stack is measured against and not
+      necessarily what `make syntaxes` fetches. **#704, #574, #297, #623,
+      #606** stay as recorded above. **#418, #541, #481** stay wanted and not
+      urgent.
 
 ## Moving it to a new version
 
