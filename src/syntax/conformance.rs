@@ -316,7 +316,7 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
         // file and the state has to go through them. What an assertion line is
         // not is the line the *next* assertion is about.
         let only = found.as_ref().is_some_and(|a| a.only);
-        let ops = state.parse_line(line, set).ok()?;
+        let ops = state.parse_line(line, set).ok()?.ops;
         match only {
             true => {
                 for (_, op) in &ops {

@@ -435,7 +435,8 @@ impl RawMetadataEntry {
         contents
             .as_object_mut()
             .and_then(|obj| obj.insert("path".into(), path.to_string_lossy().into()));
-        Ok(serde_json::from_value(contents)?)
+        Ok(serde_json::from_value(contents)
+            .map_err(|e| LoadingError::ParseMetadata(Box::new(e)))?)
     }
 }
 
@@ -505,7 +506,7 @@ mod tests {
         let r = RawMetadataEntry::load(indent_file).unwrap();
         assert_eq!(r.scope, "source.go");
 
-        let indent_file: &str = "testdata/Packages/Rust/RustIndent.tmPreferences";
+        let indent_file: &str = "testdata/Packages/Rust/Indentation Rules.tmPreferences";
         assert!(Path::new(indent_file).exists());
 
         let r = RawMetadataEntry::load(indent_file).unwrap();
@@ -515,10 +516,10 @@ mod tests {
     #[test]
     fn load_groups() {
         let mut loaded = LoadMetadata::default();
-        let indent_file: &str = "testdata/Packages/Rust/RustIndent.tmPreferences";
+        let indent_file: &str = "testdata/Packages/Rust/Indentation Rules.tmPreferences";
         let raw = RawMetadataEntry::load(indent_file).expect("failed to load indent metadata");
         loaded.add_raw(raw);
-        let comment_file: &str = "testdata/Packages/Rust/RustComment.tmPreferences";
+        let comment_file: &str = "testdata/Packages/Rust/Comments.tmPreferences";
         let raw = RawMetadataEntry::load(comment_file).expect("failed to load comment metadata");
         loaded.add_raw(raw);
 
@@ -547,33 +548,27 @@ mod tests {
         assert!(metadata
             .items
             .shell_variables
-            .get("TM_COMMENT_START")
-            .is_some());
+            .contains_key("TM_COMMENT_START"));
+        assert!(!metadata
+            .items
+            .shell_variables
+            .contains_key("TM_COMMENT_END"));
         assert!(metadata
             .items
             .shell_variables
-            .get("TM_COMMENT_END")
-            .is_none());
+            .contains_key("TM_COMMENT_START_2"));
         assert!(metadata
             .items
             .shell_variables
-            .get("TM_COMMENT_START_2")
-            .is_some());
+            .contains_key("TM_COMMENT_START_3"));
         assert!(metadata
             .items
             .shell_variables
-            .get("TM_COMMENT_START_3")
-            .is_some());
+            .contains_key("TM_COMMENT_END_3"));
         assert!(metadata
             .items
             .shell_variables
-            .get("TM_COMMENT_END_3")
-            .is_some());
-        assert!(metadata
-            .items
-            .shell_variables
-            .get("TM_COMMENT_DISABLE_INDENT_3")
-            .is_some());
+            .contains_key("TM_COMMENT_DISABLE_INDENT_3"));
         assert!(metadata.items.line_comment.is_some());
         assert!(metadata.items.block_comment.is_some());
         assert!(metadata.items.increase_indent_pattern.is_none());

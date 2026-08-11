@@ -36,12 +36,9 @@ static COMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sublimehq.pac
 // code rather than read from a definition anybody wrote.
 //
 // `SUBLIME_FROM`: where Sublime's own definitions start in the set. Everything
-// between the two is the third-party set's, everything after it is the user's. Written
-// by `build.rs`, which is the only thing that knows the order it added them in.
-//
-// `VERSIONS`: the `version:` each of them declared, in the same order. It is
-// here rather than in the dump because `SyntaxReference::version` is
-// `#[serde(skip)]` — see the field, and `vendor/syntect/FORK.md`.
+// between the two is the third-party set's, everything after it is the user's.
+// Written by `build.rs`, which is the only thing that knows the order it added
+// them in.
 include!(concat!(env!("OUT_DIR"), "/boundary.rs"));
 
 /// What the build made of them: the commit, the counts, and every definition
@@ -222,15 +219,7 @@ impl Syntaxes {
     /// building a set beside it would read the temporary folder too.
     fn load_from(user: Option<&Path>) -> Syntaxes {
         let compiled = || -> SyntaxSet {
-            let mut set: SyntaxSet =
-                syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set");
-            // What each definition declared `version:` to be. It cannot be in
-            // the dump — see `SyntaxReference::version` — so `build.rs` wrote
-            // the table beside it, in set order, and this is where the two are
-            // put back together. Cheap: one byte written per syntax, no
-            // relinking, and nothing else in the load path touches it.
-            set.set_versions(VERSIONS);
-            set
+            syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set")
         };
         let set = compiled();
         let user_from = set.syntaxes().len();
@@ -254,8 +243,17 @@ impl Syntaxes {
         }
 
         let mut builder = set.into_builder();
+        // A definition of the user's that will not load costs them that file
+        // and nothing else: `add_from_folder` skips it, says so, and carries
+        // on with the rest of the folder. So the folder is only a failure when
+        // walking it is, and what it could not read is worth saying out loud —
+        // it came out of a file they hand-wrote, and silence would look like
+        // the file being ignored on purpose.
         let set = match builder.add_from_folder(&dir, true) {
             Ok(()) => {
+                for warning in builder.warnings() {
+                    eprintln!("syntaxes in {}: {warning}", dir.display());
+                }
                 let built = builder.build();
                 if let Some(at) = cache.as_deref() {
                     save_merged_cache(at, mark, &built);
@@ -264,7 +262,8 @@ impl Syntaxes {
             }
             Err(e) => {
                 eprintln!("syntaxes in {}: {e}", dir.display());
-                // A broken user file must not cost the set it was layered on.
+                // A folder that cannot be walked must not cost the set it was
+                // layered on.
                 compiled()
             }
         };
@@ -550,15 +549,7 @@ fn merged_cache(at: &std::path::Path, mark: u64) -> Option<SyntaxSet> {
     if u64::from_le_bytes(head.try_into().ok()?) != mark {
         return None;
     }
-    // Then the versions, which a dump cannot carry: how many, and then one
-    // byte each. The count is part of what the fingerprint above has already
-    // agreed to, so a file that gets this far is one this build wrote.
-    let (count, rest) = rest.split_at_checked(4)?;
-    let count = u32::from_le_bytes(count.try_into().ok()?) as usize;
-    let (versions, dump) = rest.split_at_checked(count)?;
-    let mut set: SyntaxSet = syntect::dumps::from_uncompressed_data(dump).ok()?;
-    set.set_versions(versions);
-    Some(set)
+    syntect::dumps::from_uncompressed_data(rest).ok()
 }
 
 /// Kept in `session/`, with the other two files the editor writes for itself —
@@ -570,9 +561,6 @@ fn save_merged_cache(path: &std::path::Path, mark: u64, set: &SyntaxSet) {
         let _ = std::fs::create_dir_all(parent);
     }
     let mut bytes = mark.to_le_bytes().to_vec();
-    let versions = set.versions();
-    bytes.extend((versions.len() as u32).to_le_bytes());
-    bytes.extend(&versions);
     if syntect::dumps::dump_uncompressed_to_writer(set, &mut bytes).is_ok() {
         let _ = std::fs::write(path, bytes);
     }
@@ -582,10 +570,7 @@ fn save_merged_cache(path: &std::path::Path, mark: u64, set: &SyntaxSet) {
 /// layered on. For tests that need to ask what shipping looks like.
 #[cfg(test)]
 pub fn compiled_set() -> SyntaxSet {
-    let mut set: SyntaxSet =
-        syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set");
-    set.set_versions(VERSIONS);
-    set
+    syntect::dumps::from_uncompressed_data(COMPILED).expect("the compiled-in syntax set")
 }
 
 /// Where a user drops `.sublime-syntax` files of their own. A language the
@@ -857,7 +842,7 @@ mod tests {
             let found = syntaxes.resolve(None, language, None, source);
             let mut parser = syntect::parsing::ParseState::new(found.syntax);
             let mut stack = ScopeStack::new();
-            let ops = parser.parse_line(source, found.set).unwrap();
+            let ops = parser.parse_line(source, found.set).unwrap().ops;
             let mut here = Vec::new();
             let mut column = 0usize;
             for (offset, op) in ops {
@@ -1045,7 +1030,7 @@ mod tests {
             let mut state = syntect::parsing::ParseState::new(syntax);
             let mut stack = ScopeStack::new();
             for line in lines {
-                let ops = state.parse_line(line, set).unwrap_or_else(|e| {
+                let ops = state.parse_line(line, set).map(|out| out.ops).unwrap_or_else(|e| {
                     panic!("{} cannot parse: {e}", syntax.name);
                 });
                 for (_, op) in &ops {
@@ -1079,7 +1064,7 @@ mod tests {
             assert_eq!(syntaxes.tier_of(&found), "third-party", "{file}");
             let mut state = syntect::parsing::ParseState::new(found.syntax);
             let mut stack = ScopeStack::new();
-            let ops = state.parse_line(source, found.set).expect("parses");
+            let ops = state.parse_line(source, found.set).expect("parses").ops;
             let mut scopes: Vec<String> = Vec::new();
             for (_, op) in &ops {
                 stack.apply(op).expect("applies");
@@ -1193,10 +1178,11 @@ mod tests {
 
     /// `vendor/syntect` is still the patched copy.
     ///
-    /// Every one of the four changes is invisible when it is lost: the build
-    /// succeeds, the set loads, and files simply come out coloured worse. So
-    /// each is looked for by name, in the file it lives in, and re-vendoring
-    /// without one of them fails here rather than a year from now.
+    /// Every one of the three changes is invisible when it is lost: the build
+    /// succeeds, the set loads, and files simply come out coloured worse — or,
+    /// for the third of them, an editor that hangs on a Perl file. So each is
+    /// looked for by name, in the file it lives in, and re-vendoring without
+    /// one of them fails here rather than a year from now.
     ///
     /// `vendor/syntect/FORK.md` says what each change is and how to put it
     /// back, and every change site is marked `TEXT-EDITOR FORK` so that what
@@ -1205,24 +1191,14 @@ mod tests {
     fn the_vendored_parser_is_still_patched() {
         for (what, file, marker) in [
             (
-                "branch/fail",
-                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
-                "MatchOperation::Branch",
-            ),
-            (
-                "branch/fail",
-                include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
-                "Fail(String)",
-            ),
-            (
                 "the literal prefilter",
                 include_str!("../../vendor/syntect/src/parsing/regex.rs"),
                 "enum Prefilter",
             ),
             (
-                "the region cloned once per token",
-                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
-                "struct BestMatch",
+                "the unfiltered regex a backreference pattern gets",
+                include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
+                "Regex::new_unfiltered",
             ),
             (
                 "the uncompressed dump writer",
@@ -1230,19 +1206,9 @@ mod tests {
                 "dump_uncompressed_to_writer",
             ),
             (
-                "merging an already-linked set",
-                include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
-                "fn append_linked",
-            ),
-            (
-                "the version each definition declares",
-                include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
-                "pub version: u8,",
-            ),
-            (
-                "the version each definition declares",
-                include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
-                "fn set_versions",
+                "the bound on a zero-width escape that will not stop firing",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "ZERO_WIDTH_ESCAPE_FIRE_LIMIT",
             ),
         ] {
             assert!(
@@ -1267,7 +1233,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 20,
+            marked >= 9,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -1300,7 +1266,7 @@ mod tests {
                 format!(
                     "%YAML 1.2\n---\nname: Mine Alone\nscope: source.mine\n\
                      file_extensions: [mine]\ncontexts:\n  main:\n    - match: {body}\n\
-                           scope: keyword.mine\n"
+                     \x20     scope: keyword.mine\n"
                 ),
             )
             .unwrap();
@@ -1457,11 +1423,15 @@ mod tests {
             "a definition with no main context was loaded anyway"
         );
 
-        // And nothing was written down: a cache of a set that was never merged
-        // would be read back on the next start as though it had been.
+        // And it *is* written down. The merge happened — one file was skipped
+        // and the rest of the folder went in — so what the cache holds is what
+        // this start came to, and the next start is entitled to read it back
+        // rather than pay four hundred milliseconds to be told the same thing.
+        // (It used to be the other way round: a folder with a bad file in it
+        // failed as a folder, so there was nothing worth caching.)
         assert!(
-            !root.join("session/syntaxes.bin").exists(),
-            "the failed merge was cached"
+            root.join("session/syntaxes.bin").exists(),
+            "the merge that did happen was not written down"
         );
 
         let _ = crate::workers::delete::dir_all(&root);
@@ -1515,7 +1485,7 @@ mod tests {
         let mut state = syntect::parsing::ParseState::new(found.syntax);
         let mut stack = ScopeStack::new();
         let mut seen = Vec::new();
-        for (_, op) in state.parse_line("fn\n", found.set).expect("parses") {
+        for (_, op) in state.parse_line("fn\n", found.set).expect("parses").ops {
             stack.apply(&op).expect("applies");
             seen.extend(stack.as_slice().iter().map(|s| s.build_string()));
         }
@@ -1656,7 +1626,7 @@ mod fork_tests {
         let mut state = ParseState::new(syntax);
         let mut stack = ScopeStack::new();
         let mut seen = Vec::new();
-        for op in state.parse_line(line, set).expect("the line parses") {
+        for op in state.parse_line(line, set).expect("the line parses").ops {
             stack.apply(&op.1).expect("the op applies");
             seen.push(
                 stack
@@ -1695,7 +1665,7 @@ mod fork_tests {
         let mut state = ParseState::new(syntax);
         let mut stack = ScopeStack::new();
         for line in text.split_inclusive('\n') {
-            for op in state.parse_line(line, set).expect("the line parses") {
+            for op in state.parse_line(line, set).expect("the line parses").ops {
                 stack.apply(&op.1).expect("the op applies");
                 let here: Vec<String> = stack
                     .as_slice()
@@ -2057,14 +2027,20 @@ contexts:
         );
     }
 
-    /// When every reading has been tried, the last one stands.
+    /// When every reading has been tried, the line still finishes.
     ///
-    /// `rewind_target` requires a reading left to go to, so the `fail` in the
-    /// last reading matches nothing to rewind to and is executed as the
-    /// ordinary rule it is: no scopes, no stack change. What must not happen is
-    /// a panic, an empty line, or the parser going round the branch forever —
-    /// and "forever" is the one this is really watching, since a rewind puts
-    /// the position back to where the branch matched.
+    /// What happens *then* is upstream's business and has moved: this fork used
+    /// to leave the last reading standing, and upstream unwinds the state the
+    /// branch point was opened with. Both are defensible readings of a case
+    /// Sublime's documentation does not settle, and upstream has an open pull
+    /// request arguing a third (#664). So the assertion here is the one that
+    /// holds under any of them and is the one that actually matters: the parser
+    /// comes out the other side, having consumed the line, with a stack it can
+    /// carry to the next one. A definition whose readings run out must not
+    /// hang, panic, or stop mid-line.
+    ///
+    /// Which reading is *right* is measured by `make conformance` against
+    /// upstream's own corpus, not by a definition written here to pin it.
     #[test]
     fn a_branch_whose_readings_run_out_still_finishes_the_line() {
         let set = set_of(&[r#"%YAML 1.2
@@ -2091,22 +2067,30 @@ contexts:
 "#]);
         let seen = scopes(&set, "Exhausted", "word\n");
         assert!(
-            seen.iter().any(|s| s.contains("second.reached")),
-            "the last reading did not stand: {seen:?}"
+            !seen.is_empty(),
+            "a branch whose readings ran out produced nothing at all"
+        );
+        assert!(
+            seen.iter().all(|s| s.starts_with("source.exhausted")),
+            "the stack was left somewhere the syntax does not own: {seen:?}"
         );
     }
 
-    /// A `fail` naming a branch point that was never opened is not matched at
-    /// all — the text is left for whatever rule comes after it.
+    /// A `fail` naming a branch point that was never opened has no effect —
+    /// and the rule it is on still matches.
     ///
-    /// Stronger than "it has no effect", and the stronger reading is the one
-    /// that is right: `find_best_match` will not offer a `fail` rule as a
-    /// candidate unless there is somewhere to rewind to. If it were matched
-    /// and then ignored it would *consume* its text — and CSS's
-    /// `- match: ';' fail: property-or-selector` outside a branch would eat a
-    /// semicolon that the rule below it exists to colour.
+    /// Sublime's documentation is exact about this: "If a `fail` action
+    /// specifies a `branch_point` that was never pushed on the stack, or has
+    /// already been popped off of it, it will have no effect." It is the
+    /// *action* that has no effect; the rule is a rule like any other, so its
+    /// text is consumed and its `scope` applies.
+    ///
+    /// This fork used to read it the other way — refusing to match at all, on
+    /// the argument that not matching is the cheapest way to have no effect —
+    /// and that reading is gone with the rest of our `branch`/`fail`. Upstream
+    /// takes Sublime at its word, and the corpus agrees with upstream.
     #[test]
-    fn a_fail_for_a_branch_point_nobody_opened_is_not_matched_at_all() {
+    fn a_fail_for_a_branch_point_nobody_opened_has_no_effect() {
         let set = set_of(&[r#"%YAML 1.2
 ---
 name: Groundless
@@ -2124,78 +2108,14 @@ contexts:
 "#]);
         let seen = scopes(&set, "Groundless", "give up\n");
         assert!(
-            !seen.iter().any(|s| s.contains("keyword.give")),
-            "a fail with nowhere to rewind to was taken as a match: {seen:?}"
+            seen.iter().any(|s| s.contains("keyword.give")),
+            "the rule the fail was on did not match: {seen:?}"
         );
-        assert!(
-            seen.iter().any(|s| s.contains("fallback.give")),
-            "the text was eaten by the fail instead of left for the rule below: {seen:?}"
-        );
+        // The whole point of "no effect": the parser does not rewind, does not
+        // stall, and reaches the rest of the line.
         assert!(
             seen.iter().any(|s| s.contains("keyword.up")),
             "the line stopped at the fail: {seen:?}"
-        );
-    }
-
-    /// A branch point opened on an earlier line is gone, and a `fail` naming it
-    /// does nothing.
-    ///
-    /// This is the one place the fork knowingly differs from Sublime, which
-    /// rewinds as far as 128 lines. A parser handed one line at a time has
-    /// already given back the ops for the line before and cannot un-emit them,
-    /// so `branches` is cleared at the top of every `parse_line` and a
-    /// definition that branches across a line boundary degrades rather than
-    /// backtracks: the reading in force stays in force.
-    ///
-    /// Pinned here because it is a decision, not an accident — if the parser
-    /// ever does keep branch points across lines, this test is where the
-    /// argument for it has to be made.
-    #[test]
-    fn a_branch_point_from_the_line_before_is_not_rewound_to() {
-        let set = set_of(&[r#"%YAML 1.2
----
-name: Overnight
-scope: source.overnight
-file_extensions: [overnight]
-contexts:
-  main:
-    - match: '(?=\w)'
-      branch_point: choice
-      branch: [first, second]
-  first:
-    - match: 'give'
-      fail: choice
-    - match: 'open'
-      scope: first.open
-  second:
-    - match: '\w+'
-      scope: second.taken
-"#]);
-        let syntax = set.find_syntax_by_name("Overnight").expect("Overnight");
-        let mut state = ParseState::new(syntax);
-        let mut stack = ScopeStack::new();
-        let mut second_line = Vec::new();
-        for line in ["open\n", "give open\n"] {
-            second_line.clear();
-            for op in state.parse_line(line, &set).expect("parses") {
-                stack.apply(&op.1).expect("applies");
-                second_line.push(
-                    stack
-                        .as_slice()
-                        .iter()
-                        .map(|scope| scope.build_string())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                );
-            }
-        }
-        assert!(
-            second_line.iter().any(|s| s.contains("first.open")),
-            "the second line was not read by the reading that was in force: {second_line:?}"
-        );
-        assert!(
-            !second_line.iter().any(|s| s.contains("second.taken")),
-            "a branch point from the line before was rewound to: {second_line:?}"
         );
     }
 
@@ -2300,7 +2220,14 @@ contexts:
     #[test]
     #[ignore = "reads upstream's whole corpus; make conformance"]
     fn upstreams_own_tests_say_what_this_colours_correctly() {
+        // `TEXTEDITOR_CORPUS=Perl` narrows a run to one folder of it. The
+        // whole corpus is eight megabytes and a couple of minutes; a file that
+        // is behaving badly is asked about on its own.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".syntaxes/Tests");
+        let root = match std::env::var_os("TEXTEDITOR_CORPUS") {
+            Some(one) => root.join(one),
+            None => root,
+        };
         if !root.is_dir() {
             eprintln!("no corpus at {}: `make syntaxes` fetches it", root.display());
             return;
@@ -2326,22 +2253,6 @@ contexts:
         for example in report.examples.iter().take(60) {
             eprintln!("    {example}");
         }
-        // The same corpus read the version 1 way, when a run is narrowed to
-        // one language: which of the two readings a file prefers is the
-        // question worth asking of a file that fails a lot.
-        if std::env::var_os("TEXTEDITOR_CONFORMANCE").is_some() {
-            let mut older = crate::syntax::sublime::compiled_set();
-            let ones = vec![1u8; older.syntaxes().len()];
-            older.set_versions(&ones);
-            let before = crate::syntax::conformance::run(&root, &older);
-            eprintln!(
-                "read as version 1: {} failed of {} — {:.1}% pass",
-                before.failures,
-                before.assertions,
-                before.rate()
-            );
-        }
-
         assert!(report.files > 150, "only {} files ran", report.files);
         assert!(
             report.rate() >= FLOOR,
@@ -2433,7 +2344,7 @@ contexts:
                 let ops = state
                     .parse_line(line, set)
                     .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-                for (_, op) in ops {
+                for (_, op) in ops.ops {
                     stack
                         .apply(&op)
                         .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
@@ -2447,32 +2358,27 @@ contexts:
         assert!(parsed > 150, "only {parsed} test files were parsed");
     }
 
-    /// An embedded rule anchored at `^` beats the escape that should have
-    /// ended the embed — which is **wrong**, and is pinned here because it is
-    /// the largest single thing this editor colours differently from Sublime.
+    /// The escape of an `embed` beats an embedded rule that starts earlier in
+    /// the line — which is Sublime's answer, and for a long time was not ours.
     ///
-    /// The escape of an `embed` is built as a `with_prototype` holding a
-    /// lookahead, and `find_best_match` takes the leftmost match. So an
-    /// embedded pattern that starts earlier in the line wins, consumes the
-    /// escape text, and the embed is never left. Java's JavaDoc is exactly
-    /// this: `javadoc-body` matches `^\s*(\*)?\s*` at column 0 of `   */`,
-    /// the escape `\*+/` matches at column 3, and the comment runs to the end
-    /// of the file. Markdown has the same shape.
+    /// This test used to assert the opposite, on purpose. The escape was built
+    /// as a `with_prototype` holding a lookahead, and `find_best_match` takes
+    /// the leftmost match, so an embedded pattern starting earlier won,
+    /// consumed the escape text, and the embed was never left. Java's JavaDoc
+    /// is exactly this shape — `javadoc-body` matches `^\s*(\*)?\s*` at
+    /// column 0 of `   */` while the escape `\*+/` matches at column 3 — and
+    /// the comment ran to the end of the file. Markdown has the same shape.
+    /// It was the largest single thing this editor coloured differently from
+    /// Sublime, and it was pinned failing-side-up so that the day it changed,
+    /// somebody would be told.
     ///
-    /// **Upstream fixed it, and not by patching this.** syntect issue #222
-    /// records the failure in Java and Markdown by name; PR #615 replaced the
-    /// `embed` → push + `with_prototype` rewrite with a native
-    /// `MatchOperation::Embed`, where the escape is found first and every
-    /// other pattern's search is clipped to where it matched. That is 665
-    /// lines across eight files, it is on master rather than in 5.3.0, and it
-    /// is the reason `vendor/syntect/FORK.md` now says the next move is an
-    /// upgrade rather than another patch.
-    ///
-    /// So this test asserts what the parser does today, not what it should do.
-    /// When it starts failing, the fix has arrived and this should become the
-    /// assertion that the escape wins.
+    /// It changed with the upgrade to upstream's master: syntect issue #222,
+    /// PR #615, which replaced that rewrite with a native
+    /// `MatchOperation::Embed` where the escape is found first and every other
+    /// pattern's search is clipped to where it matched. Java's failures went
+    /// from 34,106 to 22,035 and Markdown's from 20,303 to 18,985.
     #[test]
-    fn an_embedded_rule_that_starts_earlier_beats_the_escape_and_should_not() {
+    fn the_escape_of_an_embed_beats_an_embedded_rule_that_starts_earlier() {
         let set = set_of(&[
             r#"%YAML 1.2
 ---
@@ -2506,7 +2412,7 @@ contexts:
         let mut stack = ScopeStack::new();
         let mut seen = Vec::new();
         for line in ["/**\n", "   */\n"] {
-            for (_, op) in state.parse_line(line, &set).expect("parses") {
+            for (_, op) in state.parse_line(line, &set).expect("parses").ops {
                 stack.apply(&op).expect("applies");
                 seen.push(
                     stack
@@ -2519,13 +2425,13 @@ contexts:
             }
         }
         assert!(
-            seen.iter().any(|s| s.ends_with("leading.star")),
-            "the embedded rule no longer wins — see the doc comment: {seen:?}"
+            seen.iter().any(|s| s.contains("comment.end")),
+            "the escape did not end the embed: {seen:?}"
         );
         assert!(
-            !seen.iter().any(|s| s.contains("comment.end")),
-            "the escape now wins, which is Sublime's answer. Turn this test \
-             around: assert the escape wins, and take the note out of FORK.md"
+            !seen.iter().any(|s| s.ends_with("leading.star")),
+            "an embedded rule starting earlier in the line beat the escape \
+             again — this is syntect #222 coming back: {seen:?}"
         );
     }
 
@@ -2567,88 +2473,6 @@ contexts:
         );
     }
 
-    /// What `append_linked` drops, and what it keeps back.
-    ///
-    /// The remap is covered by every definition in the shipped set parsing;
-    /// this is the *decision*. A definition the caller objects to goes, by name
-    /// or by scope — that is how the ones Sublime also ships stop being carried
-    /// twice — but one that something still kept refers to stays, because a
-    /// reference to a syntax that is not in the set is a context the parser
-    /// cannot enter.
-    ///
-    /// Nothing calls this any more — the third-party definitions arrive as
-    /// YAML and are linked like any other, so there is no already-linked set
-    /// to append. It is tested until the upgrade takes it out, because a fork
-    /// change that is neither used nor covered is one nobody will notice
-    /// breaking.
-    #[test]
-    fn append_linked_drops_what_it_is_told_and_keeps_what_is_still_needed() {
-        let embedded = r#"%YAML 1.2
----
-name: Embedded
-scope: source.embedded
-file_extensions: [embedded]
-contexts:
-  main:
-    - match: 'in'
-      scope: keyword.embedded
-"#;
-        let host = r#"%YAML 1.2
----
-name: Host
-scope: source.host
-file_extensions: [host]
-contexts:
-  main:
-    - match: 'go'
-      scope: keyword.host
-      push: 'scope:source.embedded'
-"#;
-        let lonely = r#"%YAML 1.2
----
-name: Lonely
-scope: source.lonely
-file_extensions: [lonely]
-contexts:
-  main:
-    - match: 'alone'
-      scope: keyword.lonely
-"#;
-        // The set being appended holds all three, already linked — which is
-        // the whole difficulty: its context references are indices into it.
-        let other = set_of(&[embedded, host, lonely]);
-        let mut builder = SyntaxSetBuilder::new();
-        builder.add_plain_text_syntax();
-        // Objected to: the one nothing points at, and the one the host embeds.
-        // The first goes; the second is kept back.
-        let kept = builder.append_linked(other, |name, scope| {
-            matches!(name, "Lonely") || scope.build_string() == "source.embedded"
-        });
-        let set = builder.build();
-
-        assert_eq!(kept, 3, "plain text and the two that survived");
-        assert!(
-            set.find_syntax_by_name("Lonely").is_none(),
-            "a definition nothing needs was carried anyway"
-        );
-        assert!(
-            set.find_syntax_by_name("Embedded").is_some(),
-            "the definition the host embeds was dropped out from under it"
-        );
-
-        // And the reference still points at it after the renumbering, which is
-        // the thing a count of kept definitions cannot say.
-        let seen = scopes(&set, "Host", "go in\n");
-        assert!(
-            seen.iter().any(|s| s.contains("keyword.embedded")),
-            "the embed does not reach what was kept for it: {seen:?}"
-        );
-        assert!(
-            set.find_unlinked_contexts().is_empty(),
-            "unlinked: {:?}",
-            set.find_unlinked_contexts()
-        );
-    }
 }
 
 #[cfg(test)]

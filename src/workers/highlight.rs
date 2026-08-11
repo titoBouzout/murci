@@ -517,8 +517,8 @@ fn scope_at(
             });
         }
         let slice = line_str(text.line(n), &mut owned);
-        if state.parse_line(slice, set).is_ok_and(|ops| {
-            ops.iter().all(|(_, op)| stack.apply(op).is_ok())
+        if state.parse_line(slice, set).is_ok_and(|out| {
+            out.ops.iter().all(|(_, op)| stack.apply(op).is_ok())
         }) {
             continue;
         }
@@ -532,8 +532,8 @@ fn scope_at(
     // or before the caret is the stack the caret is standing in.
     let slice = line_str(text.line(line), &mut owned);
     let byte: usize = slice.chars().take(column).map(|c| c.len_utf8()).sum();
-    if let Ok(ops) = state.parse_line(slice, set) {
-        for (offset, op) in ops {
+    if let Ok(out) = state.parse_line(slice, set) {
+        for (offset, op) in out.ops {
             if offset > byte {
                 break;
             }
@@ -623,7 +623,12 @@ fn parse_line(
     extras: &mut Extras<'_>,
 ) -> Box<[Span]> {
     let Extras { prose, color } = extras;
-    let Ok(ops) = state.parse_line(line, set) else {
+    // TEXT-EDITOR NOTE: `out.replayed` carries corrections to lines already
+    // handed back, which a cross-line `fail` produces. Nothing reads it yet —
+    // taking it would mean rewriting the spans of lines above this one in the
+    // map being built, which is its own change. Until then a branch that
+    // resolves across a line boundary colours as it did before the upgrade.
+    let Ok(out) = state.parse_line(line, set) else {
         // A syntax that cannot make progress on this line: the state is no
         // longer trustworthy, but the text is still text. Uncoloured beats
         // wrong, and the next edit rebuilds from a checkpoint anyway.
@@ -713,7 +718,7 @@ fn parse_line(
         }
     };
 
-    for (offset, op) in ops {
+    for (offset, op) in out.ops {
         let offset = offset.min(visible);
         if offset > run_start {
             let from = column_at(run_start);

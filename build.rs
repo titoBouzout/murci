@@ -190,22 +190,21 @@ fn main() {
 
     syntect::dumps::dump_to_uncompressed_file(&set, out.join("sublimehq.packdump"))
         .expect("writing the syntax dump");
-    // Where Sublime's own definitions start in the set, so the editor can
-    // prefer them by name without having to ask each one where it came from.
+    // Where `syntect`'s own definitions end and Sublime's begin, so the editor
+    // can prefer a tier by name without having to ask each definition where it
+    // came from. Written as source rather than as data because they are
+    // constants the editor should not have to parse anything to know.
     //
-    // And the `version:` each of them declared, in set order. It travels
-    // beside the dump rather than in it: `SyntaxReference::version` is
-    // `#[serde(skip)]`, left over from when a dump written by an unmodified
-    // `syntect` had to stay readable. Both are written as source rather than as
-    // data because they are constants the editor should not have to parse
-    // anything to know.
+    // The `version:` each definition declared used to travel here too, because
+    // `SyntaxReference::version` had to be `#[serde(skip)]` for a dump written
+    // by an unmodified `syntect` to stay readable. Nothing reads such a dump
+    // any more, and upstream serializes the field, so it rides in the dump
+    // like everything else.
     std::fs::write(
         out.join("boundary.rs"),
         format!(
             "pub const SYNTECT_UPTO: usize = {syntect_upto};\n\
-             pub const SUBLIME_FROM: usize = {sublime_from};\n\
-             pub const VERSIONS: &[u8] = &{:?};\n",
-            set.versions()
+             pub const SUBLIME_FROM: usize = {sublime_from};\n"
         ),
     )
     .expect("writing the syntax boundary");

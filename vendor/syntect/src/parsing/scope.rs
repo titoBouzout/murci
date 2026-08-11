@@ -6,10 +6,10 @@ use std::mem;
 use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard};
 
-use once_cell::sync::Lazy;
 use serde::de::{Deserialize, Deserializer, Error, Visitor};
 use serde::ser::{Serialize, Serializer};
 use serde_derive::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 /// Scope related errors
 #[derive(Debug, thiserror::Error)]
@@ -39,8 +39,8 @@ pub const ATOM_LEN_BITS: u16 = 3;
     https://github.com/trishume/syntect/issues/575\
     "
 )]
-pub static SCOPE_REPO: Lazy<Mutex<ScopeRepository>> =
-    Lazy::new(|| Mutex::new(ScopeRepository::new()));
+pub static SCOPE_REPO: LazyLock<Mutex<ScopeRepository>> =
+    LazyLock::new(|| Mutex::new(ScopeRepository::new()));
 
 pub(crate) fn lock_global_scope_repo() -> MutexGuard<'static, ScopeRepository> {
     #[allow(deprecated)]
@@ -187,10 +187,12 @@ impl ScopeRepository {
             .split('.')
             .map(|a| self.atom_to_index(a))
             .collect();
-        if parts.len() > 8 {
-            return Err(ParseScopeError::TooManyAtoms);
-        }
-        pack_as_u16s(&parts[..])
+        // The internal representation supports at most 8 atoms (packed into
+        // two u64 fields). Scopes with more atoms are silently truncated to
+        // 8; the first 8 atoms still provide meaningful scope matching for
+        // any realistic selector depth.
+        let len = parts.len().min(8);
+        pack_as_u16s(&parts[..len])
     }
 
     pub fn to_string(&self, scope: Scope) -> String {
@@ -391,15 +393,20 @@ impl<'de> Deserialize<'de> for Scope {
 
 /// Wrapper to get around the fact Rust `f64` doesn't implement `Ord` and there is no non-NaN
 /// float type
-#[derive(Debug, Copy, Clone, PartialOrd, PartialEq)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct MatchPower(pub f64);
 
 impl Eq for MatchPower {}
 
-#[allow(clippy::derive_ord_xor_partial_ord)] // The code works, so let's keep using it
 impl Ord for MatchPower {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.partial_cmp(other).unwrap()
+        self.0.partial_cmp(&other.0).unwrap()
+    }
+}
+
+impl PartialOrd for MatchPower {
+    fn partial_cmp(&self, other: &MatchPower) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -634,7 +641,12 @@ mod tests {
             Scope::new("source.php").unwrap()
         );
         assert!(Scope::from_str("1.2.3.4.5.6.7.8").is_ok());
-        assert!(Scope::from_str("1.2.3.4.5.6.7.8.9").is_err());
+        // Scopes with >8 atoms are silently truncated to 8 rather than
+        // rejected, so a 9-atom scope succeeds and compares equal to
+        // its 8-atom prefix.
+        let nine = Scope::from_str("1.2.3.4.5.6.7.8.9").unwrap();
+        let eight = Scope::from_str("1.2.3.4.5.6.7.8").unwrap();
+        assert_eq!(nine, eight);
     }
 
     #[test]

@@ -15,6 +15,20 @@ use std::hash::Hash;
 
 pub type CaptureMapping = Vec<(usize, Vec<Scope>)>;
 
+/// Information about the escape pattern for an `embed` operation.
+/// The escape regex takes strict precedence over all other patterns,
+/// unlike `with_prototype` where patterns compete equally.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EscapeInfo {
+    pub escape_regex: Regex,
+    pub has_captures: bool,
+    pub escape_captures: Option<CaptureMapping>,
+    /// Raw escape regex string as written in YAML, before variable resolution.
+    /// Stored to enable re-resolution when variables are merged via extends.
+    #[serde(skip)]
+    pub(crate) raw_escape_regex_str: Option<String>,
+}
+
 /// An opaque ID for a [`Context`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct ContextId {
@@ -33,25 +47,9 @@ pub struct ContextId {
 /// Some useful public fields are the `name` field which is a human readable name to display in
 /// syntax lists, and the `hidden` field which means hide this syntax from any lists because it is
 /// for internal use.
-/// TEXT-EDITOR FORK: what a definition that does not say is.
-pub(crate) fn version_one() -> u8 {
-    1
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SyntaxDefinition {
     pub name: String,
-    /// TEXT-EDITOR FORK: the `version:` the definition declares — 1 unless it
-    /// says otherwise, and 2 for 172 of the 198 Sublime ships.
-    ///
-    /// Sublime's version 2 corrects five things about how `embed_scope`, `set`
-    /// and `clear_scopes` stack: upstream `syntect` never read the key and
-    /// implements the version 1 reading of all five. Reading it is separate
-    /// from acting on it, and this is the reading — the parser has to be able
-    /// to ask which reading a *context* was written for, and a context knows
-    /// the syntax it came from.
-    #[serde(default = "version_one")]
-    pub version: u8,
     pub file_extensions: Vec<String>,
     pub scope: Scope,
     pub first_line_match: Option<String>,
@@ -60,15 +58,48 @@ pub struct SyntaxDefinition {
     pub variables: HashMap<String, String>,
     #[serde(serialize_with = "ordered_map")]
     pub contexts: HashMap<String, Context>,
+    /// The syntax(es) this definition extends (e.g., "Packages/C/C.sublime-syntax").
+    /// Can be a single path or a list of paths for multiple inheritance.
+    #[serde(default)]
+    pub extends: Vec<String>,
+    /// The version of the sublime-syntax format (1 or 2). Default is 1.
+    #[serde(default = "default_version")]
+    pub version: u32,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+fn one() -> usize {
+    1
+}
+
+/// How a child context should merge with its parent during extends resolution.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum ContextMergeMode {
+    /// Replace the parent context entirely (default behavior).
+    #[default]
+    Replace,
+    /// Prepend child patterns before parent patterns.
+    Prepend,
+    /// Append child patterns after parent patterns.
+    Append,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Context {
     pub meta_scope: Vec<Scope>,
     pub meta_content_scope: Vec<Scope>,
-    /// This being set false in the syntax file implies this field being set false,
-    /// but it can also be set falso for contexts that don't include the prototype for other reasons
-    pub meta_include_prototype: bool,
+    /// Whether this context includes its syntax's prototype. `Some(bool)` carries the value
+    /// set by the YAML (or inherited from a parent on an `extends:` / `meta_append` /
+    /// `meta_prepend` merge). `None` means the field was never set explicitly and callers
+    /// should treat it as `true` (Sublime's default — use `.unwrap_or(true)` at consumption
+    /// points). Tracking unset separately lets an `extends` merge inherit the parent's
+    /// value when the child doesn't restate it — the case that was miscompiling TSQL's
+    /// `inside-like-single-quoted-string` `meta_append` against the SQL base that sets
+    /// `meta_include_prototype: false`.
+    pub meta_include_prototype: Option<bool>,
     pub clear_scopes: Option<ClearAmount>,
     /// This is filled in by the linker at link time
     /// for contexts that have `meta_include_prototype==true`
@@ -77,10 +108,19 @@ pub struct Context {
     pub uses_backrefs: bool,
 
     pub patterns: Vec<Pattern>,
+
+    /// How this context should be merged with a parent context during extends resolution.
+    #[serde(skip)]
+    pub(crate) merge_mode: ContextMergeMode,
+
+    /// When true, this context's `meta_content_scope` (from embed_scope) should replace
+    /// the embedded syntax's top-level scope rather than stacking with it. (v2 behavior)
+    #[serde(default)]
+    pub(crate) embed_scope_replaces: bool,
 }
 
 impl Context {
-    pub fn new(meta_include_prototype: bool) -> Context {
+    pub fn new(meta_include_prototype: Option<bool>) -> Context {
         Context {
             meta_scope: Vec::new(),
             meta_content_scope: Vec::new(),
@@ -89,6 +129,8 @@ impl Context {
             uses_backrefs: false,
             patterns: Vec::new(),
             prototype: None,
+            merge_mode: ContextMergeMode::default(),
+            embed_scope_replaces: false,
         }
     }
 }
@@ -97,6 +139,9 @@ impl Context {
 pub enum Pattern {
     Match(MatchPattern),
     Include(ContextReference),
+    /// Like `Include`, but also applies the target syntax's `prototype` context.
+    /// Created when `apply_prototype: true` is used with an `include` directive.
+    IncludeWithPrototype(ContextReference),
 }
 
 /// Used to iterate over all the match patterns in a context
@@ -117,6 +162,10 @@ pub struct MatchPattern {
     pub captures: Option<CaptureMapping>,
     pub operation: MatchOperation,
     pub with_prototype: Option<ContextReference>,
+    /// Raw regex string as written in YAML, before variable resolution and transforms.
+    /// Stored to enable re-resolution when variables are overridden via extends.
+    #[serde(skip)]
+    pub(crate) raw_regex_str: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -150,25 +199,42 @@ pub enum ContextReference {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum MatchOperation {
     Push(Vec<ContextReference>),
-    Set(Vec<ContextReference>),
-    Pop,
-    None,
-    /// TEXT-EDITOR FORK: Sublime's `branch_point` + `branch`.
-    ///
-    /// Two or more readings of what follows, tried in order. The first is
-    /// pushed like any other `push`; a [`MatchOperation::Fail`] naming the
-    /// same point rewinds to here and pushes the next.
-    ///
-    /// Appended after the variants that were already here, deliberately:
-    /// `bincode` writes an enum as its variant index, and `two-face` ships a
-    /// dump built by an unmodified `syntect`. Adding at the end leaves every
-    /// index that dump uses meaning what it meant.
-    Branch {
-        point: String,
-        contexts: Vec<ContextReference>,
+    /// Pops `pop_count` contexts off the stack, then pushes `ctx_refs`.
+    /// A plain `set:` is `pop_count == 1`; `pop: N + set:` is `pop_count == N`.
+    Set {
+        ctx_refs: Vec<ContextReference>,
+        #[serde(default = "one")]
+        pop_count: usize,
     },
-    /// TEXT-EDITOR FORK: Sublime's `fail`. Names the branch point to rewind to.
+    Pop(usize),
+    None,
+    /// Branch with backtracking.
+    /// Acts like Push for the first alternative, saving a checkpoint.
+    /// If a `Fail` with the same name fires later, the next alternative is tried.
+    Branch {
+        name: String,
+        alternatives: Vec<ContextReference>,
+        /// Number of contexts to pop before pushing the branch alternative.
+        /// In Sublime Text, `pop: N` combined with `branch:` pops N contexts
+        /// then sets up the branch point.
+        #[serde(default)]
+        pop_count: usize,
+    },
+    /// Trigger backtracking to the named branch point.
     Fail(String),
+    /// Embed contexts with a prioritized escape pattern.
+    /// Unlike Push+with_prototype, the escape regex takes strict precedence
+    /// over all other patterns — it is checked first and truncates the search
+    /// region for normal patterns.
+    Embed {
+        contexts: Vec<ContextReference>,
+        escape: EscapeInfo,
+        /// Number of contexts to pop before pushing the embedded contexts.
+        /// In Sublime Text, `pop: N` combined with `embed:` pops N contexts
+        /// then pushes the embedded syntax with escape priority.
+        #[serde(default)]
+        pop_count: usize,
+    },
 }
 
 impl<'a> Iterator for MatchIter<'a> {
@@ -199,6 +265,24 @@ impl<'a> Iterator for MatchIter<'a> {
                             }
                             _ => return self.next(), // skip this and move onto the next one
                         };
+                        self.ctx_stack.push(ctx_ptr);
+                        self.index_stack.push(0);
+                    }
+                    Pattern::IncludeWithPrototype(ref ctx_ref) => {
+                        let context_id = match *ctx_ref {
+                            ContextReference::Direct(ref id) => id,
+                            _ => return self.next(),
+                        };
+                        let ctx_ptr = self.syntax_set.get_context(context_id).unwrap();
+                        // Also include the external syntax's prototype if the context allows it
+                        if ctx_ptr.meta_include_prototype.unwrap_or(true) {
+                            if let Some(ref proto_id) = ctx_ptr.prototype {
+                                let proto_ctx = self.syntax_set.get_context(proto_id).unwrap();
+                                // Push prototype first (it will be iterated first)
+                                self.ctx_stack.push(proto_ctx);
+                                self.index_stack.push(0);
+                            }
+                        }
                         self.ctx_stack.push(ctx_ptr);
                         self.index_stack.push(0);
                     }
@@ -295,6 +379,27 @@ impl MatchPattern {
             captures,
             operation,
             with_prototype,
+            raw_regex_str: None,
+        }
+    }
+
+    pub(crate) fn new_with_raw(
+        has_captures: bool,
+        regex_str: String,
+        raw_regex_str: String,
+        scope: Vec<Scope>,
+        captures: Option<CaptureMapping>,
+        operation: MatchOperation,
+        with_prototype: Option<ContextReference>,
+    ) -> MatchPattern {
+        MatchPattern {
+            has_captures,
+            regex: Regex::new(regex_str),
+            scope,
+            captures,
+            operation,
+            with_prototype,
+            raw_regex_str: Some(raw_regex_str),
         }
     }
 
@@ -305,6 +410,9 @@ impl MatchPattern {
             region.pos(i).map(|(start, end)| escape(&text[start..end]))
         });
 
+        // TEXT-EDITOR FORK: no prefilter. This pattern is rebuilt at every
+        // token it is tried at, so working one out costs a `regex-syntax`
+        // parse per token to save at most a single search.
         Regex::new_unfiltered(new_regex)
     }
 
@@ -337,11 +445,12 @@ mod tests {
             captures: None,
             operation: MatchOperation::None,
             with_prototype: None,
+            raw_regex_str: None,
         };
         let r = Regex::new(r"(\\\[\]\(\))(b)(c)(d)(e)".into());
         let s = r"\[]()bcde";
         let mut region = Region::new();
-        let matched = r.search(s, 0, s.len(), Some(&mut region));
+        let matched = r.search(s, 0, s.len(), Some(&mut region), true);
         assert!(matched);
 
         let regex_with_refs = pat.regex_with_refs(&region, s);

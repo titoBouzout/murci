@@ -372,12 +372,13 @@ what is active, so the same name works from a chord and from a right-click.
    runs only when asked for by name — `make clipboard`. A new one goes the same
    way, and puts back what it can when it is done.
 5. **A patched dependency stays patched.** `vendor/` holds two, and both are
-   invisible when they are lost: the build succeeds, the tests pass, and either
-   Ctrl+V silently stops seeing a clipboard that holds files, or every
-   definition that branches goes back to colouring `color: red` as
-   `invalid.illegal`. `vendor/egui-winit` is upstream with nine lines changed;
-   `vendor/syntect` is upstream with six changes in the parser. So upgrading `eframe`, `egui` or that crate is not done until
-   the patch is back on the new version.
+   invisible when they are lost: the build succeeds, the tests pass, and
+   Ctrl+V silently stops seeing a clipboard that holds files, or a line of
+   colouring quietly costs twice what it should. `vendor/egui-winit` is
+   upstream with nine lines changed; `vendor/syntect` is upstream's **master**
+   with four changes, one of which is the difference between an editor and an
+   editor that hangs on a Perl file. So upgrading `eframe`, `egui` or that
+   crate is not done until the patch is back on the new version.
    - **Re-vendor and re-apply by hand**, following `vendor/PATCH.md` — which
      carries the diff, the exact commands and what to check. By hand on
      purpose: a stored patch that applies cleanly to a function upstream has
@@ -396,12 +397,14 @@ what is active, so the same name works from a chord and from a right-click.
      sample code in a couple of hundred languages, with the scopes each line
      should come out with written in its comments. That is the only thing that
      says what a definition is *supposed* to produce, rather than what this
-     code currently does: 71.9% of its assertions pass and 132 of 207 files
+     code currently does: 77.8% of its assertions pass and 162 of 207 files
      pass every one, so it is a number to move and not a bar that is met.
      Never lower the floor to make a change pass. It also runs the prefilter
      against the engine on every search it skips, which is what caught a
      prefilter skipping a search it should not have, in OCaml, after
-     everything else passed.
+     everything else passed — and it is what found upstream's Perl hang, which
+     looks exactly like slowness until you time it. `TEXTEDITOR_CORPUS=Perl`
+     narrows a run to one folder when a file is behaving badly.
    - **Run `make clipboard` afterwards.** The patch exists so a clipboard
      holding files and no text can be pasted at all, and those tests are the
      only ones that touch a real clipboard — the guard proves the lines are
@@ -453,11 +456,11 @@ assets/           laid out as the user folder is, so a template and the file it
                   `make syntaxes` refreshes both
 vendor/           two dependencies of ours. `egui-winit` is a *patch* — nine
                   lines, so Ctrl+V is visible when the clipboard holds files
-                  and no text; `vendor/PATCH.md` is why. `syntect` is a
-                  *fork*: `branch`/`fail` implemented, a literal prefilter,
-                  one region clone per token instead of per pattern, merging
-                  an already-linked set, a dump writer, and the `version:` a
-                  definition declares. Its record is
+                  and no text; `vendor/PATCH.md` is why. `syntect` is a *fork*
+                  of upstream's **master**, not of a release: a literal
+                  prefilter, a dump writer, a bound on the zero-width escape
+                  that hangs the parser on Perl, and a `fail` with nowhere to
+                  rewind to being a rule rather than a full stop. Its record is
                   `vendor/syntect/FORK.md`, and every change site is marked
                   `TEXT-EDITOR FORK` — grep is the diff.
 ```
