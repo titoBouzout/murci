@@ -136,9 +136,9 @@ SYNTAX_SOURCES = build.rs src/syntax src/workers/highlight.rs src/user/syntax_co
 syntax-if-touched:
 	@if [ -n "$$(git status --porcelain -- $(SYNTAX_SOURCES) 2>/dev/null)" ]; then \
 	  echo "--- syntax sources are modified: running the syntax tests"; \
-	  $(MAKE) --no-print-directory syntax; \
+	  $(MAKE) --no-print-directory syntax-tests; \
 	else \
-	  echo "--- syntax sources untouched: skipping the syntax tests (\`make syntax\` runs them)"; \
+	  echo "--- syntax sources untouched: skipping the syntax tests (\`make syntax-tests\` runs them)"; \
 	fi
 
 # How long the whole corpus may take before something is wrong with it.
