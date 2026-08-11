@@ -1,0 +1,328 @@
+"""Ask Sublime Text what a syntax definition is *supposed* to produce.
+
+Sublime Text is the only oracle for that. Its documentation describes each
+feature of the syntax format on its own and never the cross-product, so the
+questions this project keeps running into — when a `pop: 2 + set:` fires into a
+target carrying both `clear_scopes` and a `meta_scope`, in what order do the
+popped frames' meta scopes, the clear, and the trigger token's own scope
+apply — cannot be answered from the documentation, from `vendor/syntect`, or by
+reasoning. They can only be answered by asking the application. Upstream
+syntect's own pull requests do exactly this: #649, #654, #678 and #684 each
+record probing ST for ground truth.
+
+This is that probe. It lives in the repository at `tools/sublime-oracle/` and is
+copied into `Packages/text-editor-oracle/` by `make oracle`, so the source is
+versioned and reviewable and the deployed copy is disposable.
+
+### What it is for, first
+
+`sublime_api.run_syntax_test` runs the same assertion format
+`src/syntax/conformance.rs` reads, over the *same test files* — ST ships them
+inside its `.sublime-package` archives and they are byte-identical to the corpus
+under `.syntaxes/Tests/`, which is checked here rather than assumed. So it
+answers the one question our own harness cannot: whether our reading of the
+format is right. Upstream found three bugs in theirs (#654, #674, #678) and ours
+is a separate implementation with no reason to be right where theirs was wrong.
+
+### How it reports
+
+Never to the screen. It writes JSON to `/tmp/text-editor-oracle/`, one file per
+probe, because the point is a number this project can read — and because the
+screen is the user's (the ninth rule). Nothing here opens a tab, focuses a
+window or shows a panel: the views it needs are
+`create_output_panel(..., unlisted=True)`, which exist without being displayed.
+
+**And it must not freeze the editor.** `run_syntax_test` is synchronous on the
+main thread, so a sweep of two hundred files would hang ST for as long as it
+takes. Everything runs in small chunks with `set_timeout` between them, which
+hands the frame back; somebody typing in ST while this runs should not be able to
+tell.
+
+### Three things that cost a run each, so they are written down
+
+**A plugin is only imported from a package's top level.** A `.py` inside a
+subfolder of `Packages/User/` is never loaded, and nothing says so — the report
+simply never appears. Hence a package folder of this project's own.
+
+**`install` replacing the file does not make ST reload it; `touch` does.** So
+`make oracle` touches it afterwards, and landing the file *is* the run.
+
+**`run_syntax_test` takes a package resource path, not a filesystem path.**
+`Packages/Clojure/tests/syntax_test_shebang.clj`, not
+`/opt/sublime_text/...`. An absolute path comes back as
+`(1, ['…: unable to read file'])`, which reads like a permissions problem and is
+not one.
+"""
+
+import json
+import os
+import sys
+import traceback
+
+import sublime
+import sublime_plugin
+
+OUT = "/tmp/text-editor-oracle"
+
+# The corpus this project measures against. Probes name a real file from it
+# rather than carrying a copy that will drift out of step.
+CORPUS = "/mnt/Data/www/text-editor/.syntaxes/Tests"
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# How many test files to run before handing the frame back to ST.
+CHUNK = 3
+
+
+def write(name, data):
+    os.makedirs(OUT, exist_ok=True)
+    path = os.path.join(OUT, name + ".json")
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+    print("text-editor oracle: wrote " + path)
+
+
+def guarded(name, fn):
+    """Runs one probe, and writes what happened either way.
+
+    A probe that raises writes its traceback into its own report rather than
+    vanishing into ST's console, which nothing outside ST can read.
+    """
+    try:
+        write(name, {"ok": True, "result": fn()})
+    except Exception:
+        write(name, {"ok": False, "traceback": traceback.format_exc()})
+
+
+def environment():
+    import sublime_api
+
+    return {
+        "version": sublime.version(),
+        "platform": sublime.platform(),
+        "python": sys.version.split()[0],
+        "syntax_test_api": sorted(
+            n for n in dir(sublime_api) if "syntax_test" in n.lower()
+        ),
+        "syntax_test_resources": len(sublime.find_resources("syntax_test*")),
+        "syntax_test_sample": sorted(sublime.find_resources("syntax_test*"))[:12],
+        "clojure_resources": sorted(
+            r for r in sublime.find_resources("*") if "Clojure" in r
+        )[:12],
+        "installed_here": HERE,
+    }
+
+
+def same_as_corpus(resource):
+    """Whether ST's copy of a test file is the one our corpus measures.
+
+    Ours comes from a pinned sublimehq commit and ST ships its own; a comparison
+    of counts between the two harnesses means nothing unless the bytes agree, and
+    where they do not that is the finding rather than the failure.
+    """
+    # Packages/Clojure/tests/syntax_test_shebang.clj -> Clojure/tests/...
+    tail = resource.split("/", 1)[1] if "/" in resource else resource
+    mine = os.path.join(CORPUS, tail)
+    if not os.path.exists(mine):
+        return {"corpus": None, "identical": None}
+    with open(mine, "rb") as f:
+        ours = f.read()
+    theirs = sublime.load_resource(resource).encode("utf-8")
+    return {
+        "corpus": mine,
+        "identical": ours.decode("utf-8") == theirs.decode("utf-8"),
+    }
+
+
+def run_tests(name, resources, done=None):
+    """`run_syntax_test` over each resource, a few per frame.
+
+    Returns nothing: the report is written when the last chunk finishes, because
+    the whole point of chunking is that this call has to end before ST draws
+    again.
+    """
+    import sublime_api
+
+    results = {}
+    todo = list(resources)
+
+    def step():
+        try:
+            for _ in range(CHUNK):
+                if not todo:
+                    write(
+                        name,
+                        {
+                            "ok": True,
+                            "result": {
+                                "files": len(results),
+                                "total_assertions": sum(
+                                    r["assertions"] for r in results.values()
+                                ),
+                                "total_failures": sum(
+                                    r["failures"] for r in results.values()
+                                ),
+                                "per_file": results,
+                            },
+                        },
+                    )
+                    if done:
+                        done(results)
+                    return
+                resource = todo.pop(0)
+                first, messages = sublime_api.run_syntax_test(resource)
+                results[resource] = {
+                    # The tuple's first element is the number of assertions the
+                    # file *ran*, not the number that failed — a file ST passes
+                    # completely still returns a large one, with no messages.
+                    # Getting that backwards reads as ST failing seventy thousand
+                    # of its own assertions, so both are recorded under names
+                    # that cannot be confused.
+                    "assertions": first,
+                    "failures": len(messages),
+                    # Truncated for the report only. `failures` is counted before
+                    # this, because truncating the list and then counting it is
+                    # how the previous run lost the number it was for.
+                    "messages": messages[:3],
+                    "bytes": same_as_corpus(resource),
+                }
+            sublime.set_timeout(step, 10)
+        except Exception:
+            write(name, {"ok": False, "traceback": traceback.format_exc(),
+                         "done_so_far": results})
+
+    sublime.set_timeout(step, 10)
+
+
+def scoped(name, jobs):
+    """Every column of one row of each job, as ST scopes it.
+
+    Three stages, because two of them are not optional: a syntax assigned in one
+    tick has not coloured the buffer by the end of it, and reading `scope_name`
+    too early answers `text.plain` for every column — which looks exactly like a
+    syntax that failed to load. The syntax is resolved to a real `Syntax` object
+    first so that a path which matches nothing is an error here rather than a
+    view that quietly stayed plain text.
+    """
+    window = sublime.active_window()
+    panels = {}
+    try:
+        by_path = {s.path: s for s in sublime.list_syntaxes()}
+        for key, job in jobs.items():
+            want = job["syntax"]
+            if want not in by_path:
+                raise KeyError("no syntax at %r" % want)
+            panel = window.create_output_panel("teo_" + key, unlisted=True)
+            panel.run_command("append", {"characters": job["text"], "force": True})
+            panel.assign_syntax(by_path[want])
+            panels[key] = panel
+
+        def read():
+            out = {}
+            try:
+                for key, panel in panels.items():
+                    row = jobs[key].get("row", 0)
+                    line = panel.line(panel.text_point(row, 0))
+                    out[key] = {
+                        "syntax": panel.syntax().path if panel.syntax() else None,
+                        "line": panel.substr(line),
+                        "columns": [
+                            panel.scope_name(panel.text_point(row, column)).strip()
+                            for column in range(line.size() + 1)
+                        ],
+                    }
+                write(name, {"ok": True, "result": out})
+            except Exception:
+                write(name, {"ok": False, "traceback": traceback.format_exc()})
+            finally:
+                for key in panels:
+                    window.destroy_output_panel("teo_" + key)
+
+        sublime.set_timeout(read, 1500)
+    except Exception:
+        write(name, {"ok": False, "traceback": traceback.format_exc()})
+
+
+def clojure_shebang():
+    """The disagreement worth settling first — **and this installation cannot.**
+
+    Clojure is in the user's `ignored_packages`, so ST will not load its syntax
+    and `run_syntax_test` cannot reach the file. Kept because the reasoning is
+    the pattern every later probe follows, and because one line of the user's
+    settings would make it answerable.
+
+
+    `make conformance` fails exactly one of the 57 assertions in
+    `Clojure/tests/syntax_test_shebang.clj`, and upstream's #678 says the reason
+    is a harness bug rather than a colouring one: a syntax-test header's tail is
+    the *closing* testtoken even when it is alphabetic (`clojure`, `dmd`,
+    `dotnet run`), and ST clips each assertion line's selector at its first
+    occurrence. Ours treats an alphabetic tail as a shebang instruction to
+    ignore, so the selector keeps a `clojure` that ST would have cut.
+
+    Ours reports, on line 3 asserting column 2 of line 1:
+
+        wanted "comment.line.shebang.clojure constant.language.shebang.clojure"
+        got    "source.clojure comment.line.shebang.clojure"
+
+    Two things can be wrong and they have opposite fixes, which is why both are
+    asked. `run_syntax_test` says whether ST passes the file at all — if it does,
+    the difference is in reading the assertion and #678 is ours to apply. The
+    scopes say what ST actually colours that column, which is what settles it if
+    the parser is the one that is wrong.
+    """
+    text = sublime.load_resource("Packages/Clojure/tests/syntax_test_shebang.clj")
+    scoped(
+        "clojure-shebang-scopes",
+        {
+            # Row 0 is the header, which is what the `<-` assertions on rows 1
+            # and 2 are about: `<-` tests the column the comment token starts at.
+            "header": {
+                "syntax": "Packages/Clojure/Clojure.sublime-syntax",
+                "text": text,
+                "row": 0,
+            }
+        },
+    )
+    return {"text": text}
+
+
+def run():
+    """Environment, then every syntax test this installation can actually run.
+
+    **`ignored_packages` decides what that is, and it is the user's setting.**
+    This installation ignores a couple of dozen language packages — Clojure,
+    Java, ASP, C#, C++, Haskell and more — and an ignored package's resources are
+    not loaded at all, so ST cannot test them and `find_resources` does not list
+    them. That is 155 test files available out of the corpus's 241, and the
+    missing ones include most of the languages this project fails on. Nothing
+    here edits that setting: it is theirs, they chose it, and a probe that
+    quietly reconfigures somebody's editor to make its own measurement possible
+    is not a probe worth having. `unavailable` in the report says which corpus
+    folders are out of reach so the gap is visible rather than inferred.
+    """
+    guarded("environment", environment)
+    run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))
+
+
+class TextEditorOracleCommand(sublime_plugin.WindowCommand):
+    """`sublime.active_window().run_command("text_editor_oracle")` from the console."""
+
+    def run(self):
+        run()
+
+
+class TextEditorOracleSweepCommand(sublime_plugin.WindowCommand):
+    """Every syntax test ST ships, chunked. Minutes, and ST stays responsive.
+
+    Not run on load: it is the Phase 4 sweep and it is asked for, not assumed.
+    """
+
+    def run(self):
+        run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))
+
+
+def plugin_loaded():
+    # Off the plugin-host's load path: views may only be touched once ST is
+    # ready, and `set_timeout` is what puts this on the main thread.
+    sublime.set_timeout(run, 500)

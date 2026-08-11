@@ -31,7 +31,7 @@ CARGO       ?= cargo
 BIN         := text-editor
 TARGET      := target/release/$(BIN)
 
-.PHONY: all build run check bench clipboard syntax-tests syntax-if-touched corpus clean install install-bin install-desktop uninstall icons syntaxes
+.PHONY: all build run check bench clipboard syntax-tests syntax-if-touched corpus clean install install-bin install-desktop uninstall icons syntaxes oracle
 
 all: build
 
@@ -231,3 +231,36 @@ uninstall:
 	rm -f $(APPDIR)/$(BIN).desktop
 	@update-desktop-database $(APPDIR) 2>/dev/null || true
 	@echo "removed the desktop entry; the install itself is $(INSTALL_DIR)"
+
+# Sublime Text is the only oracle for what a syntax definition is *supposed* to
+# produce: its documentation covers each feature of the format and never the
+# cross-product, so every question about interaction order has to be asked of
+# the application. `tools/sublime-oracle/` is the probe that asks; this copies it
+# where ST will load it.
+#
+# ST notices a plugin file when it is written and runs `plugin_loaded()`, so
+# this target *is* the run: the reports land in /tmp/text-editor-oracle/ a
+# moment later, as JSON, and nothing appears on screen (the views the probe
+# needs are unlisted output panels). Re-run it from ST's console with
+# `sublime.active_window().run_command("text_editor_oracle")`.
+#
+# It goes in a package folder of its own, directly under `Packages/`, because ST
+# imports plugins from a package's *top level* only — a `.py` in a subfolder of
+# `Packages/User/` is never loaded, which is worth knowing once rather than
+# twice. The folder is named after this project and holds nothing else, so
+# removing the probe is `rm -r` on it. Nothing else under Packages is touched,
+# and `Packages/User/` in particular is the user's own and is not written to.
+ORACLE_DIR ?= $(HOME)/.config/sublime-text/Packages/text-editor-oracle
+
+oracle:
+	@if [ ! -d "$(dir $(ORACLE_DIR))" ]; then \
+	  echo "no Sublime Text packages folder at $(dir $(ORACLE_DIR))"; exit 1; \
+	fi
+	install -d $(ORACLE_DIR)
+	install -m 644 tools/sublime-oracle/*.py $(ORACLE_DIR)/
+	@# ST reloads a plugin when it sees the file change, and `install` replacing
+	@# it is not a change it notices — a touch afterwards is, and without this
+	@# the reports are the previous run's.
+	touch $(ORACLE_DIR)/*.py
+	@echo "installed the probe to $(ORACLE_DIR)"
+	@echo "reports appear in /tmp/text-editor-oracle/ once ST reloads it"
