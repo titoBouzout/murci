@@ -1005,13 +1005,30 @@ harnesses' numbers means nothing:**
 - **The definitions are the same bytes.** 48 of the 49 `.sublime-syntax` files
   across the languages checked are byte-identical to ST 4206's shipped copies.
   The one that differs is `JavaScript/TypeScript.sublime-syntax`.
-- **Two languages are not fully controlled, and both are ones we fail on.**
-  `JavaScript/TypeScript.sublime-syntax` is the one definition of the 49 that is
-  *not* byte-identical to ST 4206's, and ST still fails 74 assertions in
-  `syntax_test_js_template.js` and 26 in HTML's conflict test. So of our
-  JavaScript 422, some is measured against a definition we do not share and some
-  against a file the oracle itself fails. **Do not attribute JavaScript's number
-  until that is separated** — the same discipline Phase 0 applied to Bash.
+- **The oracle is now clean, and it took two deletions of the user's.** With the
+  `Packages/CSS/CSS.sublime-syntax` override gone and the `JS Custom` package
+  removed, **ST fails 3 assertions in its entire 134,226-assertion corpus** — two
+  in Markdown and one in PackageDev, which is not a package we build. It was 486
+  when first asked. So every failure of ours is now measured against a file the
+  oracle passes.
+- **Two definitions still differ from ST 4206's, and they are precisely our two
+  biggest unattributed blocks.** Of 95 `.sublime-syntax` files compared, 93 are
+  byte-identical; the two that are not are `JavaScript/TypeScript.sublime-syntax`
+  (one line: ST `pop: 1`, ours `set: expression-begin`) and
+  `C#/C#.sublime-syntax` (three: `generic_declaration`'s regex, and
+  `start_char`/`other_char` written `[_[:alpha:]]` where ST has
+  `[_[[:alpha:]]]`). **It is version drift, not our doing** — checked against the
+  *staged* copies under `target/*/build/*/out/packages/`, which is what `syntect`
+  is actually given, and they match the raw fetch exactly. Sublime 4206's
+  changelog says "newly rewritten C# syntax highlighting", and our fetch is
+  sublimehq master, which has moved on again since.
+- [ ] **Settle C# and JavaScript by giving ST *our* definition.** The test files
+      are byte-identical and the definitions are not, so neither number is
+      attributable as it stands — and the probe rig already knows how to do this:
+      stage the definition under `Packages/text-editor-oracle/` and point a test
+      file's header at it, which is how `PopPush.sublime-syntax` is run. Same
+      definition, same test file, both engines. **493 of the remaining 1,003 are
+      those two languages**, so this is the largest single thing left.
 - **And the CSS override is gone.** The user deleted it, which took ST's
   failures on its own corpus from **486 to 103** — confirming that 383 of them
   were that one file. What is left is 74 in the JavaScript template test, 26 in
@@ -1130,10 +1147,11 @@ across a line boundary. It is not upstream's replay cluster that is wrong for us
       against it never worked. Then change 9 took the rest: **893 → 769 → 185**,
       and **no file in the corpus diverges any more.**
 - [ ] **What is left is 1,003**, and the shape of it has changed: no artefacts, no
-      divergences, and the biggest single block is C#'s 263, which has never been
-      looked at. Then JavaScript 230 (still not attributable — the TypeScript
-      definition differs from ST's and ST fails that file), ShellScript 185,
-      Rails 88, LaTeX 76, ASP 71, Python 46, Haskell 43.
+      divergences, and ST passing everything it is asked. C# 263 and JavaScript
+      230 are the two whose definitions differ from ST's and are not attributable
+      until that is settled (above). The rest is **ShellScript 185, Rails 88,
+      LaTeX 76, ASP 71, Python 46, Haskell 43**, and none of those has been looked
+      at since the corrections landed.
 - [ ] ~~Consume `replayed` in the conformance harness, and measure again before
       anything else.~~ This is Phase 0's lesson for the third time: the number is
       not what it looks like. The work is real — assertions about a line cannot be
