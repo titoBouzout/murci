@@ -1,8 +1,8 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **twelve changes**, all in `src/parsing/` and one of them
-a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
+last one is 5.3.0 — with **thirteen changes**, all in `src/parsing/` and one of
+them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
 
@@ -26,10 +26,11 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus is at **99.80%** — 1,003 of 508,903
-assertions failing, 35 of 44 folders perfect, no file diverging. It was 99.23%
-before changes 6–9. Java and Markdown have no number at all, because they exceed
-the corpus budget; `md/syntax.md` §2 is that decision.
+**Where the number stands:** the corpus is at **99.95%** — 245 of 535,011
+assertions failing, 36 of 43 folders perfect, no file diverging. It was 99.23%
+before changes 6–9 and 1,003 failing before changes 10–13. Java has no number at
+all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
+Markdown used to be the other half of that and is not any more.
 
 ## How a parser change gets justified here
 
@@ -576,6 +577,38 @@ same reason.
 regression test, and without the fix it reports the inner branch's *first*
 reading where the second belongs.
 
+## 13. An applied prototype is read before the context it is applied to — `syntax_definition.rs`
+
+`- include: scope:… / apply_prototype: true` pulls in another syntax's contexts
+*and* that syntax's `prototype`. `MatchIter` did include it — and then walked it
+**last**. `ctx_stack` is a stack and `next` reads its final entry, so pushing the
+prototype before the included context put every one of the context's patterns,
+and everything the context includes, ahead of it. A prototype that only wins
+where nothing else matches is not a prototype; `find_best_match` chains
+`cur_prototype` ahead of `cur_context` for the same reason, and at an equal start
+position the pattern reached first takes the match.
+
+Upstream's comment says "Push prototype first (it will be iterated first)", which
+is the intent — the two pushes are simply the wrong way round.
+
+**Rails' HAML is the file.** An attribute hash continues onto the next line when
+the line ends in `|`, and the rule saying so is in the `prototype` of
+`Ruby (for HAML)`, which HAML's `ruby-code` pulls in with `apply_prototype: true`.
+Ruby's own bitwise-or rule matches that same `|` at that same column, so it took
+it: the `|` came out `keyword.operator.bitwise.ruby`, the brace context closed at
+the end of the line, and the continuation line was bare `text.haml`.
+
+**Rails 88 → 23**, all 65 of `syntax_test_rails.haml`'s. Nothing else in the
+corpus moved — the whole sweep, folder by folder, is unchanged elsewhere and no
+file diverges. `make bench` 51.4 / 48.7 / 32.1 and 50.9 / 45.1 / 31.1 µs per line
+against a 51.0 / 45.6 / 31.4 baseline: noise, as expected for a change that only
+reorders one iterator.
+
+`an_applied_prototype_is_read_before_the_context_it_is_applied_to` is the
+regression test — a guest syntax whose prototype and whose `main` both match the
+same `|`, read directly and through a host's `apply_prototype` include — and
+without the fix the host's reading gives the context's rule.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -676,15 +709,17 @@ have one, and none is in their tracker.
       `a_branch_whose_readings_run_out_still_finishes_the_line` deliberately hedges
       on, since that test asserts only what holds under any of the three readings
       upstream was choosing between.
-- [ ] **C#'s 263 did not move.** #664 was the machinery they need and they are
-      exactly where they were — the shape of the failure changed
-      (`meta.sequence.tuple.cs` is on the stack now where it was missing) and
-      the count did not. So the six-alternative `parens` cascade wants asking
-      again, from the first failure at line 381 rather than from upstream's
-      chain.
+- [x] **C#'s 263 came down to 7 with change 12**, not with #664. They were the
+      `parens` cascade all along, and every branch point in it is opened by
+      another one's replay — which is what change 12 is about. #664 moved their
+      *shape* and not their count for the same reason.
+- [x] **Rails 88 → 23**, and the 65 that went were HAML's, all one construct:
+      change 13, an applied prototype read before the context it is applied to.
 - [ ] **Then the rest**, none of it looked at since the corrections landed:
-      Markdown 726 (new, and never measured before), Rails 88, LaTeX 76, ASP 71,
-      Python 46, Haskell 43, ShellScript 19.
+      Rails' remaining 23 — all in `syntax_test_rails.html.erb`, and the two
+      printed are a `-->` inside a `<script>` that should stay HTML comment and
+      does not — ASP 71, Markdown 48, Haskell 43, Python 33, ShellScript 19, C#
+      7, PHP 1.
 
 ### The upgrade, when upstream's chain lands
 

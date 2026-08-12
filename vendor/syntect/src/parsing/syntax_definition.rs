@@ -288,17 +288,32 @@ impl<'a> Iterator for MatchIter<'a> {
                             _ => return self.next(),
                         };
                         let ctx_ptr = self.syntax_set.get_context(context_id).unwrap();
+                        // TEXT-EDITOR FORK: the included context goes on first,
+                        // and the prototype on top of it. `ctx_stack` is a
+                        // stack — `next` reads its *last* entry — so whatever
+                        // is pushed last is iterated first, and pushing the
+                        // prototype first put its patterns after every one of
+                        // the included context's. A prototype outranks the
+                        // context it is attached to (`find_best_match` chains
+                        // `cur_prototype` before `cur_context` for exactly
+                        // that reason), and at an equal start position the
+                        // earlier pattern wins, so the order was the whole
+                        // difference: HAML's `- include:
+                        // scope:source.ruby.rails.embedded.haml` with
+                        // `apply_prototype: true` never saw that syntax's
+                        // prototype rule for a line-ending `|`, and Ruby's
+                        // bitwise-or rule took it instead.
+                        //
                         // Also include the external syntax's prototype if the context allows it
+                        self.ctx_stack.push(ctx_ptr);
+                        self.index_stack.push(0);
                         if ctx_ptr.meta_include_prototype.unwrap_or(true) {
                             if let Some(ref proto_id) = ctx_ptr.prototype {
                                 let proto_ctx = self.syntax_set.get_context(proto_id).unwrap();
-                                // Push prototype first (it will be iterated first)
                                 self.ctx_stack.push(proto_ctx);
                                 self.index_stack.push(0);
                             }
                         }
-                        self.ctx_stack.push(ctx_ptr);
-                        self.index_stack.push(0);
                     }
                 }
             } else {

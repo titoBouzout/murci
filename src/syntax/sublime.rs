@@ -1627,6 +1627,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "replay_line: Option<Replay>",
             ),
+            (
+                "an applied prototype being read before the context it is applied to",
+                include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
+                "// TEXT-EDITOR FORK: the included context goes on first,",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1650,7 +1655,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 15,
+            marked >= 16,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -2769,6 +2774,74 @@ contexts:
         assert!(
             seen.iter().any(|s| s.contains("keyword.up")),
             "the line stopped at the fail: {seen:?}"
+        );
+    }
+
+    /// An `apply_prototype` include puts the other syntax's prototype *before*
+    /// its patterns, not after them.
+    ///
+    /// A prototype outranks the context it is attached to — `find_best_match`
+    /// chains `cur_prototype` ahead of `cur_context` — and two patterns that
+    /// match at the same position are decided by which is reached first. So an
+    /// `include: scope:… / apply_prototype: true` whose prototype is walked
+    /// after the included context's own rules is a prototype that can only win
+    /// where nothing else matches, which is not what a prototype is for.
+    ///
+    /// Rails' HAML is the real file: an attribute hash continues onto the next
+    /// line when the line ends in `|`, and the rule saying so lives in the
+    /// prototype of `Ruby (for HAML)`, which HAML pulls in with
+    /// `apply_prototype: true`. Ruby's own bitwise-or rule matches the same
+    /// `|` at the same column, so the order was the whole of it: 65 of
+    /// `syntax_test_rails.haml`'s assertions, and the attribute hash closing
+    /// at the end of the first line instead of the next one.
+    #[test]
+    fn an_applied_prototype_is_read_before_the_context_it_is_applied_to() {
+        let set = set_of(&[
+            r#"%YAML 1.2
+---
+name: Guest
+scope: source.guest
+file_extensions: [guest]
+contexts:
+  prototype:
+    - match: '\|\s*$'
+      scope: punctuation.separator.continuation.guest
+  main:
+    - match: '\|'
+      scope: keyword.operator.bitwise.guest
+"#,
+            r#"%YAML 1.2
+---
+name: Host
+scope: source.host
+file_extensions: [host]
+contexts:
+  main:
+    - include: scope:source.guest
+      apply_prototype: true
+"#,
+        ]);
+        // The guest on its own has always read its own prototype first.
+        let alone = scopes(&set, "Guest", "a |\n");
+        assert!(
+            alone
+                .iter()
+                .any(|s| s.contains("punctuation.separator.continuation.guest")),
+            "the guest's own prototype did not win: {alone:?}"
+        );
+        // And through the host's include it must read the same way.
+        let through = scopes(&set, "Host", "a |\n");
+        assert!(
+            through
+                .iter()
+                .any(|s| s.contains("punctuation.separator.continuation.guest")),
+            "the applied prototype was read after the context: {through:?}"
+        );
+        assert!(
+            !through
+                .iter()
+                .any(|s| s.contains("keyword.operator.bitwise.guest")),
+            "the context's own rule took the match the prototype should have: {through:?}"
         );
     }
 
