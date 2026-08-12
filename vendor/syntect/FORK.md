@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **twenty-two changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **twenty-three changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -26,17 +26,15 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus is at **99.998%** — 9 of 534,801
-assertions failing and 42 of 45 folders perfect. One file still diverges from
-the parser's scope stack, `Regular Expressions`' `syntax_test_regexp.re` (4 ops,
-first at line 393, `pop of 2 with 1 on the stack`); it costs no assertion, and it
-is not new: **18 ops at `dea6ab9`, 3 after change 21, 4 after change 22** — which
-took an atom off the stack that the over-pop had been eating, so one more pop
-now lands short. **The divergence and Python's last assertion are one bug and it
-is not the extends leak**: line 393 closes the `(?ix:` opened at 382, and
-Python's `(?ix:some text(?-i:hello))` is the same construct, so what is left is
-the mode-group `set:` machinery in `RegExp (Basic)` popping more than it pushed.
-It was 99.23%
+**Where the number stands:** the corpus is at **99.9985%** — 8 of 534,801
+assertions failing and 43 of 45 folders perfect, and **nothing diverges from the
+parser's scope stack any more**. The last one was `Regular Expressions`'
+`syntax_test_regexp.re` — 18 ops at `dea6ab9`, 3 after change 21, 4 after change
+22, 0 after change 23, which is the bug all of them were circling: a
+`pop: N + set:` unwinding the frames under the one it replaces in a single `Pop`
+that cannot express a `clear_scopes` in the middle of them. Python's last
+failing assertion went with it, and the whole of Python is at zero. What is left
+is C#'s cluster of 7 and one in Markdown. It was 99.23%
 before changes 6–9 and 1,003 failing before changes 10–14. Java has no number at
 all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
 Markdown used to be the other half of that and is not any more.
@@ -986,6 +984,62 @@ merge. `make bench` 49.9 / 45.4 / 30.7 µs per line, the same band as change 21'
 and `.syntaxes/stamp`, so a change to how the *set is built* does not reach the
 compiled dump. `touch build.rs` first.
 
+## 23. A `pop: N + set:` unwinds one frame at a time — `parser.rs`
+
+Change 21's ordering, for the `set:` path. The atoms a `clear_scopes` took are
+the ones the frames *below* it pushed, so while the clear is in force they sit
+in the clear stack and not on the live one. This path added every unwound
+frame's `meta_scope` and `meta_content_scope` into one `num_to_pop` and emitted
+a single `Pop` — which cannot express a Restore in the middle of them, so the
+Pop took that many *live* atoms and ate the ones underneath.
+
+**`RegExp (Basic)` is the file, and `(?ix:` is the construct.** `groups-extended`
+opens a group with `push: [group-body-extended, maybe-unexpected-quantifiers,
+group-start]`, and `group-start` fires
+
+```yaml
+- match: '{{activate_x_mode}}:'
+  scope: storage.modifier.mode.regexp
+  pop: 3
+  set: [group-body-extended, maybe-unexpected-quantifiers]
+```
+
+into a target whose `clear_scopes: 1` had already taken the group body's
+`meta.mode.extended.regexp` — so a `Pop(4)` of the full count took the live
+`meta.group.regexp` *and* the atom below it, which in a Python raw string is
+`source.regexp.python`, the embedded syntax's own scope.
+
+Now the frames under the replaced one are unwound one at a time — mcs, then
+`meta_scope`, then a Restore for that frame's own `clear_scopes` — exactly as
+the plain `pop: N` arm has done since change 21. And `early_set_clear`'s
+`Some(0)` is undone first when `set_pop_count > 1`: the atom that Clear ate then
+belongs to a frame being unwound, so it has to be back on the stack to be
+popped, and the re-push emits the Clear again in its place.
+
+**Asked, not argued**: `tools/sublime-oracle/probes/regexp_modes.probe` has
+ST's column-by-column answer for `(?x:[ ] )`, for
+`(?ix:some text(?-i:hello))(?iLmsux)(?a)foo`, and for that string inside
+`re.search(r''' … ''')`. Every column of the Python line now matches ST exactly
+except the trigger tokens `?ix:` and `?-i:` themselves, where we carry an extra
+`meta.group.regexp` — the target's `meta_scope` is pushed over the leaving
+frame's for the width of the trigger. It costs no assertion and no op; it is
+change 17's shape one level in, and is the next thing here to ask ST about.
+
+**It costs a little.** `make bench` 52.0–53.3 / 46.3–47.8 / 31.2–32.5 µs per
+line over three runs (Rust / TypeScript / HTML), against 49.9–51.0 / 45.3–45.9 /
+30.6–31.4 before it — about 2–4%, and the bands do not overlap on Rust. A
+`pop: N + set:` now walks its frames instead of summing them, which is a handful
+of branches per firing rather than one `Pop`; neither of those two languages
+leans on the construct, so the cost is the walk itself and not the ops.
+
+**Python 1 → 0, and the corpus' last scope-stack divergence 4 ops → 0.** The
+corpus is 8 of 534,801, 43 of 45 folders perfect; C# 7 and Markdown 1 are what
+is left. Every other folder was swept and is unchanged.
+`a_pop_n_set_unwinds_a_cleared_frame_without_eating_the_one_below` is the
+regression test — a guest scope, a frame whose `meta_scope` the target's
+`clear_scopes` takes, and a `pop: 3 + set:` back into that target — and it fails
+with the change removed.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1202,26 +1256,28 @@ headroom left to find bugs in, which makes the specification the next best sourc
       single with it, which the note here predicted it would: see change 22 for
       what the duplicate was actually doing.
 
-- [ ] **The over-pop at the close of a mode group.** What is left of the two
-      symptoms above, and one bug: `syntax_test_regexp.re` diverges 4 ops, the
-      first at line 393 — `pop of 2 with 1 on the stack` — which is the `)`
-      closing the `(?ix:` at line 382; and
-      `syntax_test_python_strings.py:1634` is `(?ix:some text(?-i:hello))`,
-      missing `source.regexp` at the same close. Neither costs anything else:
-      2,722 of 2,722 and 8,884 of 8,885.
+- [x] **The over-pop at the close of a mode group was change 23** — a
+      `pop: N + set:` unwinding the frames under the one it replaces in a
+      single `Pop`. Python is at zero and the corpus has no scope-stack
+      divergence left.
 
-      **Where to look**: `RegExp (Basic).sublime-syntax` switches modes with
-      `set: [group-body-extended, xmode-modifier]` out of a zero-width
-      lookahead (`group-xmode-on`/`-off`, `xmode-on`/`-off`), and the group
-      bodies carry two-atom `meta_scope`s
-      (`meta.group.regexp meta.mode.extended.regexp`). A `set:` out of a
-      lookahead that replaces a frame whose `meta_scope` is two atoms is the
-      shape changes 6, 17 and 21 were all about; this is the arithmetic of the
-      same family, one level further in.
+- [ ] **The trigger token of a mode switch carries one `meta.group` too many.**
+      What change 23 did not take. On `?ix:` and `?-i:` — the trigger of the
+      `pop: 3 + set:` — we have `source.regexp.python meta.group.regexp
+      meta.group.regexp meta.mode.extended.regexp storage.modifier.mode.regexp`
+      where ST has one `meta.group.regexp`: the target's `meta_scope` is pushed
+      in the initial phase, over the leaving frame's, which is only popped at
+      the end of the match. Every other column of
+      `tools/sublime-oracle/probes/regexp_modes.probe`'s Python line matches ST
+      exactly.
 
-      **Ask ST for the columns first** — the probe is written
-      (`regexp_modes.probe`); what is not asked yet is what the stack *is* at
-      the closing paren, which is the number the fix has to produce.
+      It costs **no assertion and no op** — the stack is right again from the
+      column after the trigger — so it is not urgent. It is change 17's shape
+      (`a set:'s clear_scopes goes before the trigger whenever it can`) applied
+      to the `meta_scope` rather than the clear, and the same question has to be
+      asked of ST first: which frames' `meta_scope` a `pop: N + set:` trigger
+      is supposed to carry when the target is the same context that is being
+      left.
 
 ### Not ours, confirmed
 

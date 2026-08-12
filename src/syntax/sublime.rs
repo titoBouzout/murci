@@ -1672,6 +1672,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
                 "// TEXT-EDITOR FORK: a child that does not declare `main`",
             ),
+            (
+                "a pop-and-set unwinding one frame at a time",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "// TEXT-EDITOR FORK: then the frames a `pop: N + set:`",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1695,7 +1700,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 21,
+            marked >= 22,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -3704,6 +3709,82 @@ contexts:
 
 
 
+    /// Change 23: a `pop: N + set:` unwinds one frame at a time, and a frame
+    /// with `clear_scopes` puts its atoms back before the frames under it are
+    /// touched.
+    ///
+    /// This is change 21's ordering for the `set:` path. The atoms a
+    /// `clear_scopes` took are the ones the frames below pushed, so while it is
+    /// in force they sit in the clear stack and not on the live one; adding
+    /// every unwound frame's `meta_scope` into one `Pop` — which is what this
+    /// did — takes that many *live* atoms and eats them off the bottom.
+    ///
+    /// `RegExp (Basic)` is the file. `group-start` fires
+    /// `pop: 3, set: [group-body-extended, maybe-unexpected-quantifiers]` on
+    /// `(?x:`, into a target carrying `clear_scopes: 1` over a two-atom
+    /// `meta_scope`, and the atom that went missing was the embedded syntax's
+    /// own `source.regexp` — the corpus' last scope-stack divergence and
+    /// Python's last failing assertion, both at the close of a `(?ix: … )`.
+    /// Sublime Text's columns are in
+    /// `tools/sublime-oracle/probes/regexp_modes.probe`.
+    ///
+    /// The shape here is that one with the names shortened: a guest scope, a
+    /// frame whose `meta_scope` the target's `clear_scopes` takes, and a
+    /// `pop: 3 + set:` back into the same target.
+    #[test]
+    fn a_pop_n_set_unwinds_a_cleared_frame_without_eating_the_one_below() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: ModeSet
+scope: source.modeset
+version: 2
+file_extensions: [modeset]
+contexts:
+  main:
+    - match: 'e'
+      push: guest
+  guest:
+    - meta_content_scope: source.guest
+    - match: 'b'
+      push: base
+  base:
+    - meta_scope: meta.mode
+    - match: '\('
+      scope: punctuation.begin
+      push: [body, mid, start]
+  start:
+    - meta_include_prototype: false
+    - match: 'x:'
+      scope: storage.modifier
+      pop: 3
+      set: [body, mid]
+    - match: ''
+      pop: 1
+  body:
+    - clear_scopes: 1
+    - meta_scope: meta.group meta.mode
+    - match: 'z'
+      scope: variable.z
+  mid:
+    - match: '(?=z)'
+      pop: 1
+"#]);
+        let seen = scopes(&set, "ModeSet", "eb(x:z\n");
+        let z: Vec<_> = seen.iter().filter(|s| s.contains("variable.z")).collect();
+        assert!(!z.is_empty(), "the body was never reached: {seen:?}");
+        assert!(
+            z.iter().all(|s| s.contains("source.guest")),
+            "the frame under the one being replaced was eaten: {z:?}"
+        );
+        // And the target replaced the frame rather than stacking on it: one
+        // `meta.group`, not two.
+        assert!(
+            z.iter()
+                .all(|s| s.matches("meta.group").count() == 1),
+            "the target's meta_scope was pushed over the leaving frame's: {z:?}"
+        );
+    }
+
     /// `pop: N` + `push:` is a lookahead; `pop: N` + `set:` stacks.
     ///
     /// Sublime documents the first half — "for `push`, `embed` and `branch`
@@ -4425,6 +4506,7 @@ mod list_tests {
         }
     }
 }
+
 
 
 

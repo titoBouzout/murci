@@ -2285,21 +2285,12 @@ impl ParseState {
                                 num_to_pop += cur_context.meta_content_scope.len()
                                     + cur_context.meta_scope.len();
                             }
-                            // For `pop: N + set:` (set_pop_count > 1), also
-                            // unwind the N-1 deeper contexts' scope atoms. They
-                            // were pushed when those contexts entered; without
-                            // this they'd linger on the stack under the new
-                            // target's meta_scope.
-                            if set_pop_count > 1 {
-                                let stack_len = self.stack.len();
-                                for depth in 1..set_pop_count.min(stack_len) {
-                                    let level_idx = stack_len - 1 - depth;
-                                    let ctx =
-                                        syntax_set.get_context(&self.stack[level_idx].context)?;
-                                    num_to_pop +=
-                                        ctx.meta_content_scope.len() + ctx.meta_scope.len();
-                                }
-                            }
+                            // For `pop: N + set:` (set_pop_count > 1) the N-1
+                            // deeper contexts are unwound too — one frame at a
+                            // time, below, rather than counted in here, because
+                            // a frame with `clear_scopes` has to put its atoms
+                            // back before the frames under it are touched. See
+                            // there.
                         }
 
                         // TEXT-EDITOR FORK: for `pop: N + set:` with N > 1, the
@@ -2309,14 +2300,14 @@ impl ParseState {
                         // before `meta_scope` and `meta_content_scope`". So by the
                         // time the meta scopes of the frames being unwound are
                         // accounted for, the atoms `clear_scopes` took must be
-                        // back where they were — and `num_to_pop` above counts
-                        // each frame's *full* `meta_scope` + `meta_content_scope`,
-                        // which is what those frames pushed before anything was
-                        // cleared. With a `clear_scopes:` on the leaving context,
-                        // part of that total is sitting in `clear_stack` rather
-                        // than on the live stack, so a Pop of the full count eats
-                        // that many *live* atoms and takes them from frames below
-                        // the ones being popped.
+                        // back where they were. With a `clear_scopes:` on the
+                        // leaving context, part of what is about to be popped is
+                        // sitting in `clear_stack` rather than on the live
+                        // stack, so a Pop that counted it eats that many *live*
+                        // atoms and takes them from frames below the ones being
+                        // popped. (The frames *under* the replaced one are
+                        // unwound one at a time further down, for the same
+                        // reason taken one step further.)
                         //
                         // Batch File is where it shows: `cmd-set-quoted-value-
                         // inner-end` has `clear_scopes: 1` and fires
@@ -2351,7 +2342,20 @@ impl ParseState {
                             context_refs,
                             syntax_set,
                         )?;
-                        if early_clear.is_some_and(|i| i > 0) {
+                        //
+                        // TEXT-EDITOR FORK: and `Some(0)` needs it too once the
+                        // set is unwinding more than its own frame. The atom
+                        // that Clear ate then belongs to one of the frames
+                        // below — the one this set is replacing — and that
+                        // frame's `meta_scope` is popped here, so the atom has
+                        // to be back on the stack to be popped. `(?ix:` in a
+                        // regex is the file: `group-start` fires
+                        // `pop: 3, set: [group-body-extended, …]` into a target
+                        // whose `clear_scopes: 1` had already taken the group
+                        // body's `meta.mode.extended.regexp`.
+                        let undo_early_clear =
+                            early_clear.is_some_and(|i| i > 0 || set_pop_count > 1);
+                        if undo_early_clear {
                             ops.push((index, ScopeStackOp::Restore));
                         }
 
@@ -2364,6 +2368,43 @@ impl ParseState {
                         // do all the popping as one operation
                         if num_to_pop > 0 {
                             ops.push((index, ScopeStackOp::Pop(num_to_pop)));
+                        }
+
+                        // TEXT-EDITOR FORK: then the frames a `pop: N + set:`
+                        // unwinds under the one it replaces — one at a time,
+                        // and each one's own `clear_scopes` put back before the
+                        // frames beneath it are touched.
+                        //
+                        // This is change 21's ordering for the `set:` path: the
+                        // atoms a `clear_scopes` took are the ones the frames
+                        // below pushed, so while it is in force they sit in the
+                        // clear stack and not on the live one, and unwinding
+                        // those frames first Pops that many *live* atoms from
+                        // under them. Counting every frame's `meta_scope` into
+                        // one `Pop` — which is what this did — cannot express
+                        // that, and in `RegExp (Basic)` it ate the embedded
+                        // syntax's own `source.regexp` off the bottom: the
+                        // corpus' last scope-stack divergence and Python's last
+                        // failing assertion, both at the close of a `(?ix: … )`.
+                        if is_set && set_pop_count > 1 {
+                            let stack_len = self.stack.len();
+                            for depth in 1..set_pop_count.min(stack_len) {
+                                let level_idx = stack_len - 1 - depth;
+                                let ctx =
+                                    syntax_set.get_context(&self.stack[level_idx].context)?;
+                                let skipped = self.stack[level_idx].mcs_skipped;
+                                let atoms =
+                                    ctx.meta_content_scope.len().saturating_sub(skipped);
+                                if atoms > 0 {
+                                    ops.push((index, ScopeStackOp::Pop(atoms)));
+                                }
+                                if !ctx.meta_scope.is_empty() {
+                                    ops.push((index, ScopeStackOp::Pop(ctx.meta_scope.len())));
+                                }
+                                if ctx.clear_scopes.is_some() {
+                                    ops.push((index, ScopeStackOp::Restore));
+                                }
+                            }
                         }
 
                         // Restore scopes cleared by the leaving context, now that
@@ -2406,7 +2447,7 @@ impl ParseState {
                                 // initial phase emitted and left standing; any
                                 // other early Clear was undone by the Restore
                                 // above and is emitted here, in its place.
-                                if is_set && early_clear != Some(0) {
+                                if is_set && (early_clear != Some(0) || undo_early_clear) {
                                     if let Some(clear_amount) = ctx.clear_scopes {
                                         ops.push((index, ScopeStackOp::Clear(clear_amount)));
                                     }
