@@ -1248,14 +1248,30 @@ impl SyntaxSetBuilder {
                         | MatchOperation::Branch {
                             alternatives: ref context_refs,
                             ..
-                        }
-                        | MatchOperation::Embed {
-                            contexts: ref context_refs,
-                            ..
                         } => Some(context_refs),
-                        MatchOperation::Pop(_) | MatchOperation::None | MatchOperation::Fail(_) => {
-                            None
-                        }
+                        // TEXT-EDITOR FORK: an `embed:` is where the walk
+                        // stops. Sublime was asked, with four probes rather
+                        // than one, because two rules explain the same file:
+                        // `prototype_in_pushed` says a context *pushed* from
+                        // within the prototype's reach is prototype-free (ST
+                        // agrees with upstream, and its control says the
+                        // prototype is otherwise applied), while
+                        // `prototype_in_embedded` — push, then embed — says
+                        // that one keeps it, and `…_plain` says the
+                        // `meta_include_prototype: false` in between is not
+                        // what makes the difference.
+                        //
+                        // Haskell is the file. Its prototype includes
+                        // `preprocessor-pragmas`, which pushes
+                        // `preprocessor-pragma-body`, which *embeds*
+                        // `preprocessor-pragma-signature-value`, which includes
+                        // `functions` — so following the embed marked the
+                        // branch every function declaration in the language is
+                        // read by, and `--` stopped being a comment inside one.
+                        MatchOperation::Embed { .. }
+                        | MatchOperation::Pop(_)
+                        | MatchOperation::None
+                        | MatchOperation::Fail(_) => None,
                     };
                     if let Some(context_refs) = maybe_context_refs {
                         for context_ref in context_refs.iter() {

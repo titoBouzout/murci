@@ -1,0 +1,45 @@
+%YAML 1.2
+---
+# The next edge along: the prototype reaches `viabody` by a push, and `viabody`
+# reaches `shared` by an **embed**. `shared` is also pushed from `main`, which is
+# how the parser gets there in real code. Haskell's shape exactly — its
+# prototype includes `preprocessor-pragmas`, which pushes
+# `preprocessor-pragma-body`, which embeds `preprocessor-pragma-signature-value`,
+# which includes `functions`, whose branch alternatives are how every function
+# declaration in the language is read.
+name: ProtoEmbed
+scope: source.protoembed
+file_extensions: [protoembed]
+contexts:
+  prototype:
+    - include: protorules
+
+  protorules:
+    - match: '!'
+      scope: keyword.foo.bar
+    - match: 'p'
+      push: viabody
+
+  viabody:
+    - meta_include_prototype: false
+    - match: 'e'
+      embed: shared
+      escape: '#'
+
+  shared:
+    - match: 'z'
+      scope: variable.other.probe
+    - match: '\$'
+      pop: 1
+
+  only-main:
+    - match: 'z'
+      scope: variable.other.probe
+    - match: '\$'
+      pop: 1
+
+  main:
+    - match: 'q'
+      push: shared
+    - match: 'm'
+      push: only-main

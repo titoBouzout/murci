@@ -1,0 +1,40 @@
+%YAML 1.2
+---
+# Does a context that the *prototype* can reach by pushing still get the
+# prototype itself? `pushed` is reachable two ways: from `main`, and from a rule
+# inside the prototype. syntect marks everything reachable from the prototype —
+# through includes *and* through pushes — as prototype-free, which would leave
+# `!` unscoped here.
+name: ProtoPush
+scope: source.protopush
+file_extensions: [protopush]
+contexts:
+  prototype:
+    - include: protorules
+
+  protorules:
+    - match: '!'
+      scope: keyword.foo.bar
+    - match: 'p'
+      push: pushed
+
+  pushed:
+    - match: 'z'
+      scope: variable.other.probe
+    - match: '$'
+      pop: 1
+
+  # Reachable only from `main`, so the prototype must reach it — the control
+  # that tells "prototype-reachable pushes are excluded" apart from "this probe
+  # never had a prototype at all".
+  only-main:
+    - match: 'z'
+      scope: variable.other.probe
+    - match: '$'
+      pop: 1
+
+  main:
+    - match: 'q'
+      push: pushed
+    - match: 'm'
+      push: only-main

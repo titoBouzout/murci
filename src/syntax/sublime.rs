@@ -1642,6 +1642,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
                 "let mut context_depth: HashMap<usize, HashMap<String, usize>>",
             ),
+            (
+                "the no-prototype walk stopping at an embed",
+                include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
+                "// TEXT-EDITOR FORK: an `embed:` is where the walk",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1665,7 +1670,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 19,
+            marked >= 20,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -2784,6 +2789,79 @@ contexts:
         assert!(
             seen.iter().any(|s| s.contains("keyword.up")),
             "the line stopped at the fail: {seen:?}"
+        );
+    }
+
+    /// The walk that decides which contexts the prototype is kept out of stops
+    /// at an `embed:`.
+    ///
+    /// A context the prototype can reach does not itself get the prototype —
+    /// otherwise injecting it would be circular — and upstream follows every
+    /// kind of reference to work out which those are. One kind too many: an
+    /// `embed:` is entering another grammar with a way out, not a context of
+    /// this syntax that the prototype is part of.
+    ///
+    /// Four probes rather than one, because two rules explain the same file.
+    /// `prototype_in_pushed` says a context *pushed* from within the
+    /// prototype's reach is prototype-free — ST agrees with upstream there, and
+    /// `…_control` shows the prototype is otherwise applied.
+    /// `prototype_in_embedded` puts an embed after that push and says the
+    /// target keeps its prototype, and `…_plain` says the
+    /// `meta_include_prototype: false` in between is not what makes the
+    /// difference.
+    ///
+    /// Haskell is the real file, and the path is five hops: its prototype
+    /// includes `preprocessor-pragmas`, which pushes
+    /// `preprocessor-pragma-body`, which **embeds**
+    /// `preprocessor-pragma-signature-value`, which includes `functions` —
+    /// whose branch is how every function declaration in the language is read.
+    /// Following the embed marked all of it, so `--` was not a comment inside a
+    /// declaration: the `(<:>)` on one line and the `:: a -> Bool` on the next
+    /// stopped being one construct the moment a comment sat between them, which
+    /// in a syntax test is every time. 43 of `syntax_test_haskell.hs`.
+    #[test]
+    fn the_prototype_is_kept_out_of_what_it_pushes_and_not_of_what_it_embeds() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: Protos
+scope: source.protos
+file_extensions: [protos]
+contexts:
+  prototype:
+    - include: protorules
+
+  protorules:
+    - match: '!'
+      scope: keyword.marker
+    - match: 'p'
+      push: viabody
+
+  viabody:
+    - match: 'e'
+      embed: shared
+      escape: '\#'
+
+  shared:
+    - match: 'z'
+      scope: variable.shared
+
+  main:
+    - match: 'q'
+      push: shared
+"#]);
+        // `shared` is reached from the prototype only through an embed, so it
+        // keeps the prototype.
+        let embedded = scopes(&set, "Protos", "q!\n");
+        assert!(
+            embedded.iter().any(|s| s.contains("keyword.marker")),
+            "the walk followed an embed and took the prototype off: {embedded:?}"
+        );
+        // And the half that is upstream's and stays: a context the prototype
+        // pushes does not get the prototype back.
+        let pushed = scopes(&set, "Protos", "p!\n");
+        assert!(
+            !pushed.iter().any(|s| s.contains("keyword.marker")),
+            "the prototype was applied inside what it pushes: {pushed:?}"
         );
     }
 

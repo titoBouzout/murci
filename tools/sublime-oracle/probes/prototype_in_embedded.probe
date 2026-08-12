@@ -1,0 +1,3 @@
+# SYNTAX TEST "Packages/text-editor-oracle/ProtoEmbed.sublime-syntax"
+q!
+#^ keyword.foo.bar

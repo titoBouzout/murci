@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **fifteen changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **sixteen changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -26,7 +26,7 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus is at **99.98%** — 99 of 534,801
+**Where the number stands:** the corpus is at **99.99%** — 57 of 534,801
 assertions failing, 37 of 43 folders perfect, no file diverging. It was 99.23%
 before changes 6–9 and 1,003 failing before changes 10–14. Java has no number at
 all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
@@ -682,6 +682,41 @@ build time anyway.
 test, both halves and both orders, and without the rule the first of them takes
 the inherited variable.
 
+## 16. The walk that keeps the prototype out stops at an `embed:` — `syntax_set.rs`
+
+A context the prototype can reach does not itself get the prototype injected —
+otherwise the injection would be circular — and `recursively_mark_no_prototype`
+follows every kind of reference to work out which contexts those are. One kind
+too many. An `embed:` is entering another grammar with a way out; it is not a
+context of this syntax that the prototype is a part of.
+
+**Four probes, because two rules explain the same file.**
+`prototype_in_pushed` says a context *pushed* from within the prototype's reach
+is prototype-free — ST agrees with upstream there, and `…_control` shows the
+prototype is otherwise applied. `prototype_in_embedded` puts an embed after that
+push and says the target keeps its prototype. `…_plain` drops the
+`meta_include_prototype: false` in between, to show that is not what makes the
+difference.
+
+**Haskell is the file, five hops away.** Its prototype includes
+`preprocessor-pragmas`, which pushes `preprocessor-pragma-body`, which *embeds*
+`preprocessor-pragma-signature-value`, which includes `functions` — whose
+`branch_point` is how every function declaration in the language is read. So
+following the embed marked all of it, and `--` was not a comment inside a
+declaration. `(<:>)` on one line and `:: a -> Bool` on the next are one
+construct, held together across the lines by a branch; a comment between them
+popped the branch's alternative instead of being a comment, which in a *syntax
+test file* is every single time.
+
+**Haskell 43 → 1**, and the folder-by-folder sweep moved nothing else. `make
+bench` 50.7–52.1 / 45.7–46.0 / 30.9–31.6 µs per line over three runs, against
+the same band before: more contexts carry the prototype now, and it does not
+show.
+
+`the_prototype_is_kept_out_of_what_it_pushes_and_not_of_what_it_embeds` is the
+regression test, and it pins both halves — including the one that is upstream's
+and stays.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -792,11 +827,13 @@ have one, and none is in their tracker.
       change 14, and they took 53 of ASP's with them: both syntaxes extend
       Sublime's HTML, and both were losing the captures of a rule made entirely
       of a variable the parent defines.
-- [ ] **Then the rest**, none of it looked at since the corrections landed:
-      Haskell 43, Python 33, ShellScript 14, C# 7, Markdown 1, PHP 1. ASP is at
-      zero — its last 18 were the harness, not the colouring (#674 above) — and
-      Markdown's last one is a link reference definition that should survive a
-      blank line.
+- [ ] **Then the rest.** Python 33, ShellScript 14, C# 7, and one each in
+      Haskell, Markdown and PHP. Python is the only one with a cluster left;
+      Haskell's last is a string continuation, and it comes with the corpus's
+      one remaining scope-stack divergence (`pop of 2 with 1 on the stack`, at
+      `syntax_test_haskell.hs:4291`) — which is a parser bug and worth more than
+      the assertion it costs. Markdown's is a link reference definition that
+      should survive a blank line.
 
 ### The upgrade, when upstream's chain lands
 

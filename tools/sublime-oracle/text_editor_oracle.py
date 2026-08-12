@@ -332,6 +332,16 @@ def probes():
       and then `Zsh`, which inherits `^` from `Bash` without ever mentioning it.
       `extends_variable_control` is the same assertion against the first parent
       alone, so a probe that fails everywhere is told apart from an answer.
+    - `prototype_in_pushed` / `prototype_in_embedded` — which contexts the
+      prototype is kept *out* of. A context the prototype can reach cannot have
+      the prototype injected into it, and the question is what counts as
+      reaching. Four files, because two rules explain the same result: pushed
+      says a `push:` from within the prototype's reach does exclude the target
+      (ST agrees with syntect, and the control shows the prototype is otherwise
+      applied), embedded says an `embed:` after that push does *not*, and
+      `…_plain` drops the `meta_include_prototype: false` in between to show it
+      is not what makes the difference. Haskell is the file: five hops from its
+      prototype to the branch every function declaration is read by.
     """
     return {r: sublime.load_resource(r) for r in
             sorted(sublime.find_resources("*.probe"))}
