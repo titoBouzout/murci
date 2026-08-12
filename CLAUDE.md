@@ -374,10 +374,11 @@ what is active, so the same name works from a chord and from a right-click.
    invisible when they are lost: the build succeeds, the tests pass, and
    Ctrl+V silently stops seeing a clipboard that holds files, or a line of
    colouring quietly costs twice what it should. `vendor/egui-winit` is
-   upstream with nine lines changed; `vendor/syntect` is upstream's **master**
-   with four changes, one of which is the difference between an editor and an
-   editor that hangs on a Perl file. So upgrading `eframe`, `egui` or that
-   crate is not done until the patch is back on the new version.
+   upstream with nine lines changed; `vendor/syntect` is a fork of upstream's
+   **master**, and `vendor/syntect/FORK.md` says what is in it — some of it the
+   difference between an editor and an editor that hangs. So upgrading
+   `eframe`, `egui` or that crate is not done until the patch is back on the
+   new version.
    - **Re-vendor and re-apply by hand**, following `vendor/PATCH.md` — which
      carries the diff, the exact commands and what to check. By hand on
      purpose: a stored patch that applies cleanly to a function upstream has
@@ -396,22 +397,20 @@ what is active, so the same name works from a chord and from a right-click.
      sample code in a couple of hundred languages, with the scopes each line
      should come out with written in its comments. That is the only thing that
      says what a definition is *supposed* to produce, rather than what this
-     code currently does: **2,978 of 584,426 assertions fail**, and 43 of its 45
-     folders pass every one — all but one of those failures are Java's, which
-     had no number at all until the file that was said to be too slow was timed
-     and turned out not to be (`md/syntax.md` §2). It runs whole, in 37 seconds,
-     with nothing left out.
-     **Every folder's count is asserted exactly** — `EXPECTED`, one row per
-     folder, checked for whichever folders the run covered. It fails in both
-     directions: a folder that got worse, and a folder that got *better* while
-     the table still says what it used to, which is what makes a change say
-     what it actually did. Never edit a row to make a change pass; put the new
-     number in and say in the commit what moved it. It also runs the prefilter
-     against the engine on every search it skips, which is what caught a
-     prefilter skipping a search it should not have, in OCaml, after
-     everything else passed — and it is what found upstream's Perl hang, which
-     looks exactly like slowness until you time it. `TEXTEDITOR_CORPUS=Perl`
-     narrows a run to one folder when a file is behaving badly.
+     code currently does, and it runs whole in about half a minute.
+     **Every folder's count is asserted exactly** — `EXPECTED` in
+     `src/syntax/sublime.rs`, one row per folder, checked for whichever folders
+     the run covered. It fails in both directions: a folder that got worse, and
+     a folder that got *better* while the table still says what it used to,
+     which is what makes a change say what it actually did. **Never edit a row
+     to make a change pass**; put the new number in and say in the commit what
+     moved it. Where the numbers stand is `FORK.md`'s to say and this file's to
+     leave alone — a count repeated here is a count that goes stale.
+     It also runs the prefilter against the engine on every search it skips,
+     which has caught a real prefilter bug after everything else passed, and it
+     is what found a parser hang — which looks exactly like slowness until you
+     time it. `TEXTEDITOR_CORPUS=Perl` narrows a run to one folder when a file
+     is behaving badly.
    - **Run `make clipboard` afterwards.** The patch exists so a clipboard
      holding files and no text can be pasted at all, and those tests are the
      only ones that touch a real clipboard — the guard proves the lines are
@@ -466,12 +465,11 @@ assets/           laid out as the user folder is, so a template and the file it
 vendor/           two dependencies of ours. `egui-winit` is a *patch* — nine
                   lines, so Ctrl+V is visible when the clipboard holds files
                   and no text; `vendor/PATCH.md` is why. `syntect` is a *fork*
-                  of upstream's **master**, not of a release: a literal
-                  prefilter, a dump writer, a bound on the zero-width escape
-                  that hangs the parser on Perl, and a `fail` with nowhere to
-                  rewind to being a rule rather than a full stop. Its record is
-                  `vendor/syntect/FORK.md`, and every change site is marked
-                  `TEXT-EDITOR FORK` — grep is the diff.
+                  of upstream's **master**, not of a release, and what it
+                  changes is `vendor/syntect/FORK.md`'s to say — it is not
+                  listed here, because the copy that used to be named four of
+                  them while there were twenty-four. Every change site is
+                  marked `TEXT-EDITOR FORK`; grep is the diff.
 ```
 
 The two roots line up on purpose: `assets/shortcuts/keymap.json` is written to
@@ -562,11 +560,12 @@ in `assets/` plus a loader in `src/user/`.
 
 ## `md/` is scaffolding, not documentation
 
-`md/syntax.md` and `md/syntax-plan.md` are working notes on the syntax work
-that is still open, and they are **meant to be deleted**, not maintained. Each
-has been cut down to what is genuinely outstanding; when the last of it is
-addressed the file goes, and nothing is left behind describing code that has
-moved on.
+`md/syntax.md` is working notes on the syntax work that is still open, and it
+is **meant to be deleted**, not maintained. It has been cut down to what is
+genuinely outstanding; when the last of it is addressed the file goes, and
+nothing is left behind describing code that has moved on. It is also
+gitignored, so anything in it that somebody else needs has to move to
+`vendor/syntect/FORK.md`, to `CLAUDE.md`, or to a comment — not stay there.
 
 That is this project's rule about documents generally — the rationale lives in
 the comments at the code it explains, where it cannot drift out of step with
@@ -577,18 +576,27 @@ or into `CLAUDE.md`, and shrink the file rather than growing it.
 ## The corpus has a budget, and going over it means stop
 
 `make conformance` and `make corpus LANG=X` run under `timeout
-$(CORPUS_BUDGET)`, 300 seconds. The corpus is 241 files and 155,000 lines; on
-a release build that is a couple of minutes. **When the budget fires it is not
-a slow machine — it is a parser pathology, and the rule is:**
+$(CORPUS_BUDGET)`, 300 seconds. The corpus is a couple of hundred files and
+around 180,000 lines; on a release build the whole of it is well under a
+minute. **When the budget fires it is not a slow machine — it is a parser
+pathology, and the rule is:**
 
 1. **Kill it.** A run that is going to take half an hour tells you nothing you
    cannot learn faster.
 2. **Find out what is wrong**, with something bounded: `make corpus LANG=Java`
-   is one language and the same budget. `TEXTEDITOR_CORPUS` narrows the run;
-   the per-language numbers are what found upstream's Markdown pathology, where
-   one 9,939-line file was 28 seconds of a 35-second run.
+   is one language and the same budget, and `TEXTEDITOR_CONFORMANCE=<file>` is
+   one file. The per-file and per-folder numbers are what find these; a single
+   figure over the whole corpus says nothing about which file ate it.
 3. **Only then run the corpus again.** Raising `CORPUS_BUDGET` to make it pass
    is the one thing that is never the answer.
+
+**And the same rule backwards: re-time before you believe a note.** A file
+written down as too slow to run is a claim with a date on it, and this one had
+gone stale — `syntax_test_java.java` was recorded as past 280 s, was the stated
+reason the corpus could not run whole, and was believed for months. It is about
+ten seconds, and had been for some while. A folder's worth of failures went
+unmeasured behind a sentence nobody re-ran. Delete the workaround, not the
+measurement: the clock is what says a file is slow.
 
 **Always go through `cargo test`. Never reach into `target/release/deps/`.**
 The editor binary sits there next to the test harnesses under names that differ

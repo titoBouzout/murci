@@ -21,6 +21,14 @@ each change by name in the file it lives in, and counts the markers. Most of
 them are invisible when they are lost — the build succeeds, the set loads, and
 files simply come out coloured worse or a line costs twice what it should.
 
+**What the fork is, in one sentence, because the copy of this list in
+`CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
+with the changes below — twenty-four of them at the last count, of which two are
+the difference between an editor and an editor that hangs, one is what a line of
+colouring costs, and the rest are what a definition is supposed to produce.
+Every change site is marked `TEXT-EDITOR FORK`; grep is the diff, and the count
+here is the only place worth keeping one.
+
 **This file is the fork's definition and its open work, not its history.** What
 each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
@@ -441,6 +449,12 @@ that should never have seen it. Java is the file: `declarations` opens on
 `(?=[\p{L}_$@<])`, every reading fails on `$package`, and the cursor is left on
 the `p`, where the `package` keyword rule matches the middle of an identifier.
 `class` inside `Foo.class;` is the same shape.
+
+**What found it was the per-language numbers, not the total.** Before this,
+`syntax_test_markdown.md` — 9,939 lines — was 28 seconds of a 35-second run on
+its own, which a single corpus figure says nothing about. That is why the
+harness prints per-file and per-folder counts as well as a total, and why
+`TEXTEDITOR_CORPUS` exists.
 
 What Sublime does is fall through. `tools/sublime-oracle/probes/` asks it with a
 definition that is Java's shape and nothing else — a branch point on
