@@ -637,6 +637,59 @@ def push_pop_loop():
     return {"text": text}
 
 
+def version_gates():
+    """The six behaviours the `version:` key gates, asked at both versions.
+
+    The documentation's Compatibility section is the only part of the reference
+    that states a *wrong* answer as well as a right one: for each of the six it
+    gives the version 1 result and the version 2 result. That makes it the one
+    section that can be audited without ST — and the one place where an
+    unimplemented gate is invisible, because a version 1 file simply gets the
+    better answer and nothing says so.
+
+    Three of the six were ungated here: the embed escape's meta scopes, two
+    `clear_scopes` on one push, and capture group order. A version 1 definition
+    was getting version 2's behaviour for all three, and half the set is version
+    1 (26 of Sublime's own definitions and 138 of the third-party ones). This
+    asks ST what those three actually do, because writing a documented bug back
+    into the parser on the strength of a paragraph is exactly the move this
+    project has been wrong about before.
+
+    `VerSetMetaV1` is the control: a gate that *is* implemented, whose version 1
+    answer we already produce. If ST does not give the documented version 1
+    answer there, the reading of the whole section is wrong rather than the
+    three gates.
+
+    The capture-order rows carry a question the doc does not answer. `yx` is its
+    own example; `cab` is three groups out of order, where "drop a group below
+    the highest index seen so far" and "drop a group below the previous one"
+    disagree about `b` alone.
+    """
+    jobs = {}
+    for key, name, text, row in [
+        ("escape_v1", "VerEscapeV1", "'abc'\n", 0),
+        ("escape_v2", "VerEscapeV2", "'abc'\n", 0),
+        ("multiclear_v1", "VerMultiClearV1", "abc 1\n", 0),
+        ("multiclear_v2", "VerMultiClearV2", "abc 1\n", 0),
+        ("captures_v1", "VerCaptureOrderV1", "yx\ncab\n", 0),
+        ("captures3_v1", "VerCaptureOrderV1", "yx\ncab\n", 1),
+        ("captures_v2", "VerCaptureOrderV2", "yx\ncab\n", 0),
+        ("captures3_v2", "VerCaptureOrderV2", "yx\ncab\n", 1),
+        ("setmeta_v1", "VerSetMetaV1", "abc()\n", 0),
+        ("nest_v1", "VerCaptureNestV1", "ab\ncd\n", 0),
+        ("nest_siblings_v1", "VerCaptureNestV1", "ab\ncd\n", 1),
+        ("nest_v2", "VerCaptureNestV2", "ab\ncd\n", 0),
+        ("nest_siblings_v2", "VerCaptureNestV2", "ab\ncd\n", 1),
+    ]:
+        jobs[key] = {
+            "syntax": "Packages/text-editor-oracle/%s.sublime-syntax" % name,
+            "text": text,
+            "row": row,
+        }
+    scoped("version_gates", jobs)
+    return jobs
+
+
 def run():
     """Environment, then every syntax test this installation can actually run.
 
@@ -658,6 +711,7 @@ def run():
     guarded("markdown-link-def-input", markdown_link_def)
     guarded("csharp-tuple-type-input", csharp_tuple_type)
     guarded("probe-inputs", probes)
+    guarded("version-gates-input", version_gates)
     # Last of the ones that answer in a tick, and before the sweeps: it is the
     # only probe here that can take the editor with it, and everything ahead of
     # it has written its report by the time it runs. See `push_pop_loop`.

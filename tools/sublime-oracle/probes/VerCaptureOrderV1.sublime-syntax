@@ -1,0 +1,30 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: the documentation's "Regex Capture Group Order" example,
+# at version 1, plus the three-group case the doc does not cover.
+#
+# Row 0 is the doc's: on `yx`, group 2 matches `y` at column 0 and group 1
+# matches `x` at column 1, and the doc says `x` does *not* get `identifier.x`
+# in version 1 because a lower-numbered group matched text after a
+# higher-numbered one.
+#
+# Row 1 is what the doc leaves open: on `cab`, `c` is group 3 at column 0, `a`
+# is group 1 and `b` is group 2. If the rule is "drop a group whose index is
+# below the highest seen so far in text order", both `a` and `b` lose their
+# scope. If it only compares with the previous group in text order, `b` keeps
+# its own. The two readings differ at exactly one column.
+name: VerCaptureOrderV1
+scope: source.vercaptureorderv1
+file_extensions: [vercaptureorderv1]
+version: 1
+contexts:
+  main:
+    - match: '(?:(x)|(y))+'
+      captures:
+        1: identifier.x
+        2: identifier.y
+    - match: '(?:(a)|(b)|(c))+'
+      captures:
+        1: identifier.a
+        2: identifier.b
+        3: identifier.c

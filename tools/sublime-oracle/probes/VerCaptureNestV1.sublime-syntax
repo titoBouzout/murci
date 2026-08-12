@@ -1,0 +1,32 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: what version 1's capture-order rule does to a *nested*
+# capture, which is the common case and which the documentation's example does
+# not reach.
+#
+# Two readings survive the `yx` and `cab` probes. Both walk the groups in
+# capture-index order and drop one that has gone backwards; they disagree about
+# what "backwards" is. Against the end of the last applied group, `((a)b)` on
+# `ab` loses the inner group — group 1 is [0,2) and group 2 starts at 1, before
+# it ends. Against the *start* of the last applied group, the inner one is kept
+# and only a group that begins earlier than the one before it is dropped.
+#
+# Row 0 is `ab` under `((a)b)`: column 0 says whether the outer group applied,
+# column 0's second atom whether the inner one did.
+# Row 1 is `cd` under `((c)(d))`, two nested siblings, as a second reading of
+# the same question.
+name: VerCaptureNestV1
+scope: source.vercapturenestv1
+file_extensions: [vercapturenestv1]
+version: 1
+contexts:
+  main:
+    - match: '^((a)b)$'
+      captures:
+        1: outer.one
+        2: inner.two
+    - match: '^((c)(d))$'
+      captures:
+        1: outer.three
+        2: inner.four
+        3: inner.five

@@ -1,0 +1,27 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: the documentation's "Multiple Target Push Actions with
+# clear_scopes" example, at version 1. The doc says `abc` comes out
+# `meta.ctx2 meta.ctx3 identifier` in version 1 — the two `clear_scopes: 1` are
+# added up and applied before either `meta_scope` — and
+# `source.lang meta.ctx3 identifier` in version 2. Ours gives version 2's to both.
+name: VerMultiClearV2
+scope: source.vermulticlearv2
+file_extensions: [vermulticlearv2]
+version: 2
+contexts:
+  main:
+    - meta_content_scope: meta.main
+    - match: '[a-zA-Z0-9]+\b'
+      scope: identifier
+      push:
+        - context2
+        - context3
+  context2:
+    - meta_scope: meta.ctx2
+    - clear_scopes: 1
+  context3:
+    - meta_scope: meta.ctx3
+    - clear_scopes: 1
+    - match: \n
+      pop: true

@@ -1,0 +1,28 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: the control. The documentation's "Match Pattern with set
+# and meta_content_scope" example at version 1, which this parser already
+# reproduces — `(` comes out `meta.function meta.function.params
+# punctuation.section.group.begin` here and the correct
+# `meta.function.params punctuation.section.group.begin` at version 2. If ST
+# disagrees with *this* one, the method is wrong rather than the gate.
+name: VerSetMetaV1
+scope: source.versetmetav1
+file_extensions: [versetmetav1]
+version: 1
+contexts:
+  main:
+    - match: '(?=[a-zA-Z0-9_])'
+      push: function
+  function:
+    - meta_content_scope: meta.function
+    - match: '[a-zA-Z0-9_]+'
+      scope: variable.function
+    - match: \(
+      scope: punctuation.section.group.begin
+      set: function-params
+  function-params:
+    - meta_scope: meta.function.params
+    - match: \)
+      scope: punctuation.section.group.end
+      pop: true

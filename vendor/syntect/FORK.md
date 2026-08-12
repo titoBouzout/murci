@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **twenty-nine changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **thirty-two changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -23,7 +23,7 @@ files simply come out coloured worse or a line costs twice what it should.
 
 **What the fork is, in one sentence, because the copy of this list in
 `CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
-with the changes below — twenty-nine of them at the last count, of which two are
+with the changes below — thirty-two of them at the last count, of which two are
 the difference between an editor and an editor that hangs, one is what a line of
 colouring costs, and the rest are what a definition is supposed to produce.
 Every change site is marked `TEXT-EDITOR FORK`; grep is the diff, and the count
@@ -1395,6 +1395,92 @@ the construct: *Defer LRD blank-line pop to next-line baseline*. Search first.
 51.4–51.7 / 45.9–46.8 / 31.1–31.9 before them. The corpus still runs whole in
 37 seconds, plus 86 for the debug prefilter half.
 
+## 30. A version 1 capture that goes backwards gets no scope — `parser.rs`
+
+Sublime's Compatibility section, "Regex Capture Group Order": in a version 1
+syntax a capture group that begins *before* the last one that applied is
+dropped. `build_capture_ops` applied every one of them whatever the file
+declared, so all 164 version 1 definitions in the set were getting version 2's
+behaviour.
+
+**The documentation states the result the wrong way round, and the probe is the
+only reason this went in the right way.** Its example is `(?:(x)|(y))+` over
+`yx` — group 2 matches the `y` at column 0, group 1 the `x` at column 1 — and
+the text says *`x` will not get scoped `identifier.x`*. ST 4206 answers the
+opposite: `y` is bare and `x` keeps its scope
+(`tools/sublime-oracle/probes/VerCaptureOrderV1.sublime-syntax`, the
+`captures_v1` job). So the rule is not about the group's number at all. The
+groups are read in capture-index order and one that starts behind the cursor is
+skipped; on `yx` group 1 applies first and group 2 is behind it.
+
+**Which cursor took a second probe**, because two readings survive that example
+and they disagree about the commonest case in the format. Against the last
+applied group's *end*, `((a)b)` loses its inner group — group 1 is `[0,2)` and
+group 2 begins at 1 — and every nested capture in every version 1 definition
+would quietly stop being coloured. Against its *start*, nesting is untouched.
+ST keeps the inner group (`VerCaptureNestV1`, the `nest_v1` and
+`nest_siblings_v1` jobs), so it is the start. `cab` under
+`(?:(a)|(b)|(c))+` is the third: the cursor is carried from group to group, so
+`c` at column 0 is dropped after groups 1 and 2 have applied — that one is
+asked as well, since a rule that only compared with the group before it would
+keep the `b`.
+
+The mapping is in the order the YAML hash was read, so the version 1 walk sorts
+by capture index rather than trusting it.
+`a_version_1_capture_that_goes_backwards_gets_no_scope` is the test.
+
+## 31. A version 1 `push:` of several contexts clears their sum — `parser.rs`
+
+"Multiple Target Push Actions with `clear_scopes`". A `push: [context2,
+context3]` where both carry `clear_scopes: 1` takes *two* atoms off in a
+version 1 syntax, before either `meta_scope` goes on; version 2 interleaves
+them — clear, push, clear, push. So the documentation's example scopes `abc`
+`meta.ctx2 meta.ctx3 identifier`, with the file's own `source.lang` cleared
+away, where version 2 leaves `source.lang meta.ctx3 identifier`. This emitted
+version 2's interleaving at both versions.
+
+**The two phases answer differently, and ST says so.** The trigger token sees
+the sum; the column *after* it sees version 2's interleaving —
+`source.lang meta.ctx3`, not `meta.ctx2 meta.ctx3`
+(`probes/VerMultiClearV1.sublime-syntax`, the `multiclear_v1` job, whose last
+three columns are the half a reading of the paragraph alone would have got
+wrong). So the initial phase clears the sum and pushes the meta scopes over it,
+and the non-initial phase puts that back with a `Restore` and applies them one
+context at a time. Getting only the first half right would leave every line
+after the push inside a scope the file had cleared.
+
+`summed_push_clear` is the amount — `All` swallows the rest, being already
+everything there is — and
+`a_version_1_push_clears_the_sum_for_its_trigger_alone` is the test.
+
+## 32. A version 1 `embed:`'s escape is outside the context that holds it — `parser.rs`
+
+"Embed Escape Match and Meta Scopes". The text an `escape:` matches gets neither
+the `meta_scope` nor the `meta_content_scope` of the context the `embed:` fired
+from, in a version 1 syntax; `exec_escape` popped back to that context and left
+it on the stack for the escape's own captures, which is version 2.
+
+The documentation's example is a `'`-delimited embed inside a context carrying
+`meta.group` and `meta.content`: the closing quote comes out `punctuation.end`
+alone at version 1 and `meta.group meta.content punctuation.end` at version 2.
+ST agrees at both (`probes/VerEscapeV1.sublime-syntax`, `escape_v1` and
+`escape_v2`) and adds the part the sentence does not say: it is *only* the
+token. The column after the escape is back inside both scopes. So they come off
+before the escape's captures and go back on after it — the shape a `set:`'s meta
+scopes already have around their trigger — and `mcs_skipped` (change 11) is what
+says how much of the `meta_content_scope` was ever pushed, since a version 2
+host embedding through an `embed_scope` never pushed all of it.
+
+`a_version_1_embed_escape_is_outside_the_context_that_holds_it` is the test.
+
+**Changes 30, 31 and 32 cost nothing, and the corpus does not move.** 584,426
+assertions, 0 failures, every folder still at zero — which is the finding as
+much as the fix: no file in upstream's corpus exercises any of the three, so
+nothing but the specification and ST could have found them. `make bench` over
+two runs is 52.4–52.5 / 46.4–46.6 / 30.9–31.3 µs per line (Rust / TypeScript /
+HTML) against 51.0–52.5 / 45.6–46.7 / 30.7–31.8 before them; the set loads in
+9.3–9.5 ms.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1484,6 +1570,14 @@ second implementation.
       `.tmTheme` selector with a doubled dot in it silently matches nothing
       today. `an_empty_component_of_a_scope_name_is_not_an_atom` is the repro.
 - [ ] **The `unIndentedLinePattern` spelling.** One line.
+- [ ] **Changes 30, 31 and 32 — the three ungated version 1 behaviours.** One
+      PR, or three; they are independent and each is a documented sentence with
+      ST's answer beside it. Upstream gates the other three of Compatibility's
+      six, so this is finishing a table it already has rather than proposing
+      anything. Send the probes' definitions as the repros — they are the
+      reference's own examples — and say in the capture-order one that the
+      documented *result* is reversed, since a reviewer reading the docs will
+      otherwise think the patch has the rule backwards.
 
 ### The colouring that is still wrong, by language
 
@@ -1684,20 +1778,32 @@ What is left:
 ### Audit against what Sublime documents
 
 The reference is a specification, and a documented rule can be checked one at a
-time. It has already produced changes 4, 6 and 7. At 99.80% the corpus has little
+time. It has already produced changes 4, 6, 7, 30, 31 and 32. At 99.80% the corpus has little
 headroom left to find bugs in, which makes the specification the next best source
 — and it is the only method that finds a bug **no test file exercises**. At zero
 it is the only source left at all.
 
-- [ ] **Version 2 is a checklist of six specified behaviours** (Compatibility):
-      `embed_scope` stacking; `set` with `meta_content_scope`; `set` into a target
-      with `clear_scopes`; an embed escape match and meta scopes; multiple target
-      push actions with `clear_scopes`; and **capture group order**. Five are behind
-      `version >= 2` gates in `parser.rs`. The sixth is not gated at all —
-      `build_capture_ops` sorts by position unconditionally, so a **version 1**
-      definition gets version 2's behaviour. One gate, or one comment saying why
-      not: `version:` is a property of somebody else's file, and the twelfth rule is
-      about ours.
+- [x] **Version 2 was a checklist of six specified behaviours, and three of them
+      were ungated** — changes 30, 31 and 32. Not one, as the note here said:
+      `build_capture_ops` sorting unconditionally was the one that could be seen
+      by reading, and the escape's meta scopes and the summed `clear_scopes` of a
+      multi-context push were only visible by *running* the documentation's own
+      examples at both versions. So the method is the finding: each of the six is
+      a definition and a text with a stated result for each version, and it takes
+      an hour to run all six and see which pairs come out identical. Half the set
+      is version 1 — 26 of Sublime's own definitions and 138 of the third-party
+      ones — so an ungated behaviour is not academic.
+
+      **And the reference is wrong about one of them**, which is the reason to
+      probe rather than implement from the paragraph: its capture-order example
+      names the group that keeps its scope as the one that loses it. Reading it
+      would have put the rule in backwards, in a way no test in this repository
+      and nothing in the corpus would have caught. See change 30, and the
+      `Ver*.sublime-syntax` probes it left behind.
+
+      **The corpus does not move**: 584,426 assertions, 0 failures, before and
+      after. No file in it exercises any of the three, which is what an audit
+      against the specification is for — it finds what no test file does.
 - [ ] **Take the rest of the reference a section at a time** — `match`, `push`,
       `pop`, `set`, `embed`/`escape`, `branch`/`fail`, `with_prototype`,
       `meta_scope`/`meta_content_scope`, `clear_scopes`, `captures`, `variables`,
@@ -1780,6 +1886,7 @@ least once.
 | A rewind re-emits everything the trigger emitted | `handle_fail`, `lookahead_unwind_ops` | Adding an op to the trigger's initial phase in `push_meta_ops` and not to the two places `handle_fail` re-emits it by hand. `ops_snapshot_len` is taken *before* that phase runs, so anything it emits is truncated away and has to be put back; the `pop: N` unwinding was missing from both lists and the parser's own stack and its ops disagreed for the rest of the file — change 26 |
 | A branch that ran out gives the position back, on any line | `skipped_branches`, `ReplayRequest::skip` | Advancing one character past the lookahead. It is upstream's step and it lands inside the token the parent context was about to match; change 19 stopped doing it on the line the branch started on and change 27 stopped doing it inside the replay. Two arms, one rule |
 | A replay does not nest | `replay_pending`, `run_replays` | Letting a `fail` inside a replay start a replay of its own. Two loops over the same buffered lines, last-write-wins, and the abandoned alternative is the one that survives — change 24 |
+| A version 1 file gets version 1's answers | the `version` reads in `parser.rs`, `build_capture_ops`, `summed_push_clear`, `exec_escape` | Dropping a gate on a re-vendor. It fails in the direction nobody looks: the file gets version 2's *better* behaviour, no assertion anywhere fails, and the definition — written against ST, which does the older thing — is coloured to a contract its author never had. Three of the six were like that until the documentation's examples were run at both versions — changes 30, 31, 32 |
 | A branch point's liveness is asked one way | `branch_point_is_live` | Asking it inline again. It was asked in six places, four of them wrong, and a `fail:` after certain pops silently did nothing — change 20 |
 
 ### Not ours, confirmed
@@ -1869,7 +1976,7 @@ above carries a corpus number and a probe rather than a passing suite.
    vendor/syntect` swept several hundred fingerprint files into a commit.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the twenty-nine changes **by hand**, reading them out of this file. By
+3. Re-apply the thirty-two changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because

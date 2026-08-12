@@ -479,18 +479,91 @@ struct RegexMatch<'a> {
 /// Maps the pattern to the start index, which is -1 if not found.
 type SearchCache = HashMap<*const MatchPattern, Option<Region>, BuildHasherDefault<FnvHasher>>;
 
+/// TEXT-EDITOR FORK: change 31. What one `push:` of several contexts clears in
+/// a version 1 syntax: all of their `clear_scopes` added up, applied once,
+/// before any of their meta scopes.
+///
+/// Sublime lists it under Compatibility as "Multiple Target Push Actions with
+/// `clear_scopes`", and its example is a `push: [context2, context3]` where
+/// both carry `clear_scopes: 1`: version 1 takes two atoms off before pushing
+/// either `meta_scope`, so `abc` comes out `meta.ctx2 meta.ctx3 identifier`
+/// with the file's own `source.lang` cleared away, where version 2 interleaves
+/// them — clear, push, clear, push — and leaves `source.lang meta.ctx3
+/// identifier`. ST 4206 answers exactly that at both versions
+/// (`tools/sublime-oracle/probes/VerMultiClearV1.sublime-syntax`, the
+/// `multiclear_v1` and `multiclear_v2` jobs); this emitted version 2's
+/// interleaving whatever the file said.
+///
+/// `All` swallows the rest, being already everything there is.
+fn summed_push_clear(
+    context_refs: &[ContextReference],
+    syntax_set: &SyntaxSet,
+) -> Result<Option<ClearAmount>, ParsingError> {
+    let mut total = 0;
+    for r in context_refs.iter() {
+        match r.resolve(syntax_set)?.clear_scopes {
+            Some(ClearAmount::All) => return Ok(Some(ClearAmount::All)),
+            Some(ClearAmount::TopN(n)) => total += n,
+            None => {}
+        }
+    }
+    Ok((total > 0).then_some(ClearAmount::TopN(total)))
+}
+
 /// Build the ordered Push/Pop ops for a match's `captures:` mapping over
 /// its regex `regions`. Captures can appear in arbitrary source order
 /// (e.g. `((bob)|(hi))*` matching `hibob` — the outer group must Push
 /// before any inner group). Empty captures are skipped because they'd
 /// otherwise sort a Pop before its Push. The returned ops are already
 /// position-ordered and safe to append to a parser ops vec.
-fn build_capture_ops(capture_map: &CaptureMapping, regions: &Region) -> Vec<(usize, ScopeStackOp)> {
+fn build_capture_ops(
+    capture_map: &CaptureMapping,
+    regions: &Region,
+    version: u32,
+) -> Vec<(usize, ScopeStackOp)> {
+    // TEXT-EDITOR FORK: change 30. In a version 1 syntax a capture that goes
+    // *backwards* gets no scope at all, and this applied every one of them.
+    //
+    // Sublime lists it under Compatibility as "Regex Capture Group Order", and
+    // its own example is `(?:(x)|(y))+` over `yx`: group 2 matches the `y` at
+    // column 0 and group 1 the `x` at column 1. **The documented result is the
+    // wrong way round** — it says `x` loses its scope — and ST 4206 answers the
+    // opposite (`tools/sublime-oracle/probes/VerCaptureOrderV1.sublime-syntax`,
+    // the `captures_v1` job): `y` is bare and `x` keeps `identifier.x`. So the
+    // rule is not about which group is lower-numbered, it is a *cursor*: the
+    // groups are read in capture-index order and one that begins before the
+    // last one it applied is dropped.
+    //
+    // Which cursor took a second probe, because the two readings that survive
+    // that example disagree about the commonest case of all. Against the last
+    // applied group's *end*, `((a)b)` would lose its inner group — group 1 is
+    // [0,2) and group 2 begins at 1 — and half the version 1 definitions in
+    // the set would quietly stop colouring their inner captures. Against its
+    // *start*, nesting is untouched and only a genuine step backwards is
+    // dropped. ST keeps the inner group (`VerCaptureNestV1`, the `nest_v1` and
+    // `nest_siblings_v1` jobs), so it is the start.
+    //
+    // Version 2 applies all of them, which is what this did unconditionally.
+    // The mapping is in the order the YAML hash was read, so the walk sorts by
+    // capture index rather than trusting it, and only the groups that carry
+    // scopes take part — an unscoped group is not something ST could report a
+    // position for either.
+    let mut ordered: Vec<&(usize, Vec<Scope>)> = capture_map.iter().collect();
+    if version < 2 {
+        ordered.sort_by_key(|(cap_index, _)| *cap_index);
+    }
+    let mut last_start = 0;
     let mut map: Vec<((usize, i32), ScopeStackOp)> = Vec::new();
-    for &(cap_index, ref scopes) in capture_map.iter() {
+    for &(cap_index, ref scopes) in ordered.into_iter() {
         if let Some((cap_start, cap_end)) = regions.pos(cap_index) {
             if cap_start == cap_end {
                 continue;
+            }
+            if version < 2 {
+                if cap_start < last_start {
+                    continue;
+                }
+                last_start = cap_start;
             }
             for scope in scopes.iter() {
                 map.push((
@@ -1358,6 +1431,10 @@ impl ParseState {
         let (match_start, match_end) = reg_match.regions.pos(0).unwrap();
         let context = reg_match.context;
         let pat = context.match_at(reg_match.pat_index)?;
+        // TEXT-EDITOR FORK: which version's rules the captures of this match
+        // follow — the same question `push_meta_ops` asks, and asked the same
+        // way, off the context on top of the stack. See `build_capture_ops`.
+        let version = self.current_syntax_version(syntax_set);
 
         // Handle Fail: attempt backtracking.
         //
@@ -1440,7 +1517,7 @@ impl ParseState {
                     capture_ops: pat
                         .captures
                         .as_ref()
-                        .map(|m| build_capture_ops(m, &reg_match.regions))
+                        .map(|m| build_capture_ops(m, &reg_match.regions, version))
                         .unwrap_or_default(),
                 };
                 self.branch_points.push(bp);
@@ -1480,7 +1557,7 @@ impl ParseState {
         let capture_ops = pat
             .captures
             .as_ref()
-            .map(|m| build_capture_ops(m, &reg_match.regions))
+            .map(|m| build_capture_ops(m, &reg_match.regions, version))
             .unwrap_or_default();
         ops.extend(capture_ops.iter().cloned());
         if !pat.scope.is_empty() {
@@ -2449,10 +2526,22 @@ impl ParseState {
                         // `early_set_clear`, which is what decides both phases
                         // now. A single-context `set:` is the case where its
                         // answer is `Some(0)`.
+                        // TEXT-EDITOR FORK: change 31 — a version 1 `push:`
+                        // of several contexts clears their sum, once, first.
+                        // See `summed_push_clear`.
+                        let summed = if version < 2 && !is_set {
+                            summed_push_clear(context_refs, syntax_set)?
+                        } else {
+                            None
+                        };
+                        if let Some(clear_amount) = summed {
+                            ops.push((index, ScopeStackOp::Clear(clear_amount)));
+                        }
                         for (i, r) in context_refs.iter().enumerate() {
                             let ctx = r.resolve(syntax_set)?;
 
-                            let emit_clear_here = !is_set || early_clear == Some(i);
+                            let emit_clear_here =
+                                (!is_set && version >= 2) || early_clear == Some(i);
                             if emit_clear_here {
                                 if let Some(clear_amount) = ctx.clear_scopes {
                                     ops.push((index, ScopeStackOp::Clear(clear_amount)));
@@ -2464,10 +2553,19 @@ impl ParseState {
                             }
                         }
                     } else {
+                        // TEXT-EDITOR FORK: change 31, the other phase of it.
+                        let summed = if version < 2 && !is_set {
+                            summed_push_clear(context_refs, syntax_set)?
+                        } else {
+                            None
+                        };
+                        if let Some(clear_amount) = summed {
+                            ops.push((index, ScopeStackOp::Clear(clear_amount)));
+                        }
                         for r in context_refs.iter() {
                             let ctx = r.resolve(syntax_set)?;
 
-                            if !is_set {
+                            if !is_set && version >= 2 {
                                 if let Some(clear_amount) = ctx.clear_scopes {
                                     ops.push((index, ScopeStackOp::Clear(clear_amount)));
                                 }
@@ -2479,6 +2577,52 @@ impl ParseState {
                         }
                     }
                 } else {
+                    // TEXT-EDITOR FORK: change 31 — the summed clear belongs to
+                    // the trigger token and to nothing after it.
+                    //
+                    // ST scopes `abc` in the documentation's example
+                    // `meta.ctx2 meta.ctx3 identifier`, with the summed clear
+                    // in force, and the column *after* it
+                    // `source.lang meta.ctx3` — which is where version 2's
+                    // interleaved clears land. So the two phases answer
+                    // differently at version 1: the initial one clears the sum
+                    // and pushes the meta scopes over it, and this one puts
+                    // that back and applies them one context at a time, as
+                    // version 2 does throughout. `multiclear_v1`'s last three
+                    // columns are the record.
+                    let summed = if version < 2 && !is_set {
+                        summed_push_clear(context_refs, syntax_set)?
+                    } else {
+                        None
+                    };
+                    if summed.is_some() {
+                        let pushed: usize = context_refs
+                            .iter()
+                            .map(|r| {
+                                r.resolve(syntax_set)
+                                    .map(|ctx| ctx.meta_scope.len())
+                                    .unwrap_or(0)
+                            })
+                            .sum();
+                        if pushed > 0 {
+                            ops.push((index, ScopeStackOp::Pop(pushed)));
+                        }
+                        ops.push((index, ScopeStackOp::Restore));
+                        for r in context_refs.iter() {
+                            let ctx = r.resolve(syntax_set)?;
+                            if let Some(clear_amount) = ctx.clear_scopes {
+                                ops.push((index, ScopeStackOp::Clear(clear_amount)));
+                            }
+                            for scope in ctx.meta_scope.iter() {
+                                ops.push((index, ScopeStackOp::Push(*scope)));
+                            }
+                            for scope in ctx.meta_content_scope.iter() {
+                                ops.push((index, ScopeStackOp::Push(*scope)));
+                            }
+                        }
+                        return Ok(());
+                    }
+
                     // `pop: N + set:` (set_pop_count > 1) unwinds N-1 deeper
                     // contexts in addition to the usual set-replace semantics;
                     // their meta_scope / meta_content_scope atoms sitting on
@@ -2974,7 +3118,7 @@ impl ParseState {
         &mut self,
         escape_idx: usize,
         match_start: usize,
-        _match_end: usize,
+        match_end: usize,
         regions: &Region,
         syntax_set: &SyntaxSet,
         ops: &mut Vec<(usize, ScopeStackOp)>,
@@ -3021,6 +3165,45 @@ impl ParseState {
             self.stack.pop();
         }
 
+        // TEXT-EDITOR FORK: change 32. In a version 1 syntax the escape's own
+        // text is outside the context that carries the `embed:` — it gets
+        // neither that context's `meta_scope` nor its `meta_content_scope` —
+        // and this gave it both.
+        //
+        // Sublime lists it under Compatibility as "Embed Escape Match and Meta
+        // Scopes": the closing `'` of `'abc'` should come out `meta.group
+        // meta.content punctuation.end` and in version 1 comes out
+        // `punctuation.end` alone. ST 4206 agrees at both versions
+        // (`tools/sublime-oracle/probes/VerEscapeV1.sublime-syntax`, the
+        // `escape_v1` and `escape_v2` jobs), and it is only the token: the
+        // column after it is back inside `meta.group meta.content`.
+        //
+        // So they come off before the escape's captures and go back on after
+        // it — the shape a `set:`'s meta scopes already have around their
+        // trigger — off the frame the `embed:` fired from, which is the one
+        // the escape has just popped back to. `mcs_skipped` is what says how
+        // much of its `meta_content_scope` was ever pushed (change 11): a v2
+        // host embedding through an `embed_scope` never pushed all of it.
+        let v1_host_metas = if self.current_syntax_version(syntax_set) < 2 {
+            match self.stack.last() {
+                Some(level) => {
+                    let ctx = syntax_set.get_context(&level.context)?;
+                    let mcs = ctx.meta_content_scope.len().saturating_sub(level.mcs_skipped);
+                    let ms = ctx.meta_scope.len();
+                    if mcs > 0 {
+                        ops.push((match_start, ScopeStackOp::Pop(mcs)));
+                    }
+                    if ms > 0 {
+                        ops.push((match_start, ScopeStackOp::Pop(ms)));
+                    }
+                    Some((level.context, level.mcs_skipped))
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
         // Apply escape_captures scopes
         if let Some(ref capture_map) = escape_captures {
             let mut map: Vec<((usize, i32), ScopeStackOp)> = Vec::new();
@@ -3041,6 +3224,18 @@ impl ParseState {
             map.sort_by(|a, b| a.0.cmp(&b.0));
             for ((index, _), op) in map.into_iter() {
                 ops.push((index, op));
+            }
+        }
+
+        // TEXT-EDITOR FORK: change 32 — and back on, after the escape's own
+        // text, in the order they were pushed the first time.
+        if let Some((context_id, mcs_skipped)) = v1_host_metas {
+            let ctx = syntax_set.get_context(&context_id)?;
+            for scope in ctx.meta_scope.iter() {
+                ops.push((match_end, ScopeStackOp::Push(*scope)));
+            }
+            for scope in ctx.meta_content_scope.iter().skip(mcs_skipped) {
+                ops.push((match_end, ScopeStackOp::Push(*scope)));
             }
         }
 

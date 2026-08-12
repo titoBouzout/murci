@@ -1,0 +1,26 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: the syntax documentation's own "Embed Escape Match and
+# Meta Scopes" example, at version 1. The doc says the second `'` gets
+# `punctuation.end` alone in version 1, and `meta.group meta.content
+# punctuation.end` in version 2. Our parser gives the version 2 answer to both.
+name: VerEscapeV1
+scope: source.verescapev1
+file_extensions: [verescapev1]
+version: 1
+contexts:
+  main:
+    - match: (?=')
+      push: context1
+  context1:
+    - meta_scope: meta.group
+    - meta_content_scope: meta.content
+    - match: \'
+      scope: punctuation.begin
+      embed: embed
+      escape: \'
+      escape_captures:
+        0: punctuation.end
+  embed:
+    - match: '[a-z]+'
+      scope: word

@@ -1824,6 +1824,21 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "match_start_pos == 0 && line.len() <= 1 && line.trim().is_empty()",
             ),
+            (
+                "the version 1 capture that begins before the last one that applied",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "if cap_start < last_start {",
+            ),
+            (
+                "the summed `clear_scopes` of a version 1 multi-context push",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "fn summed_push_clear",
+            ),
+            (
+                "the version 1 escape that is outside the context holding the embed",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "let v1_host_metas",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1847,7 +1862,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 27,
+            marked >= 30,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -5481,6 +5496,128 @@ contexts:
         );
     }
 
+    /// The same definition at both versions, so a gate is what the two answers
+    /// differ by.
+    ///
+    /// Sublime's Compatibility section is the one part of the reference that
+    /// states a *wrong* answer beside the right one: six behaviours a version 1
+    /// file keeps and a version 2 file does not. An ungated one is invisible —
+    /// the version 1 file simply gets the better answer, and nothing anywhere
+    /// says so — which is how three of the six went unimplemented here while
+    /// half the set is version 1 (26 of Sublime's own definitions and 138 of
+    /// the third-party ones).
+    fn at_both_versions(body: &str, line: &str) -> (Vec<String>, Vec<String>) {
+        let of = |version: u32| {
+            let name = format!("Gated{version}");
+            let yaml = format!(
+                "%YAML 1.2\n---\nname: {name}\nscope: source.lang\n\
+                 file_extensions: [lang]\nversion: {version}\n{body}"
+            );
+            columns(&set_of(&[&yaml]), &name, line)
+        };
+        (of(1), of(2))
+    }
+
+    /// A version 1 capture that begins before the last one that applied gets
+    /// no scope at all — change 30.
+    ///
+    /// The documentation's own example, `(?:(x)|(y))+` over `yx`, **states the
+    /// result the wrong way round**: it says the lower-numbered group loses its
+    /// scope, and ST 4206 drops the `y`. Reading the paragraph rather than
+    /// asking would have put the rule in backwards, which is the whole reason
+    /// `tools/sublime-oracle/probes/VerCaptureOrderV1.sublime-syntax` exists.
+    ///
+    /// The cursor is the last applied group's *start*, not its end: `((a)b)`
+    /// keeps its inner capture, and against the end it would not — which is
+    /// most captures in most definitions.
+    #[test]
+    fn a_version_1_capture_that_goes_backwards_gets_no_scope() {
+        let (one, two) = at_both_versions(
+            "contexts:\n  main:\n    - match: '(?:(x)|(y))+'\n      captures:\n\
+             \x20       1: identifier.x\n        2: identifier.y\n",
+            "yx\n",
+        );
+        assert_eq!(one[0], "source.lang", "the `y` is behind the `x` group 1 took");
+        assert_eq!(one[1], "source.lang identifier.x");
+        assert_eq!(two[0], "source.lang identifier.y", "version 2 applies both");
+        assert_eq!(two[1], "source.lang identifier.x");
+
+        // Three groups, which the documentation does not reach: the cursor is
+        // carried from group to group, so `c` at column 0 is dropped after
+        // groups 1 and 2 have applied at columns 1 and 2.
+        let (one, two) = at_both_versions(
+            "contexts:\n  main:\n    - match: '(?:(a)|(b)|(c))+'\n      captures:\n\
+             \x20       1: identifier.a\n        2: identifier.b\n        3: identifier.c\n",
+            "cab\n",
+        );
+        assert_eq!(one[0], "source.lang");
+        assert_eq!(one[1], "source.lang identifier.a");
+        assert_eq!(one[2], "source.lang identifier.b");
+        assert_eq!(two[0], "source.lang identifier.c");
+
+        // And a nested capture is not a step backwards at either version.
+        let nested = "contexts:\n  main:\n    - match: '((a)b)'\n      captures:\n\
+                      \x20       1: outer.one\n        2: inner.two\n";
+        let (one, two) = at_both_versions(nested, "ab\n");
+        assert_eq!(one[0], "source.lang outer.one inner.two");
+        assert_eq!(one[1], "source.lang outer.one");
+        assert_eq!(one, two, "nesting is not what the gate is about");
+    }
+
+    /// One version 1 `push:` of several contexts clears their `clear_scopes`
+    /// added up, for the trigger token and for nothing after it — change 31.
+    ///
+    /// Both phases are asserted because they disagree: the trigger sees the
+    /// sum applied before either `meta_scope`, and the column after it sees
+    /// version 2's interleaving. ST answers both
+    /// (`probes/VerMultiClearV1.sublime-syntax`), and getting only the first
+    /// half right leaves every line after the push inside a scope the file
+    /// cleared.
+    #[test]
+    fn a_version_1_push_clears_the_sum_for_its_trigger_alone() {
+        let body = "contexts:\n  main:\n    - meta_content_scope: meta.main\n\
+                    \x20   - match: '[a-zA-Z0-9]+\\b'\n      scope: identifier\n\
+                    \x20     push:\n        - context2\n        - context3\n\
+                    \x20 context2:\n    - meta_scope: meta.ctx2\n    - clear_scopes: 1\n\
+                    \x20 context3:\n    - meta_scope: meta.ctx3\n    - clear_scopes: 1\n\
+                    \x20   - match: \\n\n      pop: true\n";
+        let (one, two) = at_both_versions(body, "abc 1\n");
+        assert_eq!(
+            one[0], "meta.ctx2 meta.ctx3 identifier",
+            "the two clears were added up and applied before either meta scope"
+        );
+        assert_eq!(
+            one[3], "source.lang meta.ctx3",
+            "and put back after the token, where the interleaved clears land"
+        );
+        assert_eq!(two[0], "source.lang meta.ctx3 identifier");
+        assert_eq!(two[3], "source.lang meta.ctx3");
+    }
+
+    /// A version 1 `embed:`'s escape text is outside the context that holds
+    /// it — change 32.
+    ///
+    /// Only the escape's own text: the column after it is back inside both
+    /// meta scopes, which is what says this is a pop and a re-push around the
+    /// token rather than the context ending early.
+    #[test]
+    fn a_version_1_embed_escape_is_outside_the_context_that_holds_it() {
+        let body = "contexts:\n  main:\n    - match: (?=')\n      push: context1\n\
+                    \x20 context1:\n    - meta_scope: meta.group\n\
+                    \x20   - meta_content_scope: meta.content\n\
+                    \x20   - match: \\'\n      scope: punctuation.begin\n\
+                    \x20     embed: embed\n      escape: \\'\n\
+                    \x20     escape_captures:\n        0: punctuation.end\n\
+                    \x20 embed:\n    - match: '[a-z]+'\n      scope: word\n";
+        let (one, two) = at_both_versions(body, "'abc'\n");
+        assert_eq!(one[4], "source.lang punctuation.end");
+        assert_eq!(
+            one[5], "source.lang meta.group meta.content",
+            "the context the embed fired from did not end at its escape"
+        );
+        assert_eq!(two[4], "source.lang meta.group meta.content punctuation.end");
+        assert_eq!(one[0], two[0], "and the opening quote is the same at both");
+    }
 
 }
 
