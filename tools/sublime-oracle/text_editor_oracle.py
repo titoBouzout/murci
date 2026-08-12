@@ -368,6 +368,17 @@ def probes():
       `gt_marker_after_at` puts one directly after an `@` line — where a label
       reference would finally have had something to refer to — and it behaves
       the same. So `>` is nothing, and its line is source. Upstream's #647.
+    - `dup_scope` — whether a rule's own `scope:` collapses against an atom it
+      is *unwinding*, which is upstream's #684's premise and had never been
+      asked. Four shapes: a `pop: 2 + set:` whose scope restates both popped
+      frames into a target with no `meta_scope`, the same into a target that has
+      one (so the copies are not adjacent), one restating only the innermost
+      popped frame, and — the control #684 says must not collapse — genuine
+      nesting through a plain `push:`. **ST keeps the repeat in all four**, so
+      there is nothing to collapse under any reading of it, and this parser
+      already answers the same. `DupScope.sublime-syntax` is the definition;
+      `a_rule_scope_that_restates_an_unwound_atom_is_not_collapsed` reads the
+      same file.
     """
     return {r: sublime.load_resource(r) for r in
             sorted(sublime.find_resources("*.probe"))}

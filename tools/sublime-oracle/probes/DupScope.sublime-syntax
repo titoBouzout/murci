@@ -1,0 +1,138 @@
+%YAML 1.2
+---
+# Does a rule's own `scope:` collapse against an atom it is unwinding?
+#
+# Upstream syntect's #684 says it does: a `pop: N` rule whose `scope:` *begins*
+# with the atoms the popped frames' `meta_scope` *ends* with produces those atoms
+# once in Sublime Text and twice in syntect, and it adds a `pat_scope_skip_count`
+# that drops the matching pushes and their closing pops. Java's
+# `annotation-qualified-identifier-name` is the file it names —
+# `scope: meta.annotation.identifier.java meta.path.java variable.annotation.java`
+# on a `pop: 2 + branch:`.
+#
+# That premise has never been asked of the application here, and every other
+# reading of it is a guess: the reference says nothing about a rule scope that
+# restates what is being unwound, in either direction. So four shapes, on four
+# lines, with the atoms deliberately shared so a collapse is visible as a missing
+# repeat:
+#
+#   `amXTTT` — `pop: 2 + set:` into a target with **no** `meta_scope`, the rule
+#              scope restating *both* popped frames. The #684 shape, adjacent.
+#   `bnYUUU` — the same with a target that *has* a `meta_scope`, so the restated
+#              atoms are separated from the popped ones by `meta.tail.dup`. Says
+#              whether the rule is about adjacency or about the atoms alone.
+#   `dpZWWW` — the rule scope restating only the **innermost** popped frame,
+#              which is #684's "leading atoms of the scope against trailing atoms
+#              of the popped meta_scope" read literally.
+#   `ctWQQQ` — the negative control, and the one #684 says must not collapse:
+#              genuine nesting through a plain `push:`, where the same atom is
+#              pushed by a frame, by the rule and by the frame it enters. CSS's
+#              nested `meta.function-call.arguments.css` is the real file.
+#
+# `meta_scope` rather than `meta_content_scope` throughout: the question is about
+# the trigger token, which is the text `meta_content_scope` excludes.
+name: DupScope
+scope: source.dupscope
+version: 2
+file_extensions: [dupscope]
+contexts:
+  main:
+    # First, and not optional — see `PopPush.sublime-syntax` for what it costs:
+    # without it the `# SYNTAX TEST "…"` header is parsed as code and every line
+    # below inherits frames the probe never asked for.
+    - match: '#'
+      scope: punctuation.definition.comment.dupscope
+      push: comment
+    - match: 'a'
+      scope: keyword.begin.a
+      push: a-outer
+    - match: 'b'
+      scope: keyword.begin.b
+      push: b-outer
+    - match: 'd'
+      scope: keyword.begin.d
+      push: d-outer
+    - match: 'c'
+      scope: keyword.begin.c
+      push: c-lead
+
+  comment:
+    - meta_scope: comment.line.dupscope
+    - match: $
+      pop: true
+
+  # `pop: 2 + set:`, target with no meta_scope, rule scope restating both frames.
+  a-outer:
+    - meta_scope: meta.outer.dup
+    - match: 'm'
+      scope: keyword.mid.a
+      push: a-mid
+  a-mid:
+    - meta_scope: meta.mid.dup
+    - match: 'X'
+      scope: meta.outer.dup meta.mid.dup keyword.trigger.a
+      pop: 2
+      set: a-tail
+  a-tail:
+    - match: 'T+'
+      scope: variable.tail.a
+    # Pops at end of line so the next shape starts from `main`; without it the
+    # line below is still inside this frame and its rules never fire.
+    - match: $
+      pop: true
+
+  # The same, into a target that carries a meta_scope of its own.
+  b-outer:
+    - meta_scope: meta.outer.dup
+    - match: 'n'
+      scope: keyword.mid.b
+      push: b-mid
+  b-mid:
+    - meta_scope: meta.mid.dup
+    - match: 'Y'
+      scope: meta.outer.dup meta.mid.dup keyword.trigger.b
+      pop: 2
+      set: b-tail
+  b-tail:
+    - meta_scope: meta.tail.dup
+    - match: 'U+'
+      scope: variable.tail.b
+    - match: $
+      pop: true
+
+  # The rule scope restating only the innermost popped frame.
+  d-outer:
+    - meta_scope: meta.outer.dup
+    - match: 'p'
+      scope: keyword.mid.d
+      push: d-mid
+  d-mid:
+    - meta_scope: meta.mid.dup
+    - match: 'Z'
+      scope: meta.mid.dup keyword.trigger.d
+      pop: 2
+      set: d-tail
+  d-tail:
+    - match: 'W+'
+      scope: variable.tail.d
+    - match: $
+      pop: true
+
+  # The negative control: a plain `push:`, nothing unwound, and the same atom
+  # arriving three ways — from the frame the rule is in, from the rule's own
+  # scope, and from the frame it pushes.
+  c-lead:
+    - match: 't'
+      scope: keyword.mid.c
+      push: c-outer
+  c-outer:
+    - meta_scope: meta.nest.dup
+    - match: 'W'
+      scope: meta.nest.dup keyword.trigger.c
+      push: c-inner
+  c-inner:
+    - meta_scope: meta.nest.dup
+    - match: 'Q+'
+      scope: variable.tail.c
+    - match: $
+      pop: true

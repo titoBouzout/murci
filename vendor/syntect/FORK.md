@@ -1950,9 +1950,20 @@ it is the only source left at all.
       pattern, and ST applies it — on the trigger and on the content. So does
       this. The case is in `the_reference_on_meta_scopes_and_clear_scopes`, with
       ST's answer named in it, since nothing in the reference says so.
-- [ ] **#684's premise is unprobed** and no longer urgent, since Batch File is 0:
-      whether ST collapses a rule `scope:` that re-states an atom it is unwinding.
-      One probe if that PR ever matters to us.
+- [x] **#684's premise is false, and the probe took a minute.** Whether ST
+      collapses a rule `scope:` that re-states an atom it is unwinding: it does
+      not. `probes/DupScope.sublime-syntax` is four shapes on four lines — a
+      `pop: 2 + set:` whose scope restates both popped frames into a target with
+      no `meta_scope`, the same into a target that has one (so the copies are
+      not adjacent), one restating only the innermost popped frame, and the
+      plain-`push:` nesting #684 itself says must not collapse — and ST 4206
+      keeps the repeat in **all four**, atom for atom as this parser already
+      emits them. So there is no reading of #684 left: not adjacency, since the
+      second shape separates the copies with the target's `meta_scope` and ST
+      still keeps both, and not the atoms alone. Taking it would make four
+      correct answers wrong; it is now under "Not ours, confirmed".
+      `a_rule_scope_that_restates_an_unwound_atom_is_not_collapsed` reads the
+      same file ST was given and holds the columns.
 
 ### Two facts from the reference and the dev channel, still unspent
 
@@ -2045,6 +2056,12 @@ Recorded so they are not re-investigated.
   and both are rebuilt when their fingerprint does not match. A format change costs
   a rebuild. Upstream's answer is **#694**, `serde-wincode`, byte-compatible;
   it arrives with the upgrade and is not ours to carry.
+- **#684 — collapsing a rule `scope:` against an atom it unwinds** — is
+  contradicted by the application in all four shapes it could mean: ST keeps the
+  repeat, and so does this. Probed rather than reasoned about, `probes/DupScope`
+  and `a_rule_scope_that_restates_an_unwound_atom_is_not_collapsed`. Java, the
+  file it was measured on, is at zero here through changes 26 and 27 — machinery
+  carried from one path to the other, not a rule about scope names.
 - **#683** is contradicted by the application: it takes the deeper frames'
   `meta_scope` off a `pop: N + set:` trigger, and ST keeps them — probed, see
   change 7.

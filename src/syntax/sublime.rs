@@ -6118,6 +6118,79 @@ contexts:
         assert_eq!(reading(400), "source.lang m.first k.first");
     }
 
+    /// Upstream's #684: a rule's own `scope:` restating an atom it is unwinding
+    /// — and Sublime Text keeps both copies, so there is nothing to collapse.
+    ///
+    /// #684 says a `pop: N` rule whose `scope:` *begins* with the atoms the
+    /// popped frames' `meta_scope` *ends* with produces those atoms once in ST
+    /// and twice here, and adds a `pat_scope_skip_count` that drops the matching
+    /// pushes and their closing pops. It names Java's
+    /// `annotation-qualified-identifier-name` —
+    /// `scope: meta.annotation.identifier.java meta.path.java
+    /// variable.annotation.java` on a `pop: 2 + branch:` — as the file.
+    ///
+    /// **Asked, rather than argued**:
+    /// `tools/sublime-oracle/probes/DupScope.sublime-syntax` is this definition
+    /// and `dup_scope.probe` reads the four columns out of ST 4206. Every one of
+    /// them comes back with the repeat on it:
+    ///
+    /// | shape | ST says the trigger token is |
+    /// |---|---|
+    /// | `pop: 2 + set:`, target with no `meta_scope`, both frames restated | `meta.outer.dup meta.mid.dup meta.outer.dup meta.mid.dup keyword.trigger.a` |
+    /// | the same into a target that has one | `meta.outer.dup meta.mid.dup meta.tail.dup meta.outer.dup meta.mid.dup keyword.trigger.b` |
+    /// | only the innermost popped frame restated | `meta.outer.dup meta.mid.dup meta.mid.dup keyword.trigger.d` |
+    /// | genuine nesting through a plain `push:` (the negative control) | `meta.nest.dup meta.nest.dup meta.nest.dup keyword.trigger.c` |
+    ///
+    /// So the premise is false in both of the readings #684 could have: it is
+    /// not adjacency (the second shape separates the copies with the target's
+    /// `meta_scope` and ST still keeps both) and it is not the atoms alone. This
+    /// parser already answers as the application does, atom for atom, and taking
+    /// #684 would make all four wrong — which is why it is in "Not ours,
+    /// confirmed" in `FORK.md` beside #683, the other PR the application
+    /// contradicts.
+    ///
+    /// Java, the file #684 was measured on, is at zero here without any of this:
+    /// its duplicates were changes 26 and 27, machinery that had never been
+    /// carried from one path to the other, and not a rule about scope names.
+    ///
+    /// The definition is `include_str!`d rather than copied, for the reason
+    /// `a_pop_n_push_is_a_lookahead_and_a_pop_n_set_is_not` gives: a copy that
+    /// drifts asserts what ST said about a file this no longer parses.
+    #[test]
+    fn a_rule_scope_that_restates_an_unwound_atom_is_not_collapsed() {
+        let set = set_of(&[include_str!(
+            "../../tools/sublime-oracle/probes/DupScope.sublime-syntax"
+        )]);
+        // The trigger is the third character of each line and the target's first
+        // is the fourth, which is where the probe's carets are.
+        for (line, trigger, tail) in [
+            (
+                "amXTTT\n",
+                "source.dupscope meta.outer.dup meta.mid.dup meta.outer.dup meta.mid.dup keyword.trigger.a",
+                "source.dupscope variable.tail.a",
+            ),
+            (
+                "bnYUUU\n",
+                "source.dupscope meta.outer.dup meta.mid.dup meta.tail.dup meta.outer.dup meta.mid.dup keyword.trigger.b",
+                "source.dupscope meta.tail.dup variable.tail.b",
+            ),
+            (
+                "dpZWWW\n",
+                "source.dupscope meta.outer.dup meta.mid.dup meta.mid.dup keyword.trigger.d",
+                "source.dupscope variable.tail.d",
+            ),
+            (
+                "ctWQQQ\n",
+                "source.dupscope meta.nest.dup meta.nest.dup meta.nest.dup keyword.trigger.c",
+                "source.dupscope meta.nest.dup meta.nest.dup variable.tail.c",
+            ),
+        ] {
+            let seen = columns(&set, "DupScope", line);
+            assert_eq!(seen[2], trigger, "the trigger of {line:?}");
+            assert_eq!(seen[3], tail, "the target of {line:?}");
+        }
+    }
+
 }
 
 #[cfg(test)]
@@ -6230,12 +6303,5 @@ mod list_tests {
             );
         }
     }
+
 }
-
-
-
-
-
-
-
-

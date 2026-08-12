@@ -1,0 +1,13 @@
+# SYNTAX TEST "Packages/text-editor-oracle/DupScope.sublime-syntax"
+amXTTT
+# ^ impossible.readout.a-trigger
+#  ^ impossible.readout.a-tail
+bnYUUU
+# ^ impossible.readout.b-trigger
+#  ^ impossible.readout.b-tail
+dpZWWW
+# ^ impossible.readout.d-trigger
+#  ^ impossible.readout.d-tail
+ctWQQQ
+# ^ impossible.readout.c-trigger
+#  ^ impossible.readout.c-tail
