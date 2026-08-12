@@ -1986,6 +1986,46 @@ impl ParseState {
         }
     }
 
+    /// TEXT-EDITOR FORK: unwind the frames *under* the top one, a frame at a
+    /// time, for a `pop: N` (or a `pop: N + set:`) that reaches past its own.
+    ///
+    /// Each frame's `meta_content_scope` comes off, then its `meta_scope`, then
+    /// a Restore for its own `clear_scopes` — before the frames beneath it are
+    /// touched. The atoms a `clear_scopes` took are the ones the frames below it
+    /// pushed, so while it is in force they sit in the clear stack and not on
+    /// the live one, and unwinding those frames first Pops that many *live*
+    /// atoms from under them. Summing every frame's meta scopes into one `Pop`
+    /// cannot express that.
+    ///
+    /// Three callers, one order: change 21 for a plain `pop: N`, change 23 for a
+    /// `pop: N + set:` after its trigger, and change 25 for the same set
+    /// *before* its trigger, when the target's `clear_scopes` is emitted early.
+    fn unwind_frames_below_top(
+        &self,
+        count: usize,
+        index: usize,
+        syntax_set: &SyntaxSet,
+        ops: &mut Vec<(usize, ScopeStackOp)>,
+    ) -> Result<(), ParsingError> {
+        let stack_len = self.stack.len();
+        for depth in 1..count.min(stack_len) {
+            let level_idx = stack_len - 1 - depth;
+            let ctx = syntax_set.get_context(&self.stack[level_idx].context)?;
+            let skipped = self.stack[level_idx].mcs_skipped;
+            let atoms = ctx.meta_content_scope.len().saturating_sub(skipped);
+            if atoms > 0 {
+                ops.push((index, ScopeStackOp::Pop(atoms)));
+            }
+            if !ctx.meta_scope.is_empty() {
+                ops.push((index, ScopeStackOp::Pop(ctx.meta_scope.len())));
+            }
+            if ctx.clear_scopes.is_some() {
+                ops.push((index, ScopeStackOp::Restore));
+            }
+        }
+        Ok(())
+    }
+
     fn push_meta_ops(
         &self,
         initial: bool,
@@ -2084,22 +2124,9 @@ impl ParseState {
                     if pop_count > 1 && cur_context.clear_scopes.is_some() {
                         ops.push((index, ScopeStackOp::Restore));
                     }
-                    for depth in 1..pop_count {
-                        let level_idx = stack_len - 1 - depth;
-                        let ctx = syntax_set.get_context(&self.stack[level_idx].context)?;
-                        // TEXT-EDITOR FORK: likewise — see above.
-                        let skipped = self.stack[level_idx].mcs_skipped;
-                        let atoms = ctx.meta_content_scope.len().saturating_sub(skipped);
-                        if atoms > 0 {
-                            ops.push((index, ScopeStackOp::Pop(atoms)));
-                        }
-                        if !ctx.meta_scope.is_empty() {
-                            ops.push((index, ScopeStackOp::Pop(ctx.meta_scope.len())));
-                        }
-                        if ctx.clear_scopes.is_some() {
-                            ops.push((index, ScopeStackOp::Restore));
-                        }
-                    }
+                    // TEXT-EDITOR FORK: likewise — see above, and
+                    // `unwind_frames_below_top`, which is this loop's one copy.
+                    self.unwind_frames_below_top(pop_count, index, syntax_set, ops)?;
                 }
 
                 // cleared scopes are restored after the scopes from match pattern that invoked the pop are applied
@@ -2203,6 +2230,56 @@ impl ParseState {
                     if is_set && version >= 2 && atoms > 0 {
                         ops.push((index, ScopeStackOp::Pop(atoms)));
                     }
+
+                    // TEXT-EDITOR FORK: change 25. A `pop: N + set:` whose
+                    // target clears carries its trigger on the *unwound* stack.
+                    //
+                    // The frames a `pop: N + set:` unwinds do reach its trigger
+                    // token — ST answers `source meta.outer meta.mid meta.tail
+                    // keyword.trigger` for three frames and a `pop: 2 + set:`
+                    // (`tools/sublime-oracle/probes/PopPush.sublime-syntax`),
+                    // which is why they are unwound after the token and not
+                    // before it. But when the *target* carries a `clear_scopes`
+                    // that is emitted early (see `early_set_clear`), the clear
+                    // and the frames it is counted against are on the same
+                    // stack, and ST has unwound them first.
+                    //
+                    // `(?ix:` in `RegExp (Basic)` is the file, asked directly:
+                    // `group-start` fires `pop: 3, set: [group-body-extended,
+                    // maybe-unexpected-quantifiers]` and ST scopes the trigger
+                    //
+                    //     source.regexp meta.group.regexp meta.mode.extended.regexp
+                    //         storage.modifier.mode.regexp
+                    //
+                    // — one `meta.group.regexp`, the target's. Ours had two:
+                    // the target's `meta_scope` pushed over the leaving
+                    // `group-body`'s, whose second atom the target's
+                    // `clear_scopes: 1` ate instead of the one ST's clear
+                    // reaches. Unwinding first puts the clear over the same
+                    // atom ST's is over, and the column after the trigger — and
+                    // every other column of
+                    // `tools/sublime-oracle/probes/regexp_modes.probe` — is
+                    // where it already was.
+                    //
+                    // `early_set_clear` guarantees `cur_context` has no meta
+                    // scopes of its own here, so nothing of the leaving context
+                    // is being taken off the trigger; its `clear_scopes` is put
+                    // back first, for the reason the unwinding is a frame at a
+                    // time at all.
+                    // Version 1 never emits a Clear before the trigger, so
+                    // there is nothing early about it there.
+                    let early_clear = if version >= 2 {
+                        early_set_clear(is_set, cur_context, context_refs, syntax_set)?
+                    } else {
+                        None
+                    };
+                    let early_unwind = set_pop_count > 1 && early_clear.is_some();
+                    if early_unwind {
+                        if cur_context.clear_scopes.is_some() {
+                            ops.push((index, ScopeStackOp::Restore));
+                        }
+                        self.unwind_frames_below_top(set_pop_count, index, syntax_set, ops)?;
+                    }
                     // NOTE: cur_context.clear_scopes Restore is emitted in the
                     // non-initial phase below, AFTER Pop(cur.meta_scope + target.meta_scope)
                     // has run. Restoring here (pre-match) would place the cleared
@@ -2273,12 +2350,6 @@ impl ParseState {
                         // `early_set_clear`, which is what decides both phases
                         // now. A single-context `set:` is the case where its
                         // answer is `Some(0)`.
-                        let early_clear = early_set_clear(
-                            is_set,
-                            cur_context,
-                            context_refs,
-                            syntax_set,
-                        )?;
                         for (i, r) in context_refs.iter().enumerate() {
                             let ctx = r.resolve(syntax_set)?;
 
@@ -2399,12 +2470,14 @@ impl ParseState {
                         // and the clear stack balances. `Some(0)` needs none of
                         // this, because a Clear before any of this set's own
                         // pushes ate nothing that `num_to_pop` is about.
-                        let early_clear = early_set_clear(
-                            is_set,
-                            cur_context,
-                            context_refs,
-                            syntax_set,
-                        )?;
+                        let early_clear = if version >= 2 {
+                            early_set_clear(is_set, cur_context, context_refs, syntax_set)?
+                        } else {
+                            None
+                        };
+                        // TEXT-EDITOR FORK: change 25 — what the initial phase
+                        // has already done. See there.
+                        let early_unwind = set_pop_count > 1 && early_clear.is_some();
                         //
                         // TEXT-EDITOR FORK: and `Some(0)` needs it too once the
                         // set is unwinding more than its own frame. The atom
@@ -2416,13 +2489,16 @@ impl ParseState {
                         // `pop: 3, set: [group-body-extended, …]` into a target
                         // whose `clear_scopes: 1` had already taken the group
                         // body's `meta.mode.extended.regexp`.
-                        let undo_early_clear =
-                            early_clear.is_some_and(|i| i > 0 || set_pop_count > 1);
+                        let undo_early_clear = early_clear.is_some_and(|i| i > 0);
                         if undo_early_clear {
                             ops.push((index, ScopeStackOp::Restore));
                         }
 
-                        let restore = is_set && cur_context.clear_scopes.is_some();
+                        // TEXT-EDITOR FORK: unless the initial phase restored
+                        // it already, on its way to unwinding the frames under
+                        // this one before the trigger — change 25.
+                        let restore =
+                            is_set && cur_context.clear_scopes.is_some() && !early_unwind;
                         let restore_first = restore && set_pop_count > 1;
                         if restore_first {
                             ops.push((index, ScopeStackOp::Restore));
@@ -2449,25 +2525,17 @@ impl ParseState {
                         // syntax's own `source.regexp` off the bottom: the
                         // corpus' last scope-stack divergence and Python's last
                         // failing assertion, both at the close of a `(?ix: … )`.
-                        if is_set && set_pop_count > 1 {
-                            let stack_len = self.stack.len();
-                            for depth in 1..set_pop_count.min(stack_len) {
-                                let level_idx = stack_len - 1 - depth;
-                                let ctx =
-                                    syntax_set.get_context(&self.stack[level_idx].context)?;
-                                let skipped = self.stack[level_idx].mcs_skipped;
-                                let atoms =
-                                    ctx.meta_content_scope.len().saturating_sub(skipped);
-                                if atoms > 0 {
-                                    ops.push((index, ScopeStackOp::Pop(atoms)));
-                                }
-                                if !ctx.meta_scope.is_empty() {
-                                    ops.push((index, ScopeStackOp::Pop(ctx.meta_scope.len())));
-                                }
-                                if ctx.clear_scopes.is_some() {
-                                    ops.push((index, ScopeStackOp::Restore));
-                                }
-                            }
+                        // TEXT-EDITOR FORK: unless the initial phase already
+                        // did it, which it does when the target's own
+                        // `clear_scopes` is emitted before the trigger — see
+                        // `early_unwind` there, and change 25.
+                        if is_set && set_pop_count > 1 && !early_unwind {
+                            self.unwind_frames_below_top(
+                                set_pop_count,
+                                index,
+                                syntax_set,
+                                ops,
+                            )?;
                         }
 
                         // Restore scopes cleared by the leaving context, now that

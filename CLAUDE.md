@@ -565,11 +565,13 @@ in `assets/` plus a loader in `src/user/`.
 
 ## `md/` is scaffolding, not documentation
 
-`md/syntax.md` is working notes on syntax work that is still open, and it is
-**meant to be deleted**, not maintained: read it for what is *not done yet*,
-and shrink it rather than growing it. It is gitignored, so anything in it
-somebody else needs must move to `vendor/syntect/FORK.md`, to `CLAUDE.md`, or
-into a comment at the code — not stay there.
+A note in `md/` is working notes on something still open, and it is **meant to
+be deleted**, not maintained: read it for what is *not done yet*, and shrink it
+rather than growing it. It is gitignored, so anything in it somebody else needs
+must move to `vendor/syntect/FORK.md`, to `CLAUDE.md`, or into a comment at the
+code — not stay there. `md/syntax.md` is what that looks like when it works: it
+was shrunk to three numbers and then deleted, and the numbers are in `FORK.md`
+under "Where the numbers stand".
 
 That is the rule about documents generally. The rationale lives in the comments
 at the code it explains, where it cannot drift out of step with it; a `.md`

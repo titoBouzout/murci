@@ -151,8 +151,8 @@ syntax-if-touched:
 #
 # It runs whole: 37 s for the scopes and 91 s for the prefilter check, with
 # nothing left out. The one file that used to be past 280 s was timed again and
-# is not (`md/syntax.md` §2) — which is the reason to time rather than to
-# believe a note.
+# is not (`vendor/syntect/FORK.md`, Java's item in the plan) — which is the
+# reason to time rather than to believe a note.
 CORPUS_BUDGET ?= 300
 
 conformance:

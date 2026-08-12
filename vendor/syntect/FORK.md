@@ -1140,6 +1140,65 @@ fails on `meta.cast.cs` exactly.
 is the same; there is simply less of it, because the lines are no longer read
 twice.
 
+## 25. A `pop: N + set:` whose target clears unwinds before its trigger — `parser.rs`
+
+Change 23 left one column wrong and said so: on `(?ix:` the trigger token itself
+carried one `meta.group.regexp` too many. This is that column, and it is change
+17's shape one level in — a `set:`'s `clear_scopes` goes before the trigger
+whenever it can, and so, it turns out, do the frames that clear is counted
+against.
+
+**The frames a `pop: N + set:` unwinds do reach its trigger.** ST answers
+`source meta.outer meta.mid meta.tail keyword.trigger` for three frames and a
+`pop: 2 + set:` (`tools/sublime-oracle/probes/PopPush.sublime-syntax`), which is
+why they are unwound *after* the token and not before it, and why upstream's
+#683 is still wrong. **But when the target carries a `clear_scopes` that is
+emitted early, the clear and those frames are the same stack, and ST has unwound
+them first.** `RegExp (Basic)`'s `group-start` fires `pop: 3, set:
+[group-body-extended, maybe-unexpected-quantifiers]` into a target whose
+`clear_scopes: 1` is exactly that, and ST scopes the trigger
+
+```
+source.regexp meta.group.regexp meta.mode.extended.regexp storage.modifier.mode.regexp
+```
+
+— one `meta.group.regexp`, the target's. Ours had two: the target's `meta_scope`
+pushed over what was left of the leaving `group-body`'s, because our early Clear
+ate that frame's second atom (`meta.mode.basic.regexp`) instead of the atom ST's
+clear is over, which is the one underneath it — `group-body`'s own clear had
+been put back by then.
+
+So the initial phase now does the unwinding when `early_set_clear` says the
+target's Clear goes before the trigger and the set reaches past its own frame:
+the leaving context's `clear_scopes` is restored, the frames under it are
+unwound a frame at a time, and only then does the Clear land and the targets'
+`meta_scope`s go on. The non-initial phase does exactly what it did before minus
+that unwinding, and the `Restore` that undid the early Clear is no longer needed
+for `Some(0)` — the atom that Clear ate now belongs to a frame that was unwound
+*before* it, not to one still waiting to be popped.
+
+**One order, one copy.** The frame-at-a-time unwinding had been written out
+twice — change 21's in the `pop: N` arm, change 23's in the `set:` arm — and is
+now `unwind_frames_below_top`, called by both and by this. `early_set_clear` is
+also asked only where a Clear can actually be emitted early: version 1 never
+emits one before the trigger, and asking there produced a `Restore` with nothing
+to restore.
+
+**Asked, not argued**: `tools/sublime-oracle/probes/regexp_modes.probe`, the
+same probe change 23 was measured against. Every column of its Python line now
+matches ST, the trigger tokens included.
+
+**It costs no assertion, and it costs nothing.** The corpus is unchanged at
+**2,978 of 584,426** — Java 2,977 and Markdown 1, 43 of 45 folders perfect, no
+scope-stack divergence — because the column was never asserted; that is why it
+stood after change 23 rather than blocking it. `make bench` over three runs is
+51.4–51.7 / 45.9–46.8 / 31.1–31.9 µs per line (Rust / TypeScript / HTML) against
+51.4–52.5 / 46.3–47.2 / 30.9–31.6 before it: the same walk, moved from one phase
+to the other.
+`a_pop_n_set_trigger_sees_the_frames_its_target_clears_already_unwound` is the
+regression test — change 23's definition, asked at the trigger rather than at
+the body — and it fails with the change removed.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1149,6 +1208,24 @@ that wrote this, and their reasoning is in the commits.
 upstream.** Drift is expected. What is not acceptable is drifting *without the
 evidence*, so every change carries its probe, its per-language number and its
 bench figure — see "How a parser change gets justified here".
+
+### Where the numbers stand
+
+Moved here from `md/syntax.md`, which held them while there was still something
+about *this project* outstanding. There is not: what is left is the fork's, so
+the numbers live beside it.
+
+| | |
+|---|---|
+| the corpus | **2,978 of 584,426** assertions fail, in one whole run, with no scope-stack divergence anywhere. 43 of 45 folders are perfect; the two that are not are Java (2,977) and Markdown (1) |
+| what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
+| `make conformance`, whole | **37 s**, plus 89 s for the debug prefilter half. Nothing is left out |
+| `make bench` | **51.4–51.7 / 45.9–46.8 / 31.1–31.9** µs per line over three runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
+| the build | 198 of Sublime's definitions, 0 skipped, 136 third-party, 1 unresolved context reference — which the build names every time |
+
+`EXPECTED` in `src/syntax/sublime.rs` asserts every folder's count exactly, in
+both directions — a folder that got worse and a folder that got better both
+fail. It is the thing that will tell you what a change did.
 
 ### The two hangs — the only things where an editor is at stake
 
@@ -1447,30 +1524,19 @@ headroom left to find bugs in, which makes the specification the next best sourc
       single `Pop`. Python is at zero and the corpus has no scope-stack
       divergence left.
 
-- [ ] **The trigger token of a mode switch carries one `meta.group` too many.**
-      What change 23 did not take. On `?ix:` and `?-i:` — the trigger of the
-      `pop: 3 + set:` — we have `source.regexp.python meta.group.regexp
-      meta.group.regexp meta.mode.extended.regexp storage.modifier.mode.regexp`
-      where ST has one `meta.group.regexp`: the target's `meta_scope` is pushed
-      in the initial phase, over the leaving frame's, which is only popped at
-      the end of the match. Every other column of
-      `tools/sublime-oracle/probes/regexp_modes.probe`'s Python line matches ST
-      exactly.
-
-      It costs **no assertion and no op** — the stack is right again from the
-      column after the trigger — so it is not urgent. It is change 17's shape
-      (`a set:'s clear_scopes goes before the trigger whenever it can`) applied
-      to the `meta_scope` rather than the clear, and the same question has to be
-      asked of ST first: which frames' `meta_scope` a `pop: N + set:` trigger
-      is supposed to carry when the target is the same context that is being
-      left.
+- [x] **The trigger token of a mode switch was change 25.** What change 23 did
+      not take: on `?ix:` we carried `meta.group.regexp` twice where ST has it
+      once. The question it was waiting on — which frames' `meta_scope` a
+      `pop: N + set:` trigger carries — was already answered by two probes read
+      together: `PopPush` says all of them, `regexp_modes` says not the ones the
+      target's early `clear_scopes` is counted against, because ST unwinds those
+      first. Every column of `regexp_modes.probe`'s Python line now matches ST.
 
 ### What is silent when broken
 
 Each of these fails quietly — the build succeeds, the set loads, and files come
 out coloured wrong. None has a test that names it, and each has been wrong at
-least once. (The ones about the *set* rather than the parser are in
-`md/syntax.md`.)
+least once.
 
 | Invariant | Where it lives | What breaks it |
 |---|---|---|

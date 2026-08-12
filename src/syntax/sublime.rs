@@ -3117,8 +3117,8 @@ contexts:
     /// A capture group is scoped wherever in the match it landed — the sixth
     /// of the six, and another this parser never had.
     ///
-    /// The one `md/syntax.md` missed: the documentation lists *six* corrections
-    /// under version 2, not five. Sublime's example is `(?:(x)|(y))+` over
+    /// The one the notes on this missed for months: the documentation lists
+    /// *six* corrections under version 2, not five. Sublime's example is `(?:(x)|(y))+` over
     /// `yx`, where group 1 matches text that comes *after* group 2's, and in
     /// version 1 "`x` will not get scoped `identifier.x`".
     ///
@@ -4191,6 +4191,72 @@ contexts:
             z.iter()
                 .all(|s| s.matches("meta.group").count() == 1),
             "the target's meta_scope was pushed over the leaving frame's: {z:?}"
+        );
+    }
+
+    /// The trigger of a `pop: N + set:` whose target clears sees the unwound
+    /// stack, not the leaving frame's `meta_scope` under the target's.
+    ///
+    /// The frames a `pop: N + set:` unwinds *do* reach its trigger token — that
+    /// is `a_pop_n_push_is_a_lookahead_and_a_pop_n_set_is_not`, asked of ST —
+    /// but when the target carries a `clear_scopes` that is emitted before the
+    /// trigger, the clear and the frames it counts against are the same stack,
+    /// and ST has unwound them first.
+    ///
+    /// **Asked**: `tools/sublime-oracle/probes/regexp_modes.probe`, `(?ix:` in
+    /// `RegExp (Basic)`, where `group-start` fires `pop: 3, set:
+    /// [group-body-extended, maybe-unexpected-quantifiers]` into a target whose
+    /// `clear_scopes: 1` is exactly this shape. ST gives the trigger
+    /// `source.regexp meta.group.regexp meta.mode.extended.regexp
+    /// storage.modifier.mode.regexp` — one `meta.group.regexp`. This parser had
+    /// two, the target's `meta_scope` pushed over the leaving frame's.
+    ///
+    /// The same definition as
+    /// `a_pop_n_set_unwinds_a_cleared_frame_without_eating_the_one_below`, which
+    /// asks the other half of the question — what the *body* after the trigger
+    /// comes out with — and which this change leaves where it was.
+    #[test]
+    fn a_pop_n_set_trigger_sees_the_frames_its_target_clears_already_unwound() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: ModeSetTrigger
+scope: source.modeset
+version: 2
+file_extensions: [modeset]
+contexts:
+  main:
+    - match: 'e'
+      push: guest
+  guest:
+    - meta_content_scope: source.guest
+    - match: 'b'
+      push: base
+  base:
+    - meta_scope: meta.mode
+    - match: '\('
+      scope: punctuation.begin
+      push: [body, mid, start]
+  start:
+    - meta_include_prototype: false
+    - match: 'x:'
+      scope: storage.modifier
+      pop: 3
+      set: [body, mid]
+    - match: ''
+      pop: 1
+  body:
+    - clear_scopes: 1
+    - meta_scope: meta.group meta.mode
+    - match: 'z'
+      scope: variable.z
+  mid:
+    - match: '(?=z)'
+      pop: 1
+"#]);
+        let trigger = stack_at(&set, "ModeSetTrigger", "eb(x:z\n", "storage.modifier");
+        assert_eq!(
+            trigger, "source.modeset source.guest meta.group meta.mode storage.modifier",
+            "the target's meta_scope was pushed over the leaving frame's"
         );
     }
 
