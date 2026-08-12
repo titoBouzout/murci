@@ -1809,6 +1809,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "skip: Option<(usize, String)>,",
             ),
+            (
+                "an empty component of a scope name not being an atom",
+                include_str!("../../vendor/syntect/src/parsing/scope.rs"),
+                ".filter(|a| !a.is_empty())",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1832,7 +1837,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 24,
+            marked >= 25,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -3524,6 +3529,45 @@ contexts:
         per_line
     }
 
+    /// An empty component of a scope name is not an atom, wherever it sits.
+    ///
+    /// Upstream drops the trailing ones and interns the rest, so
+    /// `meta.annotation..identifier.java` came out three atoms deep with an atom
+    /// named `""` in the middle, and could not match the scope it names.
+    ///
+    /// **Asked of ST rather than argued** — this was written off as a typo in
+    /// upstream's corpus first, and it is not.
+    /// `tools/sublime-oracle/probes/double_dot_*.probe` are four assertions on
+    /// one token scoped `keyword.foo.bar`: the doubled dot in the middle, one at
+    /// the front and one at the end all pass, and `keyword..zzz.bar` fails with
+    /// "scope does not match", which is what says the selector is being
+    /// evaluated rather than waved through.
+    ///
+    /// Nine assertions on `syntax_test_java.java:10197`, and the last thing
+    /// between Java and zero.
+    #[test]
+    fn an_empty_component_of_a_scope_name_is_not_an_atom() {
+        use syntect::parsing::Scope;
+        let plain = Scope::new("keyword.foo.bar").expect("the scope parses");
+        for spelling in [
+            "keyword..foo.bar",
+            ".keyword.foo.bar",
+            "keyword.foo.bar..",
+            ".keyword..foo..bar.",
+        ] {
+            assert_eq!(
+                Scope::new(spelling).expect("the scope parses"),
+                plain,
+                "{spelling} is a different scope from keyword.foo.bar"
+            );
+        }
+        assert_ne!(
+            Scope::new("keyword..zzz.bar").expect("the scope parses"),
+            plain,
+            "dropping the empty components dropped the difference too"
+        );
+    }
+
     /// A definition in the shape of Java's qualified annotation: a branch whose
     /// second reading fires `pop: 2` and branches again.
     ///
@@ -4890,7 +4934,7 @@ contexts:
         ("HTML",               0),       // of 5,510
         ("Haskell",            0),       // of 17,280
         ("JSON",               0),       // of 523
-        ("Java",               9),       // of 49,625
+        ("Java",               0),       // of 49,625
         ("JavaScript",         0),       // of 31,632
         ("LaTeX",              0),       // of 15,742
         ("Lisp",               0),       // of 8,222

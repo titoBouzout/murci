@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **twenty-seven changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **twenty-eight changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -23,7 +23,7 @@ files simply come out coloured worse or a line costs twice what it should.
 
 **What the fork is, in one sentence, because the copy of this list in
 `CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
-with the changes below — twenty-seven of them at the last count, of which two are
+with the changes below — twenty-eight of them at the last count, of which two are
 the difference between an editor and an editor that hangs, one is what a line of
 colouring costs, and the rest are what a definition is supposed to produce.
 Every change site is marked `TEXT-EDITOR FORK`; grep is the diff, and the count
@@ -35,7 +35,7 @@ it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
 **Where the number stands:** the corpus runs **whole**, in 37 seconds, and is at
-**10 of 584,426** assertions failing with 43 of 45 folders perfect and
+**1 of 584,426** assertions failing with 44 of 45 folders perfect and
 **nothing diverging from the parser's scope stack any more**. The last
 divergence was `Regular Expressions`' `syntax_test_regexp.re` — 18 ops at
 `dea6ab9`, 3 after change 21, 4 after change 22, 0 after change 23, which is the
@@ -43,13 +43,17 @@ bug all of them were circling: a `pop: N + set:` unwinding the frames under the
 one it replaces in a single `Pop` that cannot express a `clear_scopes` in the
 middle of them.
 
-**What is left is nine assertions on one line of Java that upstream's own corpus
-has a typo on, and Markdown's one.** Java's 2,977 came down to 9 with changes 26
-and 27, on the first day anybody looked at them; the nine are
-`syntax_test_java.java:10197` asking for `meta.annotation..identifier.java`, with
-two dots — the only such selector in the corpus, and the line above it asks for
-`meta.annotation.identifier.java` on the same construct and passes. Nothing here
-can satisfy it and neither can Sublime; it is upstream's file to fix.
+**What is left is Markdown's one**, and it is the only failure in the corpus that
+is not about where a branch point sits. Java's 2,977 went to 0 in one pass —
+changes 26, 27 and 28, on the first day anybody looked at them.
+
+The last nine of them were nearly written off as a typo in upstream's file:
+`syntax_test_java.java:10197` asks for `meta.annotation..identifier.java`, with
+two dots, the only selector in the corpus with an empty component. **It is not a
+typo, ST passes it, and the bug was ours** — see change 28, and see "How a parser
+change gets justified here", which this is the newest example of. Reasoning about
+the scope grammar said unsatisfiable; four probes and a negative control said the
+opposite in a minute.
 
 `EXPECTED` in `src/syntax/sublime.rs` asserts every folder's count exactly, in
 both directions, which is what says what a change did.
@@ -1305,8 +1309,37 @@ upstream's typo, not ours — see "Where the number stands".
 regression test, and it is the cross-line half of change 19's
 `a_branch_that_runs_out_hands_the_position_back_to_the_context`.
 
-**Changes 26 and 27 cost nothing.** `make bench` over three runs is 51.0–52.4 /
-45.9–47.6 / 31.2–32.1 µs per line (Rust / TypeScript / HTML), against
+## 28. An empty component of a scope name is not an atom — `scope.rs`
+
+`ScopeRepository::build` splits on `.` and interns every piece. Upstream drops
+the *trailing* empties (`trim_end_matches('.')`) and keeps the rest, so
+`meta.annotation..identifier.java` is three atoms with one named `""` in the
+middle and cannot match `meta.annotation.identifier.java`. A leading dot is the
+same.
+
+**This was written off as a typo in upstream's corpus, on the strength of
+reasoning about the scope grammar, and the reasoning was wrong.** ST ignores
+empty components wherever they are. Asked with one token scoped
+`keyword.foo.bar` and one assertion per shape
+(`tools/sublime-oracle/probes/double_dot_*.probe`, run through
+`sublime_api.run_syntax_test`): `keyword..foo.bar`, `.keyword.foo.bar` and
+`keyword.foo.bar..` all pass, and the negative control `keyword..zzz.bar` fails
+with "scope does not match" — which is what says the selector was evaluated
+rather than waved through, and is the check that makes the other three mean
+anything.
+
+So `build` filters the empty pieces out, which subsumes the `trim_end_matches`
+it replaces. **Java 9 → 0, and the corpus to 1 of 584,426.** It is not only
+about a test file: every `.tmTheme` selector goes through the same function, so
+a colour scheme with a doubled dot in a selector matches nothing today and says
+nothing about it.
+
+`an_empty_component_of_a_scope_name_is_not_an_atom` is the regression test,
+including the negative control — without it the test passes for a `build` that
+returns the same scope for everything.
+
+**Changes 26, 27 and 28 cost nothing.** `make bench` over three runs is 50.6–52.6 /
+45.3–46.5 / 31.4–31.9 µs per line (Rust / TypeScript / HTML), against
 51.4–51.7 / 45.9–46.8 / 31.1–31.9 before them. The corpus still runs whole in
 37 seconds, plus 87 for the debug prefilter half.
 
@@ -1328,10 +1361,10 @@ the numbers live beside it.
 
 | | |
 |---|---|
-| the corpus | **10 of 584,426** assertions fail, in one whole run, with no scope-stack divergence anywhere. 43 of 45 folders are perfect; the two that are not are Java (9, all one corpus typo) and Markdown (1) |
+| the corpus | **1 of 584,426** assertions fail, in one whole run, with no scope-stack divergence anywhere. 44 of 45 folders are perfect; the one that is not is Markdown |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **37 s**, plus 87 s for the debug prefilter half. Nothing is left out |
-| `make bench` | **51.0–52.4 / 45.9–47.6 / 31.2–32.1** µs per line over three runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
+| `make bench` | **50.6–52.6 / 45.3–46.5 / 31.4–31.9** µs per line over three runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
 | the build | 198 of Sublime's definitions, 0 skipped, 136 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
@@ -1390,9 +1423,11 @@ have one, and none is in their tracker.
       `a_branch_that_runs_out_on_a_later_line_hands_the_position_back_too` is the
       repro, and Java's `package apple dot` is the real file. Send it as a
       follow-up to #664 rather than on its own.
+- [ ] **Change 28 — an empty component of a scope name is not an atom.** Two
+      lines, ST's answer on record, and it is not only about a test file: a
+      `.tmTheme` selector with a doubled dot in it silently matches nothing
+      today. `an_empty_component_of_a_scope_name_is_not_an_atom` is the repro.
 - [ ] **The `unIndentedLinePattern` spelling.** One line.
-- [ ] **The corpus typo**, which is upstream's `Packages` and not `syntect`:
-      `syntax_test_java.java:10197` asks for `meta.annotation..identifier.java`.
 
 ### The colouring that is still wrong, by language
 
@@ -1473,14 +1508,15 @@ have one, and none is in their tracker.
       (102 → 9). Both were change-19 and change-7 shaped: machinery that was
       already right on one path and had never been carried to the other.
 
-      **Nine are left and they are upstream's.** `syntax_test_java.java:10197`
-      asks for `meta.annotation..identifier.java`, with two dots — the only
-      selector in the whole corpus with an empty component, on a line whose
-      neighbour asks the same thing spelled correctly and passes. It is
-      unsatisfiable by anything, ST included. Worth sending with the four PRs
-      below.
+      **The last nine were change 28**, and they were nearly written off as a
+      typo in upstream's file: `meta.annotation..identifier.java`, with two
+      dots. ST passes it. An empty component of a scope name is not an atom,
+      and we were interning one.
 
-      Two things worth keeping from the way it went. The failures were grouped
+      Three things worth keeping from the way it went. **The thing that looked
+      like somebody else's typo was ours**, and the only reason that is known is
+      that it was asked of ST instead of reasoned about — four probes and a
+      negative control, a minute of work against a confident wrong paragraph. The failures were grouped
       by their `got` before anything was read: nearly every one began
       `source.java meta.class.extends.java meta.path.java …`, which named the
       stuck frame, and the first line where that prefix appears named the line.
@@ -1683,6 +1719,7 @@ least once.
 | The prefilter is a necessary condition only | `regex.rs` | Making it decide a match rather than veto a search, or removing the `debug_assert` that checks it against the engine it skipped. It has fired exactly once, over the corpus, and that was a real bug in a shipped commit |
 | A correction carries the line it is for | `ParseLineOutput::replayed` | Going back to a positional `Vec<Vec<_>>`. Pairing the i-th entry with the i-th buffered line put one line's ops on another's text, worth 1,800 failing assertions — change 8 |
 | A line's ops are provisional while a branch above it is open | `replayed`, and `Buffered`/`correct` in `src/workers/highlight.rs` | Applying `ops` without the corrections. It is not what the line comes out as, and a scope stack built from it can be unbalanced. That was wrong in the prefilter test for as long as the test existed, and sat unseen because `Java/` sorts before `JavaScript/` and the run never reached the file that showed it |
+| An empty component of a scope name is not an atom | `ScopeRepository::build` | Interning it. `meta.annotation..identifier.java` becomes three atoms with one named `""` in the middle and matches nothing — in a syntax test, and in any `.tmTheme` selector, where nothing reports it at all. It looked exactly like somebody else's typo until ST was asked — change 28 |
 | A rewind re-emits everything the trigger emitted | `handle_fail`, `lookahead_unwind_ops` | Adding an op to the trigger's initial phase in `push_meta_ops` and not to the two places `handle_fail` re-emits it by hand. `ops_snapshot_len` is taken *before* that phase runs, so anything it emits is truncated away and has to be put back; the `pop: N` unwinding was missing from both lists and the parser's own stack and its ops disagreed for the rest of the file — change 26 |
 | A branch that ran out gives the position back, on any line | `skipped_branches`, `ReplayRequest::skip` | Advancing one character past the lookahead. It is upstream's step and it lands inside the token the parent context was about to match; change 19 stopped doing it on the line the branch started on and change 27 stopped doing it inside the replay. Two arms, one rule |
 | A replay does not nest | `replay_pending`, `run_replays` | Letting a `fail` inside a replay start a replay of its own. Two loops over the same buffered lines, last-write-wins, and the abandoned alternative is the one that survives — change 24 |
