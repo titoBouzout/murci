@@ -459,6 +459,10 @@ struct ReplayRequest {
     prefix: Vec<(usize, ScopeStackOp)>,
     /// Where the re-parse of that first line picks up.
     resume_at: usize,
+    /// TEXT-EDITOR FORK: a branch point that ran out at `resume_at`, whose
+    /// `Branch` must not be tried again there. See `skipped_branches`: this is
+    /// that fall-through, for the branch that ran out on an *earlier* line.
+    skip: Option<(usize, String)>,
 }
 
 #[derive(Debug)]
@@ -703,7 +707,7 @@ impl ParseState {
         line: &str,
         syntax_set: &SyntaxSet,
     ) -> Result<Vec<(usize, ScopeStackOp)>, ParsingError> {
-        self.parse_line_inner_from(line, syntax_set, 0)
+        self.parse_line_inner_from(line, syntax_set, 0, None)
     }
 
     /// Parse `line` starting at `start_at` rather than column 0. Used by
@@ -718,6 +722,9 @@ impl ParseState {
         line: &str,
         syntax_set: &SyntaxSet,
         start_at: usize,
+        // TEXT-EDITOR FORK: a branch that ran out at a byte of *this* string,
+        // to suppress there. See `ReplayRequest::skip`.
+        skip: Option<(usize, String)>,
     ) -> Result<Vec<(usize, ScopeStackOp)>, ParsingError> {
         let mut match_start = start_at;
         let mut res = Vec::new();
@@ -748,6 +755,7 @@ impl ParseState {
         // offset that means nothing in the other string, or index past the end
         // of a shorter one. See `skipped_branches`.
         let outer_skipped = std::mem::take(&mut self.skipped_branches);
+        self.skipped_branches.extend(skip);
 
         while self.parse_next_token(
             line,
@@ -1592,22 +1600,29 @@ impl ParseState {
                 // state so `parse_line` can surface the corrected ops via
                 // `ParseLineOutput::replayed`. The first buffered line is the
                 // branch-creation line: emit its saved `prefix_ops` (the ops
-                // emitted before the branch match) verbatim, then advance past
-                // the branch match by one character before resuming — otherwise
-                // the same branch_point would fire again at the original match
-                // position and we'd loop.
+                // emitted before the branch match) verbatim, then resume where
+                // the branch matched.
+                //
+                // TEXT-EDITOR FORK: *where it matched*, with the branch's name
+                // suppressed there — not one character past it, which is what
+                // this did and what change 19's same-line arm stopped doing for
+                // the reason `skipped_branches` gives: the character stepped
+                // over is one the parent context never gets to match, so the
+                // token the branch was opened on loses its scopes entirely.
+                //
+                // `package apple dot` in Java's corpus is the line: `dot` opens
+                // a declaration whose branch runs out several lines later, and
+                // the replay resumed at `ot`, which nothing matches. ST gives
+                // the whole word `variable.other.java` — the parent's next
+                // rule, which is exactly the fall-through the same-line arm
+                // already does.
                 let first = &self.pending_lines[pending_lines_snapshot_len];
-                let resume_at = match first[match_start_pos.min(first.len())..]
-                    .char_indices()
-                    .nth(1)
-                {
-                    Some((j, _)) => match_start_pos + j,
-                    None => first.len(),
-                };
+                let resume_at = match_start_pos.min(first.len());
                 let request = ReplayRequest {
                     from: pending_lines_snapshot_len,
                     prefix: prefix_ops,
                     resume_at,
+                    skip: Some((resume_at, name.to_string())),
                 };
                 // TEXT-EDITOR FORK: inside a replay this does not replay. It
                 // leaves the request for the driver and ends the line, so that
@@ -1689,6 +1704,15 @@ impl ParseState {
         // (must happen before the pop which may invalidate indices).
         self.branch_points[bp_index].next_alternative = next_alt_index + 1;
 
+        // TEXT-EDITOR FORK: the ops for that unwinding, counted here because
+        // this is the last moment the frames it is about are on the stack — the
+        // re-emit below happens with the alternative already pushed over them.
+        // See `lookahead_unwind_ops`.
+        let mut unwind_ops = Vec::new();
+        if pop_count > 0 {
+            self.lookahead_unwind_ops(pop_count, trigger_match_start, syntax_set, &mut unwind_ops)?;
+        }
+
         // For pop + branch: re-pop the contexts (snapshot was taken pre-pop).
         if pop_count > 0 {
             for _ in 0..pop_count {
@@ -1745,6 +1769,9 @@ impl ParseState {
             // a line already in the list simply wins, which is how the reading
             // chosen last is the one that survives.
             let mut prefix = prefix_ops;
+            // TEXT-EDITOR FORK: the trigger's own unwinding comes first, exactly
+            // as `push_meta_ops` emits it. See `lookahead_unwind_ops`.
+            prefix.extend(unwind_ops.iter().cloned());
             if let Some(clear_amount) = context.clear_scopes {
                 prefix.push((trigger_match_start, ScopeStackOp::Clear(clear_amount)));
             }
@@ -1768,6 +1795,9 @@ impl ParseState {
                 from: pending_lines_snapshot_len,
                 prefix,
                 resume_at: match_start_pos,
+                // The alternative that was just pushed is what resumes here;
+                // nothing is being suppressed. See `ReplayRequest::skip`.
+                skip: None,
             };
             // TEXT-EDITOR FORK: as in the exhaustion arm — a `fail` inside a
             // replay hands the request to the driver rather than running a
@@ -1814,6 +1844,10 @@ impl ParseState {
             // Push), (match_end, Pop). `ScopeRegionIterator` then
             // panics in `easy.rs` because position goes backwards.
             self.branch_points[bp_index].ops_snapshot_len = ops.len();
+
+            // TEXT-EDITOR FORK: the trigger's own unwinding comes first, exactly
+            // as `push_meta_ops` emits it. See `lookahead_unwind_ops`.
+            ops.extend(unwind_ops.iter().cloned());
 
             // Re-emit the branch_point match's own scopes over their
             // original span. Without this, keywords that trigger a
@@ -1930,7 +1964,8 @@ impl ParseState {
                     replay.prefix = composed.clone();
                 }
                 let resume_at = req.resume_at.min(line.len());
-                let tail = self.parse_line_inner_from(line, syntax_set, resume_at)?;
+                let tail =
+                    self.parse_line_inner_from(line, syntax_set, resume_at, req.skip.clone())?;
                 composed.extend(tail);
                 composed
             } else {
@@ -1984,6 +2019,46 @@ impl ParseState {
         } else {
             1
         }
+    }
+
+    /// TEXT-EDITOR FORK: the ops a `pop: N + push:`/`branch:`/`embed:` emits
+    /// for the frames it unwinds, before its trigger takes its own scope.
+    ///
+    /// The count is a *lookahead* — "the match will not receive the
+    /// `meta_scope` of the contexts that are popped" — so the frames come off
+    /// in the initial phase, where a `set` leaves the same work until after.
+    /// Each cleared frame's Restore goes out before the totals are counted, for
+    /// change 6's reason: `clear_scopes` "is applied before `meta_scope` and
+    /// `meta_content_scope`", and what is counted here is what each frame
+    /// pushed on the way in.
+    ///
+    /// Two callers, and the second is why this is a function: `push_meta_ops`
+    /// emits it when the branch first fires, and `handle_fail` re-emits it when
+    /// an alternative is swapped in, because the rewind truncates `ops` back to
+    /// *before* the trigger and re-emits the trigger by hand. The unwind is the
+    /// trigger's, not the alternative's — `handle_fail` re-pops the same
+    /// `pop_count` off the restored stack — so leaving it out of the re-emit
+    /// left the ops one reading and the parser's own stack another.
+    fn lookahead_unwind_ops(
+        &self,
+        pop_count: usize,
+        index: usize,
+        syntax_set: &SyntaxSet,
+        ops: &mut Vec<(usize, ScopeStackOp)>,
+    ) -> Result<(), ParsingError> {
+        let stack_len = self.stack.len();
+        let mut atoms = 0usize;
+        for depth in 0..pop_count.min(stack_len) {
+            let ctx = syntax_set.get_context(&self.stack[stack_len - 1 - depth].context)?;
+            if ctx.clear_scopes.is_some() {
+                ops.push((index, ScopeStackOp::Restore));
+            }
+            atoms += ctx.meta_content_scope.len() + ctx.meta_scope.len();
+        }
+        if atoms > 0 {
+            ops.push((index, ScopeStackOp::Pop(atoms)));
+        }
+        Ok(())
     }
 
     /// TEXT-EDITOR FORK: unwind the frames *under* the top one, a frame at a
@@ -2184,23 +2259,7 @@ impl ParseState {
                     _ => 0,
                 };
                 if initial && push_pop_count > 0 {
-                    // Restore before counting, for the reason change 6 is about:
-                    // `clear_scopes` "is applied before `meta_scope` and
-                    // `meta_content_scope`", and the totals below are what each
-                    // frame pushed on the way in.
-                    let stack_len = self.stack.len();
-                    let unwind = push_pop_count.min(stack_len);
-                    let mut atoms = 0usize;
-                    for depth in 0..unwind {
-                        let ctx = syntax_set.get_context(&self.stack[stack_len - 1 - depth].context)?;
-                        if ctx.clear_scopes.is_some() {
-                            ops.push((index, ScopeStackOp::Restore));
-                        }
-                        atoms += ctx.meta_content_scope.len() + ctx.meta_scope.len();
-                    }
-                    if atoms > 0 {
-                        ops.push((index, ScopeStackOp::Pop(atoms)));
-                    }
+                    self.lookahead_unwind_ops(push_pop_count, index, syntax_set, ops)?;
                 }
                 // a match pattern that "set"s keeps the meta_content_scope and meta_scope from the previous context
                 if initial {

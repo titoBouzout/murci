@@ -149,7 +149,7 @@ syntax-if-touched:
 # fires, the rule is in CLAUDE.md: kill it, find out what is wrong, and do not
 # run the corpus again until you know.
 #
-# It runs whole: 37 s for the scopes and 91 s for the prefilter check, with
+# It runs whole: 37 s for the scopes and 87 s for the prefilter check, with
 # nothing left out. The one file that used to be past 280 s was timed again and
 # is not (`vendor/syntect/FORK.md`, Java's item in the plan) — which is the
 # reason to time rather than to believe a note.

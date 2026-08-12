@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **twenty-three changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **twenty-seven changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -23,7 +23,7 @@ files simply come out coloured worse or a line costs twice what it should.
 
 **What the fork is, in one sentence, because the copy of this list in
 `CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
-with the changes below — twenty-four of them at the last count, of which two are
+with the changes below — twenty-seven of them at the last count, of which two are
 the difference between an editor and an editor that hangs, one is what a line of
 colouring costs, and the rest are what a definition is supposed to produce.
 Every change site is marked `TEXT-EDITOR FORK`; grep is the diff, and the count
@@ -35,7 +35,7 @@ it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
 **Where the number stands:** the corpus runs **whole**, in 37 seconds, and is at
-**2,978 of 584,426** assertions failing with 43 of 45 folders perfect and
+**10 of 584,426** assertions failing with 43 of 45 folders perfect and
 **nothing diverging from the parser's scope stack any more**. The last
 divergence was `Regular Expressions`' `syntax_test_regexp.re` — 18 ops at
 `dea6ab9`, 3 after change 21, 4 after change 22, 0 after change 23, which is the
@@ -43,15 +43,21 @@ bug all of them were circling: a `pop: N + set:` unwinding the frames under the
 one it replaces in a single `Pop` that cannot express a `clear_scopes` in the
 middle of them.
 
-**What is left is Java's 2,977 and Markdown's 1**, and Java's have never been
-looked at: the file was recorded as too slow to run, was believed, and is not.
-`EXPECTED` in `src/syntax/sublime.rs` now asserts every folder's count exactly,
-in both directions, which is what will say what a change did.
+**What is left is nine assertions on one line of Java that upstream's own corpus
+has a typo on, and Markdown's one.** Java's 2,977 came down to 9 with changes 26
+and 27, on the first day anybody looked at them; the nine are
+`syntax_test_java.java:10197` asking for `meta.annotation..identifier.java`, with
+two dots — the only such selector in the corpus, and the line above it asks for
+`meta.annotation.identifier.java` on the same construct and passes. Nothing here
+can satisfy it and neither can Sublime; it is upstream's file to fix.
+
+`EXPECTED` in `src/syntax/sublime.rs` asserts every folder's count exactly, in
+both directions, which is what says what a change did.
 
 Python's last failing assertion went with change 23 and the whole of Python is at
 zero; C#'s cluster of 7 went with change 24. It was 99.23% before changes 6–9 and
 1,003 failing before changes 10–14, both measured without Java, which had no
-number at all until now.
+number at all until then.
 
 ## How a parser change gets justified here
 
@@ -1219,6 +1225,91 @@ to the other.
 regression test — change 23's definition, asked at the trigger rather than at
 the body — and it fails with the change removed.
 
+## 26. A `pop: N + branch:` unwinds on the retry as well as the first firing — `parser.rs`
+
+Change 7 made `pop: N + branch:` a synthetic `Push` carrying the count, which is
+what a lookahead is: the trigger does not receive the `meta_scope` of the frames
+being popped, and `push_meta_ops` emits their `Restore`s and one `Pop` in the
+initial phase, before the token takes its own scope. That was right and it was
+half the path.
+
+**The other half is the rewind.** A same-line `fail` truncates `ops` back to
+*before* the trigger — `ops_snapshot_len` is taken when the branch point is
+created, which is before `push_meta_ops` runs — and then re-emits the trigger by
+hand: the alternative's `clear_scopes`, its `meta_scope`, the trigger's own
+`pat.scope`, its captures. The unwinding was not in that list. `handle_fail`
+re-pops the same `pop_count` off the restored stack, so the *parser* had unwound
+and the ops it had handed out had not, and the two disagreed by exactly those
+frames' meta scopes — from there to the end of the file.
+
+Java's `annotation-qualified-identifier-name` is the rule:
+
+```yaml
+  annotation-qualified-identifier-name:
+    - match: '{{identifier}}'
+      scope: meta.annotation.identifier.java meta.path.java variable.annotation.java
+      pop: 2
+      branch_point: annotation-qualified-parameters
+      branch: [annotation-qualified-parameters, immediately-pop]
+```
+
+reached only on the retry, because `annotation-qualified-identifier-path` is
+tried first and fails at whatever follows the last segment. `class ExtendsTest
+extends @NonNull /**/ a … @a /**/ . b /**/ Foo /**/ {}` is line 1,069 of
+`syntax_test_java.java`, and after it `meta.class.extends.java meta.path.java`
+never came off: **2,875 of Java's 2,977 failing assertions were downstream of
+that one line**, every one of them reading `source.java meta.class.extends.java
+meta.path.java …` where the file has long since left both.
+
+The unwinding is now `lookahead_unwind_ops`, called from `push_meta_ops` when
+the branch first fires and from `handle_fail` when an alternative is swapped in
+— counted there before the re-pop, because that is the last moment the frames it
+is about are on the stack. Both of `handle_fail`'s arms take it: the same-line
+one prepends it to `ops`, the cross-line one to the replay's prefix.
+
+**Java 2,977 → 102, nothing else moved.**
+`a_pop_n_branch_unwinds_what_it_names_on_the_retry_as_well` is the regression
+test — Java's shape in twenty lines of YAML, asked three ways: the retry, the
+first-reading path that was never broken, and the trigger itself, which must not
+see the frames it is unwinding.
+
+## 27. A branch that runs out on an earlier line hands the position back too — `parser.rs`
+
+Change 19 is the fall-through: when a `branch_point`'s readings all run out,
+the cursor goes back to where the branch matched and that branch alone is
+suppressed there, so the parent context's *next* rule is offered the position.
+Upstream advances one character past the lookahead instead, which lands inside
+the token the parent was about to match. That was done for the same-line arm and
+not for the cross-line one, which still stepped over the character — inside a
+replay, where nobody was looking.
+
+`package apple dot` is line 621 of `syntax_test_java.java`. `dot` opens a
+declaration whose branch point runs out two lines later; the replay resumed at
+`ot`, which nothing matches, and the whole word came back with **no scope at
+all** where ST gives it `variable.other.java`. The same shape accounted for
+`var`, a bare `variable` after an unterminated `import`, `synchronized ( ) ;`,
+`some.other.path.` and the rest of what was left.
+
+`ReplayRequest` now carries a `skip` — the branch that ran out, and the byte it
+ran out at — and `parse_line_inner_from` seeds `skipped_branches` with it for
+that one line, after the `mem::take` that keeps one line's offsets out of
+another's. `resume_at` is the branch match's own position again, not one past
+it. Everything else is change 19's machinery unchanged, including the last
+resort: if nothing at all matches at the rewound position, the entry is dropped
+and the cursor advances one character, which is what upstream does
+unconditionally.
+
+**Java 102 → 9, nothing else moved.** The nine left are one line and are
+upstream's typo, not ours — see "Where the number stands".
+`a_branch_that_runs_out_on_a_later_line_hands_the_position_back_too` is the
+regression test, and it is the cross-line half of change 19's
+`a_branch_that_runs_out_hands_the_position_back_to_the_context`.
+
+**Changes 26 and 27 cost nothing.** `make bench` over three runs is 51.0–52.4 /
+45.9–47.6 / 31.2–32.1 µs per line (Rust / TypeScript / HTML), against
+51.4–51.7 / 45.9–46.8 / 31.1–31.9 before them. The corpus still runs whole in
+37 seconds, plus 87 for the debug prefilter half.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1237,11 +1328,18 @@ the numbers live beside it.
 
 | | |
 |---|---|
-| the corpus | **2,978 of 584,426** assertions fail, in one whole run, with no scope-stack divergence anywhere. 43 of 45 folders are perfect; the two that are not are Java (2,977) and Markdown (1) |
+| the corpus | **10 of 584,426** assertions fail, in one whole run, with no scope-stack divergence anywhere. 43 of 45 folders are perfect; the two that are not are Java (9, all one corpus typo) and Markdown (1) |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
-| `make conformance`, whole | **37 s**, plus 89 s for the debug prefilter half. Nothing is left out |
-| `make bench` | **51.4–51.7 / 45.9–46.8 / 31.1–31.9** µs per line over three runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
+| `make conformance`, whole | **37 s**, plus 87 s for the debug prefilter half. Nothing is left out |
+| `make bench` | **51.0–52.4 / 45.9–47.6 / 31.2–32.1** µs per line over three runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
 | the build | 198 of Sublime's definitions, 0 skipped, 136 third-party, 1 unresolved context reference — which the build names every time |
+
+`make corpus LANG=Java` is one folder and every failure it has, in under a
+second — which is what it always claimed to be and was not: `TEXTEDITOR_CORPUS`
+reached only the per-folder assertion, so the target ran the whole corpus and
+printed sixty examples. `conformance::run` reads it now, matching the folder of
+the name *relative to the corpus root*, so `Java` is `Java/` and not
+`JavaScript/` as well.
 
 `EXPECTED` in `src/syntax/sublime.rs` asserts every folder's count exactly, in
 both directions — a folder that got worse and a folder that got better both
@@ -1255,7 +1353,7 @@ half is change 20.
 
 ### What is ours to send upstream
 
-#631 asks for one cluster per PR with a minimal synthetic repro. All four of these
+#631 asks for one cluster per PR with a minimal synthetic repro. All of these
 have one, and none is in their tracker.
 
 - [ ] **Change 8 — a correction that names its line.** The strongest of the four:
@@ -1279,7 +1377,22 @@ have one, and none is in their tracker.
       It is the tail of their own replay-arbitration cluster (#655 – #663, #666,
       #681 – #690) and settles it from a different direction — one driver, no
       recursion, bounded by the alternatives that exist.
+- [ ] **Change 26 — a `pop: N + branch:` that unwinds only when it first fires.**
+      Worth 2,875 assertions on its own and the easiest of these to argue: the
+      rewind re-emits the trigger by hand and the list of what it re-emits was
+      simply missing an entry, which `lookahead_unwind_ops` makes one function
+      both callers use. `a_pop_n_branch_unwinds_what_it_names_on_the_retry_as_well`
+      is the repro. It sits on top of change 7, so it goes with it or after it.
+- [ ] **Change 27 — the cross-line half of #664.** Their own PR does the
+      fall-through for a branch that runs out on the line it started on; the
+      replay path still steps one character past the match, which is the same
+      bug they are fixing, one arm over.
+      `a_branch_that_runs_out_on_a_later_line_hands_the_position_back_too` is the
+      repro, and Java's `package apple dot` is the real file. Send it as a
+      follow-up to #664 rather than on its own.
 - [ ] **The `unIndentedLinePattern` spelling.** One line.
+- [ ] **The corpus typo**, which is upstream's `Packages` and not `syntect`:
+      `syntax_test_java.java:10197` asks for `meta.annotation..identifier.java`.
 
 ### The colouring that is still wrong, by language
 
@@ -1352,24 +1465,28 @@ have one, and none is in their tracker.
       for the trace, and `csharp_tuple_type` in `tools/sublime-oracle/` for the
       columns it was measured against.
 
-- [ ] **Java's 2,977 of 49,625, which nobody has ever looked at.** The one real
-      body of colouring work left anywhere, and it is one file:
-      `syntax_test_java.java`, 11,553 lines, 6% of its assertions. It has never
-      been examined because until the corpus ran whole it could not be — the
-      file was recorded as "past 280 s on its own" and that was the stated
-      reason `make conformance` could not complete.
+- [x] **Java's 2,977 went in one pass, and were two bugs.** Changes 26 and 27:
+      a `pop: N + branch:` that unwound its frames when it first fired and not
+      when a `fail` swapped the alternative in (2,977 → 102, and 2,875 of them
+      were downstream of a single line), and a branch that ran out on an earlier
+      line resuming one character past its own match inside the replay
+      (102 → 9). Both were change-19 and change-7 shaped: machinery that was
+      already right on one path and had never been carried to the other.
 
-      **That was not true, and had not been for some while.** Timed both ways
-      round — with change 24 and with its one condition disabled — the file
-      finishes either time, in about ten seconds. So nothing recent explains it;
-      somewhere between changes 10 and 23 the pathology went and nobody re-ran
-      the file to notice. Change 24 is worth 103 of the assertions (3,080 with
-      the hand-back disabled, 2,977 with it, same file, same run).
+      **Nine are left and they are upstream's.** `syntax_test_java.java:10197`
+      asks for `meta.annotation..identifier.java`, with two dots — the only
+      selector in the whole corpus with an empty component, on a line whose
+      neighbour asks the same thing spelled correctly and passes. It is
+      unsatisfiable by anything, ST included. Worth sending with the four PRs
+      below.
 
-      The first failures are at `:622`, on `package apple dot`.
-      `make corpus LANG=Java` prints every one. Upstream's own headline for #664
-      was their Java 9,774 → 1,987 — the same order of magnitude, and the thing
-      to compare against once somebody starts.
+      Two things worth keeping from the way it went. The failures were grouped
+      by their `got` before anything was read: nearly every one began
+      `source.java meta.class.extends.java meta.path.java …`, which named the
+      stuck frame, and the first line where that prefix appears named the line.
+      And the minimal repro was built by copying the *shape* of the four
+      contexts out of the definition into twenty lines of YAML — the fork test
+      is that file, so what it pins is the parser and not Java.
 
 - [ ] **Markdown's 1 is what is left, and it was taken apart without being
       fixed.** Python's went with change 23, PHP's with change 17, Haskell's
@@ -1401,6 +1518,21 @@ have one, and none is in their tracker.
       up, `immediately-pop2` has none and nothing changes. Our model re-parses
       the span instead. That is a different contract for the replay, not a bug
       in it, and it wants ST asked directly before anybody builds it.
+
+      **Read the probe's columns as a frame count and it says the same thing
+      twice.** Between row 1's newline (`… meta.string.title string.quoted.other
+      invalid`) and row 2 column 0 (`text.html.markdown
+      meta.link.reference.def.markdown`), exactly the two title frames come off
+      — `immediately-pop2` — and `link-def-title`, `link-def-attr` and
+      `link-def-meta` do not. Between row 2 column 0 and row 3 (`meta.paragraph`)
+      all three do. So ST pops those three *after* the blank line's newline
+      character, while every rule that can pop them (`link-def-title`'s `$`,
+      `link-def-attr`'s `$`, and each continuation's `^`) matches zero-width at
+      column 0 of that line. No placement of the branch point puts the pop after
+      the character; only leaving the character's colour alone does.
+
+      Changes 26 and 27 did not touch it — this is the one failure in the corpus
+      that is not about where a branch point sits.
 
 ### The upgrade, when upstream's chain lands
 
@@ -1551,6 +1683,8 @@ least once.
 | The prefilter is a necessary condition only | `regex.rs` | Making it decide a match rather than veto a search, or removing the `debug_assert` that checks it against the engine it skipped. It has fired exactly once, over the corpus, and that was a real bug in a shipped commit |
 | A correction carries the line it is for | `ParseLineOutput::replayed` | Going back to a positional `Vec<Vec<_>>`. Pairing the i-th entry with the i-th buffered line put one line's ops on another's text, worth 1,800 failing assertions — change 8 |
 | A line's ops are provisional while a branch above it is open | `replayed`, and `Buffered`/`correct` in `src/workers/highlight.rs` | Applying `ops` without the corrections. It is not what the line comes out as, and a scope stack built from it can be unbalanced. That was wrong in the prefilter test for as long as the test existed, and sat unseen because `Java/` sorts before `JavaScript/` and the run never reached the file that showed it |
+| A rewind re-emits everything the trigger emitted | `handle_fail`, `lookahead_unwind_ops` | Adding an op to the trigger's initial phase in `push_meta_ops` and not to the two places `handle_fail` re-emits it by hand. `ops_snapshot_len` is taken *before* that phase runs, so anything it emits is truncated away and has to be put back; the `pop: N` unwinding was missing from both lists and the parser's own stack and its ops disagreed for the rest of the file — change 26 |
+| A branch that ran out gives the position back, on any line | `skipped_branches`, `ReplayRequest::skip` | Advancing one character past the lookahead. It is upstream's step and it lands inside the token the parent context was about to match; change 19 stopped doing it on the line the branch started on and change 27 stopped doing it inside the replay. Two arms, one rule |
 | A replay does not nest | `replay_pending`, `run_replays` | Letting a `fail` inside a replay start a replay of its own. Two loops over the same buffered lines, last-write-wins, and the abandoned alternative is the one that survives — change 24 |
 | A branch point's liveness is asked one way | `branch_point_is_live` | Asking it inline again. It was asked in six places, four of them wrong, and a `fail:` after certain pops silently did nothing — change 20 |
 

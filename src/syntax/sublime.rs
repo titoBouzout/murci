@@ -1799,6 +1799,16 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "// TEXT-EDITOR FORK: then the frames a `pop: N + set:`",
             ),
+            (
+                "a pop-and-branch unwinding on the retry as well as the first firing",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "fn lookahead_unwind_ops",
+            ),
+            (
+                "a branch that runs out on an earlier line handing the position back",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "skip: Option<(usize, String)>,",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1822,7 +1832,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 22,
+            marked >= 24,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -3435,6 +3445,192 @@ contexts:
         );
     }
 
+    /// And when they run out on a *later* line, the position goes back the
+    /// same way — not one character past the lookahead.
+    ///
+    /// The line above is the same rule for a branch that runs out where it
+    /// started. This is the other half: the branch point is on the line before,
+    /// so the line it was opened on has already been handed to the caller and
+    /// the fall-through has to happen inside the replay that corrects it. That
+    /// replay resumed one character past the branch match, which is upstream's
+    /// step and which `skipped_branches` stopped doing everywhere else, so the
+    /// first character of the token was simply never matched by anything.
+    ///
+    /// Java's `package apple dot` is the file: `dot` opens a declaration whose
+    /// branch runs out two lines later, and the whole word came back with no
+    /// scope at all where Sublime gives it `variable.other.java`.
+    #[test]
+    fn a_branch_that_runs_out_on_a_later_line_hands_the_position_back_too() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: LateFallthrough
+scope: source.late
+file_extensions: [late]
+contexts:
+  main:
+    - match: '(?=\w)'
+      branch_point: declaration
+      branch: [as-declaration]
+    - match: '\w+'
+      scope: variable.other.late
+  as-declaration:
+    - meta_scope: meta.declaration.late
+    - match: '\w+'
+      scope: entity.name.late
+      set: as-declaration-body
+  as-declaration-body:
+    # The declaration only continues if the next line has something on it.
+    - match: '^(?=\s*$)'
+      fail: declaration
+    - match: '\S+'
+      scope: entity.other.late
+"#]);
+        let final_ops = corrected(&set, "LateFallthrough", "word\n\n");
+        let first: Vec<String> = final_ops[0]
+            .iter()
+            .map(|(at, op)| format!("{at}:{op:?}"))
+            .collect();
+        assert!(
+            first.iter().any(|one| one.starts_with("0:Push(<variable.other.late")),
+            "the rule below the exhausted branch did not see the token from its first character: {first:?}"
+        );
+    }
+
+    /// The final ops of each line, corrections applied — what the file comes
+    /// out as, rather than what each line looked like on the way past.
+    ///
+    /// The same two passes `crate::syntax::conformance` makes, for a test that
+    /// is about a cross-line `fail`: every correction names the line it
+    /// replaces, so it is placed rather than counted off the end.
+    fn corrected(
+        set: &SyntaxSet,
+        name: &str,
+        text: &str,
+    ) -> Vec<Vec<(usize, syntect::parsing::ScopeStackOp)>> {
+        let syntax = set
+            .find_syntax_by_name(name)
+            .unwrap_or_else(|| panic!("no syntax {name}"));
+        let mut state = ParseState::new(syntax);
+        let mut per_line = Vec::new();
+        for line in text.split_inclusive('\n') {
+            let parsed = state.parse_line(line, set).expect("the line parses");
+            for (at, corrections) in parsed.replayed {
+                if let Some(slot) = at.checked_sub(1).and_then(|i| per_line.get_mut(i)) {
+                    *slot = corrections;
+                }
+            }
+            per_line.push(parsed.ops);
+        }
+        per_line
+    }
+
+    /// A definition in the shape of Java's qualified annotation: a branch whose
+    /// second reading fires `pop: 2` and branches again.
+    ///
+    /// `@a . b` is an annotation whose *name* is a path, and the rule that
+    /// recognises the last segment leaves both the path context and the
+    /// annotation context in one action. Everything after it on the line is
+    /// outside them.
+    const POP_BRANCH: &str = r#"%YAML 1.2
+---
+name: PopBranch
+scope: source.popbranch
+file_extensions: [popbranch]
+contexts:
+  main:
+    - match: '@'
+      scope: punctuation.definition.annotation.popbranch
+      push: qualified
+    - match: '\w+'
+      scope: entity.other.popbranch
+  qualified:
+    - meta_scope: meta.annotation.popbranch meta.path.popbranch
+    - match: ''
+      branch_point: qualified
+      branch: [qualified-path, qualified-name]
+  qualified-path:
+    - match: '\w+'
+      scope: variable.namespace.popbranch
+      set: qualified-accessor
+    - match: ''
+      pop: 2
+  qualified-accessor:
+    - match: '\.'
+      scope: punctuation.accessor.dot.popbranch
+      pop: 1
+    - match: '(?=\S)'
+      fail: qualified
+  qualified-name:
+    - match: '\w+'
+      scope: meta.annotation.popbranch meta.path.popbranch variable.annotation.popbranch
+      pop: 2
+      branch_point: parameters
+      branch: [parameters, immediately-pop]
+  parameters:
+    - meta_content_scope: meta.annotation.popbranch
+    - match: '\('
+      scope: punctuation.section.group.begin.popbranch
+      set: parameters-body
+    - match: '(?=\S)'
+      fail: parameters
+  parameters-body:
+    - match: '\)'
+      scope: punctuation.section.group.end.popbranch
+      pop: 1
+  immediately-pop:
+    - match: ''
+      pop: 1
+"#;
+
+    /// A `pop: N + branch:` takes the frames it names off, and takes them off
+    /// again when a `fail` swaps the alternative.
+    ///
+    /// The count is a lookahead — the trigger does not receive the `meta_scope`
+    /// of what is being popped — and change 7 is what makes the synthetic a
+    /// `Push` carrying the count rather than a `Set`. This is the half that was
+    /// missing: a same-line `fail` truncates `ops` back to *before* the trigger
+    /// and re-emits the trigger by hand, and the unwinding was not among what
+    /// it re-emitted. So the parser's own stack had unwound and the ops it
+    /// handed out had not, and the two disagreed by exactly the popped frames'
+    /// meta scopes — for the rest of the file.
+    ///
+    /// `class ExtendsTest extends @NonNull … @a … Foo {}` in
+    /// `syntax_test_java.java` is the line. Everything below it was measured
+    /// inside a `meta.class.extends.java meta.path.java` that never came off:
+    /// 2,875 of Java's 2,977 failing assertions were downstream of that one.
+    #[test]
+    fn a_pop_n_branch_unwinds_what_it_names_on_the_retry_as_well() {
+        let set = set_of(&[POP_BRANCH]);
+        // `b` is the last segment of the annotation's path, so the annotation
+        // and the path both end at it: what follows is the parent's again.
+        assert_eq!(
+            stack_at(&set, "PopBranch", "@b tail\n", "variable.annotation.popbranch"),
+            "source.popbranch meta.annotation.popbranch meta.path.popbranch variable.annotation.popbranch",
+            "the trigger of the `pop: 2` saw the frames it was unwinding"
+        );
+        assert_eq!(
+            stack_at(&set, "PopBranch", "@b tail\n", "entity.other.popbranch"),
+            "source.popbranch entity.other.popbranch",
+            "the annotation outlived the rule that popped it"
+        );
+        // The same through the accessor's `fail`, which is the path the real
+        // definition takes: `@a . b` reaches `qualified-name` only on the retry.
+        assert_eq!(
+            stack_at(&set, "PopBranch", "@a . b tail\n", "entity.other.popbranch"),
+            "source.popbranch entity.other.popbranch",
+            "the rewind re-emitted the trigger without the unwinding that goes with it"
+        );
+        // And when the branch resolves on its first reading instead, which is
+        // the path that was never broken. The `(` is content of `parameters`,
+        // so it carries that context's `meta_content_scope` and nothing of the
+        // two frames the trigger unwound.
+        assert_eq!(
+            stack_at(&set, "PopBranch", "@b() tail\n", "punctuation.section.group.begin.popbranch"),
+            "source.popbranch meta.annotation.popbranch punctuation.section.group.begin.popbranch",
+            "the `pop: 2` stopped working where it always worked"
+        );
+    }
+
     /// An embedded syntax keeps the scope the host gave it, and the host
     /// keeps its own after the escape.
     ///
@@ -4541,9 +4737,10 @@ contexts:
     #[test]
     #[ignore = "reads upstream's whole corpus; make conformance"]
     fn upstreams_own_tests_say_what_this_colours_correctly() {
-        // `TEXTEDITOR_CORPUS=Perl` narrows a run to one folder of it. The
-        // whole corpus is eight megabytes and a couple of minutes; a file that
-        // is behaving badly is asked about on its own.
+        // `TEXTEDITOR_CORPUS=Perl` narrows a run to one folder of it, which is
+        // what `make corpus LANG=Perl` sets; `conformance::run` is what reads
+        // it. The whole corpus is eight megabytes and about forty seconds; a
+        // file that is behaving badly is asked about on its own.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".syntaxes/Tests");
         // Narrowed by *filtering*, not by moving the root: every name in the
         // report has to keep its folder on the front, because the folder is
@@ -4625,8 +4822,9 @@ contexts:
         // 60, which is enough to see a shape and not enough to know it is the
         // only one. So the cap applies to the whole corpus, where the list is
         // six figures long and nobody reads it, and not to the one language
-        // somebody asked about.
-        let cap = match std::env::var_os("TEXTEDITOR_CONFORMANCE").is_some() {
+        // somebody asked about — by either name, since `make corpus LANG=Java`
+        // is exactly "one language, every failure".
+        let cap = match std::env::var_os("TEXTEDITOR_CONFORMANCE").is_some() || narrowed.is_some() {
             true => usize::MAX,
             false => 60,
         };
@@ -4692,7 +4890,7 @@ contexts:
         ("HTML",               0),       // of 5,510
         ("Haskell",            0),       // of 17,280
         ("JSON",               0),       // of 523
-        ("Java",               2977),          // of 49,625
+        ("Java",               9),       // of 49,625
         ("JavaScript",         0),       // of 31,632
         ("LaTeX",              0),       // of 15,742
         ("Lisp",               0),       // of 8,222

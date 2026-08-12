@@ -161,15 +161,27 @@ impl Report {
 /// Runs every test file under `root` against `set`.
 ///
 /// `$TEXTEDITOR_CONFORMANCE` narrows it to the files whose path contains that
-/// text, and makes it keep every failure rather than two per file. Diagnosing
-/// one language means reading its failures in order, and a hundred and sixty
-/// thousand of them is not a list anybody reads.
+/// text and `$TEXTEDITOR_CORPUS` to one folder — one language, as upstream
+/// files them, which is what `make corpus LANG=Java` sets. Either makes the run
+/// keep every failure rather than two per file: diagnosing one language means
+/// reading its failures in order, and a hundred and sixty thousand of them is
+/// not a list anybody reads.
+///
+/// The folder is matched on the name *relative to the root*, so `Java` is the
+/// `Java/` folder and not every path with `Java` in it — `JavaScript/` is a
+/// folder of its own and a substring away.
 pub fn run(root: &Path, set: &SyntaxSet) -> Report {
     let only = std::env::var("TEXTEDITOR_CONFORMANCE").unwrap_or_default();
+    let folder = std::env::var("TEXTEDITOR_CORPUS").unwrap_or_default();
     let mut files = Vec::new();
     collect(root, &mut files);
-    files.retain(|path| only.is_empty() || path.to_string_lossy().contains(&only));
+    files.retain(|path| {
+        let name = path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
+        (only.is_empty() || path.to_string_lossy().contains(&only))
+            && (folder.is_empty() || folder_of(&name) == folder)
+    });
     files.sort();
+    let every = !only.is_empty() || !folder.is_empty();
 
     let mut report = Report {
         files: 0,
@@ -193,7 +205,7 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
             .unwrap_or(path)
             .to_string_lossy()
             .into_owned();
-        match check(&text, set, &name, !only.is_empty()) {
+        match check(&text, set, &name, every) {
             None => report.skipped += 1,
             Some(one) => {
                 report.files += 1;
