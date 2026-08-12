@@ -918,7 +918,8 @@ have one, and none is in their tracker.
       visible; ST reads it as the keyword because an `escape` ends the text the
       embedded syntax sees, which `` `done` `` on its own settles.
 - [ ] **And then the four singles**: C# 7 (the `parens` cascade's remainder),
-      and one each in Haskell, Markdown, PHP and Python. Haskell's comes with
+      and one each in Haskell, Markdown and Python — PHP's went with change 17.
+      Haskell's comes with
       the corpus's one remaining scope-stack divergence (`pop of 2 with 1 on
       the stack`, at `syntax_test_haskell.hs:4291`, an unterminated string
       continuation) — a parser bug, and worth more than the assertion it costs.
