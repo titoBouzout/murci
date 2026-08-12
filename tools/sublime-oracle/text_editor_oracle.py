@@ -342,6 +342,24 @@ def probes():
       `…_plain` drops the `meta_include_prototype: false` in between to show it
       is not what makes the difference. Haskell is the file: five hops from its
       prototype to the branch every function declaration is read by.
+    - `at_marker_*` / `gt_marker_*` — what `@` and `>` mean in the assertion
+      format, which our harness had guessed at ("a label, and a reference back
+      to one") and had wrong both times. `at_marker_kind` is `@@@@ definition`
+      over a line with no symbol: ST runs one assertion and fails it with
+      "symbol `aaaa` (global-definition) does not exist here", so `@` asks
+      about the **symbol index**. `at_marker_right_scope` puts a scope selector
+      that would match there and ST rejects the file — "unknown symbol
+      specifier ... expected one of `none`, `local-definition`,
+      `global-definition`, `definition` or `reference`" — so it is not a scope
+      question under any reading. `at_marker_source` shows its line is not
+      source: two assertions, and the `^^^^` beneath matched the line above the
+      `@`. `at_marker_none` is the passing case.
+      `gt_marker_right_scope` is a `>>>>` line with a scope that would match
+      and ST runs **zero** assertions, `gt_marker_source` shows the `^^^^`
+      below it measured against the `>>>>` line itself, and
+      `gt_marker_after_at` puts one directly after an `@` line — where a label
+      reference would finally have had something to refer to — and it behaves
+      the same. So `>` is nothing, and its line is source. Upstream's #647.
     """
     return {r: sublime.load_resource(r) for r in
             sorted(sublime.find_resources("*.probe"))}

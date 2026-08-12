@@ -1,0 +1,5 @@
+# SYNTAX TEST "Packages/text-editor-oracle/Probe.sublime-syntax"
+aaaaaa
+# @@@@ none
+# >>>> none
+# ^^^^ keyword.foo.bar

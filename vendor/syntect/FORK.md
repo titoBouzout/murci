@@ -1356,9 +1356,23 @@ What is left:
       Markdown is where it showed: its assertions sit inside a blockquote, so
       every one of them has a `>` in front of the `|`, and the ones after the
       first were being measured against the assertion above them.
-- [ ] **#647 — the 4201+ test features.** We recognise `@` labels and `>` references
-      and do not check them, so some assertions are counted as passing that were
-      never asked. `sublime_api.run_syntax_test` can settle how many.
+- [x] **#647 — the 4201+ test features.** Both were guesses, and both were wrong;
+      `run_syntax_test` settled them (`probes/at_marker_*.probe`,
+      `probes/gt_marker_*.probe`).
+      **`@` is a symbol assertion**, not a label: what follows it is one of
+      `none`, `local-definition`, `global-definition`, `definition` or
+      `reference`, and a scope selector there is rejected as an "unknown symbol
+      specifier". ST counts one as an assertion and its line is not source.
+      There is no symbol index in syntect or in this editor, so ours counts them
+      and reports them — **5,076 of the corpus's assertions are not asked**, and
+      that number is now printed by `make conformance` instead of being nothing.
+      **`>` is not an assertion at all**: on its own ST runs zero, and the line
+      it is on *is* what the next assertion is measured against — including
+      directly after an `@` line, which was the last way it could have been a
+      reference to a label. We read it as an assertion line, which measured the
+      next assertion against the wrong line. Fixed; the corpus does not move
+      (584,426 assertions, 2,978 failures before and after), because no file in
+      it puts a `>` after the comment token.
 
 ### Audit against what Sublime documents
 

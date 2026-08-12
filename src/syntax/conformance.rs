@@ -28,10 +28,27 @@
 //! the comment token every assertion line starts with. A `^^^` run tests the
 //! columns directly above it; `<-` tests the column the comment token starts
 //! at. What follows is a scope *selector* — several scopes to match, and `-`
-//! for ones that must not. `@` labels a column range and `>` refers back to a
-//! label; neither is checked here, but both have to be *recognised*, or the
-//! line they are on is taken for source and every assertion after it is
-//! measured against the wrong line.
+//! for ones that must not.
+//!
+//! **`@` is a symbol assertion, and `>` is not an assertion at all.** Both
+//! were guessed at here — "`@` labels a column range and `>` refers back to a
+//! label" — and both guesses were wrong. They were asked of Sublime Text
+//! instead (`tools/sublime-oracle/probes/at_marker_*.probe` and
+//! `gt_marker_*.probe`), which is upstream's #647:
+//!
+//! - `@@@@` asserts the **symbol index**, and what follows it is one of
+//!   `none`, `local-definition`, `global-definition`, `definition` or
+//!   `reference` — never a scope selector, which ST rejects outright as an
+//!   "unknown symbol specifier". ST counts one as an assertion, and its line
+//!   is not source. There is no symbol index here — `syntect` has none and
+//!   neither has this editor — so they cannot be answered, and they are
+//!   counted into `Report::symbol` and reported on their own rather than
+//!   quietly passing.
+//! - `>>>>` is ordinary text. On its own it runs nothing, and the line it is
+//!   on **is** what the next assertion is measured against — including
+//!   directly after an `@` line, which was the last way it could have been a
+//!   reference to a label. So it is source here too; treating it as an
+//!   assertion line was measuring the next assertion against the wrong line.
 //!
 //! An assertion line is still part of the file — it is a comment, and the
 //! parser has to go through it — but it is not what the next assertion tests
@@ -123,6 +140,12 @@ pub struct Report {
     /// A few failures in full, so a regression names itself rather than
     /// producing a number that is one bigger than yesterday's.
     pub examples: Vec<String>,
+    /// Symbol assertions — `@` — which ST runs and this cannot: there is no
+    /// symbol index here to ask. They are *not* in `assertions`, because a
+    /// question nobody asked is not a question that passed, and they are
+    /// reported so that "we check everything in the file" is never quietly
+    /// untrue. Upstream's #647.
+    pub symbol: usize,
 }
 
 impl Report {
@@ -151,6 +174,7 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
     let mut report = Report {
         files: 0,
         skipped: 0,
+        symbol: 0,
         assertions: 0,
         failures: 0,
         stopped: Vec::new(),
@@ -174,6 +198,7 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
             Some(one) => {
                 report.files += 1;
                 report.assertions += one.assertions;
+                report.symbol += one.symbol;
                 report.failures += one.failures;
                 report.stopped.extend(one.stopped);
                 report.corrected += one.corrected;
@@ -215,6 +240,8 @@ struct FileOutcome {
     first_divergence: Option<String>,
     /// Lines whose ops a cross-line `fail` rewrote after the fact.
     corrected: usize,
+    /// Symbol assertions met and not asked. See `Report::symbol`.
+    symbol: usize,
 }
 
 /// The header: which definition, which comment token, and whether this is a
@@ -282,8 +309,10 @@ struct Assertion<'a> {
     from: usize,
     to: usize,
     selector: &'a str,
-    /// `@` or `>`: recognised, not checked.
-    reference: bool,
+    /// A symbol assertion — `@`. Recognised so that its line is not taken for
+    /// source, counted so that it is not taken for a pass: there is no symbol
+    /// index here to ask.
+    symbol: bool,
 }
 
 fn assertion<'a>(header: &Header<'_>, line: &'a str) -> Option<Assertion<'a>> {
@@ -301,17 +330,14 @@ fn assertion<'a>(header: &Header<'_>, line: &'a str) -> Option<Assertion<'a>> {
 
     // Where the marker starts, in characters over the line.
     let column = before.chars().count() + header.token.chars().count() + space;
-    let (from, to, rest, reference) = if let Some(rest) = marker.strip_prefix("<-") {
+    let (from, to, rest, symbol) = if let Some(rest) = marker.strip_prefix("<-") {
         // `<-` is about the column the comment token itself starts at.
         (before.chars().count(), before.chars().count() + 1, rest, false)
     } else if marker.starts_with('^') {
         let carets = marker.chars().take_while(|c| *c == '^').count();
         (column, column + carets, &marker[carets..], false)
-    } else if marker.starts_with('@') || marker.starts_with('>') {
-        let run = marker
-            .chars()
-            .take_while(|c| *c == marker.chars().next().unwrap())
-            .count();
+    } else if marker.starts_with('@') {
+        let run = marker.chars().take_while(|c| *c == '@').count();
         // A marker only counts when something separates it from what follows,
         // or Ruby's `#@var` and a JSDoc `// @param` are read as assertions.
         let rest = &marker[run..];
@@ -320,6 +346,9 @@ fn assertion<'a>(header: &Header<'_>, line: &'a str) -> Option<Assertion<'a>> {
         }
         (column, column + run, rest, true)
     } else {
+        // `>` was here too, as the other half of the guess about labels. ST
+        // runs nothing on such a line and measures the next assertion against
+        // it, so it falls through to source like any other text.
         return None;
     };
 
@@ -341,7 +370,7 @@ fn assertion<'a>(header: &Header<'_>, line: &'a str) -> Option<Assertion<'a>> {
         from,
         to,
         selector,
-        reference,
+        symbol,
     })
 }
 
@@ -430,6 +459,7 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
 
     let mut out = FileOutcome {
         assertions: 0,
+        symbol: 0,
         failures: 0,
         examples: Vec::new(),
         stopped: None,
@@ -520,7 +550,14 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
         }
 
         if let Some(a) = &found
-            && !a.reference
+            && a.symbol
+        {
+            // One per column, the unit every other count here is in.
+            out.symbol += a.to - a.from;
+        }
+
+        if let Some(a) = &found
+            && !a.symbol
             && !under_test.is_empty()
         {
             // `ScopeSelectors` wants an exclusion to start with a space, and
@@ -731,20 +768,36 @@ mod tests {
         assert_eq!(wrong.failures, 1);
     }
 
-    /// `@` labels and `>` references are recognised and not checked — and
-    /// recognising them is the point: a line holding one is not source, and
-    /// taking it for source measures the next assertion against the wrong
-    /// line.
+    /// `@` is a **symbol assertion**: its line is not source, it is not a
+    /// scope question, and it is counted as one this harness did not ask.
+    ///
+    /// Asked of Sublime Text rather than guessed at, which is what the
+    /// previous reading of it ("a label for a column range") was.
+    /// `probes/at_marker_kind.probe` is one `@@@@ definition` over a line ST
+    /// has no symbol for, and ST runs **one** assertion and fails it with
+    /// "symbol `aaaa` (global-definition) does not exist here";
+    /// `at_marker_right_scope.probe` puts a perfectly good scope selector
+    /// there and ST rejects the *file* — "unknown symbol specifier
+    /// `keyword.foo.bar`, expected one of `none`, `local-definition`,
+    /// `global-definition`, `definition` or `reference`". So it is not a scope
+    /// assertion in any reading. `at_marker_source.probe` shows the other
+    /// half: two assertions, and the `^^^^` under the `@` line matched the
+    /// source line above it, so the `@` line is not source either.
+    ///
+    /// There is no symbol index here to answer it with, so what this can do is
+    /// count it — upstream's #647, and the difference between a question that
+    /// passed and a question nobody asked.
     #[test]
-    fn a_reference_marker_is_not_a_line_of_source() {
+    fn a_symbol_assertion_is_counted_and_not_asked() {
         let seen = outcome(
-            "// SYNTAX TEST \"Tiny.sublime-syntax\"\naaaa\n// @@@ label\n//^^ keyword.a\n",
+            "// SYNTAX TEST \"Tiny.sublime-syntax\"\naaaa\n// @@@ definition\n//^^ keyword.a\n",
         );
         assert_eq!(
             (seen.assertions, seen.failures),
             (2, 0),
-            "the caret line was measured against the label line, not `aaaa`"
+            "the caret line was measured against the `@` line, not `aaaa`"
         );
+        assert_eq!(seen.symbol, 3, "the three `@` columns were not counted");
         // And a `@` that is part of the language is not a marker: `#@var` in
         // Ruby, `// @param` in JSDoc. The rule is what follows it.
         assert!(
@@ -754,6 +807,40 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    /// `>` is not a marker at all, and a line carrying one is **source**.
+    ///
+    /// It was here as the other half of the same guess — "a reference back to
+    /// a label" — and ST says otherwise twice over.
+    /// `probes/gt_marker_right_scope.probe` is a `>>>>` line and a scope that
+    /// would match: ST runs **zero** assertions on the file.
+    /// `gt_marker_source.probe` puts a `^^^^` line under it, and ST measures
+    /// that against the `>>>>` line — `actual: source.probe
+    /// comment.line.probe` — so the line is source. `gt_marker_after_at.probe`
+    /// closes the last door: a `>>>>` directly after an `@` line, where a
+    /// label reference would have had something to refer to, behaves exactly
+    /// the same.
+    ///
+    /// Markdown is why this matters at all, and it is already handled by the
+    /// rule that nothing may precede the token: its assertions live in a
+    /// blockquote, so a `>` sits in front of every `|`.
+    #[test]
+    fn a_greater_than_marker_is_a_line_of_source() {
+        let head = header("// SYNTAX TEST \"x\"").expect("read");
+        assert!(assertion(&head, "// >>> keyword.a").is_none());
+        // So the carets below it are about *that* line — columns 2 and 3 of
+        // `// >>> keyword.a`, which are the comment token itself and not
+        // `keyword.a`, and there is no comment scope in `Tiny`.
+        let seen = outcome(
+            "// SYNTAX TEST \"Tiny.sublime-syntax\"\naaaa\n// >>> keyword.a\n//^^ keyword.a\n",
+        );
+        assert_eq!(
+            (seen.assertions, seen.failures),
+            (2, 2),
+            "{seen:?} — the `>` line was treated as an assertion line again"
+        );
+        assert_eq!(seen.symbol, 0);
     }
 
     /// A line with code before the comment token is source and *nothing else*:

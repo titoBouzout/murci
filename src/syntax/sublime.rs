@@ -2099,6 +2099,160 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&root);
     }
 
+    /// Building the set writes **one** file into the user's folder — its own
+    /// cache — and touches nothing else in it.
+    ///
+    /// The folder is the user's (the eleventh rule) and `session/syntaxes.bin`
+    /// is the exception that already existed: not a preference and not
+    /// anything to hand-edit, just the four hundred milliseconds of merging
+    /// worked out once. Everything else in there was put there by them.
+    ///
+    /// The way this goes wrong is a staging step deciding it may rewrite what
+    /// it is reading — a `.tmPreferences` with a CDATA section is exactly the
+    /// temptation, and `staged_without_cdata` mirrors the folder elsewhere
+    /// rather than touching it. So the test is a folder with one of each kind
+    /// of file in it, byte for byte, before and after.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn building_the_set_writes_nothing_of_the_users_but_its_own_cache() {
+        let root = std::env::temp_dir().join(format!(
+            "text-editor-syntax-untouched-{}",
+            std::process::id()
+        ));
+        let _ = crate::workers::delete::dir_all(&root);
+        std::fs::create_dir_all(root.join("syntaxes/Mine")).unwrap();
+        let files = [
+            (
+                "syntaxes/Mine.sublime-syntax",
+                "%YAML 1.2\n---\nname: Mine Alone\nscope: source.mine\nfile_extensions: [mine]\ncontexts:\n  main:\n    - match: 'x'\n      scope: keyword.mine\n",
+            ),
+            (
+                // With a section in it, so the staging path runs.
+                "syntaxes/Mine.tmPreferences",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>scope</key><string><![CDATA[source.mine]]></string>\n<key>settings</key><dict><key>shellVariables</key><array><dict>\n<key>name</key><string>TM_COMMENT_START</string>\n<key>value</key><string><![CDATA[<# ]]></string>\n</dict></array></dict></dict></plist>\n",
+            ),
+            ("syntaxes/Mine/README.md", "notes of my own\n"),
+        ];
+        for (name, text) in files {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+
+        let syntaxes = Syntaxes::load_from(Some(&root));
+        assert_eq!(
+            syntaxes
+                .resolve(None, Language::PlainText, Some(Path::new("a.mine")), "")
+                .syntax
+                .name,
+            "Mine Alone",
+            "the folder was not merged, so this proves nothing about it"
+        );
+
+        for (name, text) in files {
+            assert_eq!(
+                std::fs::read_to_string(root.join(name)).unwrap(),
+                text,
+                "{name} is the user's and the build rewrote it"
+            );
+        }
+        let mut left: Vec<String> = Vec::new();
+        walk_names(&root, &root, &mut left);
+        left.sort();
+        let mut wanted: Vec<String> = files.iter().map(|(name, _)| name.to_string()).collect();
+        wanted.push("session/syntaxes.bin".to_string());
+        wanted.sort();
+        assert_eq!(
+            left, wanted,
+            "the build left something behind in the user's folder"
+        );
+
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// Every file under `dir`, by its path relative to `root`, with `/` as the
+    /// separator whatever the platform writes.
+    fn walk_names(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            match entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                true => walk_names(root, &path, out),
+                false => out.push(
+                    path.strip_prefix(root)
+                        .unwrap_or(&path)
+                        .components()
+                        .map(|part| part.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                ),
+            }
+        }
+    }
+
+    /// The set is built in one order and looked up in the *opposite* one, and
+    /// both halves are load-bearing.
+    ///
+    /// In the set: third-party first, Sublime's on top, the user's last —
+    /// because `syntect` resolves a `scope:` reference with `find_id`, which
+    /// takes the **last** match, so an embed reaches Sublime's JavaScript and
+    /// a definition of the user's stands in for whichever of ours it names.
+    /// By name or extension: the user's first, then Sublime's, then the rest —
+    /// because there the most specific answer has to win, and that is
+    /// [`Syntaxes::tiers`], walked first-answer-wins.
+    ///
+    /// Assuming the two orders are the same is the mistake this is here to
+    /// fail: they are deliberately opposite, and nothing about a set that has
+    /// been reordered *says* so — the lookups simply start answering with the
+    /// other copy.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn the_tiers_are_the_reverse_of_the_order_the_set_was_built_in() {
+        let syntaxes = syntaxes();
+        let all = syntaxes.count();
+        // The build's boundaries, in the order it added them.
+        assert!(
+            SYNTECT_UPTO <= SUBLIME_FROM && SUBLIME_FROM <= syntaxes.user_from,
+            "the set was not built third-party, then Sublime's, then the user's: \
+             syntect up to {SYNTECT_UPTO}, Sublime from {SUBLIME_FROM}, the \
+             user's from {}",
+            syntaxes.user_from
+        );
+
+        // And the lookup order is that walked backwards, whole: three ranges,
+        // each starting where the next ends, covering every index exactly
+        // once. A gap is a definition no name can reach; an overlap is one
+        // that answers twice.
+        let tiers = syntaxes.tiers();
+        assert_eq!(tiers[0].end, all, "the first tier does not end at the set");
+        assert_eq!(tiers[0].start, tiers[1].end);
+        assert_eq!(tiers[1].start, tiers[2].end);
+        assert_eq!(tiers[2].start, 0, "the last tier does not reach the start");
+        assert_eq!(
+            tiers.iter().map(|tier| tier.len()).sum::<usize>(),
+            all,
+            "the tiers do not cover the set exactly: {tiers:?}"
+        );
+
+        // The tiers and `source_at` are two answers to the same question, and
+        // a reorder that moved one and not the other would leave the status
+        // bar naming a source that is not the one that answered.
+        for (rank, tier) in tiers.iter().enumerate() {
+            for at in tier.clone() {
+                assert_eq!(
+                    syntaxes.tier_rank(at),
+                    rank,
+                    "index {at} is in tier {rank} and ranks as {}",
+                    syntaxes.tier_rank(at)
+                );
+            }
+        }
+        assert_eq!(syntaxes.source_at(0), Source::Syntect);
+        if SUBLIME_FROM < all {
+            assert_eq!(syntaxes.source_at(SUBLIME_FROM), Source::Sublime);
+        }
+        if SYNTECT_UPTO < SUBLIME_FROM {
+            assert_eq!(syntaxes.source_at(SYNTECT_UPTO), Source::Bat);
+        }
+    }
+
     /// A definition of the user's stands in for the one we ship.
     ///
     /// The first tier, and the one nothing checked. The other user-folder test
@@ -2279,6 +2433,69 @@ mod fork_tests {
             );
         }
         builder.build()
+    }
+
+    /// A `ParseState` is only valid against the set its syntax came from, and
+    /// the wrong set does not fail — it answers.
+    ///
+    /// A context reference is an *index* — `ContextId { syntax_index,
+    /// context_index }` — so handing the parser a syntax out of one set and
+    /// another set to resolve against is not a type error, not a runtime error
+    /// and not a warning: whatever sits at that index answers, and the file
+    /// comes out coloured by a definition nobody chose. That is why
+    /// [`Resolved`] carries the two together and why nothing here passes a
+    /// `&SyntaxReference` around on its own.
+    ///
+    /// Loud only when the other set is *shorter* than the index, which is the
+    /// half that would have been noticed anyway.
+    #[test]
+    fn a_parse_state_answers_to_whichever_set_it_is_given() {
+        // Two definitions that agree about everything a lookup can see — the
+        // name, the scope, the extension, the shape of the contexts — and
+        // disagree only about the colours they hand out.
+        let mine = "%YAML 1.2\n---\nname: One\nscope: source.one\nfile_extensions: [one]\ncontexts:\n  main:\n    - match: 'a'\n      scope: keyword.a.mine\n      push: inner\n  inner:\n    - match: 'b'\n      scope: keyword.b.mine\n      pop: true\n";
+        let theirs = "%YAML 1.2\n---\nname: One\nscope: source.one\nfile_extensions: [one]\ncontexts:\n  main:\n    - match: 'a'\n      scope: keyword.a.theirs\n      push: inner\n  inner:\n    - match: 'b'\n      scope: keyword.b.theirs\n      pop: true\n";
+        let ours = set_of(&[mine]);
+        let other = set_of(&[theirs]);
+        let syntax = ours.find_syntax_by_name("One").expect("the syntax");
+
+        let mut state = ParseState::new(syntax);
+        let mut stack = ScopeStack::new();
+        let mut seen = Vec::new();
+        for op in state
+            .parse_line("ab", &other)
+            .expect("no error: that is the point")
+            .ops
+        {
+            stack.apply(&op.1).expect("the op applies");
+            seen.push(
+                stack
+                    .as_slice()
+                    .iter()
+                    .map(|scope| scope.build_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        assert!(
+            seen.iter().any(|one| one.contains("keyword.a.theirs")),
+            "the other set did not answer after all: {seen:?}"
+        );
+        assert_ne!(
+            seen,
+            scopes(&ours, "One", "ab"),
+            "the two sets are indistinguishable, so this proves nothing"
+        );
+
+        // And the one case that is loud: an index past the end of the set it
+        // was given. Worth pinning because it is what makes the silent case
+        // look survivable — most of the time it is not this.
+        let empty = set_of(&[]);
+        let mut state = ParseState::new(syntax);
+        assert!(
+            state.parse_line("ab", &empty).is_err(),
+            "a set too short to hold the index answered anyway"
+        );
     }
 
     /// Every scope stack the line passes through, as strings.
@@ -4264,6 +4481,16 @@ contexts:
             eprintln!(
                 "{} lines were corrected by a cross-line fail and measured as corrected",
                 report.corrected
+            );
+        }
+        // And the assertions the corpus holds that were never asked. ST runs
+        // these — they are its symbol index being tested — and there is no
+        // symbol index here, so the honest report is the number rather than
+        // silence. See `conformance`'s module docs and upstream's #647.
+        if report.symbol > 0 {
+            eprintln!(
+                "{} symbol assertions were not asked: there is no symbol index here",
+                report.symbol
             );
         }
         if !report.stopped.is_empty() {
