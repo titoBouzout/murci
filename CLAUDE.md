@@ -157,9 +157,12 @@ because a task would be easier from a clean tree.
 - **Never run:** `git stash` (or `pop`/`drop`/`clear`), `git checkout` or
   `git restore` over a modified file, `git reset --hard`, `git clean`,
   `git rebase`, `git commit --amend`, force push, branch or tag deletion.
-- **Add and commit only what the change is.** `git add -A` sweeps up edits the
-  user was in the middle of; name the paths this change touched. Workflow rule
-  2 asks for a commit per change, not for a clean `git status`.
+- **Name the paths the work touched, all of them, and nothing else.** `git
+  add -A` sweeps up edits the user was in the middle of — `md/todo.md` is
+  usually one — so the paths are named. Every path *this work* touched goes in,
+  related to each other or not (the thirteenth rule); a file the user was
+  editing does not, and is not an obstacle either. Workflow rule 2 asks for a
+  commit per piece of work, not for a clean `git status`.
 - **A modified file is a fact, not an obstacle.** If something here appears to
   need one of the commands above, stop and ask the user to run it themselves,
   saying what for. Reading — `git show`, `git diff`, `git log` — is always
@@ -292,33 +295,28 @@ and two ways of saying the same thing are one more thing that can disagree.
   default. That is for a *hand-edited* file, which is the only file with a right
   to be out of step, and it is not a licence to keep a field for an old build.
 
-## The thirteenth hard rule: a change is worth as many commits as it takes
+## The thirteenth hard rule: the tree is committed as it stands
 
-Nothing here has to land in one commit. A change that turns out to be two
-changes is two commits, a bug found on the way is its own commit, and a thing
-that was done and then done better is both — the second explaining what the
-first got wrong. Splitting is free; the history is read one commit at a time,
-and each of them is a sentence that has to be true on its own.
+**One commit, whatever is in the tree.** Never move code around to shape a
+history — not reverting a change so another can go in first, not re-applying it
+afterwards, not staging half a file, not extracting a prerequisite into a
+commit of its own. Every one of those edits the user's working tree for the
+sake of the log, and the log is not worth an edit the work did not ask for.
 
-- **Never make a change worse to keep it in one commit.** Not a refactor left
-  half-applied, not a fix folded into a feature so the diff reads as one thing,
-  not a test skipped because it belongs to "the other" change. If the work says
-  it is two, it is two.
-- **Never make a commit larger to save a message.** Workflow rule 2 asks for
-  one logical change per commit, and this is the other half of it: the cost of
-  a second commit is a sentence, and the cost of a mixed one is every future
-  read of it and every revert that cannot be made.
-- **A prerequisite goes in first, on its own.** Extracting the thing you are
-  about to test, vendoring the dependency you are about to patch, renaming what
-  you are about to move — each is a commit that stands up without what comes
-  after it, and each one shortens the one that follows.
-- **Correcting yourself is a commit like any other.** Say what was wrong and
-  why the new one is right; do not amend it away. The first commit is a fact
-  about what was believed, and the second is what was learned — see the seventh
-  rule for why rewriting is not on offer.
-- **The work is done when it is done**, not when the commit count looks tidy.
-  Announcing a change in three commits and finishing it in one is the same
-  mistake as the reverse.
+- **Unrelated things go in the same commit.** Two fixes, a fix and a document, a
+  parser change and the tool that measured it — if they are in the tree when
+  the work is done, they are in the commit. Say what is in it: a message can
+  carry three paragraphs, and that costs nothing.
+- **Never juggle the tree to split or order commits.** No `git add -p`, no
+  writing a file back to an earlier state to commit around it, no committing a
+  subset of the paths a change touched so the rest can follow. This is the
+  seventh rule's other half: the working tree is the user's, and a
+  revert-then-reapply is the most likely way to lose part of it.
+- **Correcting yourself is a commit like any other.** Say what was wrong and why
+  the new one is right; do not amend it away, and do not rewrite what is already
+  in.
+- **The work is done when it is done**, not when the commit looks tidy. Finish
+  the change, then commit what is there.
 
 ## The other hard rule: everything is a command
 
@@ -359,9 +357,10 @@ what is active, so the same name works from a chord and from a right-click.
    mid-work, but finish with `make install`.
    Note: `cargo` may not be on `PATH` in a non-login shell; it lives in
    `~/.cargo/bin`, so use `PATH="$HOME/.cargo/bin:$PATH" make install`.
-2. **Commit after each change.** One logical change per commit, with a message
-   describing what changed and why. Don't batch unrelated changes into one
-   commit, and don't leave work uncommitted at the end of a task.
+2. **Commit after each change** — *one* commit, holding whatever the tree
+   holds, with a message describing what changed and why. Unrelated things in
+   the tree go in with it; the thirteenth rule is why, and never rearrange code
+   to split them out. Don't leave work uncommitted at the end of a task.
 3. **Change the template, say what changed, and stop** — see the eleventh rule.
    `<install>/user/` is not ours to write.
 4. Build must be clean — no warnings introduced. `make check` runs a debug build
