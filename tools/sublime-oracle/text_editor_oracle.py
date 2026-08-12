@@ -679,6 +679,7 @@ def version_gates():
         ("nest_v1", "VerCaptureNestV1", "ab\ncd\n", 0),
         ("nest_siblings_v1", "VerCaptureNestV1", "ab\ncd\n", 1),
         ("nest_v2", "VerCaptureNestV2", "ab\ncd\n", 0),
+        ("late_meta", "VerLateMeta", "xa\n", 0),
         ("nest_siblings_v2", "VerCaptureNestV2", "ab\ncd\n", 1),
     ]:
         jobs[key] = {

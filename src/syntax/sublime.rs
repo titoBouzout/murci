@@ -1839,6 +1839,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "let v1_host_metas",
             ),
+            (
+                "the empty `main` a refused `extends` is given",
+                include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
+                "let broken: BTreeSet<usize>",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1862,7 +1867,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 30,
+            marked >= 31,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -2065,6 +2070,61 @@ mod tests {
             root.join("session/syntaxes.bin").exists(),
             "the merge that did happen was not written down"
         );
+
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// A definition of the user's whose parent is another version still opens
+    /// the file — it does not take the editor with it.
+    ///
+    /// The reference says the versions must match ("There are no enforced
+    /// limits on extending, other than that all syntaxes must share the same
+    /// version"). It does not say the editor may fall over when they do not,
+    /// and it did: `resolve_extends` refuses the inheritance, warns, and walks
+    /// away, so a definition that is *nothing but* an `extends` reached the set
+    /// with no contexts at all — no `main`, no `__start` — and
+    /// `ParseState::new` indexes `context_ids()["__start"]`. The first line of
+    /// the first file that resolved to it panicked.
+    ///
+    /// It is not a contrived file. `extends: Packages/Java/Java.sublime-syntax`
+    /// without repeating Java's `version: 2` is the whole of it, and 172 of the
+    /// definitions in the set declare 2. Change 33 gives a refused child the
+    /// empty `main` the missing-parent path already gave one.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_user_definition_whose_parent_is_another_version_still_opens() {
+        let root = std::env::temp_dir().join(format!(
+            "text-editor-syntax-mismatch-{}",
+            std::process::id()
+        ));
+        let _ = crate::workers::delete::dir_all(&root);
+        std::fs::create_dir_all(root.join("syntaxes")).unwrap();
+        // Java ships as version 2; this one does not say, so it is version 1.
+        std::fs::write(
+            root.join("syntaxes/MyJava.sublime-syntax"),
+            "%YAML 1.2\n---\nname: MyJava\nscope: source.myjava\n\
+             file_extensions: [myjava]\nextends: Packages/Java/Java.sublime-syntax\n",
+        )
+        .unwrap();
+
+        let syntaxes = Syntaxes::load_from(Some(&root));
+        assert!(syntaxes.count() > 300, "the folder cost the whole set");
+        let found = syntaxes.resolve(None, Language::PlainText, Some(Path::new("a.myjava")), "");
+        let mut state = syntect::parsing::ParseState::new(found.syntax);
+        let parsed = state
+            .parse_line("class A {}\n", syntaxes.set())
+            .expect("a refused child still parses");
+        // It colours nothing, which is what a definition with no contexts of
+        // its own means — and is the honest answer to a file that says its
+        // parent is a version it is not.
+        assert!(
+            parsed.ops.len() <= 1,
+            "something was coloured by a definition that inherited nothing: {:?}",
+            parsed.ops
+        );
+        // And the rest of the set is untouched.
+        let rust = syntaxes.resolve(None, Language::PlainText, Some(Path::new("a.rs")), "");
+        assert_eq!(rust.syntax.name, "Rust");
 
         let _ = crate::workers::delete::dir_all(&root);
     }
@@ -5496,127 +5556,436 @@ contexts:
         );
     }
 
-    /// The same definition at both versions, so a gate is what the two answers
-    /// differ by.
+    /// The scope stack at every column of one row of a document.
     ///
-    /// Sublime's Compatibility section is the one part of the reference that
-    /// states a *wrong* answer beside the right one: six behaviours a version 1
-    /// file keeps and a version 2 file does not. An ungated one is invisible —
-    /// the version 1 file simply gets the better answer, and nothing anywhere
-    /// says so — which is how three of the six went unimplemented here while
-    /// half the set is version 1 (26 of Sublime's own definitions and 138 of
-    /// the third-party ones).
-    fn at_both_versions(body: &str, line: &str) -> (Vec<String>, Vec<String>) {
-        let of = |version: u32| {
-            let name = format!("Gated{version}");
-            let yaml = format!(
-                "%YAML 1.2\n---\nname: {name}\nscope: source.lang\n\
-                 file_extensions: [lang]\nversion: {version}\n{body}"
-            );
-            columns(&set_of(&[&yaml]), &name, line)
+    /// Like [`columns`], but over several lines and *with the corrections
+    /// applied*, as `conformance::run` does it: a line above an open branch is
+    /// provisional until the branch resolves, and `replayed` names the lines it
+    /// replaces. Reading `ops` alone answers with the reading the parser
+    /// abandoned — which is what made a `fail` four lines down look like it did
+    /// nothing at all while this file was being written.
+    fn rows_at(set: &SyntaxSet, name: &str, text: &str, row: usize) -> Vec<String> {
+        let syntax = set.find_syntax_by_name(name).unwrap_or_else(|| panic!("no syntax {name}"));
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        let mut state = ParseState::new(syntax);
+        let mut per_line: Vec<Vec<(usize, syntect::parsing::ScopeStackOp)>> = Vec::new();
+        for line in &lines {
+            let parsed = state.parse_line(line, set).expect("the line parses");
+            for (at, corrected) in parsed.replayed {
+                if let Some(slot) = at.checked_sub(1).and_then(|i| per_line.get_mut(i)) {
+                    *slot = corrected;
+                }
+            }
+            per_line.push(parsed.ops);
+        }
+        let mut stack = ScopeStack::new();
+        let mut out = Vec::new();
+        for (n, ops) in per_line.into_iter().enumerate() {
+            let body = lines[n].trim_end_matches('\n');
+            let mut ops = ops.into_iter().peekable();
+            let mut here = Vec::new();
+            for column in 0..=body.len() {
+                while ops.peek().is_some_and(|(at, _)| *at <= column) {
+                    let (_, op) = ops.next().expect("peeked");
+                    stack.apply(&op).expect("the op applies");
+                }
+                here.push(
+                    stack.as_slice().iter().map(|s| s.build_string()).collect::<Vec<_>>().join(" "),
+                );
+            }
+            for (_, op) in ops {
+                stack.apply(&op).expect("the op applies");
+            }
+            if n == row {
+                out = here;
+            }
+        }
+        out
+    }
+
+    /// One definition, wrapped in the header the audit's cases share.
+    fn one(body: &str) -> String {
+        format!(
+            "%YAML 1.2\n---\nname: Doc\nscope: source.lang\n\
+             file_extensions: [lang]\nversion: 2\n{body}"
+        )
+    }
+
+    /// Every case, and *all* the disagreements rather than the first.
+    ///
+    /// **This is the reference read as a specification.** Each case below
+    /// quotes the sentence it is about, from
+    /// <https://www.sublimetext.com/docs/syntax.html>, and asserts the scope
+    /// stack at the columns that sentence decides. Where the reference is
+    /// silent — a documented "must" with no stated consequence — the case
+    /// carries ST's answer instead, taken with a probe, and says so.
+    ///
+    /// It exists because the corpus is at zero: with no failing assertion left,
+    /// the specification is the only source of bugs that can be read rather
+    /// than measured, and it is the only one that finds a bug **no test file
+    /// exercises** — which is exactly what the three version gates in changes
+    /// 30, 31 and 32 turned out to be.
+    ///
+    /// A case that fails is not automatically a bug here. The reference is
+    /// wrong at least once (change 30) and unspecific in places, so the order
+    /// is: reproduce it, ask ST, then decide which of the two is wrong.
+    #[track_caller]
+    fn agrees(cases: &[(&str, &[&str], &str, &str, usize, &[(usize, &str)])]) {
+        let mut bad: Vec<String> = Vec::new();
+        for (rule, defs, name, text, row, want) in cases {
+            let set = set_of(defs);
+            let cols = rows_at(&set, name, text, *row);
+            for (col, expected) in *want {
+                let got = cols.get(*col).map(|s| s.as_str()).unwrap_or("<no such column>");
+                if got != *expected {
+                    bad.push(format!(
+                        "  {rule}\n    column {col} of {:?}\n      want {expected:?}\n      got  {got:?}",
+                        text.lines().nth(*row).unwrap_or("")
+                    ));
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "the reference says otherwise, in {} place(s):\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
+    }
+
+    /// Which pattern of a context answers, and where an `include` puts one.
+    #[test]
+    fn the_reference_on_finding_a_match() {
+        agrees(&[
+            // "When a context has multiple patterns, the leftmost one will be
+            //  found."
+            ("the leftmost match wins, not the first rule",
+             &[&one("contexts:\n  main:\n    - match: 'b'\n      scope: k.b\n    - match: 'a'\n      scope: k.a\n")],
+             "Doc", "ab\n", 0, &[(0, "source.lang k.a"), (1, "source.lang k.b")]),
+            // "When multiple patterns match at the same position, the first
+            //  defined pattern will be selected."
+            ("and at the same position the first defined one does",
+             &[&one("contexts:\n  main:\n    - match: 'ab'\n      scope: k.long\n    - match: 'a'\n      scope: k.short\n")],
+             "Doc", "ab\n", 0, &[(0, "source.lang k.long"), (1, "source.lang k.long")]),
+            ("whichever of the two is longer",
+             &[&one("contexts:\n  main:\n    - match: 'a'\n      scope: k.short\n    - match: 'ab'\n      scope: k.long\n")],
+             "Doc", "ab\n", 0, &[(0, "source.lang k.short"), (1, "source.lang")]),
+            // "They'll be inserted at the position of the include pattern, so
+            //  you can still control the pattern order. Any meta patterns
+            //  defined in the comments context will be ignored."
+            ("an include brings the rules and leaves the meta patterns",
+             &[&one("contexts:\n  main:\n    - include: other\n  other:\n    - meta_scope: m.other\n    - match: 'a'\n      scope: k.a\n")],
+             "Doc", "a\n", 0, &[(0, "source.lang k.a")]),
+            ("an include lands where it is written",
+             &[&one("contexts:\n  main:\n    - match: 'ab'\n      scope: k.long\n    - include: other\n  other:\n    - match: 'a'\n      scope: k.short\n")],
+             "Doc", "ab\n", 0, &[(0, "source.lang k.long")]),
+            ("and one written first is first",
+             &[&one("contexts:\n  main:\n    - include: other\n    - match: 'ab'\n      scope: k.long\n  other:\n    - match: 'a'\n      scope: k.short\n")],
+             "Doc", "ab\n", 0, &[(0, "source.lang k.short")]),
+        ]);
+    }
+
+    /// What a context puts on the stack, and what a `clear_scopes` takes off.
+    #[test]
+    fn the_reference_on_meta_scopes_and_clear_scopes() {
+        agrees(&[
+            // "meta_scope: This assigns the given scope to all text within this
+            //  context, including the patterns that push the context onto the
+            //  stack and pop it off."
+            ("a meta_scope covers both of its triggers",
+             &[&one("contexts:\n  main:\n    - match: '\"'\n      push: string\n  string:\n    - meta_scope: str\n    - match: '\"'\n      pop: true\n")],
+             "Doc", "\"a\"\n", 0,
+             &[(0, "source.lang str"), (1, "source.lang str"), (2, "source.lang str"), (3, "source.lang")]),
+            // "meta_content_scope: As above, but does not apply to the text
+            //  that triggers the context (e.g., in the above string example,
+            //  the content scope would not get applied to the quote
+            //  characters)."
+            ("a meta_content_scope covers neither",
+             &[&one("contexts:\n  main:\n    - match: '\"'\n      push: string\n  string:\n    - meta_content_scope: str\n    - match: '\"'\n      pop: true\n")],
+             "Doc", "\"a\"\n", 0,
+             &[(0, "source.lang"), (1, "source.lang str"), (2, "source.lang"), (3, "source.lang")]),
+            // "clear_scopes: … It can be an integer, or the value true to
+            //  remove all scope names. It is applied before meta_scope and
+            //  meta_content_scope."
+            ("clear_scopes: true takes everything, and before the meta scopes",
+             &[&one("contexts:\n  main:\n    - meta_content_scope: m.main\n    - match: 'x'\n      push: inner\n  inner:\n    - clear_scopes: true\n    - meta_scope: m.inner\n    - match: 'y'\n      pop: true\n")],
+             "Doc", "xy\n", 0, &[(0, "m.inner"), (1, "m.inner"), (2, "source.lang m.main")]),
+            ("and an integer takes that many",
+             &[&one("contexts:\n  main:\n    - meta_content_scope: m.main\n    - match: 'x'\n      push: inner\n  inner:\n    - clear_scopes: 1\n    - meta_scope: m.inner\n    - match: 'y'\n      pop: true\n")],
+             "Doc", "xy\n", 0, &[(0, "source.lang m.inner"), (1, "source.lang m.inner"), (2, "source.lang m.main")]),
+            // "Meta patterns must be listed first in the context, before any
+            //  match or include patterns."  The reference says must and does
+            //  not say what happens otherwise. ST applies the meta pattern
+            //  anyway — `probes/VerLateMeta.sublime-syntax`, the `late_meta`
+            //  job, where the misplaced `meta_scope` is on the trigger and on
+            //  the content — and so does this.
+            ("a misplaced meta pattern is a meta pattern all the same",
+             &[&one("contexts:\n  main:\n    - match: 'x'\n      push: sub\n  sub:\n    - match: 'a'\n      scope: k.a\n    - meta_scope: m.late\n    - match: 'z'\n      pop: true\n")],
+             "Doc", "xa\n", 0, &[(0, "source.lang m.late"), (1, "source.lang m.late k.a")]),
+        ]);
+    }
+
+    /// The six actions a match pattern can carry, and what `pop:` does to each.
+    #[test]
+    fn the_reference_on_the_actions() {
+        agrees(&[
+            // "push: … This may be either a single context name, a list of
+            //  context names, or an inline, anonymous context."
+            ("an inline anonymous context is a context",
+             &[&one("contexts:\n  main:\n    - match: 'a'\n      push:\n        - meta_scope: m.inline\n        - match: 'b'\n          pop: true\n")],
+             "Doc", "abc\n", 0, &[(0, "source.lang m.inline"), (1, "source.lang m.inline"), (2, "source.lang")]),
+            // "The main context uses a match pattern that pushes two contexts
+            //  on the stack, with the rightmost context in the list becoming
+            //  the topmost context on the stack."
+            ("the rightmost context of a push list is on top",
+             &[&one("contexts:\n  main:\n    - match: 'a'\n      push: [one, two]\n  one:\n    - meta_scope: m.one\n    - match: 'c'\n      scope: k.one\n  two:\n    - meta_scope: m.two\n    - match: 'b'\n      pop: true\n")],
+             "Doc", "abc\n", 0, &[(0, "source.lang m.one m.two"), (2, "source.lang m.one k.one")]),
+            // "pop: … An integer greater than zero will pop the corresponding
+            //  number of contexts."
+            ("pop: 2 pops two of them",
+             &[&one("contexts:\n  main:\n    - match: 'a'\n      push: [one, two]\n  one:\n    - meta_scope: m.one\n  two:\n    - meta_scope: m.two\n    - match: 'b'\n      pop: 2\n")],
+             "Doc", "abc\n", 0, &[(1, "source.lang m.one m.two"), (2, "source.lang")]),
+            // "set: … Any match will receive the meta_scope of the context
+            //  being popped and the context being pushed."
+            ("a set's trigger wears both contexts' meta scopes",
+             &[&one("contexts:\n  main:\n    - match: 'a'\n      push: one\n  one:\n    - meta_scope: m.one\n    - match: 'b'\n      scope: k.trigger\n      set: two\n  two:\n    - meta_scope: m.two\n    - match: 'c'\n      pop: true\n")],
+             "Doc", "abc\n", 0, &[(1, "source.lang m.one m.two k.trigger"), (2, "source.lang m.two")]),
+            // "For push, embed and branch actions, the pop treats the match as
+            //  if it were a lookahead, which means the match will not receive
+            //  the meta_scope of the contexts that are popped."
+            ("a pop: N + push: trigger is a lookahead and wears none of them",
+             &[&one("contexts:\n  main:\n    - match: 'a'\n      push: [one, two]\n  one:\n    - meta_scope: m.one\n  two:\n    - meta_scope: m.two\n    - match: 'b'\n      scope: k.trigger\n      pop: 2\n      push: three\n  three:\n    - meta_scope: m.three\n")],
+             "Doc", "abc\n", 0, &[(1, "source.lang m.three k.trigger")]),
+            // The lookahead sentence names `push`, `embed` and `branch` and not
+            // `set`, whose own entry says the opposite in as many words. ST
+            // keeps them (`probes/PopPush.sublime-syntax`) — change 7.
+            ("and a pop: N + set: trigger wears what it is unwinding",
+             &[&one("contexts:\n  main:\n    - match: 'a'\n      push: [one, two]\n  one:\n    - meta_scope: m.one\n  two:\n    - meta_scope: m.two\n    - match: 'b'\n      scope: k.trigger\n      pop: 2\n      set: three\n  three:\n    - meta_scope: m.three\n")],
+             "Doc", "abc\n", 0, &[(1, "source.lang m.one m.two m.three k.trigger"), (2, "source.lang m.three")]),
+            // "embed: … While similar to push, it pops out of any number of
+            //  nested contexts as soon as the escape pattern is found."
+            ("an escape unwinds however deep the embedded syntax got",
+             &[&one("contexts:\n  main:\n    - match: '<'\n      embed: inner\n      escape: '>'\n  inner:\n    - match: 'a'\n      push: deeper\n  deeper:\n    - meta_scope: m.deep\n    - match: 'z'\n      scope: k.z\n")],
+             "Doc", "<az>t\n", 0, &[(2, "source.lang m.deep k.z"), (3, "source.lang"), (4, "source.lang")]),
+            // "escape: … Any backreferences in this pattern will refer to
+            //  capture groups in the match regex."
+            ("an escape's backreference is the trigger's capture",
+             &[&one("contexts:\n  main:\n    - match: '<(\\w)'\n      embed: inner\n      escape: '\\1>'\n  inner:\n    - meta_scope: m.in\n    - match: '\\w'\n      scope: k.w\n")],
+             "Doc", "<qazq>t\n", 0, &[(3, "source.lang m.in k.w"), (5, "source.lang"), (6, "source.lang")]),
+            // "embed_scope: A scope assigned to all text matched after the
+            //  match and before the escape."  "escape_captures: … Use capture
+            //  group 0 to apply a scope to the entire escape match."
+            ("embed_scope is the text between, and escape_captures 0 the whole escape",
+             &[&one("contexts:\n  main:\n    - match: '<'\n      scope: k.open\n      embed: inner\n      embed_scope: m.embedded\n      escape: '>'\n      escape_captures:\n        0: k.close\n  inner:\n    - match: 'a'\n      scope: k.a\n")],
+             "Doc", "<a>t\n", 0,
+             &[(0, "source.lang k.open"), (1, "source.lang m.embedded k.a"), (2, "source.lang k.close"), (3, "source.lang")]),
+            // The reference's own `pop: 1` + `embed:` example, from "Using pop
+            // with another action".
+            ("a pop: 1 + embed: leaves the context it fired from",
+             &[&one("contexts:\n  main:\n    - match: 'p'\n      push: para\n  para:\n    - meta_scope: m.para\n    - match: '<'\n      scope: k.open\n      pop: 1\n      embed: inner\n      embed_scope: m.embedded\n      escape: '>'\n  inner:\n    - match: 'a'\n      scope: k.a\n")],
+             "Doc", "p<a>t\n", 0,
+             &[(1, "source.lang k.open"), (2, "source.lang m.embedded k.a"), (3, "source.lang"), (4, "source.lang")]),
+            // "branch: Accepts the names of two or more contexts, which are
+            //  attempted in order. If a fail action is encountered, the
+            //  highlighting of the file will be restarted at the character
+            //  where the branch occurred, and the next context will be
+            //  attempted."
+            ("a branch takes its first reading",
+             &[&one(BRANCHING)], "Doc", "az\n", 0, &[(0, "source.lang k.first"), (1, "source.lang")]),
+            ("and the next one when that one fails",
+             &[&one(BRANCHING)], "Doc", "ab\n", 0, &[(0, "source.lang k.second"), (1, "source.lang")]),
+            // "fail: … If a fail action specifies a branch_point that was never
+            //  pushed on the stack, or has already been popped off of the
+            //  stack, it will have no effect."  Change 4: no effect is *no
+            //  effect* — the rule fires, scope and all, rather than stopping
+            //  the line.
+            ("a fail for a branch point nobody opened is a rule like any other",
+             &[&one("contexts:\n  main:\n    - match: 'a'\n      scope: k.a\n      fail: nobody\n    - match: 'b'\n      scope: k.b\n")],
+             "Doc", "ab\n", 0, &[(0, "source.lang k.a"), (1, "source.lang k.b")]),
+            ("and so is one whose branch point has been popped off",
+             &[&one("contexts:\n  main:\n    - match: '(?=a)'\n      branch_point: bp\n      branch: [only]\n    - match: 'b'\n      scope: k.b\n      fail: bp\n  only:\n    - match: 'a'\n      scope: k.a\n      pop: true\n")],
+             "Doc", "ab\n", 0, &[(0, "source.lang k.a"), (1, "source.lang k.b")]),
+            // "the corresponding pop pattern in the heredoc context refers to
+            //  this captured text with the \1 symbol"
+            ("a backreference reaches the push that opened the context",
+             &[&one(HEREDOC)], "Doc", "<<<EOT\nbody\nEOT;\nafter\n", 3, &[(0, "source.lang")]),
+            ("and does not close on somebody else's",
+             &[&one(HEREDOC)], "Doc", "<<<EOT\nEOF;\nafter\n", 2, &[(0, "source.lang m.heredoc")]),
+        ]);
+    }
+
+    /// A branch whose first reading fails, and a context to fall back to.
+    const BRANCHING: &str = "contexts:\n  main:\n    - match: '(?=a)'\n      branch_point: bp\n      branch: [first, second]\n  first:\n    - match: 'a'\n      scope: k.first\n    - match: '(?=z)'\n      pop: true\n    - match: '(?=b)'\n      fail: bp\n  second:\n    - match: 'a'\n      scope: k.second\n    - match: '(?=\\S)'\n      pop: true\n";
+
+    /// The reference's PHP heredoc, whose closing rule is a backreference to
+    /// the capture that opened it.
+    const HEREDOC: &str = "contexts:\n  main:\n    - match: '<<<(\\w+)'\n      push: heredoc\n  heredoc:\n    - meta_scope: m.heredoc\n    - match: '^\\1;'\n      pop: true\n";
+
+    /// The prototype, `with_prototype`, `apply_prototype` and variables.
+    #[test]
+    fn the_reference_on_prototypes_and_variables() {
+        let host = r#"%YAML 1.2
+---
+name: Host
+scope: source.host
+file_extensions: [host]
+version: 2
+contexts:
+  main:
+    - include: scope:source.guest
+      apply_prototype: true
+"#;
+        let plain_host = host
+            .replace("name: Host", "name: PlainHost")
+            .replace("source.host", "source.plainhost")
+            .replace("[host]", "[plainhost]")
+            .replace("      apply_prototype: true\n", "");
+        let guest = r#"%YAML 1.2
+---
+name: Guest
+scope: source.guest
+file_extensions: [guest]
+version: 2
+contexts:
+  prototype:
+    - match: 'p'
+      scope: k.guestproto
+  main:
+    - match: 'a'
+      scope: k.guest
+"#;
+        agrees(&[
+            // "You can do this by creating a context named prototype, it will
+            //  be included automatically at the top of every other context,
+            //  unless the context contains the meta_include_prototype key."
+            ("the prototype is in every context",
+             &[&one("contexts:\n  prototype:\n    - match: 'p'\n      scope: k.proto\n  main:\n    - match: 'x'\n      push: sub\n  sub:\n    - meta_scope: m.sub\n")],
+             "Doc", "xp\n", 0, &[(1, "source.lang m.sub k.proto")]),
+            ("except the ones that say otherwise",
+             &[&one("contexts:\n  prototype:\n    - match: 'p'\n      scope: k.proto\n  main:\n    - match: 'x'\n      push: sub\n  sub:\n    - meta_include_prototype: false\n    - meta_scope: m.sub\n")],
+             "Doc", "xp\n", 0, &[(1, "source.lang m.sub")]),
+            ("and it goes at the top, so it wins a tie",
+             &[&one("contexts:\n  prototype:\n    - match: 'a'\n      scope: k.proto\n  main:\n    - match: 'a'\n      scope: k.own\n")],
+             "Doc", "a\n", 0, &[(0, "source.lang k.proto")]),
+            // "This contains a list of patterns that will be inserted into
+            //  every context defined within JavaScript.sublime-syntax … it will
+            //  be always be inserted into every referenced context irrespective
+            //  of their meta_include_prototype key."
+            ("with_prototype ignores meta_include_prototype",
+             &[&one("contexts:\n  main:\n    - match: 'x'\n      push: sub\n      with_prototype:\n        - match: 'q'\n          scope: k.wproto\n  sub:\n    - meta_include_prototype: false\n    - meta_scope: m.sub\n    - match: 'a'\n      scope: k.a\n")],
+             "Doc", "xqa\n", 0, &[(1, "source.lang m.sub k.wproto"), (2, "source.lang m.sub k.a")]),
+            // "(and JavaScript, by transitivity)"
+            ("and reaches what the pushed context pushes",
+             &[&one("contexts:\n  main:\n    - match: 'x'\n      push: sub\n      with_prototype:\n        - match: 'q'\n          scope: k.wproto\n  sub:\n    - match: 'y'\n      push: deeper\n  deeper:\n    - meta_scope: m.deep\n    - match: 'a'\n      scope: k.a\n")],
+             "Doc", "xyqa\n", 0, &[(2, "source.lang m.deep k.wproto"), (3, "source.lang m.deep k.a")]),
+            // "If the key/value pair apply_prototype: true is added to the
+            //  include pattern, … then those patterns will also be included."
+            ("apply_prototype brings the other syntax's prototype",
+             &[host, guest], "Host", "ap\n", 0,
+             &[(0, "source.host k.guest"), (1, "source.host k.guestproto")]),
+            ("and without it the prototype stays behind",
+             &[&plain_host, guest], "PlainHost", "ap\n", 0,
+             &[(0, "source.plainhost k.guest"), (1, "source.plainhost")]),
+            // "Variables must be defined at the top level of the
+            //  .sublime-syntax file, and are referenced within regexes via
+            //  {{varname}}. Variables may themselves include other variables."
+            ("a variable inside a variable",
+             &[&one("variables:\n  ident: '[a-z]+'\n  call: '{{ident}}\\('\ncontexts:\n  main:\n    - match: '{{call}}'\n      scope: k.call\n")],
+             "Doc", "ab(\n", 0, &[(0, "source.lang k.call"), (2, "source.lang k.call")]),
+            // "Note that any text that doesn't match {{[A-Za-z0-9_]+}} won't be
+            //  considered as a variable, so regexes can still include literal
+            //  {{ characters."
+            ("a brace that is not a variable stays a brace",
+             &[&one("contexts:\n  main:\n    - match: 'a{2}'\n      scope: k.quant\n    - match: '\\{\\{-'\n      scope: k.braces\n")],
+             "Doc", "aa{{-\n", 0, &[(0, "source.lang k.quant"), (2, "source.lang k.braces")]),
+        ]);
+    }
+
+    /// What an `extends` carries down, and what it does not.
+    #[test]
+    fn the_reference_on_inheritance() {
+        let base = r#"%YAML 1.2
+---
+name: EBase
+scope: source.ebase
+file_extensions: [ebase]
+version: 2
+variables:
+  ident: '[a-z]+'
+contexts:
+  main:
+    - match: '{{ident}}'
+      scope: k.base
+"#;
+        let child = |name: &str, tail: &str| {
+            format!(
+                "%YAML 1.2\n---\nname: {name}\nscope: source.{}\nfile_extensions: [{}]\n\
+                 version: 2\nextends: EBase.sublime-syntax\n{tail}",
+                name.to_lowercase(),
+                name.to_lowercase()
+            )
         };
-        (of(1), of(2))
+        let plain = child("EChild", "");
+        let over = child("EOver", "contexts:\n  main:\n    - match: 'a'\n      scope: k.own\n");
+        let prepend = child(
+            "EPrepend",
+            "contexts:\n  main:\n    - meta_prepend: true\n    - match: 'a'\n      scope: k.own\n",
+        );
+        let append = child(
+            "EAppend",
+            "contexts:\n  main:\n    - meta_append: true\n    - match: 'a'\n      scope: k.own\n",
+        );
+        let revar = child("EVar", "variables:\n  ident: '[0-9]+'\n");
+        agrees(&[
+            // "A syntax using inheritance will inherit the variables and
+            //  contexts values from its parent syntax."
+            ("a child inherits the contexts and the variables",
+             &[base, &plain], "EChild", "ab\n", 0, &[(0, "source.echild k.base")]),
+            // "Contexts with the same name will override contexts from the
+            //  parent syntax."
+            ("a context of the child's own replaces the parent's",
+             &[base, &over], "EOver", "ab\n", 0,
+             &[(0, "source.eover k.own"), (1, "source.eover")]),
+            // "meta_prepend: true — all of the patterns in the extending syntax
+            //  will be inserted before those in the parent syntax."
+            ("meta_prepend puts the child's rules first",
+             &[base, &prepend], "EPrepend", "ab\n", 0,
+             &[(0, "source.eprepend k.own"), (1, "source.eprepend k.base")]),
+            // "meta_append: true — … inserted after to any existing rules from
+            //  a context with the same name in an ancestor syntax definition."
+            ("meta_append puts them last, so the parent's answer first",
+             &[base, &append], "EAppend", "ab\n", 0,
+             &[(0, "source.eappend k.base"), (1, "source.eappend k.base")]),
+            // "Thus, an extending syntax may change a variable from a parent
+            //  syntax, and all usage of the variable in the parent contexts
+            //  will use the overridden value."
+            ("the child's variable reaches the parent's own rules",
+             &[base, &revar], "EVar", "ab12\n", 0,
+             &[(0, "source.evar"), (2, "source.evar k.base")]),
+        ]);
     }
 
-    /// A version 1 capture that begins before the last one that applied gets
-    /// no scope at all — change 30.
+    /// "the highlighting engine will not rewind more than 128 lines when a fail
+    /// occurs" — and it is exactly 128.
     ///
-    /// The documentation's own example, `(?:(x)|(y))+` over `yx`, **states the
-    /// result the wrong way round**: it says the lower-numbered group loses its
-    /// scope, and ST 4206 drops the `y`. Reading the paragraph rather than
-    /// asking would have put the rule in backwards, which is the whole reason
-    /// `tools/sublime-oracle/probes/VerCaptureOrderV1.sublime-syntax` exists.
-    ///
-    /// The cursor is the last applied group's *start*, not its end: `((a)b)`
-    /// keeps its inner capture, and against the end it would not — which is
-    /// most captures in most definitions.
+    /// The number is documented rather than an implementation detail, which
+    /// makes it worth pinning to the line: 127 lines between the branch and the
+    /// `fail` still swaps the reading, and 128 does not. Everything above the
+    /// branch keeps the reading the parser had, which is what the bound is for
+    /// — a document where every line could be revised is a document that cannot
+    /// be coloured incrementally.
     #[test]
-    fn a_version_1_capture_that_goes_backwards_gets_no_scope() {
-        let (one, two) = at_both_versions(
-            "contexts:\n  main:\n    - match: '(?:(x)|(y))+'\n      captures:\n\
-             \x20       1: identifier.x\n        2: identifier.y\n",
-            "yx\n",
-        );
-        assert_eq!(one[0], "source.lang", "the `y` is behind the `x` group 1 took");
-        assert_eq!(one[1], "source.lang identifier.x");
-        assert_eq!(two[0], "source.lang identifier.y", "version 2 applies both");
-        assert_eq!(two[1], "source.lang identifier.x");
-
-        // Three groups, which the documentation does not reach: the cursor is
-        // carried from group to group, so `c` at column 0 is dropped after
-        // groups 1 and 2 have applied at columns 1 and 2.
-        let (one, two) = at_both_versions(
-            "contexts:\n  main:\n    - match: '(?:(a)|(b)|(c))+'\n      captures:\n\
-             \x20       1: identifier.a\n        2: identifier.b\n        3: identifier.c\n",
-            "cab\n",
-        );
-        assert_eq!(one[0], "source.lang");
-        assert_eq!(one[1], "source.lang identifier.a");
-        assert_eq!(one[2], "source.lang identifier.b");
-        assert_eq!(two[0], "source.lang identifier.c");
-
-        // And a nested capture is not a step backwards at either version.
-        let nested = "contexts:\n  main:\n    - match: '((a)b)'\n      captures:\n\
-                      \x20       1: outer.one\n        2: inner.two\n";
-        let (one, two) = at_both_versions(nested, "ab\n");
-        assert_eq!(one[0], "source.lang outer.one inner.two");
-        assert_eq!(one[1], "source.lang outer.one");
-        assert_eq!(one, two, "nesting is not what the gate is about");
-    }
-
-    /// One version 1 `push:` of several contexts clears their `clear_scopes`
-    /// added up, for the trigger token and for nothing after it — change 31.
-    ///
-    /// Both phases are asserted because they disagree: the trigger sees the
-    /// sum applied before either `meta_scope`, and the column after it sees
-    /// version 2's interleaving. ST answers both
-    /// (`probes/VerMultiClearV1.sublime-syntax`), and getting only the first
-    /// half right leaves every line after the push inside a scope the file
-    /// cleared.
-    #[test]
-    fn a_version_1_push_clears_the_sum_for_its_trigger_alone() {
-        let body = "contexts:\n  main:\n    - meta_content_scope: meta.main\n\
-                    \x20   - match: '[a-zA-Z0-9]+\\b'\n      scope: identifier\n\
-                    \x20     push:\n        - context2\n        - context3\n\
-                    \x20 context2:\n    - meta_scope: meta.ctx2\n    - clear_scopes: 1\n\
-                    \x20 context3:\n    - meta_scope: meta.ctx3\n    - clear_scopes: 1\n\
-                    \x20   - match: \\n\n      pop: true\n";
-        let (one, two) = at_both_versions(body, "abc 1\n");
-        assert_eq!(
-            one[0], "meta.ctx2 meta.ctx3 identifier",
-            "the two clears were added up and applied before either meta scope"
-        );
-        assert_eq!(
-            one[3], "source.lang meta.ctx3",
-            "and put back after the token, where the interleaved clears land"
-        );
-        assert_eq!(two[0], "source.lang meta.ctx3 identifier");
-        assert_eq!(two[3], "source.lang meta.ctx3");
-    }
-
-    /// A version 1 `embed:`'s escape text is outside the context that holds
-    /// it — change 32.
-    ///
-    /// Only the escape's own text: the column after it is back inside both
-    /// meta scopes, which is what says this is a pop and a re-push around the
-    /// token rather than the context ending early.
-    #[test]
-    fn a_version_1_embed_escape_is_outside_the_context_that_holds_it() {
-        let body = "contexts:\n  main:\n    - match: (?=')\n      push: context1\n\
-                    \x20 context1:\n    - meta_scope: meta.group\n\
-                    \x20   - meta_content_scope: meta.content\n\
-                    \x20   - match: \\'\n      scope: punctuation.begin\n\
-                    \x20     embed: embed\n      escape: \\'\n\
-                    \x20     escape_captures:\n        0: punctuation.end\n\
-                    \x20 embed:\n    - match: '[a-z]+'\n      scope: word\n";
-        let (one, two) = at_both_versions(body, "'abc'\n");
-        assert_eq!(one[4], "source.lang punctuation.end");
-        assert_eq!(
-            one[5], "source.lang meta.group meta.content",
-            "the context the embed fired from did not end at its escape"
-        );
-        assert_eq!(two[4], "source.lang meta.group meta.content punctuation.end");
-        assert_eq!(one[0], two[0], "and the opening quote is the same at both");
+    fn the_rewind_bound_is_the_documented_128_lines() {
+        let far = one("contexts:\n  main:\n    - match: '(?=a)'\n      branch_point: bp\n      branch: [first, second]\n  first:\n    - meta_scope: m.first\n    - match: 'a'\n      scope: k.first\n    - match: 'q'\n      scope: k.q\n      fail: bp\n  second:\n    - meta_scope: m.second\n    - match: 'a'\n      scope: k.second\n");
+        let set = set_of(&[&far]);
+        let reading = |gap: usize| {
+            let text = format!("a\n{}q\n", "n\n".repeat(gap));
+            rows_at(&set, "Doc", &text, 0)[0].clone()
+        };
+        assert_eq!(reading(0), "source.lang m.second k.second");
+        assert_eq!(reading(127), "source.lang m.second k.second", "127 lines is within the bound");
+        assert_eq!(reading(128), "source.lang m.first k.first", "128 is past it");
+        assert_eq!(reading(400), "source.lang m.first k.first");
     }
 
 }

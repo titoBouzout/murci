@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **thirty-two changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **thirty-three changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -23,9 +23,10 @@ files simply come out coloured worse or a line costs twice what it should.
 
 **What the fork is, in one sentence, because the copy of this list in
 `CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
-with the changes below — thirty-two of them at the last count, of which two are
-the difference between an editor and an editor that hangs, one is what a line of
-colouring costs, and the rest are what a definition is supposed to produce.
+with the changes below — thirty-three of them at the last count, of which three
+are the difference between an editor and an editor that hangs or falls over, one
+is what a line of colouring costs, and the rest are what a definition is supposed
+to produce.
 Every change site is marked `TEXT-EDITOR FORK`; grep is the diff, and the count
 here is the only place worth keeping one.
 
@@ -1473,13 +1474,44 @@ host embedding through an `embed_scope` never pushed all of it.
 
 `a_version_1_embed_escape_is_outside_the_context_that_holds_it` is the test.
 
-**Changes 30, 31 and 32 cost nothing, and the corpus does not move.** 584,426
+## 33. A refused `extends` leaves a syntax that can still be parsed — `syntax_set.rs`
+
+`resolve_extends` refuses inheritance in three cases: a parent that cannot be
+found or is circular, a parent of a different `version`, and multiple parents
+that do not share a base. The first path marks the child `hidden` and gives it
+an empty `main`, with the comment "so that `ParseState::new` won't panic if this
+syntax is still accessed". The other two warn, take the child out of
+`unresolved`, and carry on — so a definition that is *nothing but* an `extends`
+reached the set with no contexts at all, no `main` and no `__start`.
+`ParseState::new` indexes `context_ids()["__start"]`, so the first line of the
+first file that resolved to it took the process down.
+
+**It is a file the user writes.** `<install>/user/syntaxes/MyJava.sublime-syntax`
+holding one `extends: Packages/Java/Java.sublime-syntax` and no `version:` key
+is the whole reproduction: Java is one of the 172 definitions that declare
+version 2, the child is version 1 by omission, and the reference says the
+versions must match — it does not say the editor may fall over when they do not.
+`a_user_definition_whose_parent_is_another_version_still_opens` is the
+regression test and goes through `Syntaxes::load_from` with a real folder,
+because that is the path that reaches it.
+
+The fix is the one already written for the missing parent, applied to all three:
+the two refusals record the child in `broken`, and the pass at the end runs over
+`broken ∪ unresolved`. The child is hidden, gets an empty `main`, colours
+nothing, and the editor lives. The "parent was not found" warning stays with the
+syntaxes that is actually about.
+
+Found by the audit against the reference — the version rule under "Limitations",
+which is a sentence about what an author may write and turned out to be a
+sentence about what this crate does when they do not.
+
+**Changes 30 to 33 cost nothing, and the corpus does not move.** 584,426
 assertions, 0 failures, every folder still at zero — which is the finding as
-much as the fix: no file in upstream's corpus exercises any of the three, so
-nothing but the specification and ST could have found them. `make bench` over
-two runs is 52.4–52.5 / 46.4–46.6 / 30.9–31.3 µs per line (Rust / TypeScript /
-HTML) against 51.0–52.5 / 45.6–46.7 / 30.7–31.8 before them; the set loads in
-9.3–9.5 ms.
+much as the fix: no file in upstream's corpus exercises any of them, so nothing
+but the specification and ST could have found them. `make bench` over three runs
+is 51.3–52.5 / 46.4–46.9 / 30.9–31.5 µs per line (Rust / TypeScript / HTML)
+against 51.0–52.5 / 45.6–46.7 / 30.7–31.8 before them; the set loads in
+9.1–9.5 ms. The corpus runs whole in 37 s, plus 86 for the debug prefilter half.
 
 ## The plan of work
 
@@ -1570,6 +1602,11 @@ second implementation.
       `.tmTheme` selector with a doubled dot in it silently matches nothing
       today. `an_empty_component_of_a_scope_name_is_not_an_atom` is the repro.
 - [ ] **The `unIndentedLinePattern` spelling.** One line.
+- [ ] **Change 33 — a refused `extends` leaves an unparseable syntax.** The
+      smallest of all of these and the only one that is a crash: two lines in
+      `resolve_extends` and a pass that already exists for the missing-parent
+      case. Upstream wrote that guard and its comment says exactly why; the two
+      other refusals were simply not routed through it.
 - [ ] **Changes 30, 31 and 32 — the three ungated version 1 behaviours.** One
       PR, or three; they are independent and each is a documented sentence with
       ST's answer beside it. Upstream gates the other three of Compatibility's
@@ -1804,13 +1841,48 @@ it is the only source left at all.
       **The corpus does not move**: 584,426 assertions, 0 failures, before and
       after. No file in it exercises any of the three, which is what an audit
       against the specification is for — it finds what no test file does.
-- [ ] **Take the rest of the reference a section at a time** — `match`, `push`,
-      `pop`, `set`, `embed`/`escape`, `branch`/`fail`, `with_prototype`,
-      `meta_scope`/`meta_content_scope`, `clear_scopes`, `captures`, `variables`,
-      inheritance — and for each statement that reads as a *rule*, find the code
-      that implements it and the test that pins it. Where there is no test, write
-      one from the sentence, and quote the sentence in it. That is what makes it an
-      audit rather than an opinion.
+- [x] **The rest of the reference, a section at a time.** Done, and it is five
+      tests in `src/syntax/sublime.rs` — `the_reference_on_finding_a_match`,
+      `…_on_meta_scopes_and_clear_scopes`, `…_on_the_actions`,
+      `…_on_prototypes_and_variables`, `…_on_inheritance` — plus
+      `the_rewind_bound_is_the_documented_128_lines`. Around forty cases, each
+      quoting the sentence it is about and asserting the columns that sentence
+      decides: which pattern of a context answers and where an `include` puts
+      one; what `meta_scope`, `meta_content_scope` and `clear_scopes` do; every
+      action and what `pop:` does to each; the prototype, `with_prototype`,
+      `apply_prototype` and variables; and what an `extends` carries down.
+      `agrees` reports *all* the disagreements rather than the first, which is
+      what makes a run of it worth doing after a parser change.
+
+      **The parser answers as the reference says in every one of them.** Two
+      things came out of it anyway:
+
+      - **A crash, from a file the user writes** — change 33. The version rule
+        under "Limitations" reads as a sentence about what an author may write,
+        and turned out to be a sentence about what this crate does when they do
+        not: a refused `extends` left a syntax with no `main`, and
+        `ParseState::new` panicked on it.
+      - **Two silent holes in the harness**, both of which made a passing case
+        meaningless until they were fixed. `rows_at` read `ops` without the
+        `replayed` corrections, so a `fail` four lines down looked like it did
+        nothing — the editor's own bug of a year ago, rebuilt by accident in a
+        test helper. And two branch cases popped the context holding the `fail`
+        before the `fail` could fire, so they were passing on a rule that was
+        never reached. A case that passes for the wrong reason is worse than no
+        case, and the way both were caught was breaking a case on purpose to see
+        the harness report it.
+
+      What is left of this item is the *unwritten* half: the reference is silent
+      on interaction order, which is where every one of changes 6, 7, 17, 21, 23
+      and 25 lived, and no reading of it will produce those. `make oracle` is
+      the only way to ask.
+- [x] **A misplaced meta pattern is a meta pattern all the same.** "Meta
+      patterns must be listed first in the context, before any match or include
+      patterns" is a *must* with no stated consequence, so ST was asked:
+      `probes/VerLateMeta.sublime-syntax` puts a `meta_scope` after a match
+      pattern, and ST applies it — on the trigger and on the content. So does
+      this. The case is in `the_reference_on_meta_scopes_and_clear_scopes`, with
+      ST's answer named in it, since nothing in the reference says so.
 - [ ] **#684's premise is unprobed** and no longer urgent, since Batch File is 0:
       whether ST collapses a rule `scope:` that re-states an atom it is unwinding.
       One probe if that PR ever matters to us.
@@ -1886,6 +1958,7 @@ least once.
 | A rewind re-emits everything the trigger emitted | `handle_fail`, `lookahead_unwind_ops` | Adding an op to the trigger's initial phase in `push_meta_ops` and not to the two places `handle_fail` re-emits it by hand. `ops_snapshot_len` is taken *before* that phase runs, so anything it emits is truncated away and has to be put back; the `pop: N` unwinding was missing from both lists and the parser's own stack and its ops disagreed for the rest of the file — change 26 |
 | A branch that ran out gives the position back, on any line | `skipped_branches`, `ReplayRequest::skip` | Advancing one character past the lookahead. It is upstream's step and it lands inside the token the parent context was about to match; change 19 stopped doing it on the line the branch started on and change 27 stopped doing it inside the replay. Two arms, one rule |
 | A replay does not nest | `replay_pending`, `run_replays` | Letting a `fail` inside a replay start a replay of its own. Two loops over the same buffered lines, last-write-wins, and the abandoned alternative is the one that survives — change 24 |
+| A syntax that reached the set can be parsed at all | the refusal paths in `resolve_extends` | Leaving a child whose `extends` was refused without a `main`. Nothing in the shipped set can reach it and no test that loads the set would have noticed; the user's own `syntaxes/` folder reaches it with one file and two lines, and `ParseState::new` panics — change 33 |
 | A version 1 file gets version 1's answers | the `version` reads in `parser.rs`, `build_capture_ops`, `summed_push_clear`, `exec_escape` | Dropping a gate on a re-vendor. It fails in the direction nobody looks: the file gets version 2's *better* behaviour, no assertion anywhere fails, and the definition — written against ST, which does the older thing — is coloured to a contract its author never had. Three of the six were like that until the documentation's examples were run at both versions — changes 30, 31, 32 |
 | A branch point's liveness is asked one way | `branch_point_is_live` | Asking it inline again. It was asked in six places, four of them wrong, and a `fail:` after certain pops silently did nothing — change 20 |
 
@@ -1976,7 +2049,7 @@ above carries a corpus number and a probe rather than a passing suite.
    vendor/syntect` swept several hundred fingerprint files into a commit.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the thirty-two changes **by hand**, reading them out of this file. By
+3. Re-apply the thirty-three changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because

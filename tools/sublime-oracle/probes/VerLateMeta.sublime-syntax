@@ -1,0 +1,22 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: "Meta patterns must be listed first in the context, before
+# any match or include patterns." The reference says must; it does not say what
+# happens when a definition does not. This one puts a `meta_scope` after a match
+# pattern. If ST applies it, `a` comes out `source.verlatemeta m.late k.a`; if it
+# ignores the misplaced meta pattern, `source.verlatemeta k.a`; if it refuses the
+# definition, the panel stays `text.plain`.
+name: VerLateMeta
+scope: source.verlatemeta
+file_extensions: [verlatemeta]
+version: 2
+contexts:
+  main:
+    - match: 'x'
+      push: sub
+  sub:
+    - match: 'a'
+      scope: k.a
+    - meta_scope: m.late
+    - match: 'z'
+      pop: true

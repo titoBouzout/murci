@@ -827,6 +827,10 @@ impl SyntaxSetBuilder {
 
         // Track which syntaxes need extends resolution
         let mut unresolved: HashSet<usize> = HashSet::new();
+        // TEXT-EDITOR FORK: change 33 — the syntaxes whose `extends` was
+        // refused for a reason other than a missing parent. See the pass at
+        // the end that gives them a `main`.
+        let mut broken: HashSet<usize> = HashSet::new();
         for (i, sd) in syntax_definitions.iter().enumerate() {
             if !sd.extends.is_empty() {
                 unresolved.insert(i);
@@ -905,6 +909,10 @@ impl SyntaxSetBuilder {
                          extends will not be applied",
                         syntax_definitions[child_idx].name
                     ));
+                    // TEXT-EDITOR FORK: change 33. A refused `extends` leaves a
+                    // syntax that cannot be parsed, and this said so and walked
+                    // away. See `broken` below.
+                    broken.insert(child_idx);
                     unresolved.remove(&child_idx);
                     syntax_roots.insert(child_idx, child_idx);
                     made_progress = true;
@@ -923,6 +931,8 @@ impl SyntaxSetBuilder {
                          extends will not be applied",
                         syntax_definitions[child_idx].name
                     ));
+                    // TEXT-EDITOR FORK: change 33, the other refusal.
+                    broken.insert(child_idx);
                     unresolved.remove(&child_idx);
                     syntax_roots.insert(child_idx, child_idx);
                     made_progress = true;
@@ -1160,8 +1170,28 @@ impl SyntaxSetBuilder {
             }
         }
 
-        if !unresolved.is_empty() {
-            for idx in &unresolved {
+        // TEXT-EDITOR FORK: change 33. Every syntax whose `extends` was
+        // refused, not only the ones whose parent could not be found.
+        //
+        // The two version/base refusals above take the child out of
+        // `unresolved` and carry on, so it reached the set with whatever
+        // contexts it declared itself — which for a definition that is
+        // *nothing but* an `extends` is none at all, no `main` and no
+        // `__start`. `ParseState::new` indexes `context_ids()["__start"]`, so
+        // the first line of the first file that resolved to it took the
+        // process down.
+        //
+        // It is a file the user writes: `<install>/user/syntaxes/MyJava.
+        // sublime-syntax` extending Sublime's Java without repeating its
+        // `version: 2` is the whole of it, and Java is one of the 172
+        // definitions that declare 2. The reference says the versions must
+        // match; it does not say the editor may fall over when they do not.
+        // `a_user_definition_whose_parent_is_another_version_still_opens` is
+        // the regression test, from the user's folder rather than from a
+        // builder, because that is the path that reaches it.
+        let broken: BTreeSet<usize> = broken.union(&unresolved).copied().collect();
+        if !broken.is_empty() {
+            for idx in &broken {
                 let syntax = &mut syntax_definitions[*idx];
                 let e = &syntax.extends;
                 let extends_str = if e.is_empty() {
@@ -1169,10 +1199,12 @@ impl SyntaxSetBuilder {
                 } else {
                     e.join(", ")
                 };
-                warnings.push(format!(
-                    "syntax '{}' extends '{}' but parent was not found or has circular dependency",
-                    syntax.name, extends_str,
-                ));
+                if unresolved.contains(idx) {
+                    warnings.push(format!(
+                        "syntax '{}' extends '{}' but parent was not found or has circular dependency",
+                        syntax.name, extends_str,
+                    ));
+                }
                 // Mark broken syntaxes as hidden so they won't be found by
                 // name/extension lookups and won't cause panics when used.
                 syntax.hidden = true;
