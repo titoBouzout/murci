@@ -1153,11 +1153,63 @@ have one, and none is in their tracker.
       closing backtick cannot match `done{{cmd_break}}` with the backtick
       visible; ST reads it as the keyword because an `escape` ends the text the
       embedded syntax sees, which `` `done` `` on its own settles.
-- [ ] **And then the singles**: C# 7 (the `parens` cascade's remainder), and one
-      each in Markdown and Python — PHP's went with change 17 and Haskell's with
-      change 21. Haskell's came with
-      a scope-stack divergence, which is why it went first. Markdown's is a
-      link reference definition that should survive a blank line.
+- [ ] **C#'s 7 and Markdown's 1 are what is left, and both were taken apart
+      without being fixed.** Python's went with change 23, PHP's with change 17,
+      Haskell's with change 21. Two probes were added for these
+      two — `csharp_tuple_type` and `markdown_link_def` — so what ST does is on
+      record whoever picks them up.
+
+      **C#: the cascade reaches the right alternative and the replay loses it.**
+      `syntax_test_scope_C#7.cs:620` is a tuple *type* declared across four
+      lines; ST (probe) has `meta.sequence.tuple.cs` over all of it, and we come
+      out `meta.cast.cs meta.group.cs`. Traced: the `parens` branch point does
+      cascade — `fail: parens` takes it through alternatives 1, 2, 3 and 4, and
+      **alternative 4 is `paren-tuple-type` and never fails**, which is the
+      right reading. What loses it is the replay. The fail that takes
+      alternative 4 fires *while an earlier alternative's replay is re-parsing
+      a buffered line*, so two enclosing replay loops are still iterating the
+      same `pending_lines`; they carry on after the inner one has finished and
+      re-emit corrections for lines the inner replay had already corrected.
+      Corrections are keyed by line and the last one wins, so alternative 3's
+      reading overwrites alternative 4's.
+
+      **The obvious fix makes it worse.** Marking the outer loops superseded
+      when a replay runs inside a replay, and breaking out of them, does put
+      alternative 4's corrections last — and C#'s folder went from seconds to
+      past the corpus budget, so it was killed and reverted (the rule in
+      CLAUDE.md). Whatever the shape of the fix is, it is inside the nested
+      replay and it needs a bound.
+
+      **This is upstream's replay-arbitration cluster** (#655 – #663, #666,
+      #681 – #690), which "Not ours, confirmed" below says to leave alone while
+      it is still moving. Worth re-reading that decision when their chain lands
+      rather than carrying a fix of our own here.
+
+      **Markdown: we differ on what a `fail` does to text already coloured.**
+      `syntax_test_markdown.md:3294` is the blank line after an unterminated
+      link title. ST (probe `markdown_link_def`) puts the termination scope
+      `invalid.illegal.non-terminated.link-title.markdown` at the *end of the
+      line before* it, and gives the blank line
+      `text.html.markdown meta.link.reference.def.markdown` — the definition
+      survives it. We agree about the termination and disagree about the blank
+      line: `link-def-attr`'s `- match: $` fires at `line.len()` of the line
+      before, past the newline that `link-title-common`'s `- match: $\n?` took
+      with it, so its branch point is one line early and the `fail` that
+      unwinds it pops the definition before the blank line rather than after.
+
+      **A guard for that was tried and is not worth carrying**: refusing to
+      match at a position past the consumed newline does move the branch point
+      onto the blank line, and changes nothing measurable — Markdown stayed at
+      1 of 25,936 and 2m52s. The pop then lands at column 0 of the blank line
+      instead, which the harness reads the same way. Reverted: no number, real
+      risk.
+
+      **What it would take.** ST's answer is only consistent with a `fail`
+      whose alternative *assigns no scopes* leaving the text it rewinds over
+      coloured as it was — `link-title-termination` has a `meta_scope` and shows
+      up, `immediately-pop2` has none and nothing changes. Our model re-parses
+      the span instead. That is a different contract for the replay, not a bug
+      in it, and it wants ST asked directly before anybody builds it.
 
 ### The upgrade, when upstream's chain lands
 

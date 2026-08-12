@@ -499,6 +499,77 @@ def regexp_modes():
     return {"regexp": regexp, "nested": nested, "python": python}
 
 
+
+def markdown_link_def():
+    """What a blank line after an unterminated link title belongs to.
+
+    `[//]: # (testing` opens a link reference definition whose title is never
+    closed. `link-title-common` ends the line with `- match: $\\n?` — the
+    newline goes with it — and branches; the continuation fails on the blank
+    line, so the title terminates there. What is then in force *on the blank
+    line* is the question: `link-def-attr` is below the title and branches on
+    `$` of its own, and where that branch point sits decides whether the blank
+    line is still inside `meta.link.reference.def.markdown`.
+
+    `syntax_test_markdown.md:3294` says it is, and it is the only assertion
+    that file fails. The rows here are the four lines of it, so ST answers for
+    each one rather than for the one we think is interesting.
+    """
+    text = "[//]: # (testing\nblah\n\ntext\n"
+    jobs = {}
+    for row in range(4):
+        jobs["row%d" % row] = {
+            "syntax": "Packages/Markdown/Markdown.sublime-syntax",
+            "text": text,
+            "row": row,
+        }
+    scoped("markdown_link_def", jobs)
+    return {"text": text}
+
+
+def csharp_tuple_type():
+    """Whether a tuple type declared across lines is a tuple or a cast.
+
+    `syntax_test_scope_C#7.cs:620` onwards is one construct spread over four
+    lines — a tuple *type* in a declaration:
+
+        (
+            string Alpha,
+            MyString Beta
+        ) namedLetters = ("a", "b");
+
+    `parens` is a six-alternative branch point with `fail: parens` cascading
+    through it, and `paren-tuple-type` is not the first of them. We come out
+    `meta.cast.cs meta.group.cs` where the corpus wants
+    `meta.sequence.tuple.cs`, which is the whole of C#'s remaining seven
+    failures. The rows are each line of the construct, plus the single-line
+    form that already parses correctly, so the answer says where the two
+    diverge rather than only that they do.
+    """
+    text = (
+        "class K\n"
+        "{\n"
+        "    void M()\n"
+        "    {\n"
+        "        (\n"
+        "            string Alpha,\n"
+        "            MyString Beta\n"
+        "        ) namedLetters = (\"a\", \"b\");\n"
+        "        (int foo, string bar) inline = (1, \"x\");\n"
+        "    }\n"
+        "}\n"
+    )
+    jobs = {}
+    for row in range(4, 9):
+        jobs["row%d" % row] = {
+            "syntax": "Packages/C#/C#.sublime-syntax",
+            "text": text,
+            "row": row,
+        }
+    scoped("csharp_tuple_type", jobs)
+    return {"text": text}
+
+
 def run():
     """Environment, then every syntax test this installation can actually run.
 
@@ -517,6 +588,8 @@ def run():
     guarded("pep723-input", pep723)
     guarded("shellscript-input", shellscript)
     guarded("regexp-modes-input", regexp_modes)
+    guarded("markdown-link-def-input", markdown_link_def)
+    guarded("csharp-tuple-type-input", csharp_tuple_type)
     guarded("probe-inputs", probes)
     run_tests("probes", sorted(sublime.find_resources("*.probe")))
     run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))
