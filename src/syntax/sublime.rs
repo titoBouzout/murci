@@ -1632,6 +1632,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
                 "// TEXT-EDITOR FORK: the included context goes on first,",
             ),
+            (
+                "the captures being narrowed once the variables are final",
+                include_str!("../../vendor/syntect/src/parsing/yaml_load.rs"),
+                "fn filter_captures_to_consuming_groups",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1655,7 +1660,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 16,
+            marked >= 18,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -2774,6 +2779,102 @@ contexts:
         assert!(
             seen.iter().any(|s| s.contains("keyword.up")),
             "the line stopped at the fail: {seen:?}"
+        );
+    }
+
+    /// A `captures:` mapping survives a variable that only exists in the parent.
+    ///
+    /// `parse_captures` used to narrow a mapping to the groups that consume,
+    /// there and then, while reading the YAML — but a syntax that `extends`
+    /// another is read before its parent's variables have been merged in, and
+    /// an unknown variable resolves to the empty string. So a rule whose whole
+    /// regex is `{{something_the_parent_defines}}` was measured against `""`,
+    /// found to have no capture groups at all, and had every one of its
+    /// captures dropped. `re_resolve_all_regexes` then put the *regex* right
+    /// and could not put the captures back, because the mapping they were
+    /// narrowed from no longer existed.
+    ///
+    /// Both places it can happen are here: a `captures:` on a plain match, and
+    /// the `escape_captures:` of an `embed`. Rails' HTML is the real file — it
+    /// extends Sublime's HTML for `{{script_content_begin}}` and
+    /// `{{script_content_end}}`, and every `<!--` and `-->` wrapping a
+    /// `<script>` lost its comment scopes, along with the whitespace the
+    /// embedded source is supposed to keep.
+    #[test]
+    fn a_capture_survives_a_variable_that_belongs_to_the_parent() {
+        let set = set_of(&[
+            r#"%YAML 1.2
+---
+name: Base
+scope: source.base
+file_extensions: [base]
+variables:
+  tail: '(\s*)(-->)'
+contexts:
+  main:
+    - match: '{{tail}}'
+      captures:
+        1: meta.space.base
+        2: keyword.end.base
+"#,
+            r#"%YAML 1.2
+---
+name: Guest
+scope: source.guest
+hidden: true
+contexts:
+  main:
+    - match: '\w+'
+      scope: variable.other.guest
+"#,
+            r#"%YAML 1.2
+---
+name: Child
+scope: source.child
+file_extensions: [child]
+
+extends: Base.sublime-syntax
+
+contexts:
+  main:
+    - match: '<'
+      embed: scope:source.guest
+      embed_scope: source.guest.embedded
+      escape: '{{tail}}'
+      escape_captures:
+        1: source.guest.embedded
+        2: keyword.end.child
+    - match: '{{tail}}'
+      captures:
+        1: meta.space.child
+        2: keyword.end.child
+"#,
+        ]);
+        // The parent, which resolves its own variable, was never affected.
+        let base = scopes(&set, "Base", "a -->\n");
+        assert!(
+            base.iter().any(|s| s.contains("keyword.end.base")),
+            "the parent lost its own captures: {base:?}"
+        );
+        // The child, whose regex is only a name the parent gives meaning to.
+        let child = scopes(&set, "Child", "a -->\n");
+        assert!(
+            child.iter().any(|s| s.contains("keyword.end.child")),
+            "a capture was dropped against the unresolved regex: {child:?}"
+        );
+        assert!(
+            child.iter().any(|s| s.contains("meta.space.child")),
+            "the whitespace capture was dropped too: {child:?}"
+        );
+        // And the same mapping on an `embed`'s escape.
+        let escaped = scopes(&set, "Child", "<b -->\n");
+        assert!(
+            escaped.iter().any(|s| s.contains("variable.other.guest")),
+            "the embed did not reach the guest: {escaped:?}"
+        );
+        assert!(
+            escaped.iter().any(|s| s.contains("keyword.end.child")),
+            "an escape_capture was dropped against the unresolved regex: {escaped:?}"
         );
     }
 

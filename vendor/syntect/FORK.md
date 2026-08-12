@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **thirteen changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **fourteen changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -26,9 +26,9 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus is at **99.95%** — 245 of 535,011
-assertions failing, 36 of 43 folders perfect, no file diverging. It was 99.23%
-before changes 6–9 and 1,003 failing before changes 10–13. Java has no number at
+**Where the number stands:** the corpus is at **99.97%** — 169 of 535,011
+assertions failing, 38 of 43 folders perfect, no file diverging. It was 99.23%
+before changes 6–9 and 1,003 failing before changes 10–14. Java has no number at
 all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
 Markdown used to be the other half of that and is not any more.
 
@@ -609,6 +609,43 @@ regression test — a guest syntax whose prototype and whose `main` both match t
 same `|`, read directly and through a host's `apply_prototype` include — and
 without the fix the host's reading gives the context's rule.
 
+## 14. A `captures:` mapping survives a variable that belongs to the parent — `yaml_load.rs`, `syntax_set.rs`
+
+A scope on a capture group inside a lookaround is never applied, so `parse_captures`
+narrowed each mapping to the groups that *consume* — using the regex, there and
+then, while reading the YAML. That is too early for anything that `extends`.
+A child is read before `resolve_extends` has merged the parent's variables in,
+and `resolve_variables` gives an unknown variable the **empty string**: a rule
+whose whole regex is `{{something_the_parent_defines}}` was measured against
+`""`, found to have no capture groups at all, and had every one of its captures
+thrown away. `re_resolve_all_regexes` then rebuilt the *regex* from the merged
+variables and could not put the captures back, because the mapping they were
+narrowed from no longer existed.
+
+So the narrowing moves to the one moment it can be right about:
+`filter_captures_to_consuming_groups`, run over every syntax in
+`SyntaxSetBuilder::build` after `resolve_extends`, when the regexes are final.
+It covers both places a mapping lives — a `captures:` on a match, and an
+`embed`'s `escape_captures:`. It costs one parse of each regex that has
+captures, at build time, which is where it was already being paid.
+
+**Rails' HTML and ASP are the files.** Both extend Sublime's HTML for
+`{{script_content_begin}}` and `{{script_content_end}}` — the patterns that let
+a `<script>` body be wrapped in `<!-- -->` for historical reasons — and both
+lost every scope those rules hand out: the comment punctuation around the
+script, and the whitespace capture that keeps the embedded source's own scope
+across the boundary.
+
+**Rails 23 → 0, ASP 71 → 18.** The corpus is 169 of 535,011 with it, and the
+folder-by-folder sweep moved nothing else. `make bench` 49.6 / 45.0 / 31.3 µs
+per line against 51.0 / 45.6 / 31.4 — the change is at build time and costs a
+line nothing.
+
+`a_capture_survives_a_variable_that_belongs_to_the_parent` is the regression
+test: a parent that defines the variable, a child whose match and whose embed
+escape are nothing but that variable's name, and both mappings gone without the
+fix.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -715,11 +752,12 @@ have one, and none is in their tracker.
       *shape* and not their count for the same reason.
 - [x] **Rails 88 → 23**, and the 65 that went were HAML's, all one construct:
       change 13, an applied prototype read before the context it is applied to.
+- [x] **Rails is at zero.** The 23 left in `syntax_test_rails.html.erb` were
+      change 14, and they took 53 of ASP's with them: both syntaxes extend
+      Sublime's HTML, and both were losing the captures of a rule made entirely
+      of a variable the parent defines.
 - [ ] **Then the rest**, none of it looked at since the corrections landed:
-      Rails' remaining 23 — all in `syntax_test_rails.html.erb`, and the two
-      printed are a `-->` inside a `<script>` that should stay HTML comment and
-      does not — ASP 71, Markdown 48, Haskell 43, Python 33, ShellScript 19, C#
-      7, PHP 1.
+      Markdown 48, Haskell 43, Python 33, ShellScript 19, ASP 18, C# 7, PHP 1.
 
 ### The upgrade, when upstream's chain lands
 

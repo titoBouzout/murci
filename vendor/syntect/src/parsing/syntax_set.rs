@@ -647,9 +647,17 @@ impl SyntaxSetBuilder {
         } = self;
 
         // Extends resolution phase: merge parent contexts/variables into children
-        let (syntax_definitions, extends_warnings) =
+        let (mut syntax_definitions, extends_warnings) =
             Self::resolve_extends(syntax_definitions, &path_syntaxes, lines_include_newline);
         warnings.extend(extends_warnings);
+
+        // TEXT-EDITOR FORK: and only now are the regexes final, so only now can
+        // a `captures:` mapping be narrowed to the groups that consume. Doing
+        // it while reading the YAML measures a child's regex before its
+        // parent's variables exist — see `parse_captures`.
+        for syntax in &mut syntax_definitions {
+            crate::parsing::yaml_load::filter_captures_to_consuming_groups(syntax);
+        }
 
         let mut syntaxes = Vec::with_capacity(syntax_definitions.len());
         let mut all_context_ids = Vec::new();
