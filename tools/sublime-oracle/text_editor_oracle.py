@@ -453,6 +453,52 @@ def shellscript():
             "bash_parens": bash_parens, "bash_bare": bash_bare}
 
 
+def regexp_modes():
+    """Where `source.regexp` goes when a regex group switches x-mode.
+
+    `RegExp (Basic)` opens a group with `push: [group-body,
+    maybe-unexpected-quantifiers, group-start]` and then, on `(?x:` or `(?-i:`,
+    fires `pop: 3` + `set: [group-body*, maybe-unexpected-quantifiers]` into a
+    target carrying `clear_scopes: 1`. Two things go wrong on that and only the
+    second costs an assertion:
+
+    - `syntax_test_regexp.re:397` (`(?x:[ ] )`) produces ops the scope stack
+      cannot apply — `pop of 4 with 3 on the stack` — while passing every one of
+      its assertions, so nothing in the harness has ever reported it;
+    - `syntax_test_python_strings.py:1633`, the same construct embedded in a
+      Python raw string, loses `source.regexp` by the time the outer group
+      closes, which is the one assertion Python fails.
+
+    What the clear is *for* is the question: which atom ST takes off when
+    `group-body` is entered, and whether it is the same one on a `pop: 3 + set:`
+    as on the first `push:`. The columns say it; the definition does not.
+    """
+    regexp = "(?x:[ ] )\n"
+    nested = "(?ix:some text(?-i:hello))(?iLmsux)(?a)foo\n"
+    python = "match = re.search(r\'\'\'(?ix:some text(?-i:hello))(?iLmsux)(?a)foo\'\'\', line)\n"
+    scoped(
+        "regexp_modes",
+        {
+            "xmode": {
+                "syntax": "Packages/Regular Expressions/RegExp.sublime-syntax",
+                "text": regexp,
+                "row": 0,
+            },
+            "nested": {
+                "syntax": "Packages/Regular Expressions/RegExp.sublime-syntax",
+                "text": nested,
+                "row": 0,
+            },
+            "in_python": {
+                "syntax": "Packages/Python/Python.sublime-syntax",
+                "text": python,
+                "row": 0,
+            },
+        },
+    )
+    return {"regexp": regexp, "nested": nested, "python": python}
+
+
 def run():
     """Environment, then every syntax test this installation can actually run.
 
@@ -470,6 +516,7 @@ def run():
     guarded("environment", environment)
     guarded("pep723-input", pep723)
     guarded("shellscript-input", shellscript)
+    guarded("regexp-modes-input", regexp_modes)
     guarded("probe-inputs", probes)
     run_tests("probes", sorted(sublime.find_resources("*.probe")))
     run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))

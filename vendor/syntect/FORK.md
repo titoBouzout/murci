@@ -1155,17 +1155,48 @@ headroom left to find bugs in, which makes the specification the next best sourc
       front of the user, and it should be judged against a number rather than left
       as a note.
 
-- [ ] **`Regular Expressions` diverges and costs nothing**, which is why it went
-      unnoticed: `syntax_test_regexp.re` passes all 2,722 of its assertions and
-      still produces 3 ops the scope stack cannot apply, the first at line 397
-      (`(?x:[ ] )`) — `pop of 4 with 3 on the stack`. **Not new, and today made
-      it smaller**: `dea6ab9` this morning had 18 ops there, first symptom
-      `clear of 1 with 0 on the stack`; `4a88c46` and now have 3. `RegExp
-      (Basic)`'s
-      `group-body` and `group-body-extended` both carry `clear_scopes: 1` and
-      the mode switches fire `pop: 3 + set:`, so it is change 6's shape rather
-      than change 21's, and the sweeps only ever grepped for assertion counts —
-      which is the other finding: **grep the divergence line too.**
+- [ ] **An `extends` pushes its parent's scope as well as its own, and should
+      not.** This is one bug behind two symptoms, and ST settled it
+      (`tools/sublime-oracle`, the `regexp_modes` probe):
+
+      - `Regular Expression` extends `RegExp (Basic)` and comes out
+        `source.regexp source.regexp.basic` where ST has `source.regexp` alone;
+      - `Zsh` extends `Bash` and comes out `source.shell.zsh source.shell.bash`
+        where ST has `source.shell.zsh` alone (the `shellscript` probe, and
+        visible in every trace taken today).
+
+      **What it costs.** `syntax_test_regexp.re` produces 3 ops the scope stack
+      cannot apply — the first at line 397, `(?x:[ ] )`, `pop of 4 with 3 on the
+      stack` — while passing all 2,722 of its assertions, which is why it went
+      unnoticed. The extra atom is carried at columns 0–3 and then over-popped
+      away, and the same over-pop is **Python's last failing assertion**:
+      `syntax_test_python_strings.py:1633` loses `source.regexp` at the close of
+      `(?ix: … )`. Fix the duplicate and both should go.
+
+      **Not new, and today made it smaller**: `dea6ab9` had 18 ops there with
+      the first symptom `clear of 1 with 0 on the stack`; `4a88c46` and now have
+      3.
+
+      **What has been ruled out.** The obvious cause is not it:
+      `add_initial_contexts` strips a leading `top_level_scope` from `main`'s
+      `meta_content_scope` only when it is the *child's*, so the parent's
+      looked like the leak — but removing a leading parent scope before the
+      `resolve_extends` re-run changes nothing, checked with the build script
+      forced to re-run (see below). So the second scope arrives by another path
+      in the extends merge; `__start`, `__main` and the merged `main` are the
+      three places to instrument next.
+
+      **And the trap that costs an hour**: `build.rs` declares
+      `rerun-if-changed` on itself and `.syntaxes/stamp` only, so a change in
+      `vendor/syntect` that affects how the *set is built* does not reach the
+      compiled dump. `touch build.rs` before measuring anything in
+      `syntax_set.rs` or `yaml_load.rs`. Parser changes are unaffected — they
+      run against the dump rather than making it.
+
+      The other finding is about the sweep, not the parser: it greps the
+      assertion counts and never the divergence line, which is how a corpus with
+      two divergences was recorded as having one. **Grep the divergence line
+      too.**
 
 ### Not ours, confirmed
 
