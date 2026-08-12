@@ -608,8 +608,9 @@ pub struct SyntaxRules {
 //
 // One line to fix, in their struct, and not ours to fix: this fork carries a
 // patch when the alternative is an editor that hangs, and the cost of not
-// having this is that `#define FOO {` opens a block. Sent upstream instead —
-// see `vendor/syntect/FORK.md`, Phase 2.
+// having this is that `#define FOO {` opens a block. To go upstream rather
+// than into the fork — see `vendor/syntect/FORK.md`, "What is ours to send
+// upstream", where it is still unsent.
 
 /// The two lines the indent of a new line is worked out from.
 ///

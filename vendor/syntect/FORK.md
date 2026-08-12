@@ -35,7 +35,7 @@ it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
 **Where the number stands:** the corpus runs **whole**, in 37 seconds, and
-**every assertion in it passes** — 584,426 of 584,426, all 45 folders, all 207
+**every assertion in it passes** — 584,426 of 584,426, all 46 folders, all 207
 files, with **nothing diverging from the parser's scope stack**. The last
 divergence was `Regular Expressions`' `syntax_test_regexp.re` — 18 ops at
 `dea6ab9`, 3 after change 21, 4 after change 22, 0 after change 23, which is the
@@ -1413,10 +1413,10 @@ the numbers live beside it.
 
 | | |
 |---|---|
-| the corpus | **0 of 584,426** assertions fail, in one whole run, with no scope-stack divergence anywhere. All 45 folders, all 207 files |
+| the corpus | **0 of 584,426** assertions fail, in one whole run, with no scope-stack divergence anywhere. All 46 folders, all 207 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
 | `make conformance`, whole | **37 s**, plus 86 s for the debug prefilter half. Nothing is left out |
-| `make bench` | **51.0–52.5 / 45.6–46.4 / 30.7–31.8** µs per line over three runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
+| `make bench` | **51.0–52.5 / 45.6–46.7 / 30.7–31.8** µs per line over four runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
 | the build | 198 of Sublime's definitions, 0 skipped, 136 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
@@ -1605,6 +1605,31 @@ second implementation.
 byte-77 panic in Java, #657 an out-of-bounds panic in Java and Markdown). Its
 running Java baseline is 18,953 → 245. It is worth an upgrade, not a port.
 
+**And upstream is now rewriting the machinery all of that sits on.** #696 – #701
+are a stacked draft series for syntect **6.0**: a differential scopedump harness
+(#696), a mechanical split of `parser.rs` into a directory module (#697), the
+interpreter state extracted into a `Core` (#698), a **trail-based branch
+re-execution engine** behind a feature flag (#699), that engine made the default
+with a new parse-output contract (#700), and the legacy op-correction engine
+deleted (#701). The op-correction speculation machinery is exactly where about
+twenty of our twenty-nine changes live — `handle_fail`'s truncation and
+re-emission, the corrected-op arbitration, `replayed`, `replay_pending`,
+`skipped_branches`. If that series lands, "re-apply by hand" stops being the
+shape of the upgrade for those changes: each is a *question* to re-ask of a
+different engine (does a branch that ran out hand the position back; does a
+replay nest; does a `pop: N + branch:` unwind on the retry) with the fork test
+that pins it as the way to ask. The eight we owe upstream are worth sending
+**before** #701, since after it they no longer apply to any file that exists.
+Nothing in the series is out of draft, and upstream master is still `4aa7803`.
+
+- [ ] **Read #696 – #701 before any re-vendor**, and decide per change: carried,
+      obsolete, or re-derived. The fork tests survive the rewrite; the diffs do
+      not.
+- [ ] **#694 replaces `bincode` with `serde-wincode`** (RUSTSEC-2025-0141),
+      byte-compatible with bincode 1.3. Change 2 is a five-line addition to
+      `dumps.rs`; re-check it reads the same way, and that our dumps' fingerprint
+      rebuild still covers a format change.
+
 - [ ] **Watch for it merging** and re-vendor then, following "Moving it to a new
       version" below. Expect the chain, not one PR.
 - [ ] **On that upgrade, drop what upstream has taken over.** Change 3 if #692
@@ -1720,7 +1745,8 @@ it is the only source left at all.
       / 30.4 µs per line, unchanged.
 
 - [x] **An `extends` pushed its parent's scope as well as its own — change 22**,
-      settled by the oracle (`regexp_modes.probe`, `shellscript.probe`) and
+      settled by the oracle (the `regexp_modes` and `shellscript` probes, which
+      `text_editor_oracle.py` builds rather than reading from `probes/`) and
       fixed in `resolve_extends`. It did **not** take the divergence or Python's
       single with it, which the note here predicted it would: see change 22 for
       what the duplicate was actually doing.
@@ -1736,7 +1762,7 @@ it is the only source left at all.
       `pop: N + set:` trigger carries — was already answered by two probes read
       together: `PopPush` says all of them, `regexp_modes` says not the ones the
       target's early `clear_scopes` is counted against, because ST unwinds those
-      first. Every column of `regexp_modes.probe`'s Python line now matches ST.
+      first. Every column of the `regexp_modes` probe's Python line now matches ST.
 
 ### What is silent when broken
 
@@ -1769,7 +1795,8 @@ Recorded so they are not re-investigated.
   and read on the highlight worker and never cross a thread.
 - **#623, #606 — `bincode` is unmaintained.** Every dump we read is one we wrote,
   and both are rebuilt when their fingerprint does not match. A format change costs
-  a rebuild.
+  a rebuild. Upstream's answer is **#694**, `serde-wincode`, byte-compatible;
+  it arrives with the upgrade and is not ours to carry.
 - **#683** is contradicted by the application: it takes the deeper frames'
   `meta_scope` off a `pop: N + set:` trigger, and ST keeps them — probed, see
   change 7.
@@ -1836,13 +1863,13 @@ above carries a corpus number and a probe rather than a passing suite.
    `CHANGELOG.md`, `DESIGN.md` and `LICENSE.txt` over `vendor/syntect`, and
    drop the `[dev-dependencies]` and `[[bench]]` sections from its
    `Cargo.toml`. Keep `assets/`: `default-syntaxes` includes it.
-   **Do not `git add` the folder wholesale.** `vendor/syntect/target/` is a
-   cargo build directory that the root `.gitignore` does not cover, and a
-   `git add -A vendor/syntect` sweeps several hundred fingerprint files into
-   the commit. Name what changed.
+   **Name what changed rather than adding the folder wholesale.**
+   `vendor/syntect/target/` is a cargo build directory; `.gitignore` covers it
+   as `vendor/*/target` now, which it did not when a `git add -A
+   vendor/syntect` swept several hundred fingerprint files into a commit.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the nine changes **by hand**, reading them out of this file. By
+3. Re-apply the twenty-nine changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because
