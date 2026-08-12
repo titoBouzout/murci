@@ -244,7 +244,7 @@ struct BranchPoint {
     ops_snapshot_len: usize,
     /// Stack depth at creation — if stack shrinks below this, branch is invalid.
     stack_depth: usize,
-    non_consuming_push_at_snapshot: (usize, usize),
+    non_consuming_push_at_snapshot: (usize, usize, usize),
     first_line_snapshot: bool,
     with_prototype: Option<ContextReference>,
     /// `pending_lines.len()` at snapshot time, for cross-line replay truncation.
@@ -322,6 +322,24 @@ fn mcs_replaced_by_embed_scope(
     let scope = syntax_set.syntaxes()[context_id.syntax_index].scope;
     usize::from(context.meta_content_scope.first() == Some(&scope))
 }
+
+/// TEXT-EDITOR FORK: whether a branch point's alternative is still on the stack.
+///
+/// `stack_depth` is snapshotted *before* a `pop: N + branch:` does its pop, so
+/// the alternative's own frame sits at `stack_depth - pop_count + 1` and is
+/// present exactly while `stack_len > stack_depth - pop_count`. `handle_fail`
+/// has always asked it that way; `exec_escape` asked
+/// `stack_depth <= stack_len`, which for `N >= 2` prunes a branch point whose
+/// alternative an embed escape left standing — and a later `fail` naming it
+/// then silently does nothing.
+///
+/// That is the same failure as change 4 and the same predicate class as
+/// upstream's #660: three ways of asking one question, one of which quietly
+/// says no. So there is one place to ask it, and both callers ask here.
+fn branch_point_is_live(bp: &BranchPoint, stack_len: usize) -> bool {
+    stack_len > bp.stack_depth.saturating_sub(bp.pop_count)
+}
+
 
 /// TEXT-EDITOR FORK: which of a `set:`'s targets may emit its `clear_scopes`
 /// *before* the trigger token rather than after it, if any.
@@ -672,7 +690,7 @@ impl ParseState {
         let fnv = BuildHasherDefault::<FnvHasher>::default();
         let mut search_cache: SearchCache = HashMap::with_capacity_and_hasher(128, fnv);
         // Used for detecting loops with push/pop, see long comment above.
-        let mut non_consuming_push_at = (0, 0);
+        let mut non_consuming_push_at = (0, 0, 0);
         // TEXT-EDITOR FORK: fresh for every call, replays included — a
         // cross-line replay re-entering the same offset is not a loop. See
         // `zero_width_escape_fires`.
@@ -710,12 +728,36 @@ impl ParseState {
         start: &mut usize,
         search_cache: &mut SearchCache,
         regions: &mut Region,
-        non_consuming_push_at: &mut (usize, usize),
+        non_consuming_push_at: &mut (usize, usize, usize),
         ops: &mut Vec<(usize, ScopeStackOp)>,
     ) -> Result<bool, ParsingError> {
-        let check_pop_loop = {
-            let (pos, stack_depth) = *non_consuming_push_at;
-            pos == *start && stack_depth == self.stack.len()
+        // TEXT-EDITOR FORK: the guard is armed over the *range* a non-consuming
+        // push reached, not over one depth of it, and what it watches for is a
+        // pop landing back where that push started.
+        //
+        // Upstream records `stack.len() + 1` — the depth a push of *one*
+        // context reaches — so a `push:` of K contexts armed a depth the stack
+        // never sat at, and a `pop: K` from the top unwound `pre+K → pre`
+        // without ever visiting `pre+1`. Nothing flagged it, the position never
+        // moved, and the same rule fired again: an unbounded loop with no outer
+        // iteration cap. Reachable by any definition in
+        // `<install>/user/syntaxes/`, which nothing bounds — see
+        // `a_multi_context_push_that_pops_all_the_way_back_does_not_hang`.
+        //
+        // `armed_pre` is the pre-push depth while the stack is anywhere inside
+        // `(pre, post]`; the pop that loops is the one whose landing depth is
+        // `pre` exactly. A pop that lands *below* `pre` is not a loop — the
+        // context that owned the trigger is gone with it, which is what
+        // upstream's `Pop(1)`-only test was standing in for (Haskell's
+        // `immediately-pop2`), and this says directly.
+        let armed_pre = {
+            let (pos, pre, post) = *non_consuming_push_at;
+            let depth = self.stack.len();
+            if pos == *start && depth > pre && depth <= post {
+                Some(pre)
+            } else {
+                None
+            }
         };
 
         // Trim proto_starts that are no longer valid
@@ -734,7 +776,7 @@ impl ParseState {
             syntax_set,
             search_cache,
             regions,
-            check_pop_loop,
+            armed_pre,
         )?;
 
         if let Some(reg_match) = best_match {
@@ -845,13 +887,42 @@ impl ParseState {
                 // "push", remember the position and stack size so that we can
                 // check the next "pop" for loops. Otherwise leave the state,
                 // e.g. non-consuming "set" could also result in a loop.
-                if matches!(
-                    match_pattern.operation,
-                    MatchOperation::Push { .. }
-                        | MatchOperation::Branch { .. }
-                        | MatchOperation::Embed { .. }
-                ) {
-                    *non_consuming_push_at = (match_end, self.stack.len() + 1);
+                // TEXT-EDITOR FORK: how deep this push actually goes, so the
+                // guard is armed over all of it. A `branch:` pushes exactly one
+                // alternative whatever the list holds; a `push:`/`embed:`
+                // pushes its whole list. A `pop: M` in front of any of them
+                // takes the stack below where the trigger's own context sits,
+                // so nothing can pop *back* to it and the range comes out empty
+                // — disarmed, which is the right answer. See `armed_pre`.
+                let pre = self.stack.len();
+                let reach = match match_pattern.operation {
+                    MatchOperation::Push { ref ctx_refs, pop_count } => {
+                        Some(pre.saturating_sub(pop_count) + ctx_refs.len())
+                    }
+                    MatchOperation::Branch { pop_count, .. } => {
+                        Some(pre.saturating_sub(pop_count) + 1)
+                    }
+                    MatchOperation::Embed { ref contexts, pop_count, .. } => {
+                        Some(pre.saturating_sub(pop_count) + contexts.len())
+                    }
+                    // Anything else leaves the arming where it is, which is
+                    // upstream's "otherwise leave the state, e.g. non-consuming
+                    // `set` could also result in a loop". Overwriting it here
+                    // *narrows* the guard — a non-consuming `set:` between the
+                    // push and the pop hid the push it was armed on — and hung
+                    // `CFML Script (Tags)` and `JavaScript (for PHP
+                    // double-quoted)`.
+                    _ => None,
+                };
+                if let Some(reach) = reach {
+                    // TEXT-EDITOR FORK: and never narrower than the one depth
+                    // upstream arms. With a `pop: M` in front, the arithmetic
+                    // above can put the reach at or below `pre` and leave the
+                    // range empty — but the stack can still come back up
+                    // through `pre + 1` under later pushes at this same byte,
+                    // and a `Pop(1)` there lands on `pre` and loops. This guard
+                    // may be widened and may not be narrowed.
+                    *non_consuming_push_at = (match_end, pre, reach.max(pre + 1));
                 }
             }
 
@@ -912,7 +983,7 @@ impl ParseState {
         syntax_set: &'a SyntaxSet,
         search_cache: &mut SearchCache,
         regions: &mut Region,
-        check_pop_loop: bool,
+        armed_pre: Option<usize>,
     ) -> Result<Option<RegexMatch<'a>>, ParsingError> {
         let cur_level = &self.stack[self.stack.len() - 1];
         let context = syntax_set.get_context(&cur_level.context)?;
@@ -1022,17 +1093,21 @@ impl ParseState {
                         min_start = match_start;
 
                         let consuming = match_end > start;
-                        // A non-consuming `pop: N` after a non-consuming push
-                        // only loops when N == 1 — that restores the exact
-                        // pre-push stack, so the push rule fires again. With
-                        // N >= 2 the stack drops strictly below the pre-push
-                        // depth, so the outer context no longer has the same
-                        // trigger in scope (e.g. Haskell's `immediately-pop2`
-                        // as the fallback branch alternative for
-                        // `declaration-type-end`).
-                        pop_would_loop = check_pop_loop
-                            && !consuming
-                            && matches!(match_pat.operation, MatchOperation::Pop(1));
+                        // TEXT-EDITOR FORK: a non-consuming `pop: N` loops when
+                        // it lands back on the depth the push started from — the
+                        // pre-push stack restored, so the push rule fires again
+                        // at a position that never moved. Landing below it is
+                        // not a loop: the context that owned the trigger has
+                        // gone with the frames (Haskell's `immediately-pop2`, the
+                        // fallback alternative for `declaration-type-end`).
+                        // See `armed_pre`.
+                        pop_would_loop = !consuming
+                            && match (armed_pre, &match_pat.operation) {
+                                (Some(pre), MatchOperation::Pop(n)) => {
+                                    self.stack.len().saturating_sub(*n) == pre
+                                }
+                                _ => false,
+                            };
 
                         let push_too_deep = matches!(
                             match_pat.operation,
@@ -1198,7 +1273,7 @@ impl ParseState {
         level_context: &'a Context,
         syntax_set: &'a SyntaxSet,
         start: &mut usize,
-        non_consuming_push_at: &mut (usize, usize),
+        non_consuming_push_at: &mut (usize, usize, usize),
         ops: &mut Vec<(usize, ScopeStackOp)>,
         search_cache: &mut SearchCache,
     ) -> Result<bool, ParsingError> {
@@ -1364,7 +1439,7 @@ impl ParseState {
         let stack_len = self.stack.len();
         self.branch_points
             .iter()
-            .any(|bp| bp.name == name && stack_len > bp.stack_depth.saturating_sub(bp.pop_count))
+            .any(|bp| bp.name == name && branch_point_is_live(bp, stack_len))
     }
 
     fn handle_fail(
@@ -1372,7 +1447,7 @@ impl ParseState {
         name: &str,
         line: &str,
         start: &mut usize,
-        non_consuming_push_at: &mut (usize, usize),
+        non_consuming_push_at: &mut (usize, usize, usize),
         ops: &mut Vec<(usize, ScopeStackOp)>,
         search_cache: &mut SearchCache,
         syntax_set: &SyntaxSet,
@@ -1388,9 +1463,10 @@ impl ParseState {
         // the inner branch position instead of the outer one
         // (Haskell's raw-string QQ `[r|[a-zA-Z]|]`).
         let stack_len = self.stack.len();
-        let bp_index = self.branch_points.iter().rposition(|bp| {
-            bp.name == name && stack_len > bp.stack_depth.saturating_sub(bp.pop_count)
-        });
+        let bp_index = self
+            .branch_points
+            .iter()
+            .rposition(|bp| bp.name == name && branch_point_is_live(bp, stack_len));
         let bp_index = match bp_index {
             Some(i) => i,
             None => return Ok(false), // No such branch point, fail is no-op
@@ -1410,8 +1486,13 @@ impl ParseState {
             return Ok(false);
         }
 
-        // Check validity: stack depth still >= branch's stack_depth
-        if self.stack.len() < bp.stack_depth {
+        // Check validity: the alternative's frame is still on the stack.
+        // TEXT-EDITOR FORK: the fourth place this was asked and the second that
+        // got it wrong — `stack.len() < stack_depth` ignores the `pop_count`
+        // that the `rposition` above had just accounted for, so a `pop: N +
+        // branch:` with N >= 2 found its branch point and then threw it away
+        // one line later. Asked the one way now; see `branch_point_is_live`.
+        if !branch_point_is_live(bp, self.stack.len()) {
             self.branch_points.remove(bp_index);
             return Ok(false);
         }
@@ -1533,7 +1614,7 @@ impl ParseState {
                 self.skipped_branches.clear();
                 ops.clear();
                 *start = 0;
-                *non_consuming_push_at = (0, 0);
+                *non_consuming_push_at = (0, 0, 0);
                 search_cache.clear();
                 return Ok(true);
             }
@@ -1722,7 +1803,7 @@ impl ParseState {
             self.skipped_branches.clear();
             ops.clear();
             *start = 0;
-            *non_consuming_push_at = (0, 0);
+            *non_consuming_push_at = (0, 0, 0);
 
             // Guard: the replayed `parse_line_inner` calls above can
             // mutate `self.branch_points` (adding new branches,
@@ -2424,7 +2505,13 @@ impl ParseState {
                         self.stack.pop();
                     }
                     let final_len = self.stack.len() + ctx_refs.len();
-                    self.branch_points.retain(|bp| bp.stack_depth <= final_len);
+                    // TEXT-EDITOR FORK: see `branch_point_is_live`. This is
+                    // where a `pop: N + branch:` threw away the branch point it
+                    // had just created — change 7 makes that a synthetic `Push`,
+                    // and `stack_depth <= final_len` reads the pre-pop depth as
+                    // if it were the alternative's.
+                    self.branch_points
+                        .retain(|bp| branch_point_is_live(bp, final_len));
                     self.escape_stack.retain(|e| e.stack_depth < final_len);
                 }
                 (ctx_refs, None, false)
@@ -2438,10 +2525,16 @@ impl ParseState {
                     for _ in 0..pop_count {
                         self.stack.pop();
                     }
+                    // TEXT-EDITOR FORK: see `branch_point_is_live`. Against the
+                    // length *before* the contexts go on, as upstream has it —
+                    // widening this to the post-push length the way the `push`
+                    // and `set` arms count hangs `JavaScript (for PHP
+                    // double-quoted)` outright, so what those two do is not
+                    // simply right and this is not simply an inconsistency.
+                    let stack_len = self.stack.len();
                     self.branch_points
-                        .retain(|bp| bp.stack_depth <= self.stack.len());
-                    self.escape_stack
-                        .retain(|e| e.stack_depth < self.stack.len());
+                        .retain(|bp| branch_point_is_live(bp, stack_len));
+                    self.escape_stack.retain(|e| e.stack_depth < stack_len);
                 }
                 (contexts, None, true)
             }
@@ -2464,7 +2557,9 @@ impl ParseState {
                 // captured at the pre-set depth survives a pop-1 + push-1 set
                 // — the depth the bp references is still valid after the push.
                 let final_len = self.stack.len() + ctx_refs.len();
-                self.branch_points.retain(|bp| bp.stack_depth <= final_len);
+                // TEXT-EDITOR FORK: see `branch_point_is_live`.
+                self.branch_points
+                    .retain(|bp| branch_point_is_live(bp, final_len));
                 self.escape_stack.retain(|e| e.stack_depth < final_len);
                 (ctx_refs, old_proto_ids, false)
             }
@@ -2649,9 +2744,12 @@ impl ParseState {
         // Remove this escape entry and any inner (later) escape entries
         self.escape_stack.truncate(escape_idx);
 
-        // Invalidate branch points whose stack depth is now above current stack
+        // Invalidate branch points whose alternative this escape has just
+        // popped away. TEXT-EDITOR FORK: asked the one way — see
+        // `branch_point_is_live`.
+        let stack_len = self.stack.len();
         self.branch_points
-            .retain(|bp| bp.stack_depth <= self.stack.len());
+            .retain(|bp| branch_point_is_live(bp, stack_len));
 
         Ok(())
     }

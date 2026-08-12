@@ -1648,6 +1648,16 @@ mod tests {
                 "// TEXT-EDITOR FORK: an `embed:` is where the walk",
             ),
             (
+                "the loop guard armed over the range a push reached",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "let armed_pre = {",
+            ),
+            (
+                "one liveness predicate for a branch point",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "fn branch_point_is_live",
+            ),
+            (
                 "an escape ending the text the embedded syntax reads",
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "let haystack = if search_end < line.len()",
@@ -2127,6 +2137,156 @@ mod fork_tests {
             }
         }
         panic!("nothing was given {wanted} in {text:?}");
+    }
+
+    /// A `push:` of several contexts, popped all the way back at a position
+    /// that never moved, terminates.
+    ///
+    /// The parser's loop guard: a non-consuming push followed by a
+    /// non-consuming pop back to where it started would offer the same rule the
+    /// same byte forever, so the parser advances a character instead — which is
+    /// what ST does. Upstream armed that guard at one depth, `stack.len() + 1`,
+    /// so a `push:` of three contexts armed a depth the stack never sat at and
+    /// a `pop: 3` walked straight past it. This line hung the parser outright,
+    /// with no outer iteration cap and nothing bounding a definition dropped
+    /// into `<install>/user/syntaxes/`. Upstream's #691.
+    ///
+    /// The test is that it returns at all.
+    #[test]
+    fn a_multi_context_push_that_pops_all_the_way_back_does_not_hang() {
+        let set = set_of(&[
+            "%YAML 1.2
+---
+name: PushPopLoop
+scope: source.pushpoploop
+file_extensions: [ppl]
+contexts:
+  main:
+    - match: (?=x)
+      push: [outer, middle, inner]
+  outer:
+    - meta_scope: meta.outer
+  middle:
+    - meta_scope: meta.middle
+  inner:
+    - meta_scope: meta.inner
+    - match: (?=x)
+      pop: 3
+",
+        ]);
+        let seen = scopes(&set, "PushPopLoop", "xy\n");
+        assert!(
+            seen.iter().any(|at| at.contains("meta.inner")),
+            "the push should still happen — only the pop that undoes it at the \
+             same byte is suppressed: {seen:?}"
+        );
+    }
+
+    /// And a pop that lands *below* where the push started is not that loop.
+    ///
+    /// The other half of the same guard, and the reason it asks where the pop
+    /// lands rather than how big it is. Popping past the pre-push depth takes
+    /// the context that owned the trigger with it, so nothing can offer the
+    /// same byte again and the pop must be allowed through. Haskell's
+    /// `immediately-pop2`, the fallback alternative for
+    /// `declaration-type-end`, is the real one; upstream stood a
+    /// `Pop(1)`-only test in for it.
+    #[test]
+    fn a_pop_past_where_the_push_started_is_not_a_loop() {
+        let set = set_of(&[
+            "%YAML 1.2
+---
+name: PopBelow
+scope: source.popbelow
+file_extensions: [pbl]
+contexts:
+  main:
+    - match: a
+      scope: keyword.a
+      push: wrap
+  wrap:
+    - meta_scope: meta.wrap
+    - match: (?=b)
+      push: probe
+  probe:
+    - meta_scope: meta.probe
+    - match: (?=b)
+      pop: 2
+",
+        ]);
+        let seen = scopes(&set, "PopBelow", "ab\n");
+        assert!(
+            seen.iter().any(|at| at.contains("meta.probe")),
+            "the push has to happen: {seen:?}"
+        );
+        let last = seen.last().expect("the line produced ops");
+        assert!(
+            !last.contains("meta.wrap") && !last.contains("meta.probe"),
+            "and the `pop: 2` has to be let through — it lands below the depth \
+             the push started from, so it is not the loop: {last}"
+        );
+    }
+
+    /// A branch point an embed's escape left standing is still there to fail to.
+    ///
+    /// `exec_escape` drops the branch points the escape has popped away, and
+    /// asked that as `stack_depth <= stack.len()`. But `stack_depth` is
+    /// snapshotted *before* a `pop: N + branch:` does its pop, so for `N >= 2`
+    /// the alternative's frame sits below `stack_depth` and that test throws
+    /// away a branch point whose alternative is still on the stack. The `fail:`
+    /// naming it then silently does nothing, which looks like a definition that
+    /// forgot to fail rather than a parser that stopped listening.
+    ///
+    /// Here the branch's `pop: 3` lands its alternative exactly on the depth
+    /// the embed started at, so the escape pops nothing at all and still used
+    /// to prune it. Upstream's #692, second half; the same failure as change 4
+    /// and the same predicate class as #660.
+    #[test]
+    fn an_escape_that_pops_nothing_keeps_the_branch_point_under_it() {
+        let set = set_of(&[
+            "%YAML 1.2
+---
+name: EscapePrune
+scope: source.escapeprune
+file_extensions: [epr]
+contexts:
+  main:
+    - match: a
+      scope: keyword.a
+      push: holder
+  holder:
+    - meta_scope: meta.holder
+    - match: E
+      scope: keyword.embed
+      embed: guest
+      escape: Q
+  guest:
+    - meta_scope: meta.guest
+    - match: (?=b)
+      branch_point: BP
+      branch: [alt-one, alt-two]
+      pop: 3
+  alt-one:
+    - meta_scope: meta.alt-one
+    - match: b
+      scope: keyword.b-one
+    - match: F
+      fail: BP
+  alt-two:
+    - meta_scope: meta.alt-two
+    - match: b
+      scope: keyword.b-two
+    - match: F
+      scope: keyword.no-fail
+",
+        ]);
+        let seen = scopes(&set, "EscapePrune", "aEbQF\n");
+        assert!(
+            seen.iter().any(|at| at.contains("keyword.b-two")),
+            "the `fail: BP` after the escape has to reach the branch point and \
+             swap in the second alternative; pruned, it does nothing and the \
+             line stays on the first: {seen:?}"
+        );
     }
 
     /// An `escape` ends the text the embedded syntax can see, not just where

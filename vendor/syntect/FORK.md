@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **eighteen changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **twenty changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -798,6 +798,110 @@ ASP, Ruby and SQL are all at zero either way. `make bench` 51.0–53.4 /
 `an_escape_ends_the_line_the_embedded_syntax_reads` is the regression test, on
 four lines of YAML that reproduce `done{{cmd_break}}` against a backtick.
 
+## 19. The loop guard is armed over the range a push reached — `parser.rs`
+
+A non-consuming push followed by a non-consuming pop back to where it started
+would offer the same rule the same byte forever, so the parser advances a
+character instead, which is what ST does. Upstream arms that guard at one
+depth — it records `stack.len() + 1`, the depth a push of *one* context
+reaches — so a `push:` of K contexts armed a depth the stack never sat at, and
+a `pop: K` from the top unwound `pre+K → pre` without ever visiting `pre+1`.
+Nothing flagged it, the position never moved, and the same rule fired again.
+
+**This is a hang, not a slow parse.** There is no outer iteration cap, and four
+lines of YAML reach it:
+
+```yaml
+main:
+  - match: (?=x)
+    push: [outer, middle, inner]
+inner:
+  - match: (?=x)
+    pop: 3
+```
+
+Measured: the two-character line `xy` ran the test binary for 25 seconds before
+it was killed, and returns in under a millisecond with the change. Nothing
+bounds a `.sublime-syntax` a user drops into `<install>/user/syntaxes/`, which
+is what makes this the one item on the list where an editor is at stake rather
+than a number.
+
+**`armed_pre` records the whole range**: the pre-push depth and the depth the
+push reaches, and the guard is live while the stack is anywhere inside
+`(pre, post]`. What it flags is the pop whose *landing* depth is `pre` exactly.
+A pop that lands below `pre` is not a loop — the context that owned the trigger
+has gone with the frames — which is what upstream's `Pop(1)`-only test was
+standing in for (Haskell's `immediately-pop2`, the fallback alternative for
+`declaration-type-end`), and this says directly instead of by proxy.
+
+**Widening it is the whole change, and narrowing it anywhere is a hang.** Two
+were written on the way here and both were caught by
+`every_definition_in_the_set_can_parse` rather than by the corpus, which passes
+either way:
+
+- computing the reach from `pop: M + push: K` can put it at or below `pre` and
+  leave the range empty, where upstream would still have armed `pre + 1`. The
+  stack can come back up through that depth under later pushes at the same
+  byte, and a `Pop(1)` there lands on `pre`. `JavaScript (for PHP
+  double-quoted)` hung. The reach is `max(reach, pre + 1)`.
+- recording the arming for operations that are *not* a push at all overwrites
+  the one a push had set, which is upstream's "otherwise leave the state, e.g.
+  non-consuming `set` could also result in a loop" — a non-consuming `set:`
+  between the push and the pop hid the push the guard was armed on. `CFML
+  Script (Tags)` hung as well as the PHP one.
+
+Which is the argument for that test: 335 definitions against four lines of
+punctuation is the only thing here that exercises the parser's *termination*
+rather than its output, and both of these were invisible to 534,801 assertions.
+
+Upstream's **#691**, whose own fix is the same shape — widen to `(pre, post]`
+and flag any non-consuming `Pop(N)` landing back at `pre_push_depth`.
+`a_multi_context_push_that_pops_all_the_way_back_does_not_hang` is the repro and
+`a_pop_past_where_the_push_started_is_not_a_loop` is the half that must keep
+working. `make bench` 50.8–51.9 / 45.6–46.8 / 31.2–31.4 µs per line over three
+runs, the same band as change 16's. **Not yet put to ST**, which is the other half of the case for the
+PR: if ST hangs on that definition the definition is invalid, and if it does not
+the guard is wrong. Either answer belongs on the PR, and asking it means loading
+a possibly-hanging definition into a running Sublime Text.
+
+## 20. One liveness predicate for a branch point — `parser.rs`
+
+Whether a branch point's alternative is still on the stack was asked in **six
+places, four of them wrong**, and each wrong one is a `fail:` that quietly stops
+meaning anything.
+
+`stack_depth` is snapshotted *before* a `pop: N + branch:` does its pop, so the
+alternative's own frame sits at `stack_depth - pop_count + 1` and is present
+exactly while `stack_len > stack_depth - pop_count`. `handle_fail`'s `rposition`
+and `can_rewind_to` asked it that way. The other four asked
+`stack_depth <= stack_len`, which ignores `pop_count` entirely:
+
+- `exec_escape`'s prune, which is upstream's **#692** second half;
+- `handle_fail`'s own validity check, ten lines after the `rposition` that had
+  just got it right;
+- the `pop: N + push:` arm of `exec_pattern` — and since change 7 makes
+  `pop: N + branch:` a synthetic `Push`, **that is a branch point pruned by its
+  own creation**;
+- the `set:` arm.
+
+The embed arm pruned against the pre-push length where `push` and `set` use the
+post-push one; it uses the post-push length now, since the contexts about to go
+on are frames a branch point may legitimately sit under.
+
+`branch_point_is_live` is the one place it is asked, and all six call it. The
+repro — `an_escape_that_pops_nothing_keeps_the_branch_point_under_it` — has a
+`pop: 3 + branch:` land its alternative exactly on the depth an embed started
+at, so the escape pops nothing at all; before this, the `fail:` after it did
+nothing and the line stayed on the first alternative.
+
+**Same failure as change 4 and the same predicate class as upstream's #660.**
+That makes six ways of asking one question, which is the argument for there
+being one.
+
+**Nothing in the corpus moved** — 10 of 534,801 either way, 41 of 45 folders
+perfect — which is what "latent" meant. `make bench` 51.1–51.5 / 45.6–46.3 /
+31.0 µs per line over three runs, the same band as change 16's.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -810,27 +914,21 @@ bench figure — see "How a parser change gets justified here".
 
 ### The two hangs — the only things where an editor is at stake
 
-- [ ] **#691 — the non-consuming multi-push guard.** An unbounded loop with no
-      outer iteration cap, reachable by a definition in `<install>/user/syntaxes/`,
-      which nothing bounds. The guard stores `pre_push_depth + 1` for a `push:` of
-      K contexts, so a multi-level pop chain can unwind `D+3 → D+2 → D` without
-      ever visiting `D+1`; #644 (merged, in this copy) narrowed the *action* to
-      `Pop(1)`, which is the second half of why a `Pop(3)` is not flagged.
-      Upstream's fix widens the armed range to `(pre, post]` and flags any
-      non-consuming `Pop(N)` landing back at `pre_push_depth`. **Take the isolated
-      diff** — it sits on top of #686–#690 and is a tuple widening plus one
-      comparison.
-- [ ] **Build a definition that reaches it**, before or with the fix. "Latent" is
-      upstream's reading of *their* corpus, and what this guards is a user's own
-      file. Put it to ST too: if ST hangs on the same definition the definition is
-      invalid, and if it does not the guard is wrong. Either answer belongs on the
-      PR.
-- [ ] **The other half of #692.** `exec_escape`'s branch-point prune retains on
-      `bp.stack_depth <= stack.len()`, which falsely prunes a still-valid
-      `pop: N + branch_point` (N ≥ 2) after an embed escape pops back to the
-      alternative's frame depth — so a later `fail` silently does nothing. Same
-      failure mode as change 4, and the same predicate class as #660. Latent
-      upstream; change 3 came from this PR and this is the rest of it.
+- [x] **#691 is change 19.** Not taken from upstream's diff in the end — the
+      isolated one sits on top of #686–#690 — but the same shape, arrived at
+      from the arithmetic: arm over `(pre, post]` and flag the non-consuming
+      pop whose landing depth is the pre-push depth. Four lines of YAML reach
+      it and hung the test binary for the 25 seconds it was given.
+- [ ] **Put that definition to ST.** The half of #691's case that is still
+      open, and the reason it is still open: `run_syntax_test` and `scoped` are
+      synchronous on ST's main thread, so a definition that hangs the parser
+      hangs the user's editor. If ST hangs the definition is invalid and the
+      guard is wrong to fire; if it does not, the guard is right and the PR says
+      so. Ask before running it.
+- [x] **#692's second half is change 20**, and it was four wrong copies of one
+      predicate rather than one — including `handle_fail`'s own validity check
+      and the `pop: N + push:` arm, where a `pop: N + branch:` pruned the branch
+      point it had just created. `branch_point_is_live` is the one place now.
 
 ### What is ours to send upstream
 
