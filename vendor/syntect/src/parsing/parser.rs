@@ -275,9 +275,10 @@ struct StateLevel {
     context: ContextId,
     prototypes: Vec<ContextId>,
     captures: Option<(Region, String)>,
-    /// TEXT-EDITOR FORK: this frame's `meta_content_scope` was never pushed,
-    /// because the context under it is a v2 `embed_scope` wrapper and the
-    /// host's `embed_scope` *replaces* the embedded syntax's own scope.
+    /// TEXT-EDITOR FORK: how many of this frame's `meta_content_scope` atoms
+    /// were never pushed, because the context under it is a v2 `embed_scope`
+    /// wrapper and the host's `embed_scope` *replaces* the embedded syntax's
+    /// own scope.
     ///
     /// It has to be remembered rather than worked out later. "The frame below
     /// me has `embed_scope_replaces`" is only the same question at the moment
@@ -285,7 +286,41 @@ struct StateLevel {
     /// by a rule of the guest's, not by the embed — did push its own scope,
     /// and asking the stack cannot tell the two apart. Guessing it cost Python
     /// 46 → 98 failing assertions.
-    mcs_suppressed: bool,
+    ///
+    /// A *count*, and almost always 0 or 1, because what `embed_scope`
+    /// replaces is the embedded syntax's own `scope:` — the file scope
+    /// `add_initial_contexts` puts at the front of `main`'s
+    /// `meta_content_scope` — and nothing else that context happens to carry.
+    /// See `mcs_replaced_by_embed_scope`.
+    mcs_skipped: usize,
+}
+
+/// TEXT-EDITOR FORK: how many of a context's `meta_content_scope` atoms a v2
+/// `embed_scope` stands in for.
+///
+/// Version 2 says `embed_scope` *replaces* the embedded syntax's scope. That
+/// scope is one atom, and it is on the stack because `add_initial_contexts`
+/// inserts it at the front of `main`'s `meta_content_scope`. So an embed that
+/// enters `main` replaces exactly that atom — and an embed that names a
+/// *context* of the guest instead (`embed: scope:source.toml…#toml`) replaces
+/// nothing, because that context's `meta_content_scope` is the guest's own
+/// (`meta.mapping.toml`) and has nothing to do with the file scope.
+///
+/// Skipping the whole `meta_content_scope` on `embed_scope_replaces` alone was
+/// Python's PEP 723 block: TOML's `toml` context lost `meta.mapping.toml`, and
+/// then `table-key-accessor`'s `clear_scopes: 1` took `source.toml.embedded.python`
+/// off instead — the atom every assertion in the block is about.
+fn mcs_replaced_by_embed_scope(
+    replaces: bool,
+    context_id: &ContextId,
+    context: &Context,
+    syntax_set: &SyntaxSet,
+) -> usize {
+    if !replaces {
+        return 0;
+    }
+    let scope = syntax_set.syntaxes()[context_id.syntax_index].scope;
+    usize::from(context.meta_content_scope.first() == Some(&scope))
 }
 
 /// TEXT-EDITOR FORK: which line a cross-line replay is currently re-reading.
@@ -450,7 +485,7 @@ impl ParseState {
     /// main context of the syntax
     pub fn new(syntax: &SyntaxReference) -> ParseState {
         let start_state = StateLevel {
-            mcs_suppressed: false,
+            mcs_skipped: 0,
             context: syntax.context_ids()["__start"],
             prototypes: Vec::new(),
             captures: None,
@@ -1501,7 +1536,7 @@ impl ParseState {
             captures,
             // A branch alternative is pushed on its own, never as the guest of
             // an embed, and `handle_fail` pushes its `meta_content_scope`.
-            mcs_suppressed: false,
+            mcs_skipped: 0,
         });
 
         if is_cross_line {
@@ -1762,17 +1797,16 @@ impl ParseState {
                     // embed_scope_replaces, cur_context's meta_content_scope
                     // was never pushed, so don't generate a Pop for it.
                     // TEXT-EDITOR FORK: from the frame, not from the stack
-                    // below it. See `StateLevel::mcs_suppressed`.
-                    let skip = self
+                    // below it, and only what was actually pushed. See
+                    // `StateLevel::mcs_skipped`.
+                    let skipped = self
                         .stack
                         .last()
-                        .map(|level| level.mcs_suppressed)
-                        .unwrap_or(false);
-                    if !skip && !cur_context.meta_content_scope.is_empty() {
-                        ops.push((
-                            index,
-                            ScopeStackOp::Pop(cur_context.meta_content_scope.len()),
-                        ));
+                        .map(|level| level.mcs_skipped)
+                        .unwrap_or(0);
+                    let atoms = cur_context.meta_content_scope.len().saturating_sub(skipped);
+                    if atoms > 0 {
+                        ops.push((index, ScopeStackOp::Pop(atoms)));
                     }
                 } else {
                     // Top context's meta_scope comes off first (it sat
@@ -1798,9 +1832,10 @@ impl ParseState {
                         let level_idx = stack_len - 1 - depth;
                         let ctx = syntax_set.get_context(&self.stack[level_idx].context)?;
                         // TEXT-EDITOR FORK: likewise — see above.
-                        let skip_content = self.stack[level_idx].mcs_suppressed;
-                        if !skip_content && !ctx.meta_content_scope.is_empty() {
-                            ops.push((index, ScopeStackOp::Pop(ctx.meta_content_scope.len())));
+                        let skipped = self.stack[level_idx].mcs_skipped;
+                        let atoms = ctx.meta_content_scope.len().saturating_sub(skipped);
+                        if atoms > 0 {
+                            ops.push((index, ScopeStackOp::Pop(atoms)));
                         }
                         if !ctx.meta_scope.is_empty() {
                             ops.push((index, ScopeStackOp::Pop(ctx.meta_scope.len())));
@@ -1900,20 +1935,14 @@ impl ParseState {
                     // stack. ST keeps `source.shell.bash` on the stack for the
                     // whole fence and `text.html.markdown` after it
                     // (`tools/sublime-oracle/probes/mdfence.probe`).
-                    let embedded_main = self
+                    let skipped = self
                         .stack
                         .last()
-                        .map(|level| level.mcs_suppressed)
-                        .unwrap_or(false);
-                    if is_set
-                        && version >= 2
-                        && !embedded_main
-                        && !cur_context.meta_content_scope.is_empty()
-                    {
-                        ops.push((
-                            index,
-                            ScopeStackOp::Pop(cur_context.meta_content_scope.len()),
-                        ));
+                        .map(|level| level.mcs_skipped)
+                        .unwrap_or(0);
+                    let atoms = cur_context.meta_content_scope.len().saturating_sub(skipped);
+                    if is_set && version >= 2 && atoms > 0 {
+                        ops.push((index, ScopeStackOp::Pop(atoms)));
                     }
                     // NOTE: cur_context.clear_scopes Restore is emitted in the
                     // non-initial phase below, AFTER Pop(cur.meta_scope + target.meta_scope)
@@ -2149,7 +2178,8 @@ impl ParseState {
                                 && cur_context.meta_content_scope.is_empty();
                             let mut prev_embed_scope_replaces = false;
                             for r in context_refs.iter() {
-                                let ctx = r.resolve(syntax_set)?;
+                                let id = r.id()?;
+                                let ctx = syntax_set.get_context(&id)?;
 
                                 if is_set && !single_context_set_clear {
                                     if let Some(clear_amount) = ctx.clear_scopes {
@@ -2160,13 +2190,18 @@ impl ParseState {
                                 for scope in ctx.meta_scope.iter() {
                                     ops.push((index, ScopeStackOp::Push(*scope)));
                                 }
-                                // v2: if the previous context has embed_scope_replaces,
-                                // skip this context's meta_content_scope (the embedded
-                                // syntax's top-level scope is replaced by embed_scope)
-                                if !prev_embed_scope_replaces {
-                                    for scope in ctx.meta_content_scope.iter() {
-                                        ops.push((index, ScopeStackOp::Push(*scope)));
-                                    }
+                                // v2: what the previous context's `embed_scope`
+                                // replaces is not pushed — the embedded
+                                // syntax's own scope, and only that. See
+                                // `mcs_replaced_by_embed_scope`.
+                                let skipped = mcs_replaced_by_embed_scope(
+                                    prev_embed_scope_replaces,
+                                    &id,
+                                    ctx,
+                                    syntax_set,
+                                );
+                                for scope in ctx.meta_content_scope.iter().skip(skipped) {
+                                    ops.push((index, ScopeStackOp::Push(*scope)));
                                 }
                                 prev_embed_scope_replaces = ctx.embed_scope_replaces;
                             }
@@ -2383,13 +2418,18 @@ impl ParseState {
                     None
                 }
             };
-            let mcs_suppressed = prev_embed_scope_replaces;
+            let mcs_skipped = mcs_replaced_by_embed_scope(
+                prev_embed_scope_replaces,
+                &context_id,
+                context,
+                syntax_set,
+            );
             prev_embed_scope_replaces = context.embed_scope_replaces;
             self.stack.push(StateLevel {
                 context: context_id,
                 prototypes: proto_ids,
                 captures,
-                mcs_suppressed,
+                mcs_skipped,
             });
         }
 
@@ -2447,13 +2487,13 @@ impl ParseState {
             // host embedding a v1 grammar (e.g. Rails HTML embedding Ruby)
             // would otherwise Pop a scope that was never pushed, misaligning
             // every scope below until the escape closes.
-            if !ctx.meta_content_scope.is_empty() {
-                // TEXT-EDITOR FORK: the frame says whether its
+            {
+                // TEXT-EDITOR FORK: the frame says how much of its
                 // `meta_content_scope` was pushed; the stack underneath cannot.
-                // See `StateLevel::mcs_suppressed`.
-                let skip = level.mcs_suppressed;
-                if !skip {
-                    ops.push((match_start, ScopeStackOp::Pop(ctx.meta_content_scope.len())));
+                // See `StateLevel::mcs_skipped`.
+                let atoms = ctx.meta_content_scope.len().saturating_sub(level.mcs_skipped);
+                if atoms > 0 {
+                    ops.push((match_start, ScopeStackOp::Pop(atoms)));
                 }
             }
 

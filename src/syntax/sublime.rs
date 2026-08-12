@@ -1618,9 +1618,9 @@ mod tests {
                 "skipped_branches: Vec<(usize, String)>",
             ),
             (
-                "a frame remembering that its meta_content_scope was never pushed",
+                "a frame remembering how much of its meta_content_scope was never pushed",
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
-                "mcs_suppressed: bool",
+                "fn mcs_replaced_by_embed_scope",
             ),
             (
                 "a replay saying which line it is replaying",
@@ -2789,6 +2789,79 @@ contexts:
         assert!(
             seen.iter().any(|s| s.contains("keyword.up")),
             "the line stopped at the fail: {seen:?}"
+        );
+    }
+
+    /// `embed_scope` replaces the embedded syntax's *scope*, and nothing else
+    /// the context it enters happens to carry.
+    ///
+    /// Version 2 says the host's `embed_scope` replaces the guest's own scope
+    /// rather than sitting on top of it. That scope is one atom, and it is on
+    /// the stack because `add_initial_contexts` puts it at the front of
+    /// `main`'s `meta_content_scope` — so an embed that enters `main` replaces
+    /// exactly that atom, and an embed that names a *context* of the guest
+    /// instead replaces nothing at all, because that context's
+    /// `meta_content_scope` is the guest's own and has nothing to do with the
+    /// file scope.
+    ///
+    /// Skipping the whole `meta_content_scope` on `embed_scope_replaces` alone
+    /// was Python's PEP 723 block, where a `# /// script` comment embeds
+    /// `scope:source.toml.embedded.python#toml`: TOML's `toml` context lost
+    /// `meta.mapping.toml`, and then `table-key-accessor`'s `clear_scopes: 1`
+    /// took `source.toml.embedded.python` off in its place — the one atom
+    /// every assertion in the block is about. 32 of
+    /// `syntax_test_python.py`'s, and the stacks now match what ST reports
+    /// column by column (`tools/sublime-oracle/`, the `pep723` probe).
+    #[test]
+    fn an_embed_scope_replaces_the_guests_scope_and_not_its_context() {
+        let set = set_of(&[
+            r#"%YAML 1.2
+---
+name: Guest
+scope: source.guest
+file_extensions: [guest]
+version: 2
+contexts:
+  main:
+    - meta_content_scope: meta.extra.guest
+    - match: 'z'
+      scope: variable.other.guest
+  body:
+    - meta_content_scope: meta.body.guest
+    - match: 'z'
+      scope: variable.other.guest
+"#,
+            r#"%YAML 1.2
+---
+name: Host
+scope: source.host
+file_extensions: [host]
+version: 2
+contexts:
+  main:
+    - match: 'a'
+      scope: keyword.start.host
+      embed: scope:source.guest#body
+      embed_scope: meta.embedded.host
+      escape: '!'
+    - match: 'b'
+      scope: keyword.start.host
+      embed: scope:source.guest
+      embed_scope: meta.embedded.host
+      escape: '!'
+"#,
+        ]);
+        // Into a named context of the guest's: it keeps its own scope, and the
+        // host's `embed_scope` is simply added.
+        assert_eq!(
+            stack_at(&set, "Host", "az!\n", "variable.other.guest"),
+            "source.host meta.embedded.host meta.body.guest variable.other.guest",
+        );
+        // Into the guest's `main`: `source.guest` is replaced — and only
+        // `source.guest`, so `main`'s own `meta_content_scope` survives.
+        assert_eq!(
+            stack_at(&set, "Host", "bz!\n", "variable.other.guest"),
+            "source.host meta.embedded.host meta.extra.guest variable.other.guest",
         );
     }
 

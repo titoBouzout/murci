@@ -347,6 +347,46 @@ def probes():
             sorted(sublime.find_resources("*.probe"))}
 
 
+def pep723():
+    """What ST puts on the stack inside PEP 723's TOML-in-comments block.
+
+    Python embeds TOML into a `# /// script` comment block with
+    `embed_scope: comment.line.number-sign.python source.toml.embedded.python`,
+    and TOML's `table-key-accessor` has `clear_scopes: 1`. Which atom that
+    clears is the question: ours takes `source.toml.embedded.python` off, so a
+    key inside the block loses the scope the assertion is about, while a
+    `[section]` two lines later keeps it. The columns of the key line, as ST
+    scopes them, say what should have been cleared instead.
+    """
+    text = (
+        "# /// script\n"
+        '# requires-python = ">=3.8"\n'
+        "# dependencies = [\n"
+        '#     "requests",\n'
+        "# ]\n"
+        "#\n"
+        "# [tools.black]\n"
+        "#\n"
+        "# ///\n"
+    )
+    scoped(
+        "pep723",
+        {
+            "key": {
+                "syntax": "Packages/Python/Python.sublime-syntax",
+                "text": text,
+                "row": 1,
+            },
+            "section": {
+                "syntax": "Packages/Python/Python.sublime-syntax",
+                "text": text,
+                "row": 6,
+            },
+        },
+    )
+    return {"text": text}
+
+
 def run():
     """Environment, then every syntax test this installation can actually run.
 
@@ -362,6 +402,7 @@ def run():
     folders are out of reach so the gap is visible rather than inferred.
     """
     guarded("environment", environment)
+    guarded("pep723-input", pep723)
     guarded("probe-inputs", probes)
     run_tests("probes", sorted(sublime.find_resources("*.probe")))
     run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))
