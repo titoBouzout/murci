@@ -816,13 +816,40 @@ have one, and none is in their tracker.
       change 14, and they took 53 of ASP's with them: both syntaxes extend
       Sublime's HTML, and both were losing the captures of a rule made entirely
       of a variable the parent defines.
-- [ ] **Then the rest**, which is 25 assertions in six languages: ShellScript
-      14, C# 7, and one each in Haskell, Markdown, PHP and Python. ShellScript
-      is the only cluster left. Haskell's last is a string continuation, and it
-      comes with the corpus's one remaining scope-stack divergence (`pop of 2
-      with 1 on the stack`, at `syntax_test_haskell.hs:4291`) — a parser bug,
-      and worth more than the assertion it costs. Markdown's is a link
-      reference definition that should survive a blank line.
+- [ ] **ShellScript's 14, which is the only cluster left**, and it is two
+      unrelated things.
+
+      **Zsh, 10 in `syntax_test_scope.zsh`**, all one construct: a glob range,
+      `[ <1-2>str1 < <1-2>str2 ]`. The assertion is `meta.string.glob.shell
+      meta.range.shell.zsh - string`, and ours keeps `string.unquoted.shell`.
+      `zsh-redirection-glob-range-begin` sets five contexts at once, the second
+      of which (`zsh-redirection-glob-range-end`) carries
+      `clear_scopes: 1  # clear string.unquoted`. **The clear does happen — one
+      column late.** Traced, at `[ <1-2>str1 …`: at column 2 the ops are
+      `Push(meta.string.glob) Push(string.unquoted) Push(meta.range)
+      Push(punctuation…begin)` with *no* `Clear`, and at column 3 come
+      `Pop(2) Pop(2)` and the whole sequence again, this time with the
+      `Clear(TopN(1))` in it. So the column the assertion is about is the one
+      reading that was thrown away, and the churn at column 3 is the parser
+      arriving at the right answer a column too late. Same shape at
+      `zsh:6333`, inside `${start: 1 + 2 : 5}`. Whether that is the branch
+      rewinding to the wrong position or the multi-context `set:` emitting its
+      `Clear` out of order is the question to settle first — instrument
+      `exec_pattern` (`TEXTEDITOR_TRACE_FAIL` in the working notes) rather than
+      read it off the YAML.
+
+      **Bash, 4 in `syntax_test_scope.bash:1495`**, one line:
+      `` `for i in $(seq 100); do echo $i; done` ``. Inside a backtick
+      substitution the loop is not a loop — `done` comes out
+      `variable.function.shell` where `keyword.control.loop.end.shell` is
+      wanted. Unrelated to the Zsh one.
+- [ ] **And then the four singles**: C# 7 (the `parens` cascade's remainder),
+      and one each in Haskell, Markdown, PHP and Python. Haskell's comes with
+      the corpus's one remaining scope-stack divergence (`pop of 2 with 1 on
+      the stack`, at `syntax_test_haskell.hs:4291`, an unterminated string
+      continuation) — a parser bug, and worth more than the assertion it costs.
+      Markdown's is a link reference definition that should survive a blank
+      line.
 
 ### The upgrade, when upstream's chain lands
 
