@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **nine changes**, all in `src/parsing/` and one of them
+last one is 5.3.0 — with **ten changes**, all in `src/parsing/` and one of them
 a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -416,6 +416,63 @@ machinery than #669's description suggests, and a test that cannot fail is worse
 than none — it was deleted rather than kept. What guards this change is the named
 marker in `the_vendored_parser_is_still_patched` and ShellScript's number.
 
+## 10. An exhausted `branch_point` hands the position back to its context — `parser.rs`
+
+When every reading of a same-line `branch_point` has failed, upstream advances
+the cursor one character past the lookahead the branch matched on, so that the
+same `(?=…)` cannot fire again. The character it steps over is a character the
+enclosing context never gets offered — and the cursor lands *inside* the token
+that context was about to match, where the rules that then fire are the ones
+that should never have seen it. Java is the file: `declarations` opens on
+`(?=[\p{L}_$@<])`, every reading fails on `$package`, and the cursor is left on
+the `p`, where the `package` keyword rule matches the middle of an identifier.
+`class` inside `Foo.class;` is the same shape.
+
+What Sublime does is fall through. `tools/sublime-oracle/probes/` asks it with a
+definition that is Java's shape and nothing else — a branch point on
+`(?=[\w$])`, two readings that both `fail`, and a `\$\w+` rule below the
+branch — and ST gives `$name` `variable.other.fallthrough` from **column 0**:
+the rule below the branch, at the position the branch took.
+
+So the cursor is rewound to where the branch matched and the branch point's name
+is recorded in `ParseState::skipped_branches`; `find_best_match` skips a `Branch`
+of that name at that byte and searches everything else in the context as usual.
+Entries are byte offsets into one line, dropped as the cursor passes them and
+cleared per `parse_line_inner_from` — a replay parses a different string, so an
+entry carried into one would suppress a branch at an unrelated byte. If nothing
+matches at the rewound position either, `parse_next_token` drops the entry and
+advances one character: upstream's behaviour, kept as the last resort rather
+than the first answer.
+
+Upstream's **#664**, taken alone off the chain it is stacked on. Two things had
+to be worked out here, both caught by the corpus and neither in their diff:
+the entries belong to one `parse_line_inner_from` call and are put aside for a
+replay's, and a branch point whose `match_start` is past the end of the line
+being replayed — which happens because a replay does not move `line_number`, so
+a genuinely cross-line branch point reads as same-line — has nothing on this
+line to rewind to and ends it. Without either, Markdown panics with
+`start byte index 2 is out of bounds for string of length 1`.
+
+**ShellScript 185 → 19 failing assertions**, and **Markdown finishes at all**:
+32 seconds and 726 of 26,108, where before it was past the 300 s budget with no
+number. Nothing else moved — C# 263, JavaScript 230, Rails 88, LaTeX 76, ASP 71,
+Python 46, Haskell 43 are all unchanged, and CSS, HTML, Ruby, Rust and
+TypeScript stay at zero. `make bench` 50.5 / 46.3 / 31.0 µs per line against
+50.9 / 45.5 / 30.8 before, which is noise.
+
+**Java is still past the budget** and still has no number, so upstream's
+9,774 → 1,987 cannot be confirmed here; what unblocked Markdown did not unblock
+it. Markdown's one divergence — `pop of 3 with 2 on the stack` at line 1932 —
+is *not* this change: the pre-fix parser gives the identical 110 failures and
+the identical 2 diverging ops on the first 2,100 lines of that file, which is
+how it was attributed.
+
+`a_branch_that_runs_out_hands_the_position_back_to_the_context` is the
+regression test, and it fails with the fix removed (the token comes out with no
+scope at all). It is also what
+`a_branch_whose_readings_run_out_still_finishes_the_line` deliberately would not
+say, that one asserting only what holds whichever way the cursor moves.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -504,7 +561,9 @@ have one, and none is in their tracker.
       `paren-tuple-deconstruction`, `paren-cast`, `paren-group`, `paren-tuple-type`,
       `tuple-literal` — with `fail: parens` cascading through them. A tuple literal
       is the *last* alternative, so it takes five fails to reach.
-- [ ] **So the next parser change is #664**, and it is named rather than guessed:
+- [x] **#664 landed** — change 10 above, with the two adaptations it needed and
+      the numbers it moved (ShellScript 185 → 19; Markdown finishes). It was
+      named rather than guessed:
       "when a same-line `branch_point` exhausts at a zero-width lookahead, rewind
       the cursor to the branch_point's original position and skip the same-name
       pattern on retry — letting the parent context's next rule fire". It is
@@ -514,8 +573,15 @@ have one, and none is in their tracker.
       `a_branch_whose_readings_run_out_still_finishes_the_line` deliberately hedges
       on, since that test asserts only what holds under any of the three readings
       upstream was choosing between.
+- [ ] **C#'s 263 did not move.** #664 was the machinery they need and they are
+      exactly where they were — the shape of the failure changed
+      (`meta.sequence.tuple.cs` is on the stack now where it was missing) and
+      the count did not. So the six-alternative `parens` cascade wants asking
+      again, from the first failure at line 381 rather than from upstream's
+      chain.
 - [ ] **Then the rest**, none of it looked at since the corrections landed:
-      ShellScript 185, Rails 88, LaTeX 76, ASP 71, Python 46, Haskell 43.
+      Markdown 726 (new, and never measured before), Rails 88, LaTeX 76, ASP 71,
+      Python 46, Haskell 43, ShellScript 19.
 
 ### The upgrade, when upstream's chain lands
 

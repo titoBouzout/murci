@@ -131,6 +131,34 @@ pub struct ParseState {
     /// against issue #650, taken alone — that PR carries several other changes
     /// on top of unmerged branches. It comes back out when upstream merges it.
     zero_width_escape_fires: HashMap<usize, u32>,
+    /// TEXT-EDITOR FORK: the branch points whose alternatives have all run
+    /// out at a byte of the line being parsed, by name.
+    ///
+    /// When a same-line `branch_point` exhausts at a zero-width lookahead,
+    /// upstream advances one character past the lookahead's match so the same
+    /// `(?=…)` cannot fire again. That is not what Sublime does, and the
+    /// character it steps over is a character the parent context never gets to
+    /// match: a stale keyword rule then matches *inside* an identifier —
+    /// `package` in `$package`, `class` in `Foo.class;` — because the cursor
+    /// landed in the middle of one.
+    ///
+    /// What Sublime does is fall through: the cursor stays where the branch
+    /// matched and the parent context's *next* rule is given the position.
+    /// So the cursor is rewound to the branch's own start and the branch's
+    /// name is recorded here, and [`ParseState::find_best_match`] skips a
+    /// `Branch` of that name at that byte — the one thing that would
+    /// immediately re-enter the branch that just ran out. Everything else in
+    /// the context is searched as usual.
+    ///
+    /// Entries are byte offsets into one line and never outlive it. They are
+    /// dropped as the cursor advances past them, and if nothing at all matches
+    /// at the rewound position, `parse_next_token` drops the entry and
+    /// advances one character — upstream's behaviour, kept as the last resort
+    /// it always was rather than the first answer.
+    ///
+    /// This is upstream's open PR #664 against issue #631, taken alone; it
+    /// comes back out when upstream merges it.
+    skipped_branches: Vec<(usize, String)>,
     /// Corrected ops produced by a cross-line `fail` replay, to be returned
     /// as `ParseLineOutput::replayed` at the end of `parse_line`.
     /// TEXT-EDITOR FORK: each correction says which line it is for — the
@@ -379,6 +407,7 @@ impl ParseState {
             line_number: 0,
             pending_lines: Vec::new(),
             zero_width_escape_fires: HashMap::new(),
+            skipped_branches: Vec::new(),
             flushed_ops: Vec::new(),
             warnings: Vec::new(),
             escape_stack: Vec::new(),
@@ -505,6 +534,14 @@ impl ParseState {
         // cross-line replay re-entering the same offset is not a loop. See
         // `zero_width_escape_fires`.
         self.zero_width_escape_fires.clear();
+        // TEXT-EDITOR FORK: and the exhausted branches belong to *this* call,
+        // because they are byte offsets into the string it was handed. A
+        // cross-line replay re-enters here with another line, so its entries
+        // are put aside for the duration and the caller's are given back at
+        // the end — carried either way, they would suppress a branch at an
+        // offset that means nothing in the other string, or index past the end
+        // of a shorter one. See `skipped_branches`.
+        let outer_skipped = std::mem::take(&mut self.skipped_branches);
 
         while self.parse_next_token(
             line,
@@ -515,6 +552,9 @@ impl ParseState {
             &mut non_consuming_push_at,
             &mut res,
         )? {}
+
+        // TEXT-EDITOR FORK: see `outer_skipped` above.
+        self.skipped_branches = outer_skipped;
 
         Ok(res)
     }
@@ -674,6 +714,11 @@ impl ParseState {
 
             *start = match_end;
 
+            // TEXT-EDITOR FORK: a branch that ran out at a byte the cursor has
+            // now passed is no longer anything to suppress. See
+            // `skipped_branches`.
+            self.skipped_branches.retain(|(at, _)| *at >= *start);
+
             // ignore `with_prototype`s below this if a context is pushed
             if reg_match.from_with_prototype {
                 // use current height, since we're before the actual push
@@ -696,6 +741,22 @@ impl ParseState {
             )?;
 
             Ok(true)
+        } else if self.skipped_branches.iter().any(|(at, _)| *at == *start) {
+            // TEXT-EDITOR FORK: nothing matched at a position where a branch
+            // point ran out, so the parent context has nothing to offer here
+            // either. Drop the entry and advance one character — which is what
+            // upstream does unconditionally, kept as the last resort. See
+            // `skipped_branches`.
+            self.skipped_branches.retain(|(at, _)| *at != *start);
+            match line[*start..].char_indices().nth(1) {
+                Some((i, _)) => {
+                    *start += i;
+                    search_cache.clear();
+                    Ok(true)
+                }
+                // End of line: no character to advance onto.
+                None => Ok(false),
+            }
         } else {
             Ok(false)
         }
@@ -779,6 +840,21 @@ impl ParseState {
         for (from_with_proto, ctx, captures) in context_chain {
             for (pat_context, pat_index) in context_iter(syntax_set, syntax_set.get_context(ctx)?) {
                 let match_pat = pat_context.match_at(pat_index)?;
+
+                // TEXT-EDITOR FORK: the branch that just ran out at this byte
+                // is the one rule that must not be tried again here — it would
+                // re-enter the alternatives that have already all failed. Every
+                // other rule of the context is searched as usual, which is the
+                // fall-through. See `skipped_branches`.
+                if let MatchOperation::Branch { name, .. } = &match_pat.operation {
+                    if self
+                        .skipped_branches
+                        .iter()
+                        .any(|(at, exhausted)| *at == start && exhausted == name)
+                    {
+                        continue;
+                    }
+                }
 
                 if let Some(match_region) = self.search_with_end(
                     line,
@@ -1243,7 +1319,10 @@ impl ParseState {
                 self.flushed_ops.extend(replayed_ops);
 
                 // Restart the current line from the beginning under the
-                // restored state.
+                // restored state. TEXT-EDITOR FORK: including what ran out on
+                // it, which was exhausted under a reading this restart has
+                // just replaced. See `skipped_branches`.
+                self.skipped_branches.clear();
                 ops.clear();
                 *start = 0;
                 *non_consuming_push_at = (0, 0);
@@ -1251,12 +1330,25 @@ impl ParseState {
                 return Ok(true);
             }
 
-            // Same-line exhaustion: advance one char past the branch_point match
-            // to avoid immediately re-matching the same `(?=...)` lookahead.
-            if let Some((i, _)) = line[match_start_pos..].char_indices().nth(1) {
-                *start = match_start_pos + i;
+            // Same-line exhaustion. TEXT-EDITOR FORK: rewind to where the
+            // branch point matched and record its name, so the parent
+            // context's next rule is offered the position that the branch
+            // took. Upstream advances one character past the lookahead
+            // instead, which steps the cursor into the middle of the token the
+            // parent was about to match. See `skipped_branches`.
+            //
+            // Unless the position is not a position in *this* string: a
+            // cross-line replay parses an earlier line while `line_number`
+            // still names the current one, so a branch point that really is
+            // from another line reads as same-line here and its `match_start`
+            // can be past the end of the line being replayed. There is nothing
+            // on this line to rewind to then, so the line ends — which is what
+            // the end-of-line arm did before.
+            if match_start_pos <= line.len() {
+                self.skipped_branches
+                    .push((match_start_pos, name.to_string()));
+                *start = match_start_pos;
             } else {
-                // End of line — no character to advance past.
                 *start = line.len();
             }
             search_cache.clear();
@@ -1398,7 +1490,10 @@ impl ParseState {
             // a later one for a line already in the list simply wins.
             self.flushed_ops.extend(replayed_ops);
 
-            // Restart the current line from the beginning.
+            // Restart the current line from the beginning. TEXT-EDITOR FORK:
+            // and what ran out on it goes with the reading that ran out. See
+            // `skipped_branches`.
+            self.skipped_branches.clear();
             ops.clear();
             *start = 0;
             *non_consuming_push_at = (0, 0);

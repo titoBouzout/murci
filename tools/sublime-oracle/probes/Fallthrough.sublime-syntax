@@ -1,0 +1,57 @@
+%YAML 1.2
+---
+# What happens to the cursor when a same-line `branch_point` runs out of
+# readings at a zero-width lookahead.
+#
+# The reference says what a `fail` does — "the parser will rewind to the
+# branch_point and try the next context" — and nothing at all about the case
+# where there is no next context and the branch point was created on this line.
+# syntect steps one character past the lookahead's match, which puts the cursor
+# inside the token the enclosing context was about to match; upstream's #664
+# rewinds to where the branch matched and lets the enclosing context's next
+# rule have it. Only Sublime can say which.
+#
+# So: `declaration` is a branch point taken on a zero-width lookahead that
+# every identifier satisfies, its two readings both `fail` on anything that is
+# not the keyword they are for, and the rule *below* the branch is the one that
+# knows what a `$name` is. If the cursor falls through, `$name` comes out
+# `variable.other.fallthrough` from column 0. If it steps over the `$`, that
+# rule never sees the token.
+#
+# This is Java's shape with nothing else in it: there, `declarations` opens on
+# `(?=[\p{L}_$@<])` and `package` matches inside `$package` once the cursor has
+# been pushed onto the `p`.
+name: Fallthrough
+scope: source.fallthrough
+version: 2
+file_extensions: [fallthrough]
+contexts:
+  main:
+    # First, so the assertion lines of the probe are comments — ST only reads
+    # an assertion on a line the syntax itself calls a comment.
+    - match: '#'
+      scope: punctuation.definition.comment.fallthrough
+      push: comment
+    - match: '(?=[\w$])'
+      branch_point: declaration
+      branch: [as-class, as-enum]
+    - match: '\$\w+'
+      scope: variable.other.fallthrough
+    - match: '\w+'
+      scope: keyword.other.fallthrough
+  comment:
+    - meta_scope: comment.line.fallthrough
+    - match: $
+      pop: true
+  as-class:
+    - match: 'class\b'
+      scope: entity.name.class.fallthrough
+      pop: true
+    - match: '(?=\S)'
+      fail: declaration
+  as-enum:
+    - match: 'enum\b'
+      scope: entity.name.enum.fallthrough
+      pop: true
+    - match: '(?=\S)'
+      fail: declaration

@@ -1612,6 +1612,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "&& cur_context.meta_content_scope.is_empty();",
             ),
+            (
+                "an exhausted branch point handing the position back to its context",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "skipped_branches: Vec<(usize, String)>",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -2482,6 +2487,69 @@ contexts:
         assert!(
             seen.iter().all(|s| s.starts_with("source.exhausted")),
             "the stack was left somewhere the syntax does not own: {seen:?}"
+        );
+    }
+
+    /// And when they run out, the position goes back to the context the
+    /// branch was taken from, not to the character after the lookahead.
+    ///
+    /// This is what `a_branch_whose_readings_run_out_still_finishes_the_line`
+    /// deliberately does not say: it asserts only what holds whichever way the
+    /// cursor moves, because the parser used to step one character past the
+    /// zero-width match to keep the same `(?=…)` from firing again. That step
+    /// lands *inside* the token the parent context was about to match, and the
+    /// rules that then fire are the ones that should never have seen it — the
+    /// real files are Java's `package` matching inside `$package` and `class`
+    /// inside `Foo.class`.
+    ///
+    /// Here `$name` is that shape with nothing else in it: the branch point's
+    /// `(?=[\w$])` matches at the `$`, both readings fail on it, and the rule
+    /// below the branch is the one that knows what a `$name` is. Reached, it
+    /// scopes the whole token; stepped over, the `$` is lost and every later
+    /// position re-enters the same exhausted branch, so the line comes out
+    /// with no scope at all. See `skipped_branches` in the fork.
+    #[test]
+    fn a_branch_that_runs_out_hands_the_position_back_to_the_context() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: Fallthrough
+scope: source.fallthrough
+file_extensions: [fallthrough]
+contexts:
+  main:
+    - match: '(?=[\w$])'
+      branch_point: declaration
+      branch: [as-class, as-enum]
+    - match: '\$\w+'
+      scope: variable.other.fallthrough
+    - match: '\w+'
+      scope: keyword.other.fallthrough
+  as-class:
+    - match: 'class\b'
+      scope: entity.name.class.fallthrough
+      pop: true
+    - match: '(?=\S)'
+      fail: declaration
+  as-enum:
+    - match: 'enum\b'
+      scope: entity.name.enum.fallthrough
+      pop: true
+    - match: '(?=\S)'
+      fail: declaration
+"#]);
+        assert!(
+            scopes(&set, "Fallthrough", "$name\n")
+                .iter()
+                .any(|s| s.contains("variable.other.fallthrough")),
+            "the rule below the exhausted branch never saw the token it is for"
+        );
+        // And the branch itself still works when a reading does match, which
+        // is what says the skip is for one position and not for the line.
+        assert!(
+            scopes(&set, "Fallthrough", "class\n")
+                .iter()
+                .any(|s| s.contains("entity.name.class.fallthrough")),
+            "suppressing the exhausted branch suppressed a branch that resolves"
         );
     }
 
