@@ -205,10 +205,45 @@ fn main() {
     // that another one includes. Not fatal — that context simply matches
     // nothing — but it is the shape of a set quietly getting worse, so it is
     // counted where a person will see it.
+    //
+    // **And named, not just counted.** There is one today and it is not going
+    // to be fixed: `Dockerfile (with bash)`, a third-party definition, asks
+    // `source.json` for a `sub_context` — `array` — that Sublime's JSON does
+    // not have, so a Dockerfile's `CMD ["a", "b"]` is not coloured as a JSON
+    // array. Resolving it by prefix was considered and rejected: several
+    // 3-atom candidates tie, and guessing wrong embeds one language inside
+    // another with nothing to say it happened. So the build says which
+    // reference it is, every time it builds a set that has one, and the note
+    // that used to carry that sentence is gone.
     let unlinked = set.find_unlinked_contexts();
     for one in &unlinked {
         report.push(format!("unlinked: {one}"));
     }
+    // The scope and the sub-context, without `syntect`'s `Debug` around them:
+    // a warning is one line and `ByScope { scope: <source.json>, sub_context:
+    // Some("array"), with_escape: false }` is not.
+    let named: Vec<String> = unlinked
+        .iter()
+        .map(|one| {
+            let mut said = String::new();
+            for (from, until, before) in [
+                ("Syntax '", "'", ""),
+                ("scope: ", ",", " -> "),
+                ("sub_context: Some(", ")", "/"),
+            ] {
+                if let Some(at) = one.find(from) {
+                    let rest = &one[at + from.len()..];
+                    let end = rest.find(until).unwrap_or(rest.len());
+                    said.push_str(before);
+                    said.push_str(rest[..end].trim_matches(['"', '<', '>']));
+                }
+            }
+            match said.is_empty() {
+                true => one.clone(),
+                false => said,
+            }
+        })
+        .collect();
     let unlinked = unlinked.len();
     let summary = format!(
         "{loaded} definitions, {skipped} skipped, {extra} third-party, \
@@ -224,6 +259,12 @@ fn main() {
     ));
     if skipped > 0 || unlinked > 0 {
         println!("cargo:warning=syntaxes: {summary}");
+    }
+    if unlinked > 0 {
+        // Which ones, so that a *new* one is visible against the one that is
+        // always there rather than hidden inside a count that went from 1 to
+        // 2. The report has the whole reference; this is the name of it.
+        println!("cargo:warning=syntaxes: unresolved: {}", named.join(", "));
     }
     report.push(summary);
     // The same numbers again, in the one shape that is not prose. The tests

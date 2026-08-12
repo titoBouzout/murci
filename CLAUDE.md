@@ -461,7 +461,11 @@ assets/           laid out as the user folder is, so a template and the file it
   syntaxes/, fonts/   the READMEs that make the drop-in folders exist
   fonts/MaterialSymbolsOutlined-Filled.ttf   the icon font, compiled in (`make icons`)
   desktop/        text-editor.{desktop,svg}: Linux desktop integration
-.syntaxes/        the build's cache, untracked; `make syntaxes` refreshes it.
+.syntaxes/        the build's input, **committed**: 19 MB and 1,099 files, so a
+                  clone builds the set with no network at all. `make syntaxes`
+                  drops the stamps to ask upstream for a fresh look, and what
+                  comes back is a diff like any other — which is the point, a
+                  definition changing under the colouring is a thing to read.
                   Upstream's definitions and the `.tmPreferences` beside them
                   (what each language calls a comment and how it indents),
                   `Tests/` (upstream's own sample code, read only by
@@ -570,6 +574,52 @@ into a comment at the code — not stay there.
 That is the rule about documents generally. The rationale lives in the comments
 at the code it explains, where it cannot drift out of step with it; a `.md`
 beside the code is a second place to be wrong.
+
+## How to find out what is colouring something wrong
+
+**Ask Sublime Text first.** It is the only thing that says what a definition is
+*supposed* to produce, there is an installation on this machine, and
+`make oracle` puts a probe in it — `tools/sublime-oracle/` has the method, the
+three things that cost a run each, and what it has already settled. A change
+justified by a probe and a per-language number is one somebody else can check;
+one justified by reasoning about the documentation is not, and the documentation
+is silent on interaction order, which is most of what is left. Then, for what an
+oracle cannot answer:
+
+0. **Narrow the corpus.** `make corpus LANG=Java` is one folder with every
+   failure printed — column, wanted, got. `TEXTEDITOR_CONFORMANCE=<file>`
+   narrows to one file and keeps *every* failure rather than two.
+1. **Read the build report.** `target/*/build/text-editor-*/out/sublimehq.report`
+   names every skipped definition and every unresolved reference. The unlinked
+   list once exposed an ordering bug the count alone hid.
+2. **Dump scope stacks per operation**, in a temporary `#[cfg(test)] mod` — per
+   *op*, not the final stack, which is back at the root and says nothing. To
+   identify the frames rather than just count them, print each level's
+   `meta_scope` / `meta_content_scope` / `clear_scopes`: `Context` carries no
+   name, and those three identify it well enough to find in the YAML.
+3. **Compare against the tier.** `Syntaxes::tier_of` / `index_of` say which
+   definition answered. "The wrong copy answered" looks identical to a broken
+   definition until you check.
+4. **Bisect the pipeline, not the code.** `TEXTEDITOR_SYNTAXES_OFFLINE=1` pins
+   the definitions; the staged files under `target/*/build/*/out/packages/` are
+   exactly what `syntect` was given — read those, not `.syntaxes/Packages/`.
+   `build.rs` does not re-run for a change in `vendor/syntect`, so `touch
+   build.rs` before measuring anything about how the set is *built*.
+5. **Instrument with atomics** when the question is "how often" — four
+   `AtomicUsize` counters in `regex.rs` produced the prefilter coverage numbers,
+   printed from the bench and then removed.
+
+**Measure before explaining.** Every time a number here was explained away
+rather than measured, the explanation was wrong — the Bash "regression", the
+scope-stack divergences, Batch File's family, Python's 967, Java's budget. Each
+turned out to be narrower and more useful than the story about it.
+
+**And two things the corpus cannot tell you.** Its 5,076 `@` assertions ask
+about ST's *symbol index*, which neither `syntect` nor this editor has: they are
+counted and printed by the run, never counted as passing. And nothing here has
+ever been verified by looking at the editor running (the ninth rule) — the
+answers come from `make check`, `make conformance`, `make bench`, `make oracle`
+and reading the code.
 
 ## The corpus has a budget, and going over it means stop
 
