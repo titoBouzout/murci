@@ -1647,6 +1647,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
                 "// TEXT-EDITOR FORK: an `embed:` is where the walk",
             ),
+            (
+                "an escape ending the text the embedded syntax reads",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "let haystack = if search_end < line.len()",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -2122,6 +2127,53 @@ mod fork_tests {
             }
         }
         panic!("nothing was given {wanted} in {text:?}");
+    }
+
+    /// An `escape` ends the text the embedded syntax can see, not just where
+    /// its match may land.
+    ///
+    /// Bash is the file. Inside `` ` … ` `` the whole shell is embedded with
+    /// `escape: '\`'`, and `done` is `done{{cmd_break}}` where `cmd_break` is
+    /// `(?!{{cmd_char}})` — a backtick is not one of Bash's metacharacters, so
+    /// with the backtick still visible that lookahead fails and
+    /// `` `…; done` `` read `done` as a command name. ST scopes it
+    /// `keyword.control.loop.end.shell`, and does so for `` `done` `` with no
+    /// loop around it at all, so it is the cut and not the loop
+    /// (`tools/sublime-oracle`, the `shellscript` probe, `bash_bare`).
+    ///
+    /// Oniguruma's search range bounds where a match may *start and end*; a
+    /// lookahead reads past it. So the search has to be over the line cut at
+    /// the escape.
+    #[test]
+    fn an_escape_ends_the_line_the_embedded_syntax_reads() {
+        let set = set_of(&[
+            "%YAML 1.2
+---
+name: EscapeCuts
+scope: source.escapecuts
+file_extensions: [ecut]
+contexts:
+  main:
+    - match: '`'
+      scope: punctuation.begin
+      embed: inner
+      embed_scope: meta.interp
+      escape: '`'
+      escape_captures:
+        0: punctuation.end
+  inner:
+    - match: 'done(?![^\\s()|&<>;])'
+      scope: keyword.end
+    - match: '[A-Za-z]+'
+      scope: variable.other
+",
+        ]);
+        let at = stack_at(&set, "EscapeCuts", "`done`\n", "keyword.end");
+        assert!(
+            at.contains("meta.interp keyword.end"),
+            "the word before the escape has to be read against a line that ends \
+             at the escape, so its lookahead does not see the escape itself: {at}"
+        );
     }
 
     /// A multi-context `set:` whose `clear_scopes` sits on a later target

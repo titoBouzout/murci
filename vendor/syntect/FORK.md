@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **seventeen changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **eighteen changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -26,8 +26,8 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus is at **99.997%** — 14 of 534,801
-assertions failing, 40 of 45 folders perfect, no file diverging. It was 99.23%
+**Where the number stands:** the corpus is at **99.998%** — 10 of 534,801
+assertions failing, 41 of 45 folders perfect, no file diverging. It was 99.23%
 before changes 6–9 and 1,003 failing before changes 10–14. Java has no number at
 all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
 Markdown used to be the other half of that and is not any more.
@@ -760,6 +760,44 @@ it is 25 → 14 failing assertions with the Bash four (change 18) still to go.
 `a_set_whose_clear_is_for_a_meta_content_scope_still_waits` are the two halves,
 and they run on every `cargo test`.
 
+## 18. An `escape` ends the text the embedded syntax reads — `parser.rs`
+
+An `embed:` with an `escape:` already bounds where the embedded syntax may
+match: `find_best_match` searches for the escape first and, when it matches later
+on the line, passes its position as `search_end`. But Oniguruma's `range` limits
+where a match may *start and end* — a lookahead still reads past it. So the
+embedded syntax was matching against text it should not have been able to see.
+
+**Bash is the file.** Inside `` ` … ` `` the whole shell is embedded with
+`escape: '{{no_escape_behind}}\`'`, and `done` is `done{{cmd_break}}` where
+`cmd_break` is `(?!{{cmd_char}})`. A backtick is not one of Bash's
+metacharacters, so with the backtick visible that lookahead fails and
+`` `for i in $(seq 100); do echo $i; done` `` read `done` as a command name —
+`variable.function.shell` where `keyword.control.loop.end.shell` is wanted.
+
+**ST reads it as the keyword, and does so for `` `done` `` with nothing around
+it**, which is what says it is the cut and not the loop
+(`tools/sublime-oracle`, the `shellscript` probe: `bash_backtick_for`,
+`bash_spaced`, `bash_parens`, `bash_bare`). So the search is over the line cut
+at the escape, not over the whole line with the range narrowed. Only the tail is
+cut, so lookbehind and `^` are untouched; `$` now holds at the escape, which is
+where the embedded syntax's line ends as far as it is concerned.
+
+**And the search cache had to learn about it**, which is the half that is
+invisible when it is missing. The cache is keyed by pattern and is about *this*
+line; a `None` in it means "this pattern does not match from here", which is
+exactly what a pattern whose lookahead trips over the escape says. Reusing that
+under the cut left `done` a command name with the fix in place and nothing to
+show for it. The cache is neither read nor written while the line is cut.
+
+**ShellScript 4 → 0, which finishes the folder**, and nothing else in the corpus
+moved — including the languages that embed most: Markdown, HTML, PHP, Rails,
+ASP, Ruby and SQL are all at zero either way. `make bench` 51.0–53.4 /
+45.9–46.4 / 31.0–31.7 µs per line over three runs, the same band as change 16's.
+
+`an_escape_ends_the_line_the_embedded_syntax_reads` is the regression test, on
+four lines of YAML that reproduce `done{{cmd_break}}` against a backtick.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -875,15 +913,10 @@ have one, and none is in their tracker.
       after the assertion is a multi-context `set:` re-pushing what the initial
       phase had already pushed, with the Clear in it that time. ST's columns
       settled it, and PHP's last one went with it.
-- [ ] **Bash's 4 are the last of ShellScript**, in
-      `syntax_test_scope.bash:1495`, one line:
-      `` `for i in $(seq 100); do echo $i; done` ``. Inside a backtick
-      substitution the loop is not a loop — `done` comes out
-      `variable.function.shell` where `keyword.control.loop.end.shell` is
-      wanted, because `done{{cmd_break}}` is `done(?!{{cmd_char}})` and a
-      backtick is not one of Bash's metacharacters. ST reads it as the keyword
-      anyway, and does so for `` `done` `` with nothing around it, so the
-      `escape` is what ends the word — see change 18.
+- [x] **Bash's 4 were change 18**, and ShellScript is at zero. `done` before a
+      closing backtick cannot match `done{{cmd_break}}` with the backtick
+      visible; ST reads it as the keyword because an `escape` ends the text the
+      embedded syntax sees, which `` `done` `` on its own settles.
 - [ ] **And then the four singles**: C# 7 (the `parens` cascade's remainder),
       and one each in Haskell, Markdown, PHP and Python. Haskell's comes with
       the corpus's one remaining scope-stack divergence (`pop of 2 with 1 on

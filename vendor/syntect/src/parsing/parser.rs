@@ -1096,7 +1096,16 @@ impl ParseState {
         // println!("{} - {:?} - {:?}", match_pat.regex_str, match_pat.has_captures, cur_level.captures.is_some());
         let match_ptr = match_pat as *const MatchPattern;
 
-        if let Some(maybe_region) = search_cache.get(&match_ptr) {
+        // TEXT-EDITOR FORK: the cache is about *this* line, and a truncated
+        // search is about a shorter one — see the haystack below. A `None`
+        // cached from a full-line search is "this pattern does not match here",
+        // which is exactly what a pattern whose lookahead trips over the escape
+        // says, and reusing it is how `done` before a closing backtick stayed a
+        // command name with the cut in place. Neither read nor written while
+        // the line is cut.
+        let cut = search_end < line.len();
+
+        if let Some(maybe_region) = search_cache.get(&match_ptr).filter(|_| !cut) {
             if let Some(ref region) = *maybe_region {
                 let (cached_start, cached_end) = region.pos(0).unwrap();
                 if cached_start >= start && cached_end <= search_end {
@@ -1128,7 +1137,31 @@ impl ParseState {
         // pop/set, etc.). The regex engine handles this via its `FIND_NOT_EMPTY` option.
         let allow_empty = !matches!(match_pat.operation, MatchOperation::None);
         // print!("  executing regex: {:?} at pos {} on line {}", regex.regex_str(), start, line);
-        let matched = regex.search(line, start, search_end, Some(regions), allow_empty);
+        // TEXT-EDITOR FORK: an `escape` does not only bound where an embedded
+        // syntax's match may *land* — it ends the text that syntax can see. So
+        // the search is over the line cut at the escape, not over the whole
+        // line with the range narrowed: Oniguruma's `range` limits where a
+        // match may start and end, and a lookahead still reads past it.
+        //
+        // Bash is the file. Inside `` ` … ` `` the whole shell is embedded with
+        // `escape: '\`'`, and `done` is `done{{cmd_break}}` where `cmd_break`
+        // is `(?!{{cmd_char}})` — a backtick is not one of Bash's
+        // metacharacters, so with the backtick visible that lookahead fails and
+        // `` `…; done` `` read `done` as a command name
+        // (`variable.function.shell`) rather than the end of the loop. ST scopes
+        // it `keyword.control.loop.end.shell`, and does so for `` `done` `` with
+        // no loop around it at all — so it is the cut and not the loop
+        // (`tools/sublime-oracle`, the `shellscript` probe, `bash_bare`).
+        //
+        // Only the tail is cut, so lookbehind and `^` are untouched; `$` now
+        // holds at the escape, which is where the embedded syntax's line ends
+        // as far as it is concerned.
+        let haystack = if search_end < line.len() {
+            &line[..search_end]
+        } else {
+            line
+        };
+        let matched = regex.search(haystack, start, search_end, Some(regions), allow_empty);
 
         if matched {
             let (match_start, match_end) = regions.pos(0).unwrap();
@@ -1140,7 +1173,7 @@ impl ParseState {
                 | MatchOperation::Embed { .. } => self.stack.len() < 100,
                 _ => true,
             };
-            if can_cache && does_something && search_end == line.len() {
+            if can_cache && does_something && !cut {
                 // Only cache when searching the full line — truncated searches
                 // could give different results for later positions.
                 search_cache.insert(match_pat, Some(regions.clone()));
@@ -1149,7 +1182,7 @@ impl ParseState {
                 // print!("catch {} at {} on {}", match_pat.regex_str, match_start, line);
                 return Some(regions.clone());
             }
-        } else if can_cache && search_end == line.len() {
+        } else if can_cache && !cut {
             search_cache.insert(match_pat, None);
         }
         None
