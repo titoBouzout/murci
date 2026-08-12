@@ -934,6 +934,31 @@ impl ParseState {
                 );
             }
 
+            // TEXT-EDITOR FORK: inside a cross-line replay, a non-consuming
+            // `Branch` whose match lands past every character of the replayed
+            // line does not get a branch point.
+            //
+            // The one it would create is chained — opened by the replay that an
+            // earlier branch's exhaustion started — and the *outer* parse
+            // exhausts it on the next line, often an empty one. Its pop ops
+            // then attach to this replayed line, which is the next line's
+            // baseline, and the parent context collapses one boundary too
+            // early. Skipping it is not losing the reading: the parent rule
+            // fires again at the start of the outer line and the branch point
+            // is anchored there instead.
+            //
+            // Markdown's link reference definition is the file:
+            // `link-def-attr`'s `- match: $` created a branch point inside
+            // `link-title-continuation`'s exhaustion replay, and
+            // `meta.link.reference.def.markdown` came off on the blank line
+            // where ST keeps it. Upstream's #677, whose diagnosis this is.
+            if matches!(match_pattern.operation, MatchOperation::Branch { .. })
+                && self.replay_line.is_some()
+                && match_end >= line.len()
+            {
+                return Ok(false);
+            }
+
             let consuming = match_end > *start;
             if !consuming {
                 // The match doesn't consume any characters. If this is a
@@ -1832,7 +1857,22 @@ impl ParseState {
         } else {
             // Same-line fail: truncate ops back to the snapshot point and rewind.
             ops.truncate(ops_snapshot_len.min(ops.len()));
-            *start = match_start_pos;
+            // TEXT-EDITOR FORK: except at column 0 of an empty line, where the
+            // rewind goes to the end of it instead.
+            //
+            // The alternative being swapped in there is typically a
+            // `- match: '' pop: N` — Markdown's `link-def-attr-continuation`
+            // failing into `immediately-pop2` — and running that pop at column
+            // 0 emits the Pops on the empty line's only character, taking the
+            // parent's `meta_scope` off before that line has been scoped at
+            // all. Past the end they land on the next line's baseline instead,
+            // which is where ST has them: the definition's pop straddles the
+            // blank line and the paragraph after it, not the title's line and
+            // the blank one. Upstream's #677.
+            *start = match match_start_pos == 0 && line.len() <= 1 && line.trim().is_empty() {
+                true => line.len(),
+                false => match_start_pos,
+            };
 
             // Keep `ops_snapshot_len` pointing at the pre-branch state.
             // Subsequent fails on the same branch_point must truncate

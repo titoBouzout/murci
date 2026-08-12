@@ -1814,6 +1814,16 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/scope.rs"),
                 ".filter(|a| !a.is_empty())",
             ),
+            (
+                "no branch point at the end of a replayed line",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "&& self.replay_line.is_some()\n                && match_end >= line.len()",
+            ),
+            (
+                "the rewind at column 0 of an empty line going to the end of it",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "match_start_pos == 0 && line.len() <= 1 && line.trim().is_empty()",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1837,7 +1847,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 25,
+            marked >= 27,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -3529,6 +3539,133 @@ contexts:
         per_line
     }
 
+    /// A definition in the shape of Markdown's link reference definition: two
+    /// nested continuations, each a branch that runs out on the blank line.
+    const LINK_DEF: &str = r#"%YAML 1.2
+---
+name: LinkDef
+scope: source.linkdef
+file_extensions: [linkdef]
+contexts:
+  main:
+    - match: '\['
+      scope: punctuation.definition.linkdef
+      push: [def-meta, def-attr, def-title]
+    - match: '\w+'
+      scope: meta.paragraph.linkdef
+  def-meta:
+    - meta_include_prototype: false
+    - meta_scope: meta.def.linkdef
+    - include: immediately-pop
+  def-attr:
+    - match: $
+      branch_point: attr-continuation
+      branch: [attr-continuation, immediately-pop2]
+  attr-continuation:
+    - meta_include_prototype: false
+    - match: '^(?!\s*\{)'
+      fail: attr-continuation
+    - match: ^
+      pop: 1
+  def-title:
+    - match: '\('
+      scope: punctuation.definition.string.begin.linkdef
+      set: title-body
+    - match: '(?=\S)'
+      pop: 1
+  title-body:
+    - meta_scope: string.quoted.linkdef
+    - match: '\)'
+      pop: 1
+    - match: $\n?
+      branch_point: title-continuation
+      branch: [title-continuation, title-termination]
+  title-continuation:
+    - meta_include_prototype: false
+    - match: '^\s*$'
+      fail: title-continuation
+    - match: ^
+      pop: 1
+  title-termination:
+    - meta_include_prototype: false
+    - meta_scope: invalid.illegal.linkdef
+    - include: immediately-pop2
+  immediately-pop:
+    - match: ''
+      pop: 1
+  immediately-pop2:
+    - match: ''
+      pop: 2
+"#;
+
+    /// A blank line that ends a construct is still inside it.
+    ///
+    /// Two branch points chained: the title's runs out on the blank line and
+    /// pops out of the title, which puts the attribute context on top, whose
+    /// own `- match: $` then runs out on the same blank line and pops the
+    /// definition. Both of those unwindings used to land *before* the blank
+    /// line's only character, so the line came out at the root — where ST keeps
+    /// the definition and ends it at the paragraph below.
+    ///
+    /// Two things had to be true. The chained branch point must not be created
+    /// at the end of a *replayed* line, because the outer parse then exhausts it
+    /// against the next line's baseline; and the rewind at column 0 of an empty
+    /// line goes to the end of that line, so a `- match: '' pop: N` alternative
+    /// emits past the newline rather than over it.
+    ///
+    /// `syntax_test_markdown.md:3294` is the file and it was the last failing
+    /// assertion in the corpus. ST's own columns for it are on record —
+    /// `tools/sublime-oracle/probes/markdown_link_def.probe` — and this is
+    /// their shape with nothing else in it.
+    #[test]
+    fn a_blank_line_that_ends_a_construct_is_still_inside_it() {
+        let set = set_of(&[LINK_DEF]);
+        let per_line = corrected(&set, "LinkDef", "[ (title\nblah\n\ntext\n");
+        let mut stack = ScopeStack::new();
+        let here = |stack: &ScopeStack| {
+            stack
+                .as_slice()
+                .iter()
+                .map(|s| s.build_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for line in &per_line[..2] {
+            for (_, op) in line {
+                stack.apply(op).expect("the op applies");
+            }
+        }
+        // Column 0 of the blank line: everything the parser says happens *at*
+        // that character, and no more.
+        for (at, op) in &per_line[2] {
+            if *at > 0 {
+                break;
+            }
+            stack.apply(op).expect("the op applies");
+        }
+        assert!(
+            here(&stack).contains("meta.def.linkdef"),
+            "the definition ended before the blank line it ends on: {}",
+            here(&stack)
+        );
+        // And it does end: the paragraph below is outside it.
+        for (_, op) in per_line[2].iter().skip_while(|(at, _)| *at == 0) {
+            stack.apply(op).expect("the op applies");
+        }
+        for (_, op) in &per_line[3] {
+            stack.apply(op).expect("the op applies");
+            if here(&stack).contains("meta.paragraph.linkdef") {
+                assert!(
+                    !here(&stack).contains("meta.def.linkdef"),
+                    "the definition outlived the blank line: {}",
+                    here(&stack)
+                );
+                return;
+            }
+        }
+        panic!("the paragraph after the definition was never reached");
+    }
+
     /// An empty component of a scope name is not an atom, wherever it sits.
     ///
     /// Upstream drops the trailing ones and interns the rest, so
@@ -4940,7 +5077,7 @@ contexts:
         ("Lisp",               0),       // of 8,222
         ("Lua",                0),       // of 4,192
         ("Makefile",           0),       // of 1,615
-        ("Markdown",           1),       // of 25,936
+        ("Markdown",           0),       // of 25,936
         ("Matlab",             0),       // of 3,028
         ("OCaml",              0),       // of 1,123
         ("Objective-C",        0),       // of 7,063

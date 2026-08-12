@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **twenty-eight changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **twenty-nine changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -23,7 +23,7 @@ files simply come out coloured worse or a line costs twice what it should.
 
 **What the fork is, in one sentence, because the copy of this list in
 `CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
-with the changes below — twenty-eight of them at the last count, of which two are
+with the changes below — twenty-nine of them at the last count, of which two are
 the difference between an editor and an editor that hangs, one is what a line of
 colouring costs, and the rest are what a definition is supposed to produce.
 Every change site is marked `TEXT-EDITOR FORK`; grep is the diff, and the count
@@ -34,20 +34,27 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus runs **whole**, in 37 seconds, and is at
-**1 of 584,426** assertions failing with 44 of 45 folders perfect and
-**nothing diverging from the parser's scope stack any more**. The last
+**Where the number stands:** the corpus runs **whole**, in 37 seconds, and
+**every assertion in it passes** — 584,426 of 584,426, all 45 folders, all 207
+files, with **nothing diverging from the parser's scope stack**. The last
 divergence was `Regular Expressions`' `syntax_test_regexp.re` — 18 ops at
 `dea6ab9`, 3 after change 21, 4 after change 22, 0 after change 23, which is the
 bug all of them were circling: a `pop: N + set:` unwinding the frames under the
 one it replaces in a single `Pop` that cannot express a `clear_scopes` in the
 middle of them.
 
-**What is left is Markdown's one**, and it is the only failure in the corpus that
-is not about where a branch point sits. Java's 2,977 went to 0 in one pass —
-changes 26, 27 and 28, on the first day anybody looked at them.
+**Nothing is left.** Java's 2,977 went to 0 with changes 26, 27 and 28, and
+Markdown's last one with change 29 — which is upstream's #677, found by looking
+for it in their tracker rather than by building the thing the note here said it
+would take. Their diagnosis is this file's, sentence for sentence, and their fix
+is two guards rather than a new contract for the replay.
 
-The last nine of them were nearly written off as a typo in upstream's file:
+**A number this clean is a reason to be more careful, not less.** It says the
+corpus has no headroom left to find bugs in, which is what "Audit against what
+Sublime documents" below is for: the specification is now the only source that
+can find one, and it is the only method that finds a bug no test file exercises.
+
+Java's last nine were nearly written off as a typo in upstream's file:
 `syntax_test_java.java:10197` asks for `meta.annotation..identifier.java`, with
 two dots, the only selector in the corpus with an empty component. **It is not a
 typo, ST passes it, and the bug was ours** — see change 28, and see "How a parser
@@ -1338,10 +1345,55 @@ nothing about it.
 including the negative control — without it the test passes for a `build` that
 returns the same scope for everything.
 
-**Changes 26, 27 and 28 cost nothing.** `make bench` over three runs is 50.6–52.6 /
-45.3–46.5 / 31.4–31.9 µs per line (Rust / TypeScript / HTML), against
+## 29. A blank line that ends a construct is still inside it — `parser.rs`
+
+Upstream's **#677**, applied. The last failing assertion in the corpus, and the
+one this file had written off as needing a different contract for the replay.
+
+`syntax_test_markdown.md:3294` is the blank line after an unterminated link
+reference definition title. Two branch points chained: `link-title-continuation`
+runs out on the blank line and pops out of the title, which puts `link-def-attr`
+on top, whose own `- match: $` then runs out on the same blank line and pops the
+definition. Both unwindings landed *before* the blank line's only character, so
+it came out at the root where ST keeps `meta.link.reference.def.markdown` and
+ends it at the paragraph below.
+
+**Two guards, both small:**
+
+- `parse_next_token` does not create a branch point for a non-consuming `Branch`
+  whose match lands at or past the end of a line being *replayed*. The one it
+  would create is chained — opened inside an earlier branch's exhaustion replay
+  — and the outer parse exhausts it on the next line, so its pop ops attach to
+  the replayed line, which is the next line's baseline. Skipping it loses
+  nothing: the parent rule fires again at the start of the outer line and the
+  branch point is anchored there.
+- `handle_fail`'s same-line retry rewinds to the end of the line rather than to
+  column 0 when the line is empty. The alternative being swapped in is typically
+  a `- match: '' pop: N`, and at column 0 its Pops land on the newline itself;
+  past the end they land on the next line's baseline.
+
+**That third place is what the note here had missed.** It had the mechanism
+right — the pop is a boundary early — and then reasoned that no *position* could
+fix it, because both "before the blank line" and "at column 0 of it" read the
+same. A position past the end of the line is neither, and `ScopeRegionIterator`
+wraps it onto the line after. The conclusion drawn from that gap — that ST must
+be leaving already-coloured text alone, a different replay contract — was built
+on it and was wrong.
+
+**Corpus 1 → 0, and every folder is at zero.** `make bench` unchanged.
+`a_blank_line_that_ends_a_construct_is_still_inside_it` is the regression test —
+Markdown's shape in fifty lines of YAML — and it fails with either guard removed,
+which was checked by removing them.
+
+**The lesson is cheaper than the fix was.** #677 was found by searching
+upstream's tracker for the file name. Four of the changes in this fork came out
+of their open PRs, and this one had been sitting there under a title that names
+the construct: *Defer LRD blank-line pop to next-line baseline*. Search first.
+
+**Changes 26, 27, 28 and 29 cost nothing.** `make bench` over three runs is 51.0–52.5 /
+45.6–46.4 / 30.7–31.8 µs per line (Rust / TypeScript / HTML), against
 51.4–51.7 / 45.9–46.8 / 31.1–31.9 before them. The corpus still runs whole in
-37 seconds, plus 87 for the debug prefilter half.
+37 seconds, plus 86 for the debug prefilter half.
 
 ## The plan of work
 
@@ -1361,10 +1413,10 @@ the numbers live beside it.
 
 | | |
 |---|---|
-| the corpus | **1 of 584,426** assertions fail, in one whole run, with no scope-stack divergence anywhere. 44 of 45 folders are perfect; the one that is not is Markdown |
+| the corpus | **0 of 584,426** assertions fail, in one whole run, with no scope-stack divergence anywhere. All 45 folders, all 207 files |
 | what is not asked | **5,076** symbol assertions (`@`), which need a symbol index this editor does not have. Printed by the run, never counted as passing |
-| `make conformance`, whole | **37 s**, plus 87 s for the debug prefilter half. Nothing is left out |
-| `make bench` | **50.6–52.6 / 45.3–46.5 / 31.4–31.9** µs per line over three runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
+| `make conformance`, whole | **37 s**, plus 86 s for the debug prefilter half. Nothing is left out |
+| `make bench` | **51.0–52.5 / 45.6–46.4 / 30.7–31.8** µs per line over three runs (Rust / TypeScript / HTML); the set loads in 9–11 ms |
 | the build | 198 of Sublime's definitions, 0 skipped, 136 third-party, 1 unresolved context reference — which the build names every time |
 
 `make corpus LANG=Java` is one folder and every failure it has, in under a
@@ -1423,6 +1475,10 @@ have one, and none is in their tracker.
       `a_branch_that_runs_out_on_a_later_line_hands_the_position_back_too` is the
       repro, and Java's `package apple dot` is the real file. Send it as a
       follow-up to #664 rather than on its own.
+Change 29 is *not* in this list: it is upstream's #677, applied here. Nothing to
+send; what it wants is a comment on their PR saying it fixes the same file for a
+second implementation.
+
 - [ ] **Change 28 — an empty component of a scope name is not an atom.** Two
       lines, ST's answer on record, and it is not only about a test file: a
       `.tmTheme` selector with a doubled dot in it silently matches nothing
@@ -1524,51 +1580,24 @@ have one, and none is in their tracker.
       contexts out of the definition into twenty lines of YAML — the fork test
       is that file, so what it pins is the parser and not Java.
 
-- [ ] **Markdown's 1 is what is left, and it was taken apart without being
-      fixed.** Python's went with change 23, PHP's with change 17, Haskell's
-      with change 21, C#'s with change 24. `markdown_link_def` is the probe, so
-      what ST does is on record for whoever picks it up.
+- [x] **Markdown's 1 was upstream's #677**, and the answer here was to search
+      their tracker before building anything. The note that stood here said it
+      would take a different contract for the replay — a `fail` whose
+      alternative assigns no scopes leaving the text it rewinds over coloured as
+      it was — and that ST should be asked before anybody tried. That was wrong,
+      and it was wrong in the direction that costs the most: it made a two-guard
+      fix look like a rewrite, and it sat there for months.
 
-      **We differ on what a `fail` does to text already coloured.**
-      `syntax_test_markdown.md:3294` is the blank line after an unterminated
-      link title. ST (probe) puts the termination scope
-      `invalid.illegal.non-terminated.link-title.markdown` at the *end of the
-      line before* it, and gives the blank line
-      `text.html.markdown meta.link.reference.def.markdown` — the definition
-      survives it. We agree about the termination and disagree about the blank
-      line: `link-def-attr`'s `- match: $` fires at `line.len()` of the line
-      before, past the newline that `link-title-common`'s `- match: $\n?` took
-      with it, so its branch point is one line early and the `fail` that
-      unwinds it pops the definition before the blank line rather than after.
+      **#677's diagnosis is the one that was already written here**, sentence for
+      sentence: the chained `link-title-continuation` + `link-def-attr-continuation`
+      exhaustion emits the definition's pop on the previous line's `\n`, which is
+      the blank line's baseline, and ST emits it one boundary later. What was
+      missed is that a pop can be emitted *past* the end of a line and land on
+      the next line's baseline, which is a third place for it to go — neither
+      "before the blank line" nor "at column 0 of it". See change 29.
 
-      **A guard for that was tried and is not worth carrying**: refusing to
-      match at a position past the consumed newline does move the branch point
-      onto the blank line, and changes nothing measurable — Markdown stayed at
-      1 of 25,936 and 2m52s. The pop then lands at column 0 of the blank line
-      instead, which the harness reads the same way. Reverted: no number, real
-      risk.
-
-      **What it would take.** ST's answer is only consistent with a `fail`
-      whose alternative *assigns no scopes* leaving the text it rewinds over
-      coloured as it was — `link-title-termination` has a `meta_scope` and shows
-      up, `immediately-pop2` has none and nothing changes. Our model re-parses
-      the span instead. That is a different contract for the replay, not a bug
-      in it, and it wants ST asked directly before anybody builds it.
-
-      **Read the probe's columns as a frame count and it says the same thing
-      twice.** Between row 1's newline (`… meta.string.title string.quoted.other
-      invalid`) and row 2 column 0 (`text.html.markdown
-      meta.link.reference.def.markdown`), exactly the two title frames come off
-      — `immediately-pop2` — and `link-def-title`, `link-def-attr` and
-      `link-def-meta` do not. Between row 2 column 0 and row 3 (`meta.paragraph`)
-      all three do. So ST pops those three *after* the blank line's newline
-      character, while every rule that can pop them (`link-def-title`'s `$`,
-      `link-def-attr`'s `$`, and each continuation's `^`) matches zero-width at
-      column 0 of that line. No placement of the branch point puts the pop after
-      the character; only leaving the character's colour alone does.
-
-      Changes 26 and 27 did not touch it — this is the one failure in the corpus
-      that is not about where a branch point sits.
+      `markdown_link_def` is still the probe and its columns are still the
+      record; they now match ours in every one.
 
 ### The upgrade, when upstream's chain lands
 
@@ -1632,7 +1661,8 @@ What is left:
 The reference is a specification, and a documented rule can be checked one at a
 time. It has already produced changes 4, 6 and 7. At 99.80% the corpus has little
 headroom left to find bugs in, which makes the specification the next best source
-— and it is the only method that finds a bug **no test file exercises**.
+— and it is the only method that finds a bug **no test file exercises**. At zero
+it is the only source left at all.
 
 - [ ] **Version 2 is a checklist of six specified behaviours** (Compatibility):
       `embed_scope` stacking; `set` with `meta_content_scope`; `set` into a target
@@ -1720,6 +1750,7 @@ least once.
 | A correction carries the line it is for | `ParseLineOutput::replayed` | Going back to a positional `Vec<Vec<_>>`. Pairing the i-th entry with the i-th buffered line put one line's ops on another's text, worth 1,800 failing assertions — change 8 |
 | A line's ops are provisional while a branch above it is open | `replayed`, and `Buffered`/`correct` in `src/workers/highlight.rs` | Applying `ops` without the corrections. It is not what the line comes out as, and a scope stack built from it can be unbalanced. That was wrong in the prefilter test for as long as the test existed, and sat unseen because `Java/` sorts before `JavaScript/` and the run never reached the file that showed it |
 | An empty component of a scope name is not an atom | `ScopeRepository::build` | Interning it. `meta.annotation..identifier.java` becomes three atoms with one named `""` in the middle and matches nothing — in a syntax test, and in any `.tmTheme` selector, where nothing reports it at all. It looked exactly like somebody else's typo until ST was asked — change 28 |
+| A pop can land past the end of a line, and that is a place | `handle_fail`'s same-line retry | Clamping the rewind to a column that exists. Past the end is the *next line's baseline*, which is neither "before this line" nor "at column 0 of it" — and not knowing that is what made change 29 look like it needed a new replay contract for four months | 
 | A rewind re-emits everything the trigger emitted | `handle_fail`, `lookahead_unwind_ops` | Adding an op to the trigger's initial phase in `push_meta_ops` and not to the two places `handle_fail` re-emits it by hand. `ops_snapshot_len` is taken *before* that phase runs, so anything it emits is truncated away and has to be put back; the `pop: N` unwinding was missing from both lists and the parser's own stack and its ops disagreed for the rest of the file — change 26 |
 | A branch that ran out gives the position back, on any line | `skipped_branches`, `ReplayRequest::skip` | Advancing one character past the lookahead. It is upstream's step and it lands inside the token the parent context was about to match; change 19 stopped doing it on the line the branch started on and change 27 stopped doing it inside the replay. Two arms, one rule |
 | A replay does not nest | `replay_pending`, `run_replays` | Letting a `fail` inside a replay start a replay of its own. Two loops over the same buffered lines, last-write-wins, and the abandoned alternative is the one that survives — change 24 |
@@ -1743,7 +1774,9 @@ Recorded so they are not re-investigated.
   `meta_scope` off a `pop: N + set:` trigger, and ST keeps them — probed, see
   change 7.
 - **The replay arbitration cluster** (#655 – #663, #666, #681 – #690) is not ours
-  to carry. #687 deletes #684's hack as no longer load-bearing and #690
+  to carry — except where one of them is the whole answer to a failure we have,
+  which #677 turned out to be (change 29). Read them for the file they name
+  before deciding they are not ours. #687 deletes #684's hack as no longer load-bearing and #690
   discriminates on a context's name as a string, so it is still moving. Read #664
   and #660 for the reasoning and stop. **Change 24 is the exception, and it was
   made on our own evidence** — a trace of the replays on one file and ST's
