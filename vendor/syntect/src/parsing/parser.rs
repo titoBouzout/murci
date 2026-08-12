@@ -323,6 +323,57 @@ fn mcs_replaced_by_embed_scope(
     usize::from(context.meta_content_scope.first() == Some(&scope))
 }
 
+/// TEXT-EDITOR FORK: which of a `set:`'s targets may emit its `clear_scopes`
+/// *before* the trigger token rather than after it, if any.
+///
+/// A `set:` pushes its targets' `meta_scope`s in the initial phase, so the
+/// trigger text sees them, and their `meta_content_scope`s only in the
+/// non-initial phase, after it. A `clear_scopes` on one of those targets is
+/// therefore emittable early exactly when everything it can eat is already on
+/// the stack by then: nothing of the *leaving* context sitting on top
+/// (`cur_context`'s own meta scopes come off in the non-initial phase), and no
+/// target *before* it in the list contributing a `meta_content_scope` that has
+/// not been pushed yet.
+///
+/// Zsh is what this is for. `redirection-input` fires `(\d*)(<)` with
+/// `set: [string-path-pattern-body, zsh-redirection-glob-range-end, …]`, and
+/// the second of those carries `clear_scopes: 1  # clear string.unquoted` —
+/// the atom the *first* one's `meta_scope` just pushed. Deferring that Clear
+/// left `string.unquoted.shell` on the `<` itself and cleared it one column
+/// on; ST scopes that column
+/// `meta.string.glob.shell meta.range.shell.zsh punctuation.definition.range.begin.shell.zsh`,
+/// with no `string`, asked directly (`tools/sublime-oracle`, the `shellscript`
+/// probe).
+///
+/// Makefile is why the `meta_content_scope` half is a condition and not an
+/// assumption: `set: [value-to-be-defined, eat-whitespace-then-pop]` puts the
+/// `clear_scopes: 1` on the *last* target, and what it is meant to eat is
+/// `value-to-be-defined`'s `meta_content_scope`, which does not exist yet in
+/// the initial phase. That one still belongs after the token.
+fn early_set_clear(
+    is_set: bool,
+    cur_context: &Context,
+    context_refs: &[ContextReference],
+    syntax_set: &SyntaxSet,
+) -> Result<Option<usize>, ParsingError> {
+    if !is_set
+        || !cur_context.meta_scope.is_empty()
+        || !cur_context.meta_content_scope.is_empty()
+    {
+        return Ok(None);
+    }
+    for (i, r) in context_refs.iter().enumerate() {
+        let ctx = r.resolve(syntax_set)?;
+        if ctx.clear_scopes.is_some() {
+            return Ok(Some(i));
+        }
+        if !ctx.meta_content_scope.is_empty() {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
 /// TEXT-EDITOR FORK: which line a cross-line replay is currently re-reading.
 ///
 /// See [`ParseState::replay_line`]. Both halves are needed and neither can be
@@ -2008,14 +2059,22 @@ impl ParseState {
                         // Deferring it to the non-initial phase is enough: the two
                         // phases share this predicate, and the one that does not
                         // emit here emits there. Upstream's #669.
-                        let single_context_set_clear = is_set
-                            && context_refs.len() == 1
-                            && cur_context.meta_scope.is_empty()
-                            && cur_context.meta_content_scope.is_empty();
-                        for r in context_refs.iter() {
+                        //
+                        // TEXT-EDITOR FORK: and a multi-context `set:` is the
+                        // same question one target along — see
+                        // `early_set_clear`, which is what decides both phases
+                        // now. A single-context `set:` is the case where its
+                        // answer is `Some(0)`.
+                        let early_clear = early_set_clear(
+                            is_set,
+                            cur_context,
+                            context_refs,
+                            syntax_set,
+                        )?;
+                        for (i, r) in context_refs.iter().enumerate() {
                             let ctx = r.resolve(syntax_set)?;
 
-                            let emit_clear_here = !is_set || single_context_set_clear;
+                            let emit_clear_here = !is_set || early_clear == Some(i);
                             if emit_clear_here {
                                 if let Some(clear_amount) = ctx.clear_scopes {
                                     ops.push((index, ScopeStackOp::Clear(clear_amount)));
@@ -2130,6 +2189,27 @@ impl ParseState {
                         // (the Lisp `defun` shape) pins.
                         //
                         // This is upstream's #646, taken alone.
+                        // TEXT-EDITOR FORK: a target's `clear_scopes` emitted
+                        // in the initial phase (see `early_set_clear`) has
+                        // already eaten atoms, and when it sits past the first
+                        // target those atoms are `meta_scope`s that
+                        // `num_to_pop` above counts — so a Pop of the full
+                        // count would take that many *live* atoms from frames
+                        // below. Undo it first and let the re-push below emit
+                        // it again in its place: one Clear is live either way,
+                        // and the clear stack balances. `Some(0)` needs none of
+                        // this, because a Clear before any of this set's own
+                        // pushes ate nothing that `num_to_pop` is about.
+                        let early_clear = early_set_clear(
+                            is_set,
+                            cur_context,
+                            context_refs,
+                            syntax_set,
+                        )?;
+                        if early_clear.is_some_and(|i| i > 0) {
+                            ops.push((index, ScopeStackOp::Restore));
+                        }
+
                         let restore = is_set && cur_context.clear_scopes.is_some();
                         let restore_first = restore && set_pop_count > 1;
                         if restore_first {
@@ -2172,16 +2252,16 @@ impl ParseState {
                             // The same predicate as the initial phase, so
                             // whichever phase does not emit the Clear, the other
                             // one does — see the reasoning there.
-                            let single_context_set_clear = is_set
-                                && context_refs.len() == 1
-                                && cur_context.meta_scope.is_empty()
-                                && cur_context.meta_content_scope.is_empty();
                             let mut prev_embed_scope_replaces = false;
                             for r in context_refs.iter() {
                                 let id = r.id()?;
                                 let ctx = syntax_set.get_context(&id)?;
 
-                                if is_set && !single_context_set_clear {
+                                // TEXT-EDITOR FORK: `Some(0)` is the one the
+                                // initial phase emitted and left standing; any
+                                // other early Clear was undone by the Restore
+                                // above and is emitted here, in its place.
+                                if is_set && early_clear != Some(0) {
                                     if let Some(clear_amount) = ctx.clear_scopes {
                                         ops.push((index, ScopeStackOp::Clear(clear_amount)));
                                     }

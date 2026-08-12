@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **sixteen changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **seventeen changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -26,8 +26,8 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus is at **99.995%** — 25 of 534,801
-assertions failing, 37 of 43 folders perfect, no file diverging. It was 99.23%
+**Where the number stands:** the corpus is at **99.997%** — 14 of 534,801
+assertions failing, 40 of 45 folders perfect, no file diverging. It was 99.23%
 before changes 6–9 and 1,003 failing before changes 10–14. Java has no number at
 all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
 Markdown used to be the other half of that and is not any more.
@@ -706,6 +706,60 @@ show.
 regression test, and it pins both halves — including the one that is upstream's
 and stays.
 
+## 17. A `set:`'s `clear_scopes` is emitted before the trigger whenever it can be — `parser.rs`
+
+Change 9 narrowed *when* a `set:` emits its target's `clear_scopes` in the
+initial phase — before the trigger token, so that token sees the cleared
+stack — and left every **multi-context** `set:` deferring it to the non-initial
+phase, after the token. That was a blanket rule standing in for a condition, and
+Zsh is where it shows.
+
+`redirection-input` fires `(\d*)(<)` with
+`set: [string-path-pattern-body, zsh-redirection-glob-range-end, …]` — five
+targets, the second of which carries `clear_scopes: 1  # clear string.unquoted`,
+and what it is there to eat is the atom the *first* target's `meta_scope` pushed
+a moment earlier in the same phase. Deferred, the `<` kept
+`string.unquoted.shell` and the clear landed one column on. ST scopes that
+column
+
+```
+source.shell.zsh meta.function-call.arguments.shell meta.string.glob.shell meta.range.shell.zsh punctuation.definition.range.begin.shell.zsh
+```
+
+— no `string` — asked directly (`tools/sublime-oracle`, the `shellscript`
+probe). The same construct one word earlier, `foo<5-21>`, takes the *string*
+branch, whose `clear_scopes` is on the single context the branch pushes, and
+was already right; that is what made this look like a branch rewinding to the
+wrong position rather than a Clear in the wrong phase. It was not: the trace
+shows no `fail` on that line at all.
+
+**`early_set_clear` is the condition.** A `set:` pushes its targets'
+`meta_scope`s in the initial phase and their `meta_content_scope`s only in the
+non-initial one, so a target's Clear is emittable early exactly when everything
+it can eat is on the stack by then: nothing of the context being *left* sitting
+on top, and no earlier target in the list contributing a `meta_content_scope`.
+A single-context `set:` is the case where the answer is `Some(0)`, so change 9's
+rule is subsumed rather than kept beside this one.
+
+**Makefile is why it is a condition.** `set: [value-to-be-defined,
+eat-whitespace-then-pop]` puts the `clear_scopes: 1` on the *last* target, and
+what it eats is the first target's `meta_content_scope`, which does not exist
+yet in the initial phase. That one still belongs after the token.
+
+**And the clear stack has to balance.** When the early Clear sits past the first
+target it has eaten `meta_scope` atoms that the non-initial phase's `Pop` counts,
+so a Pop of the full count would take that many *live* atoms from frames below.
+The non-initial phase emits a `Restore` first and lets the re-push emit the
+Clear again in its place: one Clear is live either way. `Some(0)` needs none of
+that, because a Clear before any of the set's own pushes ate nothing that count
+is about.
+
+**Zsh 10 → 0 and PHP 1 → 0**; nothing else in the corpus moved, and the whole of
+it is 25 → 14 failing assertions with the Bash four (change 18) still to go.
+`a_multi_context_set_clears_before_the_trigger_when_it_can` and
+`a_set_whose_clear_is_for_a_meta_content_scope_still_waits` are the two halves,
+and they run on every `cargo test`.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -816,33 +870,20 @@ have one, and none is in their tracker.
       change 14, and they took 53 of ASP's with them: both syntaxes extend
       Sublime's HTML, and both were losing the captures of a rule made entirely
       of a variable the parent defines.
-- [ ] **ShellScript's 14, which is the only cluster left**, and it is two
-      unrelated things.
-
-      **Zsh, 10 in `syntax_test_scope.zsh`**, all one construct: a glob range,
-      `[ <1-2>str1 < <1-2>str2 ]`. The assertion is `meta.string.glob.shell
-      meta.range.shell.zsh - string`, and ours keeps `string.unquoted.shell`.
-      `zsh-redirection-glob-range-begin` sets five contexts at once, the second
-      of which (`zsh-redirection-glob-range-end`) carries
-      `clear_scopes: 1  # clear string.unquoted`. **The clear does happen — one
-      column late.** Traced, at `[ <1-2>str1 …`: at column 2 the ops are
-      `Push(meta.string.glob) Push(string.unquoted) Push(meta.range)
-      Push(punctuation…begin)` with *no* `Clear`, and at column 3 come
-      `Pop(2) Pop(2)` and the whole sequence again, this time with the
-      `Clear(TopN(1))` in it. So the column the assertion is about is the one
-      reading that was thrown away, and the churn at column 3 is the parser
-      arriving at the right answer a column too late. Same shape at
-      `zsh:6333`, inside `${start: 1 + 2 : 5}`. Whether that is the branch
-      rewinding to the wrong position or the multi-context `set:` emitting its
-      `Clear` out of order is the question to settle first — instrument
-      `exec_pattern` (`TEXTEDITOR_TRACE_FAIL` in the working notes) rather than
-      read it off the YAML.
-
-      **Bash, 4 in `syntax_test_scope.bash:1495`**, one line:
+- [x] **Zsh's 10 were change 17**, not a branch rewinding to the wrong
+      position. The trace has no `fail` on that line: the churn at the column
+      after the assertion is a multi-context `set:` re-pushing what the initial
+      phase had already pushed, with the Clear in it that time. ST's columns
+      settled it, and PHP's last one went with it.
+- [ ] **Bash's 4 are the last of ShellScript**, in
+      `syntax_test_scope.bash:1495`, one line:
       `` `for i in $(seq 100); do echo $i; done` ``. Inside a backtick
       substitution the loop is not a loop — `done` comes out
       `variable.function.shell` where `keyword.control.loop.end.shell` is
-      wanted. Unrelated to the Zsh one.
+      wanted, because `done{{cmd_break}}` is `done(?!{{cmd_char}})` and a
+      backtick is not one of Bash's metacharacters. ST reads it as the keyword
+      anyway, and does so for `` `done` `` with nothing around it, so the
+      `escape` is what ends the word — see change 18.
 - [ ] **And then the four singles**: C# 7 (the `parens` cascade's remainder),
       and one each in Haskell, Markdown, PHP and Python. Haskell's comes with
       the corpus's one remaining scope-stack divergence (`pop of 2 with 1 on

@@ -1608,9 +1608,9 @@ mod tests {
                 "pub replayed: Vec<(usize, Vec<(usize, ScopeStackOp)>)>",
             ),
             (
-                "a single-context set deferring its Clear past the leaving meta scopes",
+                "a set emitting its Clear before the trigger whenever it can",
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
-                "&& cur_context.meta_content_scope.is_empty();",
+                "fn early_set_clear",
             ),
             (
                 "an exhausted branch point handing the position back to its context",
@@ -2122,6 +2122,124 @@ mod fork_tests {
             }
         }
         panic!("nothing was given {wanted} in {text:?}");
+    }
+
+    /// A multi-context `set:` whose `clear_scopes` sits on a later target
+    /// clears *before* the trigger token, not after it.
+    ///
+    /// Reduced from Zsh's `redirection-input`, which fires `(\d*)(<)` with a
+    /// five-context `set:` whose second target carries
+    /// `clear_scopes: 1  # clear string.unquoted` — the atom the *first*
+    /// target's `meta_scope` pushes a moment earlier in the same phase. ST
+    /// scopes that column
+    /// `meta.string.glob.shell meta.range.shell.zsh
+    /// punctuation.definition.range.begin.shell.zsh`, with no `string`, asked
+    /// directly (`tools/sublime-oracle`, the `shellscript` probe).
+    ///
+    /// Before `early_set_clear` every multi-context `set:` deferred its Clear
+    /// to the non-initial phase, so the trigger column kept the atom and the
+    /// column after it lost it — the whole of Zsh's last ten corpus failures.
+    #[test]
+    fn a_multi_context_set_clears_before_the_trigger_when_it_can() {
+        let set = set_of(&[
+            "%YAML 1.2
+---
+name: EarlySetClear
+scope: source.earlysetclear
+version: 2
+file_extensions: [esc]
+contexts:
+  main:
+    - match: a
+      scope: keyword.start
+      push: trigger
+  trigger:
+    - match: '<'
+      scope: punctuation.begin
+      set: [outer, ranged, inner]
+  outer:
+    - meta_scope: meta.glob string.unquoted
+    - match: b
+      scope: keyword.tail
+    - match: $
+      pop: 1
+  ranged:
+    - clear_scopes: 1
+    - meta_content_scope: meta.range
+    - match: '>'
+      scope: punctuation.end
+      pop: 1
+  inner:
+    - match: '[0-9]+'
+      scope: constant.numeric
+      pop: 1
+",
+        ]);
+        let at = stack_at(&set, "EarlySetClear", "a<5>\n", "punctuation.begin");
+        assert!(
+            !at.contains("string.unquoted"),
+            "the second target's `clear_scopes: 1` must eat the first target's \
+             `string.unquoted` before the trigger token: {at}"
+        );
+        assert!(
+            at.contains("meta.glob punctuation.begin"),
+            "and only that one atom — the rest of the first target's meta_scope \
+             is what the trigger still sits under: {at}"
+        );
+        // And the clear stack balances: what was cleared comes back exactly
+        // once, when the context carrying the clear pops.
+        let after = stack_at(&set, "EarlySetClear", "a<5>b\n", "keyword.tail");
+        assert_eq!(
+            after, "source.earlysetclear meta.glob string.unquoted keyword.tail",
+            "the Restore puts the cleared atom back where it was, once"
+        );
+    }
+
+    /// And a `clear_scopes` that is for a `meta_content_scope` still waits.
+    ///
+    /// The other half of `early_set_clear`, and why it is a condition rather
+    /// than "always emit it early". Makefile's
+    /// `set: [value-to-be-defined, eat-whitespace-then-pop]` puts the
+    /// `clear_scopes: 1` on the *last* target, and what it is there to eat is
+    /// the first target's `meta_content_scope` — which a `set`'s initial phase
+    /// has not pushed, because a `meta_content_scope` applies only after the
+    /// trigger text. Emitting that Clear early would take an atom from the
+    /// frame below instead.
+    #[test]
+    fn a_set_whose_clear_is_for_a_meta_content_scope_still_waits() {
+        let set = set_of(&[
+            "%YAML 1.2
+---
+name: LateSetClear
+scope: source.latesetclear
+version: 2
+file_extensions: [lsc]
+contexts:
+  main:
+    - meta_scope: meta.outer
+    - match: '='
+      scope: keyword.assign
+      push: trigger
+  trigger:
+    - match: ':'
+      scope: keyword.colon
+      set: [value, eat-space]
+  value:
+    - meta_content_scope: meta.string
+    - match: $
+      pop: 1
+  eat-space:
+    - clear_scopes: 1
+    - match: '[ ]*'
+      pop: 1
+",
+        ]);
+        let at = stack_at(&set, "LateSetClear", "=: hi\n", "keyword.colon");
+        assert!(
+            at.contains("meta.outer"),
+            "the deferred Clear is for `value`'s meta_content_scope, never for \
+             the enclosing meta_scope the trigger sits under: {at}"
+        );
     }
 
     /// A `set` whose target clears scopes clears them — the third of the six
