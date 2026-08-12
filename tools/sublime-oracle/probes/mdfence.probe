@@ -1,0 +1,7 @@
+| SYNTAX TEST "Packages/Markdown/Markdown.sublime-syntax"
+```bash
+heredoc=<<EOF
+|^^^^^^^ impossible.readout.guest-main-scope
+EOF
+```
+|^^^ impossible.readout.after-fence

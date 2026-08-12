@@ -256,6 +256,17 @@ struct StateLevel {
     context: ContextId,
     prototypes: Vec<ContextId>,
     captures: Option<(Region, String)>,
+    /// TEXT-EDITOR FORK: this frame's `meta_content_scope` was never pushed,
+    /// because the context under it is a v2 `embed_scope` wrapper and the
+    /// host's `embed_scope` *replaces* the embedded syntax's own scope.
+    ///
+    /// It has to be remembered rather than worked out later. "The frame below
+    /// me has `embed_scope_replaces`" is only the same question at the moment
+    /// of the push: a context that arrives on top of a wrapper later — pushed
+    /// by a rule of the guest's, not by the embed — did push its own scope,
+    /// and asking the stack cannot tell the two apart. Guessing it cost Python
+    /// 46 → 98 failing assertions.
+    mcs_suppressed: bool,
 }
 
 #[derive(Debug)]
@@ -395,6 +406,7 @@ impl ParseState {
     /// main context of the syntax
     pub fn new(syntax: &SyntaxReference) -> ParseState {
         let start_state = StateLevel {
+            mcs_suppressed: false,
             context: syntax.context_ids()["__start"],
             prototypes: Vec::new(),
             captures: None,
@@ -1410,6 +1422,9 @@ impl ParseState {
             context: context_id,
             prototypes: proto_ids,
             captures,
+            // A branch alternative is pushed on its own, never as the guest of
+            // an embed, and `handle_fail` pushes its `meta_content_scope`.
+            mcs_suppressed: false,
         });
 
         if is_cross_line {
@@ -1626,12 +1641,13 @@ impl ParseState {
                     // v2: if the context immediately below the top has
                     // embed_scope_replaces, cur_context's meta_content_scope
                     // was never pushed, so don't generate a Pop for it.
-                    let skip = version >= 2
-                        && stack_len >= 2
-                        && syntax_set
-                            .get_context(&self.stack[stack_len - 2].context)
-                            .map(|c| c.embed_scope_replaces)
-                            .unwrap_or(false);
+                    // TEXT-EDITOR FORK: from the frame, not from the stack
+                    // below it. See `StateLevel::mcs_suppressed`.
+                    let skip = self
+                        .stack
+                        .last()
+                        .map(|level| level.mcs_suppressed)
+                        .unwrap_or(false);
                     if !skip && !cur_context.meta_content_scope.is_empty() {
                         ops.push((
                             index,
@@ -1661,12 +1677,8 @@ impl ParseState {
                     for depth in 1..pop_count {
                         let level_idx = stack_len - 1 - depth;
                         let ctx = syntax_set.get_context(&self.stack[level_idx].context)?;
-                        let skip_content = version >= 2
-                            && level_idx >= 1
-                            && syntax_set
-                                .get_context(&self.stack[level_idx - 1].context)
-                                .map(|c| c.embed_scope_replaces)
-                                .unwrap_or(false);
+                        // TEXT-EDITOR FORK: likewise — see above.
+                        let skip_content = self.stack[level_idx].mcs_suppressed;
                         if !skip_content && !ctx.meta_content_scope.is_empty() {
                             ops.push((index, ScopeStackOp::Pop(ctx.meta_content_scope.len())));
                         }
@@ -1752,7 +1764,32 @@ impl ParseState {
                 // a match pattern that "set"s keeps the meta_content_scope and meta_scope from the previous context
                 if initial {
                     // v2: pop parent's meta_content_scope so matched text does not see it
-                    if is_set && version >= 2 && !cur_context.meta_content_scope.is_empty() {
+                    //
+                    // TEXT-EDITOR FORK: unless the context below is an
+                    // `embed_scope` wrapper, in which case this context is an
+                    // embedded syntax's `main` and its `meta_content_scope`
+                    // was *replaced* by the host's `embed_scope` — the push
+                    // path skips it on `embed_scope_replaces` alone, so
+                    // popping it here takes an atom off that nothing put on.
+                    //
+                    // Markdown embedding Bash is the file: the first `set:`
+                    // inside a ```bash fence took `source.shell.bash` off, and
+                    // from there every frame was one out — the fence's escape
+                    // then popped `text.html.markdown`, the document's own
+                    // root scope, and a second fence over-popped an empty
+                    // stack. ST keeps `source.shell.bash` on the stack for the
+                    // whole fence and `text.html.markdown` after it
+                    // (`tools/sublime-oracle/probes/mdfence.probe`).
+                    let embedded_main = self
+                        .stack
+                        .last()
+                        .map(|level| level.mcs_suppressed)
+                        .unwrap_or(false);
+                    if is_set
+                        && version >= 2
+                        && !embedded_main
+                        && !cur_context.meta_content_scope.is_empty()
+                    {
                         ops.push((
                             index,
                             ScopeStackOp::Pop(cur_context.meta_content_scope.len()),
@@ -2185,6 +2222,13 @@ impl ParseState {
         // Record stack depth before pushing (for Embed escape entry)
         let stack_depth_before = self.stack.len();
 
+        // TEXT-EDITOR FORK: mirrors the `prev_embed_scope_replaces` walk in
+        // `push_meta_ops`, which is what decides whether a frame's
+        // `meta_content_scope` is pushed at all. The two loops have to agree,
+        // so the flag is set here from the same predicate rather than
+        // reconstructed from the stack afterwards. See `StateLevel`.
+        let mut prev_embed_scope_replaces = false;
+
         for (i, r) in ctx_refs.iter().enumerate() {
             let mut proto_ids = if i == 0 {
                 // it is only necessary to preserve the old prototypes
@@ -2219,10 +2263,13 @@ impl ParseState {
                     None
                 }
             };
+            let mcs_suppressed = prev_embed_scope_replaces;
+            prev_embed_scope_replaces = context.embed_scope_replaces;
             self.stack.push(StateLevel {
                 context: context_id,
                 prototypes: proto_ids,
                 captures,
+                mcs_suppressed,
             });
         }
 
@@ -2281,11 +2328,10 @@ impl ParseState {
             // would otherwise Pop a scope that was never pushed, misaligning
             // every scope below until the escape closes.
             if !ctx.meta_content_scope.is_empty() {
-                let skip = self.stack.len() >= 2
-                    && syntax_set
-                        .get_context(&self.stack[self.stack.len() - 2].context)
-                        .map(|c| c.embed_scope_replaces)
-                        .unwrap_or(false);
+                // TEXT-EDITOR FORK: the frame says whether its
+                // `meta_content_scope` was pushed; the stack underneath cannot.
+                // See `StateLevel::mcs_suppressed`.
+                let skip = level.mcs_suppressed;
                 if !skip {
                     ops.push((match_start, ScopeStackOp::Pop(ctx.meta_content_scope.len())));
                 }

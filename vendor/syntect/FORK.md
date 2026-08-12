@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **ten changes**, all in `src/parsing/` and one of them
+last one is 5.3.0 — with **eleven changes**, all in `src/parsing/` and one of them
 a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -472,6 +472,57 @@ regression test, and it fails with the fix removed (the token comes out with no
 scope at all). It is also what
 `a_branch_whose_readings_run_out_still_finishes_the_line` deliberately would not
 say, that one asserting only what holds whichever way the cursor moves.
+
+## 11. A frame remembers that its `meta_content_scope` was never pushed — `parser.rs`
+
+A v2 host's `embed_scope` *replaces* the embedded syntax's own
+`meta_content_scope`: the wrapper frame carries the host's scope and the
+guest's `main` never pushes its own. The push path knows this — it walks the
+push list with `prev_embed_scope_replaces` — but all three pop paths worked it
+out afterwards, by asking whether the frame *below* has `embed_scope_replaces`.
+
+**That is not the same question.** It is only equivalent at the moment of the
+push. A context that arrives on top of the wrapper later — pushed by a rule of
+the guest's, not by the embed — did push its own scope, and the stack cannot
+tell the two apart. Two of the three sites also gated on `version >= 2`, read
+from the *top* context, which is the guest, while `embed_scope_replaces` is set
+by the host.
+
+So the frame records it (`StateLevel::mcs_suppressed`), set from the same walk
+that decides whether the push happens, and the three pop sites — the `set:`
+arm, the `pop: N` arm and `exec_escape` — read the flag instead of guessing.
+Guessing it from the stack instead was measured: Python 46 → **98**.
+
+**The file is a Markdown document with a ```bash fence.** Markdown is v2 and
+Bash is not; the first `set:` inside the fence popped `source.shell.bash`,
+which nothing had pushed, and the stack ran one short from there. Closing the
+fence then took `text.html.markdown` — the document's own root scope — off with
+it, and a second fence emitted `pop of 3 with 2 on the stack`: an op stream
+that cannot be applied. That was the one divergence in the corpus.
+
+ST is the oracle for both halves and was asked before anything was changed
+(`tools/sublime-oracle/probes/mdfence.probe`): inside the fence it gives
+`… markup.raw.code-fence.shell.markdown-gfm source.shell.bash …`, and after it
+`text.html.markdown meta.code-fence.definition.end.markdown-gfm …`. We had
+neither.
+
+**Python 46 → 33** — the thirteen assertions of PEP 723's TOML-in-a-comment
+block, which is the same machinery from the other side. **Markdown's divergence
+is gone**, and it has a first honest number: 988 of 26,108. The 726 it used to
+report was measured while the file diverged, which the harness itself flags as
+an artefact, so the two are not comparable. Nothing else moved: C# 263,
+JavaScript 230, ShellScript 19, Rails 88, LaTeX 76, ASP 71, Haskell 43, and
+CSS, HTML, Ruby, Rust, TypeScript, Perl, SQL, XML, Erlang at zero, PHP at its
+one. `make bench` 50.7 / 45.1 / 31.1 µs per line against 50.5 / 46.3 / 31.0.
+
+Upstream's, not ours to send back yet — the `embed_scope` machinery here is
+master's and this is a bug in it, but the fix touches a struct field and three
+predicates, and it wants the minimal repro built as a syntest first.
+
+`an_embedded_syntax_keeps_its_scope_and_gives_the_host_its_own_back` is the
+regression test: two definitions, a v2 host embedding a v2 guest. Without the
+fix the guest loses the host's `embed_scope` at its first `set:` and the host's
+own scope is gone by the end of the line.
 
 ## The plan of work
 

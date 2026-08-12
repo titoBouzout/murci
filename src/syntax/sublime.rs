@@ -1617,6 +1617,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "skipped_branches: Vec<(usize, String)>",
             ),
+            (
+                "a frame remembering that its meta_content_scope was never pushed",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "mcs_suppressed: bool",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -2550,6 +2555,73 @@ contexts:
                 .iter()
                 .any(|s| s.contains("entity.name.class.fallthrough")),
             "suppressing the exhausted branch suppressed a branch that resolves"
+        );
+    }
+
+    /// An embedded syntax keeps the scope the host gave it, and the host
+    /// keeps its own after the escape.
+    ///
+    /// A v2 host's `embed_scope` *replaces* the guest's `meta_content_scope`:
+    /// the wrapper frame carries both, and the guest's own push is suppressed.
+    /// The pops have to know that, and they cannot work it out from the stack
+    /// afterwards — which is why the frame records it
+    /// (`StateLevel::mcs_suppressed` in the fork).
+    ///
+    /// Without that, the guest's first `set:` popped an atom nothing had
+    /// pushed and the stack ran one short from there on: in a Markdown
+    /// document a ```bash fence lost `source.shell.bash`, and closing it then
+    /// took `text.html.markdown` — the document's own root scope — off with
+    /// it, so a second fence popped an empty stack. ST is the oracle for both
+    /// halves (`tools/sublime-oracle/probes/mdfence.probe`), and this is that
+    /// shape in two definitions.
+    #[test]
+    fn an_embedded_syntax_keeps_its_scope_and_gives_the_host_its_own_back() {
+        let set = set_of(&[
+            r#"%YAML 1.2
+---
+name: Guest
+scope: source.guest
+version: 2
+file_extensions: [guest]
+contexts:
+  main:
+    - meta_content_scope: source.guest
+    - match: 'a'
+      scope: keyword.a.guest
+      set: after-a
+  after-a:
+    - match: 'b'
+      scope: keyword.b.guest
+"#,
+            r#"%YAML 1.2
+---
+name: Host
+scope: text.host
+version: 2
+file_extensions: [host]
+contexts:
+  main:
+    - meta_content_scope: text.host
+    - match: '<'
+      scope: punctuation.begin.host
+      embed: scope:source.guest
+      embed_scope: meta.embedded.host
+      escape: '>'
+    - match: 'c'
+      scope: keyword.c.host
+"#,
+        ]);
+        let seen = scopes(&set, "Host", "<ab>c\n");
+        assert!(
+            seen.iter().any(|s| s.contains("keyword.b.guest")
+                && s.contains("meta.embedded.host")
+                && s.contains("text.host")),
+            "the guest lost the scope the host embedded it under: {seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .any(|s| s.contains("keyword.c.host") && s.contains("text.host")),
+            "the host did not get its own scope back after the escape: {seen:?}"
         );
     }
 
