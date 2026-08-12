@@ -387,6 +387,72 @@ def pep723():
     return {"text": text}
 
 
+def shellscript():
+    """The two ShellScript clusters the corpus still fails, column by column.
+
+    **Zsh's glob range.** `<5-21>` after a space goes down `redirection-input`,
+    whose branch alternative fires `(\\d*)(<)` with a `set:` of five contexts —
+    the second of which, `zsh-redirection-glob-range-end`, carries
+    `clear_scopes: 1  # clear string.unquoted`. Ours emits that Clear one column
+    late, so the `<` keeps `string.unquoted.shell` where the corpus asserts
+    `- string`. The same construct one word earlier (`foo<5-21>`) takes the
+    *string* branch, whose `clear_scopes` sits on the single context the branch
+    pushes, and comes out right — so the question is what a multi-context `set:`
+    does with a `clear_scopes` that is neither on the first context nor on the
+    last, and ST's columns are the only thing that says.
+
+    **Bash's backtick `for`.** Inside `` `…` `` a `for … done` is not read as a
+    loop at all: `done` comes out `variable.function.shell` where
+    `keyword.control.loop.end.shell` is wanted. The whole line's columns say
+    where the reading first diverges, which is not necessarily at `done`.
+    """
+    zsh = ": foo<5-21> <5-21>bar\n"
+    bash = "`for i in $(seq 100); do echo $i; done`\n"
+    # `cmd_break` is `(?!cmd_char)` and a backtick is not one of Bash's
+    # metacharacters, so `done` immediately before the closing backtick should
+    # not match `done{{cmd_break}}` at all — and ST scopes it
+    # `keyword.control.loop.end.shell` anyway. These three say whether the
+    # embed's `escape` is what ends the word: the same line with a space before
+    # the backtick (where `cmd_break` plainly holds), the same line inside
+    # `$( )` (where `)` *is* a metacharacter), and a bare `done` against a
+    # backtick with no loop around it at all.
+    bash_spaced = "`for i in $(seq 100); do echo $i; done `\n"
+    bash_parens = "$(for i in $(seq 100); do echo $i; done)\n"
+    bash_bare = "`done`\n"
+    scoped(
+        "shellscript",
+        {
+            "zsh_glob": {
+                "syntax": "Packages/ShellScript/Zsh.sublime-syntax",
+                "text": zsh,
+                "row": 0,
+            },
+            "bash_backtick_for": {
+                "syntax": "Packages/ShellScript/Bash.sublime-syntax",
+                "text": bash,
+                "row": 0,
+            },
+            "bash_spaced": {
+                "syntax": "Packages/ShellScript/Bash.sublime-syntax",
+                "text": bash_spaced,
+                "row": 0,
+            },
+            "bash_parens": {
+                "syntax": "Packages/ShellScript/Bash.sublime-syntax",
+                "text": bash_parens,
+                "row": 0,
+            },
+            "bash_bare": {
+                "syntax": "Packages/ShellScript/Bash.sublime-syntax",
+                "text": bash_bare,
+                "row": 0,
+            },
+        },
+    )
+    return {"zsh": zsh, "bash": bash, "bash_spaced": bash_spaced,
+            "bash_parens": bash_parens, "bash_bare": bash_bare}
+
+
 def run():
     """Environment, then every syntax test this installation can actually run.
 
@@ -403,6 +469,7 @@ def run():
     """
     guarded("environment", environment)
     guarded("pep723-input", pep723)
+    guarded("shellscript-input", shellscript)
     guarded("probe-inputs", probes)
     run_tests("probes", sorted(sublime.find_resources("*.probe")))
     run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))
