@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **twenty-one changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **twenty-two changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -28,11 +28,15 @@ commits; it has been cut from here as it landed, and should keep being cut.
 
 **Where the number stands:** the corpus is at **99.998%** — 9 of 534,801
 assertions failing and 42 of 45 folders perfect. One file still diverges from
-the parser's scope stack, `Regular Expressions`' `syntax_test_regexp.re` (3 ops,
-first at line 397, `pop of 4 with 3 on the stack`); it costs no assertion, and it
-is not new and today made it smaller: **18 ops at `dea6ab9` this morning, 3
-now**, and its first symptom changed from `clear of 1 with 0 on the stack` to
-`pop of 4 with 3 on the stack`. It was 99.23%
+the parser's scope stack, `Regular Expressions`' `syntax_test_regexp.re` (4 ops,
+first at line 393, `pop of 2 with 1 on the stack`); it costs no assertion, and it
+is not new: **18 ops at `dea6ab9`, 3 after change 21, 4 after change 22** — which
+took an atom off the stack that the over-pop had been eating, so one more pop
+now lands short. **The divergence and Python's last assertion are one bug and it
+is not the extends leak**: line 393 closes the `(?ix:` opened at 382, and
+Python's `(?ix:some text(?-i:hello))` is the same construct, so what is left is
+the mode-group `set:` machinery in `RegExp (Basic)` popping more than it pushed.
+It was 99.23%
 before changes 6–9 and 1,003 failing before changes 10–14. Java has no number at
 all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
 Markdown used to be the other half of that and is not any more.
@@ -945,6 +949,43 @@ over three runs, the same band as change 16's.
 The `pop:` arm's branch-point prune was the seventh copy of the liveness
 predicate and asks `branch_point_is_live` now, like the other six (change 20).
 
+## 22. An `extends` pushes the child's file scope, not the parent's as well — `syntax_set.rs`
+
+A child that does not declare `main` inherits the parent's, and the parent's
+`main` already carries the parent's file scope at position 0 — its own
+`add_initial_contexts` put it there when the parent was loaded. `resolve_extends`
+then regenerates `__start`/`__main` for the child's scope, and the insert is
+idempotent only against the *child's* own scope, so it went in *front* of the
+parent's rather than in place of it. Both were pushed:
+
+- `Regular Expressions` extends `RegExp (Basic)` → `source.regexp
+  source.regexp.basic`, where ST has `source.regexp` alone;
+- `Zsh` extends `Bash` → `source.shell.zsh source.shell.bash`, where ST has
+  `source.shell.zsh` alone.
+
+**Asked, not argued** — `tools/sublime-oracle/probes/regexp_modes.probe` and
+`shellscript.probe`. The fix is four lines: before regenerating, drop a leading
+scope on the inherited `main` that belongs to one of the parents being merged.
+The parents' scopes are read before the `&mut` borrow, which is the only reason
+this is not two lines.
+
+`an_extends_pushes_the_childs_scope_and_not_the_parents` is the regression test,
+and it fails with the four lines removed — a child declaring only `other`,
+asserting the parent's scope is nowhere in the stack.
+
+**What it did and did not fix.** Every folder is unchanged, `Regular
+Expressions` still 2,722 of 2,722 and Python still 1 of 8,885. The prediction in
+this file — that the duplicate was the divergence and Python's single, and both
+would go with it — was **wrong**: the extra atom was *absorbing* an over-pop, not
+causing it, so the divergence went 3 ops to 4 and Python's assertion is the same
+one, `source.regexp` missing at the close of `(?ix: … )`. That over-pop is the
+next thing, and it is in the definition's mode-group `set:`s, not in the extends
+merge. `make bench` 49.9 / 45.4 / 30.7 µs per line, the same band as change 21's.
+
+**And the trap this cost a run to relearn:** `build.rs` only re-runs for itself
+and `.syntaxes/stamp`, so a change to how the *set is built* does not reach the
+compiled dump. `touch build.rs` first.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1155,48 +1196,32 @@ headroom left to find bugs in, which makes the specification the next best sourc
       front of the user, and it should be judged against a number rather than left
       as a note.
 
-- [ ] **An `extends` pushes its parent's scope as well as its own, and should
-      not.** This is one bug behind two symptoms, and ST settled it
-      (`tools/sublime-oracle`, the `regexp_modes` probe):
+- [x] **An `extends` pushed its parent's scope as well as its own — change 22**,
+      settled by the oracle (`regexp_modes.probe`, `shellscript.probe`) and
+      fixed in `resolve_extends`. It did **not** take the divergence or Python's
+      single with it, which the note here predicted it would: see change 22 for
+      what the duplicate was actually doing.
 
-      - `Regular Expression` extends `RegExp (Basic)` and comes out
-        `source.regexp source.regexp.basic` where ST has `source.regexp` alone;
-      - `Zsh` extends `Bash` and comes out `source.shell.zsh source.shell.bash`
-        where ST has `source.shell.zsh` alone (the `shellscript` probe, and
-        visible in every trace taken today).
+- [ ] **The over-pop at the close of a mode group.** What is left of the two
+      symptoms above, and one bug: `syntax_test_regexp.re` diverges 4 ops, the
+      first at line 393 — `pop of 2 with 1 on the stack` — which is the `)`
+      closing the `(?ix:` at line 382; and
+      `syntax_test_python_strings.py:1634` is `(?ix:some text(?-i:hello))`,
+      missing `source.regexp` at the same close. Neither costs anything else:
+      2,722 of 2,722 and 8,884 of 8,885.
 
-      **What it costs.** `syntax_test_regexp.re` produces 3 ops the scope stack
-      cannot apply — the first at line 397, `(?x:[ ] )`, `pop of 4 with 3 on the
-      stack` — while passing all 2,722 of its assertions, which is why it went
-      unnoticed. The extra atom is carried at columns 0–3 and then over-popped
-      away, and the same over-pop is **Python's last failing assertion**:
-      `syntax_test_python_strings.py:1633` loses `source.regexp` at the close of
-      `(?ix: … )`. Fix the duplicate and both should go.
+      **Where to look**: `RegExp (Basic).sublime-syntax` switches modes with
+      `set: [group-body-extended, xmode-modifier]` out of a zero-width
+      lookahead (`group-xmode-on`/`-off`, `xmode-on`/`-off`), and the group
+      bodies carry two-atom `meta_scope`s
+      (`meta.group.regexp meta.mode.extended.regexp`). A `set:` out of a
+      lookahead that replaces a frame whose `meta_scope` is two atoms is the
+      shape changes 6, 17 and 21 were all about; this is the arithmetic of the
+      same family, one level further in.
 
-      **Not new, and today made it smaller**: `dea6ab9` had 18 ops there with
-      the first symptom `clear of 1 with 0 on the stack`; `4a88c46` and now have
-      3.
-
-      **What has been ruled out.** The obvious cause is not it:
-      `add_initial_contexts` strips a leading `top_level_scope` from `main`'s
-      `meta_content_scope` only when it is the *child's*, so the parent's
-      looked like the leak — but removing a leading parent scope before the
-      `resolve_extends` re-run changes nothing, checked with the build script
-      forced to re-run (see below). So the second scope arrives by another path
-      in the extends merge; `__start`, `__main` and the merged `main` are the
-      three places to instrument next.
-
-      **And the trap that costs an hour**: `build.rs` declares
-      `rerun-if-changed` on itself and `.syntaxes/stamp` only, so a change in
-      `vendor/syntect` that affects how the *set is built* does not reach the
-      compiled dump. `touch build.rs` before measuring anything in
-      `syntax_set.rs` or `yaml_load.rs`. Parser changes are unaffected — they
-      run against the dump rather than making it.
-
-      The other finding is about the sweep, not the parser: it greps the
-      assertion counts and never the divergence line, which is how a corpus with
-      two divergences was recorded as having one. **Grep the divergence line
-      too.**
+      **Ask ST for the columns first** — the probe is written
+      (`regexp_modes.probe`); what is not asked yet is what the stack *is* at
+      the closing paren, which is the number the fix has to produce.
 
 ### Not ours, confirmed
 

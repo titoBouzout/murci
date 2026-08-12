@@ -994,6 +994,15 @@ impl SyntaxSetBuilder {
                     }
                 }
 
+                // The scopes of the parents this child is about to inherit
+                // `main` from — read before the borrow below, and used to
+                // strip the parent's file scope out of it. See the comment at
+                // the regeneration of `__start`/`__main`.
+                let parent_scopes: Vec<Scope> = parent_indices
+                    .iter()
+                    .map(|&pi| syntax_definitions[pi].scope)
+                    .collect();
+
                 let child = &mut syntax_definitions[child_idx];
 
                 // Child variables override merged parent variables: nothing is
@@ -1090,6 +1099,37 @@ impl SyntaxSetBuilder {
                 if child.contexts.contains_key("main") {
                     let mut scope_repo = crate::parsing::scope::lock_global_scope_repo();
                     let top_level_scope = child.scope;
+
+                    // TEXT-EDITOR FORK: a child that does not declare `main`
+                    // inherits the parent's, and the parent's already carries
+                    // the parent's file scope at position 0 — put there by the
+                    // parent's own `add_initial_contexts`. Regenerating below
+                    // inserts the *child's* in front of it rather than in place
+                    // of it, so `Zsh` came out `source.shell.zsh
+                    // source.shell.bash` and `Regular Expressions`
+                    // `source.regexp source.regexp.basic`, where Sublime Text
+                    // pushes the child's alone — asked directly,
+                    // `tools/sublime-oracle/probes/regexp_modes.probe` and
+                    // `shellscript.probe`.
+                    //
+                    // It cost no assertion either way — the atom was being
+                    // over-popped a few columns later, at the close of a
+                    // `(?ix: … )` mode group, so it was *absorbing* a pop
+                    // rather than causing one. That over-pop is a separate bug
+                    // and still open: it is the corpus' last scope-stack
+                    // divergence (`syntax_test_regexp.re`, 4 ops) and Python's
+                    // last failing assertion, and taking the spare atom away
+                    // made the divergence one op larger rather than smaller.
+                    if let Some(main) = child.contexts.get_mut("main") {
+                        if main
+                            .meta_content_scope
+                            .first()
+                            .is_some_and(|first| parent_scopes.contains(first))
+                        {
+                            main.meta_content_scope.remove(0);
+                        }
+                    }
+
                     SyntaxDefinition::add_initial_contexts(
                         &mut child.contexts,
                         &mut crate::parsing::yaml_load::ParserState {

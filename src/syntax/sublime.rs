@@ -1667,6 +1667,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "let haystack = if search_end < line.len()",
             ),
+            (
+                "an extends pushing the child's file scope and not the parent's too",
+                include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
+                "// TEXT-EDITOR FORK: a child that does not declare `main`",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1690,7 +1695,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 20,
+            marked >= 21,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -4248,6 +4253,65 @@ contexts:
         );
     }
 
+    /// Change 22: an `extends` pushes the child's file scope, not the
+    /// parent's as well.
+    ///
+    /// A child that does not declare `main` inherits the parent's, and the
+    /// parent's `main` already carries the parent's file scope at position 0 —
+    /// its own `add_initial_contexts` put it there. Regenerating `__start` and
+    /// `__main` for the child then inserted the child's *in front of* it, so
+    /// both were pushed: `Zsh` came out `source.shell.zsh source.shell.bash`
+    /// and `Regular Expressions` `source.regexp source.regexp.basic`, where
+    /// Sublime Text pushes the child's alone —
+    /// `tools/sublime-oracle/probes/regexp_modes.probe` and
+    /// `shellscript.probe` asked it directly.
+    ///
+    /// The extra atom is silent until it is over-popped a few columns later,
+    /// which is why 2,722 assertions passed over the top of it.
+    #[test]
+    fn an_extends_pushes_the_childs_scope_and_not_the_parents() {
+        let set = set_of(&[
+            r#"%YAML 1.2
+---
+name: EBase
+scope: source.ebase
+file_extensions: [eb]
+
+contexts:
+  main:
+    - match: 'a'
+      scope: keyword.a
+"#,
+            r#"%YAML 1.2
+---
+name: EChild
+scope: source.echild
+file_extensions: [ec]
+
+extends: EBase.sublime-syntax
+
+contexts:
+  other:
+    - match: 'b'
+      scope: keyword.b
+"#,
+        ]);
+        for stack in scopes(&set, "EChild", "a\n") {
+            assert!(
+                !stack.contains("source.ebase"),
+                "the parent's file scope was pushed under the child's: {stack}"
+            );
+        }
+        // And the child's own is still there, over the rule it inherited.
+        assert!(
+            scopes(&set, "EChild", "a\n")
+                .iter()
+                .any(|stack| stack == "source.echild keyword.a"),
+            "the child lost either its scope or the rule it inherited"
+        );
+    }
+
+
 }
 
 #[cfg(test)]
@@ -4361,6 +4425,7 @@ mod list_tests {
         }
     }
 }
+
 
 
 
