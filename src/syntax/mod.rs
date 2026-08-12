@@ -12,6 +12,7 @@
 #[cfg(test)]
 pub mod conformance;
 pub mod color;
+pub mod cdata;
 pub mod markdown;
 pub mod sublime;
 

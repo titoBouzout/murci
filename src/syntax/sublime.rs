@@ -265,7 +265,19 @@ impl Syntaxes {
         // walking it is, and what it could not read is worth saying out loud —
         // it came out of a file they hand-wrote, and silence would look like
         // the file being ignored on purpose.
-        let set = match builder.add_from_folder(&dir, true) {
+
+        // A `.tmPreferences` of the user's with a `<![CDATA[…]]>` section in
+        // it reads back as *nothing* — the plist reader downstream skips those
+        // events — so a comment token holding a `<` would silently answer for
+        // no language at all. The build stages its own copies through
+        // [`crate::syntax::cdata::uncdata`] for exactly this; the user's
+        // folder is not ours to rewrite (the eleventh rule), so it is mirrored
+        // into a staging folder first and read from there instead. Only when
+        // there is a section to unwrap: the ordinary folder has none and is
+        // read where it lies.
+        let staged = staged_without_cdata(&dir);
+        let read_from = staged.as_deref().unwrap_or(dir.as_path());
+        let set = match builder.add_from_folder(read_from, true) {
             Ok(()) => {
                 for warning in builder.warnings() {
                     eprintln!("syntaxes in {}: {warning}", dir.display());
@@ -283,6 +295,9 @@ impl Syntaxes {
                 compiled()
             }
         };
+        if let Some(at) = staged.as_deref() {
+            let _ = crate::workers::delete::dir_all(at);
+        }
         Syntaxes { set, user_from }
     }
 
@@ -752,6 +767,113 @@ fn has_definitions(dir: &std::path::Path) -> bool {
         }
         entry.file_type().is_ok_and(|t| t.is_dir()) && has_definitions(&path)
     })
+}
+
+/// The user's folder mirrored into a staging folder with every
+/// `<![CDATA[…]]>` section unwrapped — or `None`, which is what the ordinary
+/// folder gets, and then it is read exactly where it lies.
+///
+/// The same rewrite `build.rs` does to the copies it stages, through the same
+/// function, and for the same reason: the plist reader skips CDATA events, so
+/// `<string><![CDATA[<!-- ]]></string>` reads back as the empty string and the
+/// file quietly answers for nothing. It cannot be done in place — that folder
+/// is the user's and nothing here writes to it (the eleventh rule) — so what
+/// is rewritten is a copy of it somewhere else.
+///
+/// Only the two kinds of file `add_from_folder` reads are copied, and only
+/// when a section was found: a folder without one pays a walk of the files it
+/// was about to be given anyway. The tree's shape is kept, because definitions
+/// reference each other by the *end* of the path they were loaded from, and a
+/// flattened mirror would break every cross-package `include`.
+///
+/// A failure anywhere is not an error: the staging folder goes, and the
+/// caller reads the user's folder as it is — one CDATA section answering for
+/// nothing, exactly as before.
+fn staged_without_cdata(dir: &Path) -> Option<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let mut rewritten = false;
+    collect_for_staging(dir, dir, &mut files, &mut rewritten, 0);
+    if !rewritten {
+        return None;
+    }
+    // One folder per process, deleted the moment the set is built. Named after
+    // the process because two editors are two of these, and a leftover from a
+    // process that was killed is not a folder to read files out of.
+    let at = std::env::temp_dir().join(format!("text-editor-tmpreferences-{}", std::process::id()));
+    let _ = crate::workers::delete::dir_all(&at);
+    for (relative, rewritten) in &files {
+        let target = at.join(relative);
+        let wrote = target
+            .parent()
+            .map(|parent| std::fs::create_dir_all(parent))
+            .transpose()
+            .and_then(|_| match rewritten {
+                Some(text) => std::fs::write(&target, text),
+                None => std::fs::copy(dir.join(relative), &target).map(|_| ()),
+            });
+        if let Err(e) = wrote {
+            eprintln!("syntaxes in {}: staging {}: {e}", dir.display(), relative.display());
+            let _ = crate::workers::delete::dir_all(&at);
+            return None;
+        }
+    }
+    Some(at)
+}
+
+/// Every file under `dir` that `add_from_folder` would read, by its path
+/// relative to `root`, with the rewritten text for the ones that hold a CDATA
+/// section and `None` for the ones to copy across untouched.
+///
+/// `rewritten` says whether there was any point at all — a folder where it
+/// stays false is one to read where it is.
+fn collect_for_staging(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(std::path::PathBuf, Option<String>)>,
+    rewritten: &mut bool,
+    depth: usize,
+) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // `file_type` rather than `is_dir`, so a symlinked directory is left
+        // alone instead of followed: a folder pointed at its own parent cannot
+        // make this walk forever.
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            collect_for_staging(root, &path, out, rewritten, depth + 1);
+            continue;
+        }
+        let Some(extension) = path.extension() else {
+            continue;
+        };
+        let preferences = extension == "tmPreferences";
+        if !preferences && extension != "sublime-syntax" {
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        // A definition is only ever copied, so it is never read here; a
+        // `.tmPreferences` is read, and only kept if there was something in it
+        // to do.
+        let text = preferences
+            .then(|| std::fs::read_to_string(&path).ok())
+            .flatten()
+            .and_then(|text| match crate::syntax::cdata::uncdata(&text) {
+                // Borrowed is "there was nothing to unwrap", which is most
+                // files: it goes across as the bytes it already is.
+                std::borrow::Cow::Borrowed(_) => None,
+                std::borrow::Cow::Owned(text) => Some(text),
+            });
+        *rewritten |= text.is_some();
+        out.push((relative.to_path_buf(), text));
+    }
 }
 
 /// The distinct scope stacks a window of lines turned out to hold, and the
@@ -1902,6 +2024,76 @@ mod tests {
         assert!(
             root.join("session/syntaxes.bin").exists(),
             "the merge that did happen was not written down"
+        );
+
+        let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// A `.tmPreferences` of the user's written with a `<![CDATA[…]]>` section
+    /// in it answers, rather than answering with nothing.
+    ///
+    /// The plist reader downstream skips CDATA events outright, so a comment
+    /// token written that way — which is how a token holding a `<` has to be
+    /// written — read back as the empty string, and the file the user wrote
+    /// silently said nothing. The build already staged its own copies through
+    /// `cdata::uncdata`; this is the same rewrite over a mirror of the user's
+    /// folder, since that folder is not ours to write to.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_user_tmpreferences_with_cdata_still_answers() {
+        let root = std::env::temp_dir().join(format!(
+            "text-editor-syntax-cdata-{}",
+            std::process::id()
+        ));
+        let _ = crate::workers::delete::dir_all(&root);
+        std::fs::create_dir_all(root.join("syntaxes")).unwrap();
+        std::fs::write(
+            root.join("syntaxes/Rust.tmPreferences"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>scope</key>
+	<string><![CDATA[source.rust]]></string>
+	<key>settings</key>
+	<dict>
+		<key>shellVariables</key>
+		<array>
+			<dict>
+				<key>name</key>
+				<string>TM_COMMENT_START</string>
+				<key>value</key>
+				<string><![CDATA[<!-- ]]></string>
+			</dict>
+		</array>
+	</dict>
+</dict>
+</plist>
+"#,
+        )
+        .unwrap();
+
+        let syntaxes = Syntaxes::load_from(Some(&root));
+        let found = syntaxes.resolve(None, Language::Rust, None, "");
+        assert_eq!(
+            syntaxes.rules_for(found.syntax).line_comment.as_deref(),
+            Some("<!-- "),
+            "the user's comment token read back as nothing"
+        );
+
+        // And the folder it was read out of is the user's, untouched: what was
+        // rewritten is a copy, and the copy is gone by the time the set is
+        // built.
+        assert!(
+            std::fs::read_to_string(root.join("syntaxes/Rust.tmPreferences"))
+                .unwrap()
+                .contains("<![CDATA["),
+            "the user's own file was rewritten"
+        );
+        assert!(
+            !std::env::temp_dir()
+                .join(format!("text-editor-tmpreferences-{}", std::process::id()))
+                .exists(),
+            "the staging folder was left behind"
         );
 
         let _ = crate::workers::delete::dir_all(&root);

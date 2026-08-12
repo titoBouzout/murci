@@ -51,6 +51,14 @@ use std::process::Command;
 
 use syntect::parsing::{SyntaxDefinition, SyntaxSetBuilder};
 
+/// The one implementation of the `.tmPreferences` rewrite, shared with the
+/// editor: it stages the user's own folder through the same function before
+/// the plist reader sees it. `#[path]` because a build script is compiled on
+/// its own, with no crate to reach into.
+#[path = "src/syntax/cdata.rs"]
+mod cdata;
+use cdata::uncdata;
+
 /// Sublime Text's default packages. `codeload` is GitHub's plain-file
 /// endpoint, so this is one download rather than a clone of the history.
 const SOURCE: &str = "https://codeload.github.com/sublimehq/Packages/tar.gz/refs/heads/master";
@@ -438,58 +446,6 @@ fn stage(
         }
     }
     staged
-}
-
-/// A `<![CDATA[…]]>` section rewritten as the escaped text it stands for.
-///
-/// The `plist` crate reads a plist with `quick-xml` and **skips CDATA events
-/// outright**, so `<string><![CDATA[<!-- ]]></string>` comes back as the empty
-/// string rather than as `<!-- `. Fifty-four of the `.tmPreferences` staged here
-/// are written that way, and among them are HTML's and XML's comment tokens,
-/// C++'s and HTML's indentation patterns and ActionScript's *scope* — every one
-/// of which arrived empty and silently answered for nothing. So the section is
-/// unwrapped here, where every definition is already staged and rewritten into
-/// what the reader downstream can read.
-///
-/// The `.tmTheme` schemes go through the same reader and are *not* rewritten:
-/// checked, and not one of the twenty-seven has a CDATA section in it. The one
-/// that greps as having one has the words "XML CDATA Tag" in a rule name.
-///
-/// Borrowed when there is nothing to do, which is most files.
-///
-/// The one path this does not cover is a `.tmPreferences` of the *user's*:
-/// `add_from_folder` reads those itself, out of their folder, and nothing here
-/// sees them. A hand-written one that needs CDATA — a comment token containing
-/// `<` — has to escape it by hand.
-fn uncdata(text: &str) -> std::borrow::Cow<'_, str> {
-    const OPEN: &str = "<![CDATA[";
-    const CLOSE: &str = "]]>";
-    if !text.contains(OPEN) {
-        return std::borrow::Cow::Borrowed(text);
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(OPEN) {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + OPEN.len()..];
-        // An unterminated section is not ours to repair: leave the rest of the
-        // file exactly as it was and let the reader downstream say so.
-        let Some(end) = after.find(CLOSE) else {
-            out.push_str(&rest[at..]);
-            return std::borrow::Cow::Owned(out);
-        };
-        for c in after[..end].chars() {
-            match c {
-                '&' => out.push_str("&amp;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                c => out.push(c),
-            }
-        }
-        rest = &after[end + CLOSE.len()..];
-    }
-    out.push_str(rest);
-    std::borrow::Cow::Owned(out)
 }
 
 /// Brings `.syntaxes/Packages` up to date with upstream, and says what it did.
