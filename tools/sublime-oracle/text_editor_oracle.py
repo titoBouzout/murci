@@ -322,10 +322,16 @@ def probes():
       readings, three signatures: 5 assertions and 0 failures means a prefixed
       line is an assertion and is skipped when the next one looks for the line it
       is about; 5 and 1 means it is an assertion but counts as source; 0 and 0
-      means a testtoken with anything before it is not an assertion at all. Ours
-      reads it the middle way, which is worth 17 of Markdown's failures — its
-      assertions sit inside a blockquote, so every one of them has a `>` in front
-      of the `|`.
+      means a testtoken with anything before it is not an assertion at all. ST
+      answers 0 and 0.
+    - `extends_variable_precedence` — a grandchild with two parents, the first
+      declaring a variable and the second only inheriting the base's. Which one
+      it ends up with decides whether a shebang inside an indented Markdown code
+      fence is a shebang: `Zsh (for Markdown)` extends
+      `Bash (for Markdown)` — which sets `no_indent: ^\s*` for exactly that —
+      and then `Zsh`, which inherits `^` from `Bash` without ever mentioning it.
+      `extends_variable_control` is the same assertion against the first parent
+      alone, so a probe that fails everywhere is told apart from an answer.
     """
     return {r: sublime.load_resource(r) for r in
             sorted(sublime.find_resources("*.probe"))}

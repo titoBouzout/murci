@@ -1,0 +1,11 @@
+%YAML 1.2
+---
+# The same two parents the other way round: the one that only inherits the
+# variable first, the one that declares it second. Tells "the first parent
+# wins" apart from "a parent that declares it beats one that merely has it".
+name: VarChildReversed
+scope: source.varchildreversed
+file_extensions: [varchildreversed]
+extends:
+  - Packages/text-editor-oracle/VarSibling.sublime-syntax
+  - Packages/text-editor-oracle/VarLoose.sublime-syntax

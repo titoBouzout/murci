@@ -1,0 +1,12 @@
+%YAML 1.2
+---
+# The context half of the same question: which parent's `main` a grandchild ends
+# up with. The base colours `x`.
+name: CtxBase
+scope: source.ctxbase
+file_extensions: [ctxbase]
+contexts:
+  main:
+    - match: '(x+)'
+      captures:
+        1: keyword.foo.bar

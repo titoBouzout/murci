@@ -1,0 +1,11 @@
+%YAML 1.2
+---
+# The grandchild with two parents, in this order — the shape of
+# `Zsh (for Markdown)`. The first parent declares the variable; the second only
+# inherits it. Which one wins is the question.
+name: VarChild
+scope: source.varchild
+file_extensions: [varchild]
+extends:
+  - Packages/text-editor-oracle/VarLoose.sublime-syntax
+  - Packages/text-editor-oracle/VarSibling.sublime-syntax

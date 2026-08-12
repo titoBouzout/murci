@@ -1,0 +1,15 @@
+%YAML 1.2
+---
+# The base of an `extends` chain, for the question of which parent's variable a
+# grandchild ends up with. `mark` is deliberately strict here: a rule written
+# with it matches only at the very start of a line.
+name: VarBase
+scope: source.varbase
+file_extensions: [varbase]
+variables:
+  mark: ^
+contexts:
+  main:
+    - match: '{{mark}}(x+)'
+      captures:
+        1: keyword.foo.bar

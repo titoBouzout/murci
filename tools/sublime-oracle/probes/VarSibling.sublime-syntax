@@ -1,0 +1,9 @@
+%YAML 1.2
+---
+# The other parent, which says nothing about the variable and merely inherits
+# the strict one — the shape of `Zsh`, which extends `Bash` and never mentions
+# `no_indent`.
+name: VarSibling
+scope: source.varsibling
+file_extensions: [varsibling]
+extends: Packages/text-editor-oracle/VarBase.sublime-syntax

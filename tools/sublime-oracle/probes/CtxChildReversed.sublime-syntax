@@ -1,0 +1,9 @@
+%YAML 1.2
+---
+# The same two parents the other way round.
+name: CtxChildReversed
+scope: source.ctxchildreversed
+file_extensions: [ctxchildreversed]
+extends:
+  - Packages/text-editor-oracle/CtxSibling.sublime-syntax
+  - Packages/text-editor-oracle/CtxLoose.sublime-syntax

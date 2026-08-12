@@ -1637,6 +1637,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/yaml_load.rs"),
                 "fn filter_captures_to_consuming_groups",
             ),
+            (
+                "a declaring parent outranking one that only inherited it",
+                include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
+                "let mut context_depth: HashMap<usize, HashMap<String, usize>>",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1660,7 +1665,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 18,
+            marked >= 19,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -2780,6 +2785,145 @@ contexts:
             seen.iter().any(|s| s.contains("keyword.up")),
             "the line stopped at the fail: {seen:?}"
         );
+    }
+
+    /// A parent that declares something beats one that only inherited it.
+    ///
+    /// `extends` takes a *list*, and merging it left to right with "later wins"
+    /// is right only among declarations the same distance away. A parent that
+    /// writes a variable or a context down beats a parent that merely carries
+    /// the base's copy of it — whichever order the two are listed in, so
+    /// "later wins" decides a tie and nothing else.
+    ///
+    /// Asked of Sublime Text rather than argued:
+    /// `tools/sublime-oracle/probes/extends_variable_precedence.probe` and
+    /// `extends_context_precedence.probe`, each with a `_reversed` twin, are
+    /// this shape in both orders, and ST takes the declared one every time.
+    ///
+    /// `Zsh (for Markdown)` is the real file and it is both halves. It extends
+    /// `Bash (for Markdown)` — which sets `no_indent: ^\s*` so that a shebang
+    /// inside an *indented* Markdown code fence is still a shebang, and
+    /// declares a `main` that recognises a `$ ` interactive prompt — and then
+    /// `Zsh`, which extends `Bash` and declares neither. Flat "later wins"
+    /// handed `Bash`'s back: 27 of `syntax_test_markdown.md`'s assertions,
+    /// where `#!/usr/bin/env zsh` came out `comment.line.number-sign` and
+    /// `$ ls` came out as a command called `$`.
+    #[test]
+    fn a_parent_that_declares_it_beats_a_parent_that_inherited_it() {
+        let set = set_of(&[
+            r#"%YAML 1.2
+---
+name: VBase
+scope: source.vbase
+file_extensions: [vbase]
+variables:
+  mark: ^
+contexts:
+  main:
+    - match: '{{mark}}(x+)'
+      captures:
+        1: keyword.marked
+"#,
+            r#"%YAML 1.2
+---
+name: VLoose
+scope: source.vloose
+file_extensions: [vloose]
+extends: VBase.sublime-syntax
+variables:
+  mark: ^\s*
+"#,
+            r#"%YAML 1.2
+---
+name: VSibling
+scope: source.vsibling
+file_extensions: [vsibling]
+extends: VBase.sublime-syntax
+"#,
+            r#"%YAML 1.2
+---
+name: VChild
+scope: source.vchild
+file_extensions: [vchild]
+extends:
+  - VLoose.sublime-syntax
+  - VSibling.sublime-syntax
+"#,
+            r#"%YAML 1.2
+---
+name: VChildReversed
+scope: source.vchildreversed
+file_extensions: [vchildreversed]
+extends:
+  - VSibling.sublime-syntax
+  - VLoose.sublime-syntax
+"#,
+            r#"%YAML 1.2
+---
+name: CBase
+scope: source.cbase
+file_extensions: [cbase]
+contexts:
+  main:
+    - match: '(x+)'
+      captures:
+        1: keyword.base
+"#,
+            r#"%YAML 1.2
+---
+name: CLoose
+scope: source.cloose
+file_extensions: [cloose]
+extends: CBase.sublime-syntax
+contexts:
+  main:
+    - match: '(y+)'
+      captures:
+        1: keyword.loose
+"#,
+            r#"%YAML 1.2
+---
+name: CSibling
+scope: source.csibling
+file_extensions: [csibling]
+extends: CBase.sublime-syntax
+"#,
+            r#"%YAML 1.2
+---
+name: CChild
+scope: source.cchild
+file_extensions: [cchild]
+extends:
+  - CLoose.sublime-syntax
+  - CSibling.sublime-syntax
+"#,
+            r#"%YAML 1.2
+---
+name: CChildReversed
+scope: source.cchildreversed
+file_extensions: [cchildreversed]
+extends:
+  - CSibling.sublime-syntax
+  - CLoose.sublime-syntax
+"#,
+        ]);
+        // The variable: the base's `^` would not match an indented `xxx`, and
+        // the parent that loosened it is the one that said anything about it.
+        for name in ["VChild", "VChildReversed"] {
+            let seen = scopes(&set, name, "   xxx\n");
+            assert!(
+                seen.iter().any(|s| s.contains("keyword.marked")),
+                "{name} took the inherited variable over the declared one: {seen:?}"
+            );
+        }
+        // And the context, which is the same question about `main`.
+        for name in ["CChild", "CChildReversed"] {
+            let seen = scopes(&set, name, "yyy\n");
+            assert!(
+                seen.iter().any(|s| s.contains("keyword.loose")),
+                "{name} took the inherited context over the declared one: {seen:?}"
+            );
+        }
     }
 
     /// A `captures:` mapping survives a variable that only exists in the parent.

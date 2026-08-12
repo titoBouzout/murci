@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **fourteen changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **fifteen changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -26,7 +26,7 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus is at **99.98%** — 129 of 534,801
+**Where the number stands:** the corpus is at **99.98%** — 99 of 534,801
 assertions failing, 37 of 43 folders perfect, no file diverging. It was 99.23%
 before changes 6–9 and 1,003 failing before changes 10–14. Java has no number at
 all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
@@ -646,6 +646,42 @@ test: a parent that defines the variable, a child whose match and whose embed
 escape are nothing but that variable's name, and both mappings gone without the
 fix.
 
+## 15. A parent that declares it beats a parent that only inherited it — `syntax_set.rs`
+
+`extends` takes a *list*, and `resolve_extends` merged it left to right with
+"later parent wins". That is right only among declarations the same distance
+away. A parent that writes a variable or a context down beats a parent that
+merely carries the base's copy of it — whichever order the two are listed in, so
+"later wins" decides a tie and nothing else.
+
+Asked of Sublime Text rather than argued:
+`tools/sublime-oracle/probes/extends_variable_precedence.probe` and
+`extends_context_precedence.probe`, each with a `_reversed` twin and a control,
+are a grandchild of two parents — one declaring the thing, one only inheriting
+the base's — in both orders. ST takes the declared one every time.
+
+So each syntax now carries, while this function runs, how many `extends` hops
+away each of its variables and contexts was written (`variable_depth`,
+`context_depth`, side tables rather than fields: they are true only during
+resolution). The nearest declaration wins, and the last of the equally near.
+
+**`Zsh (for Markdown)` is the real file, and it is both halves.** It extends
+`Bash (for Markdown)` — which sets `no_indent: ^\s*` so that a shebang inside an
+*indented* Markdown code fence is still a shebang, and declares a `main` that
+recognises a `$ ` interactive prompt — and then `Zsh`, which extends `Bash` and
+declares neither. Flat "later wins" handed both of `Bash`'s back:
+`#!/usr/bin/env zsh` in a fence came out `comment.line.number-sign`, and `$ ls`
+came out as a command called `$`.
+
+**Markdown 31 → 1**, and nothing else in the corpus moved. The one left is a
+link reference definition that should survive a blank line. `make bench` 52.5 /
+46.0 / 31.2 µs per line against 49.6 / 45.0 / 31.3 — noise, and the work is at
+build time anyway.
+
+`a_parent_that_declares_it_beats_a_parent_that_inherited_it` is the regression
+test, both halves and both orders, and without the rule the first of them takes
+the inherited variable.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -757,11 +793,10 @@ have one, and none is in their tracker.
       Sublime's HTML, and both were losing the captures of a rule made entirely
       of a variable the parent defines.
 - [ ] **Then the rest**, none of it looked at since the corrections landed:
-      Haskell 43, Python 33, Markdown 31, ShellScript 14, C# 7, PHP 1. ASP is at
-      zero — its last 18 were the harness, not the colouring (#674 above).
-      Markdown's 31 are two things: a `zsh` fence whose `#!` should be
-      `comment.line.shebang.shell` and is not, and a link reference definition
-      that should survive a blank line.
+      Haskell 43, Python 33, ShellScript 14, C# 7, Markdown 1, PHP 1. ASP is at
+      zero — its last 18 were the harness, not the colouring (#674 above) — and
+      Markdown's last one is a link reference definition that should survive a
+      blank line.
 
 ### The upgrade, when upstream's chain lands
 

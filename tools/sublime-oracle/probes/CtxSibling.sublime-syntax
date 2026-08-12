@@ -1,0 +1,8 @@
+%YAML 1.2
+---
+# The other parent, which declares no `main` and only inherits the base's — the
+# shape of `Zsh`, which extends `Bash` and has no `main` of its own.
+name: CtxSibling
+scope: source.ctxsibling
+file_extensions: [ctxsibling]
+extends: Packages/text-editor-oracle/CtxBase.sublime-syntax

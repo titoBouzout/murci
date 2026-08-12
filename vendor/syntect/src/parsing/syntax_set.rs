@@ -837,6 +837,18 @@ impl SyntaxSetBuilder {
             return (syntax_definitions, warnings);
         }
 
+        // TEXT-EDITOR FORK: how far away each syntax's variables were declared.
+        //
+        // A syntax not in here declares everything it has, at depth 0; a
+        // resolved child records, per variable, how many `extends` hops from it
+        // the declaration it ended up with was written. That is what decides a
+        // clash between two parents — see the merge below. Kept beside the
+        // definitions rather than on them: it is true only while this function
+        // runs, and a field on `SyntaxDefinition` would be one more thing to
+        // serialise and keep honest.
+        let mut variable_depth: HashMap<usize, HashMap<String, usize>> = HashMap::new();
+        let mut context_depth: HashMap<usize, HashMap<String, usize>> = HashMap::new();
+
         // Track root ancestor for each syntax (syntaxes with no extends are their own root)
         let mut syntax_roots: HashMap<usize, usize> = HashMap::new();
         for (i, sd) in syntax_definitions.iter().enumerate() {
@@ -918,35 +930,93 @@ impl SyntaxSetBuilder {
                 }
 
                 // Merge all parents left-to-right: later parent overrides earlier
-                let mut merged_variables: HashMap<String, String> = HashMap::new();
-                let mut merged_contexts: HashMap<String, Context> = HashMap::new();
+                //
+                // TEXT-EDITOR FORK: only among declarations the same distance
+                // away. A parent that *declares* a variable or a context beats
+                // one that merely inherited it, whichever order they are listed
+                // in, and "later wins" decides only a tie.
+                //
+                // Asked of Sublime Text rather than argued —
+                // `tools/sublime-oracle/probes/extends_variable_precedence.probe`
+                // and `…_reversed.probe` are a grandchild of two parents, one
+                // declaring the variable and one inheriting the base's, in both
+                // orders; ST takes the declared one both times.
+                //
+                // `Zsh (for Markdown)` is the real file, and it is both halves
+                // of this. It extends `Bash (for Markdown)`, which sets
+                // `no_indent: ^\s*` so that a shebang inside an *indented*
+                // Markdown code fence is still a shebang and declares a `main`
+                // that recognises a `$ ` interactive prompt, and then `Zsh`,
+                // which extends `Bash` and declares neither. Flat "later wins"
+                // handed both of `Bash`'s back: a fenced `#!/usr/bin/env zsh`
+                // came out `comment.line.number-sign`, and `$ ls` came out as a
+                // command called `$`.
+                //
+                // The context half is probed the same way,
+                // `extends_context_precedence.probe` and `…_reversed.probe`.
+                let mut merged_variables: HashMap<String, (usize, String)> = HashMap::new();
+                let mut merged_contexts: HashMap<String, (usize, Context)> = HashMap::new();
 
                 for &parent_idx in &parent_indices {
                     let parent_variables = syntax_definitions[parent_idx].variables.clone();
                     let parent_contexts = syntax_definitions[parent_idx].contexts.clone();
 
-                    // Merge variables: later parent overrides earlier
+                    // Merge variables: nearest declaration wins, then later parent
                     for (k, v) in parent_variables {
-                        merged_variables.insert(k, v);
+                        let depth = variable_depth
+                            .get(&parent_idx)
+                            .and_then(|known| known.get(&k))
+                            .copied()
+                            .unwrap_or(0)
+                            + 1;
+                        match merged_variables.get(&k) {
+                            Some((nearer, _)) if *nearer < depth => {}
+                            _ => {
+                                merged_variables.insert(k, (depth, v));
+                            }
+                        }
                     }
 
-                    // Merge contexts: later parent overrides earlier
+                    // Merge contexts: nearest declaration wins, then later parent
                     for (ctx_name, parent_ctx) in parent_contexts {
-                        merged_contexts.insert(ctx_name, parent_ctx);
+                        let depth = context_depth
+                            .get(&parent_idx)
+                            .and_then(|known| known.get(&ctx_name))
+                            .copied()
+                            .unwrap_or(0)
+                            + 1;
+                        match merged_contexts.get(&ctx_name) {
+                            Some((nearer, _)) if *nearer < depth => {}
+                            _ => {
+                                merged_contexts.insert(ctx_name, (depth, parent_ctx));
+                            }
+                        }
                     }
                 }
 
                 let child = &mut syntax_definitions[child_idx];
 
-                // Child variables override merged parent variables
+                // Child variables override merged parent variables: nothing is
+                // nearer than declared here.
                 let child_variables: HashMap<String, String> = child.variables.drain().collect();
                 for (k, v) in child_variables {
-                    merged_variables.insert(k, v);
+                    merged_variables.insert(k, (0, v));
                 }
-                child.variables = merged_variables;
+                variable_depth.insert(
+                    child_idx,
+                    merged_variables
+                        .iter()
+                        .map(|(name, (depth, _))| (name.clone(), *depth))
+                        .collect(),
+                );
+                child.variables = merged_variables
+                    .into_iter()
+                    .map(|(name, (_, value))| (name, value))
+                    .collect();
 
                 // Merge contexts: child applies merge_mode against merged parent result
-                for (ctx_name, parent_ctx) in merged_contexts {
+                let mut inherited_at: HashMap<String, usize> = HashMap::new();
+                for (ctx_name, (depth, parent_ctx)) in merged_contexts {
                     if let Some(child_ctx) = child.contexts.get_mut(&ctx_name) {
                         match child_ctx.merge_mode {
                             ContextMergeMode::Replace => {
@@ -991,11 +1061,26 @@ impl SyntaxSetBuilder {
                                 }
                             }
                         }
+                        // Whatever the merge mode, the child has a say in this
+                        // one: nothing is nearer than declared here.
+                        inherited_at.insert(ctx_name, 0);
                     } else {
-                        // Parent context not in child: inherit it
+                        // Parent context not in child: inherit it, and remember
+                        // how far away it was written.
+                        inherited_at.insert(ctx_name.clone(), depth);
                         child.contexts.insert(ctx_name, parent_ctx);
                     }
                 }
+                context_depth.insert(
+                    child_idx,
+                    child
+                        .contexts
+                        .keys()
+                        .map(|name| {
+                            (name.clone(), inherited_at.get(name).copied().unwrap_or(0))
+                        })
+                        .collect(),
+                );
 
                 // Regenerate __start/__main for the child's own scope.
                 // The parent's __start carries the parent's meta_scope (e.g.

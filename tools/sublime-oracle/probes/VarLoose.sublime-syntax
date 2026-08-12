@@ -1,0 +1,11 @@
+%YAML 1.2
+---
+# One parent, which *explicitly* loosens the variable — the shape of
+# `Bash (for Markdown)`, whose `no_indent: ^\s*` is what lets a shebang inside
+# an indented Markdown code fence still be a shebang.
+name: VarLoose
+scope: source.varloose
+file_extensions: [varloose]
+extends: Packages/text-editor-oracle/VarBase.sublime-syntax
+variables:
+  mark: ^\s*

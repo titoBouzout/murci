@@ -1,0 +1,14 @@
+%YAML 1.2
+---
+# One parent, which declares a `main` of its own — the shape of
+# `Bash (for Markdown)`, whose `main` is what recognises a `$ ` interactive
+# prompt inside a Markdown code fence.
+name: CtxLoose
+scope: source.ctxloose
+file_extensions: [ctxloose]
+extends: Packages/text-editor-oracle/CtxBase.sublime-syntax
+contexts:
+  main:
+    - match: '(y+)'
+      captures:
+        1: keyword.foo.bar
