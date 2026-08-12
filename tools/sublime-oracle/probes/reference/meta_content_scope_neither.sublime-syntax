@@ -1,0 +1,17 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: meta_content_scope_neither
+scope: source.meta-content-scope-neither
+file_extensions: [meta_content_scope_neither]
+hidden: true
+version: 2
+contexts:
+  main:
+    - match: '"'
+      push: string
+  string:
+    - meta_content_scope: str
+    - match: '"'
+      pop: true

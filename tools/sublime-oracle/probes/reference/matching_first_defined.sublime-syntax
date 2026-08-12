@@ -1,0 +1,15 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: matching_first_defined
+scope: source.matching-first-defined
+file_extensions: [matching_first_defined]
+hidden: true
+version: 2
+contexts:
+  main:
+    - match: 'ab'
+      scope: k.long
+    - match: 'a'
+      scope: k.short

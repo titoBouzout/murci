@@ -1,0 +1,17 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: action_heredoc_wrong_word
+scope: source.action-heredoc-wrong-word
+file_extensions: [action_heredoc_wrong_word]
+hidden: true
+version: 2
+contexts:
+  main:
+    - match: '<<<(\w+)'
+      push: heredoc
+  heredoc:
+    - meta_scope: m.heredoc
+    - match: '^\1;'
+      pop: true

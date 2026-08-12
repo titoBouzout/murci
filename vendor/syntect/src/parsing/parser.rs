@@ -237,6 +237,11 @@ struct EscapeEntry {
     /// Stack depth at the time of the embed push — when escape fires,
     /// pop down to this depth.
     stack_depth: usize,
+    /// TEXT-EDITOR FORK: change 34. The frame the `embed:` was declared in,
+    /// when a `pop: N` took it off before the embed went on — the escape's own
+    /// text still wears its meta scopes. `None` when it is still on the stack,
+    /// which is where the escape finds it anyway.
+    holder: Option<(ContextId, usize)>,
 }
 
 /// Snapshot of parser state at a branch point, used for backtracking.
@@ -2936,6 +2941,8 @@ impl ParseState {
         pat: &MatchPattern,
         syntax_set: &SyntaxSet,
     ) -> Result<bool, ParsingError> {
+        // TEXT-EDITOR FORK: change 34, filled in by the `Embed` arm below.
+        let mut embed_holder: Option<(ContextId, usize)> = None;
         let (ctx_refs, old_proto_ids, is_embed) = match pat.operation {
             MatchOperation::Push {
                 ref ctx_refs,
@@ -2968,6 +2975,11 @@ impl ParseState {
                 ..
             } => {
                 if pop_count > 0 {
+                    // TEXT-EDITOR FORK: change 34. Remember the frame this
+                    // `embed:` was declared in before unwinding it: its meta
+                    // scopes are on the escape, and nothing on the stack will
+                    // be able to say so by then.
+                    embed_holder = self.stack.last().map(|l| (l.context, l.mcs_skipped));
                     for _ in 0..pop_count {
                         self.stack.pop();
                     }
@@ -3105,6 +3117,8 @@ impl ParseState {
                     regex: resolved_regex,
                     captures: escape.escape_captures.clone(),
                     stack_depth: stack_depth_before,
+                    // TEXT-EDITOR FORK: change 34.
+                    holder: embed_holder,
                 });
             }
         }
@@ -3126,6 +3140,8 @@ impl ParseState {
         let entry = &self.escape_stack[escape_idx];
         let target_depth = entry.stack_depth;
         let escape_captures = entry.captures.clone();
+        // TEXT-EDITOR FORK: change 34. See below.
+        let holder = entry.holder;
 
         // Pop all stack levels down to target_depth, emitting proper meta scope pops
         while self.stack.len() > target_depth {
@@ -3165,6 +3181,42 @@ impl ParseState {
             self.stack.pop();
         }
 
+        // TEXT-EDITOR FORK: change 34. A `pop: N + embed:`'s escape still wears
+        // the meta scopes of the context the `embed:` was written in.
+        //
+        // The reference's own example under "Using pop with another action" is
+        // the case: a `paragraph` context carrying `meta_scope`, whose ```py
+        // fence fires `pop: 1` and embeds Python. ST scopes the closing fence
+        // `source.lang meta.para` and this had it bare
+        // (`probes/reference/action_pop_embed.sublime-syntax`, and the columns
+        // either side of it agree — the opening fence is a lookahead and wears
+        // none of it, the embedded text is outside it, and the character after
+        // the escape is back in `main`).
+        //
+        // So the frame is *gone* for everything except this one token. It is
+        // not deferred: the embedded text is scoped `source.lang m.embedded`
+        // with no `m.para` in it, which is what says the `pop:` really did
+        // happen at the trigger. `holder` is the frame it took off, remembered
+        // at the pop for exactly this, and version 1 wants none of it — change
+        // 32 is that half, and there the holder is off the stack already.
+        let v1 = self.current_syntax_version(syntax_set) < 2;
+        let holder_metas = match (v1, holder) {
+            (false, Some((context_id, mcs_skipped))) => {
+                let ctx = syntax_set.get_context(&context_id)?;
+                let mut pushed = 0;
+                for scope in ctx.meta_scope.iter() {
+                    ops.push((match_start, ScopeStackOp::Push(*scope)));
+                    pushed += 1;
+                }
+                for scope in ctx.meta_content_scope.iter().skip(mcs_skipped) {
+                    ops.push((match_start, ScopeStackOp::Push(*scope)));
+                    pushed += 1;
+                }
+                pushed
+            }
+            _ => 0,
+        };
+
         // TEXT-EDITOR FORK: change 32. In a version 1 syntax the escape's own
         // text is outside the context that carries the `embed:` — it gets
         // neither that context's `meta_scope` nor its `meta_content_scope` —
@@ -3184,7 +3236,7 @@ impl ParseState {
         // the escape has just popped back to. `mcs_skipped` is what says how
         // much of its `meta_content_scope` was ever pushed (change 11): a v2
         // host embedding through an `embed_scope` never pushed all of it.
-        let v1_host_metas = if self.current_syntax_version(syntax_set) < 2 {
+        let v1_host_metas = if v1 {
             match self.stack.last() {
                 Some(level) => {
                     let ctx = syntax_set.get_context(&level.context)?;
@@ -3225,6 +3277,11 @@ impl ParseState {
             for ((index, _), op) in map.into_iter() {
                 ops.push((index, op));
             }
+        }
+
+        // TEXT-EDITOR FORK: change 34 — and off again after the token.
+        if holder_metas > 0 {
+            ops.push((match_end, ScopeStackOp::Pop(holder_metas)));
         }
 
         // TEXT-EDITOR FORK: change 32 — and back on, after the escape's own

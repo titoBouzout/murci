@@ -1844,6 +1844,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
                 "let broken: BTreeSet<usize>",
             ),
+            (
+                "the meta scopes a `pop: N + embed:`'s escape still wears",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "let holder_metas = match (v1, holder)",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -1867,7 +1872,7 @@ mod tests {
         .map(|file| file.matches("TEXT-EDITOR FORK").count())
         .sum();
         assert!(
-            marked >= 31,
+            marked >= 32,
             "only {marked} places in vendor/syntect are marked as ours — a \
              re-vendor has dropped some of the fork"
         );
@@ -5781,10 +5786,15 @@ contexts:
              &[(0, "source.lang k.open"), (1, "source.lang m.embedded k.a"), (2, "source.lang k.close"), (3, "source.lang")]),
             // The reference's own `pop: 1` + `embed:` example, from "Using pop
             // with another action".
-            ("a pop: 1 + embed: leaves the context it fired from",
+            // — and its escape still wears the meta scope of the context the
+            // `pop: 1` took off, which the reference does not say either way.
+            // ST does (`probes/reference/action_pop_embed.sublime-syntax`), and
+            // it is change 34: gone for the embedded text, gone for the
+            // character after, on for that one token.
+            ("a pop: 1 + embed: leaves the context it fired from, except at its escape",
              &[&one("contexts:\n  main:\n    - match: 'p'\n      push: para\n  para:\n    - meta_scope: m.para\n    - match: '<'\n      scope: k.open\n      pop: 1\n      embed: inner\n      embed_scope: m.embedded\n      escape: '>'\n  inner:\n    - match: 'a'\n      scope: k.a\n")],
              "Doc", "p<a>t\n", 0,
-             &[(1, "source.lang k.open"), (2, "source.lang m.embedded k.a"), (3, "source.lang"), (4, "source.lang")]),
+             &[(1, "source.lang k.open"), (2, "source.lang m.embedded k.a"), (3, "source.lang m.para"), (4, "source.lang")]),
             // "branch: Accepts the names of two or more contexts, which are
             //  attempted in order. If a fail action is encountered, the
             //  highlighting of the file will be restarted at the character
@@ -5799,12 +5809,21 @@ contexts:
             //  stack, it will have no effect."  Change 4: no effect is *no
             //  effect* — the rule fires, scope and all, rather than stopping
             //  the line.
+            // Both are written without a `scope:` beside the `fail:`, and with
+            // two alternatives rather than one, because ST will not load a
+            // definition that does the first and colours nothing at all in one
+            // that does the second — found by asking it
+            // (`probes/reference/fail_scope_beside_it`,
+            // `branch_one_alternative`). This parser accepts both, which is not
+            // a colouring difference; it does mean a case written the other way
+            // has no ST answer to be measured against, and the first draft of
+            // these two had none.
             ("a fail for a branch point nobody opened is a rule like any other",
-             &[&one("contexts:\n  main:\n    - match: 'a'\n      scope: k.a\n      fail: nobody\n    - match: 'b'\n      scope: k.b\n")],
-             "Doc", "ab\n", 0, &[(0, "source.lang k.a"), (1, "source.lang k.b")]),
+             &[&one("contexts:\n  main:\n    - match: 'a'\n      fail: nobody\n    - match: 'b'\n      scope: k.b\n")],
+             "Doc", "ab\n", 0, &[(0, "source.lang"), (1, "source.lang k.b")]),
             ("and so is one whose branch point has been popped off",
-             &[&one("contexts:\n  main:\n    - match: '(?=a)'\n      branch_point: bp\n      branch: [only]\n    - match: 'b'\n      scope: k.b\n      fail: bp\n  only:\n    - match: 'a'\n      scope: k.a\n      pop: true\n")],
-             "Doc", "ab\n", 0, &[(0, "source.lang k.a"), (1, "source.lang k.b")]),
+             &[&one("contexts:\n  main:\n    - match: '(?=a)'\n      branch_point: bp\n      branch: [only, other]\n    - match: 'b'\n      fail: bp\n    - match: 'b'\n      scope: k.b\n  only:\n    - match: 'a'\n      scope: k.a\n      pop: true\n  other:\n    - match: 'a'\n      scope: k.other\n      pop: true\n")],
+             "Doc", "ab\n", 0, &[(0, "source.lang k.a"), (1, "source.lang")]),
             // "the corresponding pop pattern in the heredoc context refers to
             //  this captured text with the \1 symbol"
             ("a backreference reaches the push that opened the context",
@@ -5963,6 +5982,117 @@ contexts:
              &[base, &revar], "EVar", "ab12\n", 0,
              &[(0, "source.evar"), (2, "source.evar k.base")]),
         ]);
+    }
+
+
+    /// Every case of the reference audit, against **ST's own columns**.
+    ///
+    /// `tools/sublime-oracle/probes/reference/` holds one `.sublime-syntax` per
+    /// documented rule, `cases.json` says what to open and where to read, and
+    /// `answers.json` is what Sublime Text 4206 answered — written by
+    /// `reference_cases()` in `tools/sublime-oracle/`, committed, and asserted
+    /// here without needing ST installed. **Both sides read the same files**,
+    /// so this cannot decay into a comparison of two different definitions.
+    ///
+    /// It exists because agreeing with the documentation is not the same as
+    /// agreeing with Sublime Text, and this project has the scar: the
+    /// reference's capture-order example names the group that keeps its scope
+    /// as the one that loses it, and implementing the paragraph would have put
+    /// change 30 in backwards. Where a case has no ST answer at all — six of
+    /// them are definitions ST refuses to load, two more it loads and then
+    /// colours nothing with — the manifest's `note` says so and this asserts
+    /// only that the parser does not fall over.
+    ///
+    /// To re-take the answers: `make oracle`, then rebuild `answers.json` from
+    /// `/tmp/text-editor-oracle/reference_cases.json`. Never edit it by hand to
+    /// make a case pass — that is the corpus rule (`EXPECTED`) applied to the
+    /// only other record of what ST does.
+    #[test]
+    fn the_reference_cases_answer_as_sublime_text_does() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            key: String,
+            rule: String,
+            syntax: String,
+            files: Vec<String>,
+            text: String,
+            #[serde(default)]
+            row: usize,
+        }
+        #[derive(serde::Deserialize)]
+        struct Answer {
+            loaded: bool,
+            #[serde(default)]
+            coloured: bool,
+            #[serde(default)]
+            columns: Vec<String>,
+        }
+
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tools/sublime-oracle/probes/reference");
+        let cases: Vec<Case> =
+            serde_json::from_str(&std::fs::read_to_string(here.join("cases.json")).unwrap())
+                .expect("the manifest parses");
+        let answers: std::collections::HashMap<String, Answer> =
+            serde_json::from_str(&std::fs::read_to_string(here.join("answers.json")).unwrap())
+                .expect("the answers parse");
+        assert!(cases.len() > 60, "only {} cases", cases.len());
+
+        let mut bad: Vec<String> = Vec::new();
+        let mut compared = 0;
+        let mut unanswered = 0;
+        for case in &cases {
+            let answer = answers
+                .get(&case.key)
+                .unwrap_or_else(|| panic!("no ST answer recorded for {}", case.key));
+            let definitions: Vec<String> = case
+                .files
+                .iter()
+                .map(|file| {
+                    std::fs::read_to_string(here.join(format!("{file}.sublime-syntax")))
+                        .unwrap_or_else(|_| panic!("{file} is in the manifest and not on disk"))
+                })
+                .collect();
+            let borrowed: Vec<&str> = definitions.iter().map(String::as_str).collect();
+            let set = set_of(&borrowed);
+            // Whatever ST made of it, this must answer rather than panic: the
+            // definitions here are the shapes a user's own folder can hold, and
+            // one of them — a child whose parent is another version — used to
+            // take the process down (change 33).
+            let ours = rows_at(&set, &case.syntax, &case.text, case.row);
+            if !answer.loaded || !answer.coloured {
+                unanswered += 1;
+                continue;
+            }
+            compared += 1;
+            if ours.len() != answer.columns.len() {
+                bad.push(format!(
+                    "  {}: {} columns against ST's {}",
+                    case.key,
+                    ours.len(),
+                    answer.columns.len()
+                ));
+                continue;
+            }
+            for (column, (mine, theirs)) in ours.iter().zip(&answer.columns).enumerate() {
+                if mine != theirs {
+                    bad.push(format!(
+                        "  {} column {column}\n    {}\n    ST   {theirs:?}\n    ours {mine:?}",
+                        case.key, case.rule
+                    ));
+                }
+            }
+        }
+        assert!(
+            compared > 55,
+            "only {compared} cases had an answer to compare ({unanswered} did not)"
+        );
+        assert!(
+            bad.is_empty(),
+            "Sublime Text says otherwise, in {} place(s):\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
     }
 
     /// "the highlighting engine will not rewind more than 128 lines when a fail

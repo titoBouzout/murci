@@ -1,0 +1,16 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: action_inline_context
+scope: source.action-inline-context
+file_extensions: [action_inline_context]
+hidden: true
+version: 2
+contexts:
+  main:
+    - match: 'a'
+      push:
+        - meta_scope: m.inline
+        - match: 'b'
+          pop: true

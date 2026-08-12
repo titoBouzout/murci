@@ -1,0 +1,16 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: proto_guest
+scope: source.proto-guest
+file_extensions: [proto_guest]
+hidden: true
+version: 2
+contexts:
+  prototype:
+    - match: 'p'
+      scope: k.guestproto
+  main:
+    - match: 'a'
+      scope: k.guest

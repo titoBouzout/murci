@@ -266,7 +266,13 @@ oracle:
 	@# The probes are a syntax definition and the test files that exercise the
 	@# assertion format against it. They have to be package resources for
 	@# `run_syntax_test` to reach them, so they live beside the plugin.
-	install -m 644 tools/sublime-oracle/probes/* $(ORACLE_DIR)/
+	install -m 644 tools/sublime-oracle/probes/*.* $(ORACLE_DIR)/
+	@# `probes/reference/` is the reference audit's own corpus: one definition
+	@# per documented rule and the manifest that says what to open and where to
+	@# read. The Rust test reads the same files, so what ST is asked and what
+	@# this parser is asked are the same bytes.
+	install -d $(ORACLE_DIR)/reference
+	install -m 644 tools/sublime-oracle/probes/reference/* $(ORACLE_DIR)/reference/
 	@# ST reloads a plugin when it sees the file change, and `install` replacing
 	@# it is not a change it notices — a touch afterwards is, and without this
 	@# the reports are the previous run's.

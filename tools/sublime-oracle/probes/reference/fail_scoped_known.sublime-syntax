@@ -1,0 +1,21 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: fail_scoped_known
+scope: source.fail-scoped-known
+file_extensions: [fail_scoped_known]
+hidden: true
+version: 2
+contexts:
+  main:
+    - match: '(?=a)'
+      branch_point: bp
+      branch: [only]
+    - match: 'b'
+      scope: k.b
+      fail: bp
+  only:
+    - match: 'a'
+      scope: k.a
+      pop: true

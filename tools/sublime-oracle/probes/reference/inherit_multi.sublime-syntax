@@ -1,0 +1,12 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: inherit_multi
+scope: source.inherit-multi
+file_extensions: [inherit_multi]
+hidden: true
+version: 2
+extends:
+  - Packages/text-editor-oracle/reference/inherit_loose.sublime-syntax
+  - Packages/text-editor-oracle/reference/inherit_sibling.sublime-syntax

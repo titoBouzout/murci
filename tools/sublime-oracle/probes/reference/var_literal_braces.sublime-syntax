@@ -1,0 +1,15 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: var_literal_braces
+scope: source.var-literal-braces
+file_extensions: [var_literal_braces]
+hidden: true
+version: 2
+contexts:
+  main:
+    - match: 'a{2}'
+      scope: k.quant
+    - match: '\{\{-'
+      scope: k.braces

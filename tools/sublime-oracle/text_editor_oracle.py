@@ -691,6 +691,77 @@ def version_gates():
     return jobs
 
 
+def reference_cases():
+    """Every case of the reference audit, asked of ST rather than of the docs.
+
+    `probes/reference/cases.json` is the manifest and
+    `probes/reference/*.sublime-syntax` are the definitions; the Rust test
+    `the_reference_cases_answer_as_sublime_text_does` reads the *same* files, so
+    the two sides cannot drift apart into a comparison of two different things.
+
+    The reason this exists rather than a reading of the documentation: the
+    documentation is wrong at least once — its capture-order example names the
+    group that keeps its scope as the one that loses it — and unspecific in
+    several places. A case whose answer is "what the paragraph says" is a case
+    that cannot catch the paragraph being wrong.
+
+    What comes back is written to `reference_cases.json` and lands in the
+    repository as `probes/reference/answers.json`, so the parser is pinned to
+    ST's columns by a test that does not need ST installed to run.
+
+    A case whose syntax ST refuses to load reports `"missing"` rather than
+    failing the run — that is an answer too, and the version-mismatch case is
+    there to produce it.
+    """
+    with open(os.path.join(HERE, "reference", "cases.json")) as f:
+        cases = json.load(f)
+    by_path = {s.path: s for s in sublime.list_syntaxes()}
+    window = sublime.active_window()
+    out = {}
+    todo = list(cases)
+
+    def step():
+        try:
+            for _ in range(CHUNK):
+                if not todo:
+                    write("reference_cases", {"ok": True, "result": out})
+                    return
+                case = todo.pop(0)
+                key = case["key"]
+                path = "Packages/text-editor-oracle/reference/%s.sublime-syntax" % case["syntax"]
+                if path not in by_path:
+                    out[key] = {"missing": True}
+                    continue
+                panel = window.create_output_panel("teo_ref_" + key, unlisted=True)
+                try:
+                    panel.run_command("append", {"characters": case["text"], "force": True})
+                    panel.assign_syntax(by_path[path])
+                    # A syntax assigned in this tick has not coloured the buffer
+                    # yet; `scope_name` before it has answers `text.plain` for
+                    # every column, which reads exactly like a syntax that
+                    # failed to load. One forced parse of the whole buffer is
+                    # what `extract_scope` waits for.
+                    panel.extract_scope(0)
+                    row = case.get("row", 0)
+                    line = panel.line(panel.text_point(row, 0))
+                    out[key] = {
+                        "line": panel.substr(line),
+                        "columns": [
+                            panel.scope_name(panel.text_point(row, column)).strip()
+                            for column in range(line.size() + 1)
+                        ],
+                    }
+                finally:
+                    window.destroy_output_panel("teo_ref_" + key)
+            sublime.set_timeout(step, 10)
+        except Exception:
+            write("reference_cases", {"ok": False, "traceback": traceback.format_exc(),
+                                      "done_so_far": out})
+
+    sublime.set_timeout(step, 200)
+    return {"cases": len(cases)}
+
+
 def run():
     """Environment, then every syntax test this installation can actually run.
 
@@ -713,6 +784,7 @@ def run():
     guarded("csharp-tuple-type-input", csharp_tuple_type)
     guarded("probe-inputs", probes)
     guarded("version-gates-input", version_gates)
+    guarded("reference-cases-input", reference_cases)
     # Last of the ones that answer in a tick, and before the sweeps: it is the
     # only probe here that can take the editor with it, and everything ahead of
     # it has written its report by the time it runs. See `push_pop_loop`.

@@ -1,0 +1,21 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: wproto_ignores_flag
+scope: source.wproto-ignores-flag
+file_extensions: [wproto_ignores_flag]
+hidden: true
+version: 2
+contexts:
+  main:
+    - match: 'x'
+      push: sub
+      with_prototype:
+        - match: 'q'
+          scope: k.wproto
+  sub:
+    - meta_include_prototype: false
+    - meta_scope: m.sub
+    - match: 'a'
+      scope: k.a

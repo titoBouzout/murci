@@ -1,0 +1,14 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: inherit_override
+scope: source.inherit-override
+file_extensions: [inherit_override]
+hidden: true
+version: 2
+extends: Packages/text-editor-oracle/reference/inherit_base.sublime-syntax
+contexts:
+  main:
+    - match: 'a'
+      scope: k.own

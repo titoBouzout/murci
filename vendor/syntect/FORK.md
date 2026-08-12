@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **thirty-three changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **thirty-four changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -23,7 +23,7 @@ files simply come out coloured worse or a line costs twice what it should.
 
 **What the fork is, in one sentence, because the copy of this list in
 `CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
-with the changes below — thirty-three of them at the last count, of which three
+with the changes below — thirty-four of them at the last count, of which three
 are the difference between an editor and an editor that hangs or falls over, one
 is what a line of colouring costs, and the rest are what a definition is supposed
 to produce.
@@ -1505,13 +1505,46 @@ Found by the audit against the reference — the version rule under "Limitations
 which is a sentence about what an author may write and turned out to be a
 sentence about what this crate does when they do not.
 
-**Changes 30 to 33 cost nothing, and the corpus does not move.** 584,426
+## 34. A `pop: N + embed:`'s escape still wears the context it left — `parser.rs`
+
+The reference's own example under "Using pop with another action" is a
+`paragraph` context with a `meta_scope`, whose ```` ```py ```` fence fires
+`pop: 1` and embeds Python. ST scopes the closing fence with that
+`meta_scope`; this had it bare.
+
+**Nothing in the reference says so either way** — it is the cross-product of
+two entries, which is the shape of every question this fork has had to ask ST
+rather than read. `probes/reference/action_pop_embed.sublime-syntax` is the
+case and the columns either side of the escape are what make it a
+*retarget* rather than a deferral:
+
+| column | ST | why |
+|---|---|---|
+| the `push` trigger | `m.para` | a `meta_scope` covers the pattern that pushes it |
+| the `<` firing `pop: 1 + embed:` | no `m.para` | the pop is a lookahead — the reference does say this one |
+| the embedded text | `m.embedded`, no `m.para` | so the pop really did happen, at the trigger |
+| **the escape** | **`m.para`** | on for that one token |
+| the character after | none | and gone again |
+
+So the frame is off the stack for everything except its own escape, and by the
+time the escape fires nothing on the stack can say what it was. `EscapeEntry`
+carries a `holder` — the frame the `pop:` unwound, remembered at the pop —
+and the escape pushes its meta scopes before its captures and pops them after.
+
+Version 1 wants none of it: there the escape is outside the context that holds
+it altogether, which is change 32, and the holder is off the stack already.
+
+Found by the reference audit's ST pass — the one divergence in 62 comparable
+cases, and one the documentation could not have produced.
+
+**Changes 30 to 34 cost nothing, and the corpus does not move.** 584,426
 assertions, 0 failures, every folder still at zero — which is the finding as
 much as the fix: no file in upstream's corpus exercises any of them, so nothing
-but the specification and ST could have found them. `make bench` over three runs
-is 51.3–52.5 / 46.4–46.9 / 30.9–31.5 µs per line (Rust / TypeScript / HTML)
+but the specification and ST could have found them. `make bench` over four runs
+is 51.1–52.5 / 46.1–46.9 / 30.9–31.7 µs per line (Rust / TypeScript / HTML)
 against 51.0–52.5 / 45.6–46.7 / 30.7–31.8 before them; the set loads in
-9.1–9.5 ms. The corpus runs whole in 37 s, plus 86 for the debug prefilter half.
+9.1–9.5 ms. The corpus runs whole in 37 s, plus 86–89 for the debug prefilter
+half.
 
 ## The plan of work
 
@@ -1602,6 +1635,11 @@ second implementation.
       `.tmTheme` selector with a doubled dot in it silently matches nothing
       today. `an_empty_component_of_a_scope_name_is_not_an_atom` is the repro.
 - [ ] **The `unIndentedLinePattern` spelling.** One line.
+- [ ] **Change 34 — a `pop: N + embed:`'s escape.** Two fields and a push/pop
+      pair, with ST's columns for the reference's own example as the argument.
+      It is the kind upstream takes: a documented example that comes out
+      differently, and a repro built from the documentation rather than from a
+      language.
 - [ ] **Change 33 — a refused `extends` leaves an unparseable syntax.** The
       smallest of all of these and the only one that is a crash: two lines in
       `resolve_extends` and a pass that already exists for the missing-parent
@@ -1872,10 +1910,39 @@ it is the only source left at all.
         case, and the way both were caught was breaking a case on purpose to see
         the harness report it.
 
-      What is left of this item is the *unwritten* half: the reference is silent
-      on interaction order, which is where every one of changes 6, 7, 17, 21, 23
-      and 25 lived, and no reading of it will produce those. `make oracle` is
-      the only way to ask.
+- [x] **And every case of it asked of ST**, which is what the item above could
+      not do on its own. `tools/sublime-oracle/probes/reference/` is 69 cases —
+      one `.sublime-syntax` per documented rule plus the variations the rules
+      do not cover — `cases.json` says what to open and where to read,
+      `reference_cases()` runs them through ST, and `answers.json` is what ST
+      4206 said. `the_reference_cases_answer_as_sublime_text_does` asserts the
+      parser against that record and needs no ST to run. **Both sides read the
+      same files**, so the comparison cannot decay into two different
+      definitions.
+
+      **62 cases had an answer to compare and 61 matched.** The one that did
+      not is change 34: a `pop: N + embed:`'s escape still wears the meta scope
+      of the context the pop took off. The reference does not say either way —
+      it is a cross-product of two entries — so no reading of it would have
+      found this, and the documentation-only pass above did not.
+
+      **Seven cases have no ST answer, and that is a finding each.** ST will
+      not load a definition with a `scope:` beside a `fail:` — six of the
+      refusals are that, including two of the cases as first written, which is
+      how it was noticed. It loads a `branch:` with a single alternative and
+      then colours the whole file plain, so "two or more contexts" is enforced
+      at parse time and not at load. And it refuses a child whose parent is
+      another version outright, which is change 33's other half: ST does not
+      offer the syntax at all, where this hides it and colours nothing with it.
+      This parser accepts all three, which is not a colouring difference — but
+      a case written that way has no ST answer to be measured against, so the
+      cases are written the way ST accepts.
+
+      What is left is the *unwritten* half of the reference: it is silent on
+      interaction order, which is where every one of changes 6, 7, 17, 21, 23,
+      25 and 34 lived, and no reading of it will produce those. `make oracle`
+      is the only way to ask, and it is now a corpus rather than a probe at a
+      time.
 - [x] **A misplaced meta pattern is a meta pattern all the same.** "Meta
       patterns must be listed first in the context, before any match or include
       patterns" is a *must* with no stated consequence, so ST was asked:
@@ -1958,6 +2025,7 @@ least once.
 | A rewind re-emits everything the trigger emitted | `handle_fail`, `lookahead_unwind_ops` | Adding an op to the trigger's initial phase in `push_meta_ops` and not to the two places `handle_fail` re-emits it by hand. `ops_snapshot_len` is taken *before* that phase runs, so anything it emits is truncated away and has to be put back; the `pop: N` unwinding was missing from both lists and the parser's own stack and its ops disagreed for the rest of the file — change 26 |
 | A branch that ran out gives the position back, on any line | `skipped_branches`, `ReplayRequest::skip` | Advancing one character past the lookahead. It is upstream's step and it lands inside the token the parent context was about to match; change 19 stopped doing it on the line the branch started on and change 27 stopped doing it inside the replay. Two arms, one rule |
 | A replay does not nest | `replay_pending`, `run_replays` | Letting a `fail` inside a replay start a replay of its own. Two loops over the same buffered lines, last-write-wins, and the abandoned alternative is the one that survives — change 24 |
+| The parser answers as ST does on the reference's own rules | `tools/sublime-oracle/probes/reference/`, `answers.json` | Editing `answers.json` to make a case pass, which is the corpus rule (`EXPECTED`) applied to the only other record of what ST does. Retake it with `make oracle` and say in the commit what moved |
 | A syntax that reached the set can be parsed at all | the refusal paths in `resolve_extends` | Leaving a child whose `extends` was refused without a `main`. Nothing in the shipped set can reach it and no test that loads the set would have noticed; the user's own `syntaxes/` folder reaches it with one file and two lines, and `ParseState::new` panics — change 33 |
 | A version 1 file gets version 1's answers | the `version` reads in `parser.rs`, `build_capture_ops`, `summed_push_clear`, `exec_escape` | Dropping a gate on a re-vendor. It fails in the direction nobody looks: the file gets version 2's *better* behaviour, no assertion anywhere fails, and the definition — written against ST, which does the older thing — is coloured to a contract its author never had. Three of the six were like that until the documentation's examples were run at both versions — changes 30, 31, 32 |
 | A branch point's liveness is asked one way | `branch_point_is_live` | Asking it inline again. It was asked in six places, four of them wrong, and a `fail:` after certain pops silently did nothing — change 20 |
@@ -2049,7 +2117,7 @@ above carries a corpus number and a probe rather than a passing suite.
    vendor/syntect` swept several hundred fingerprint files into a commit.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the thirty-three changes **by hand**, reading them out of this file. By
+3. Re-apply the thirty-four changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because

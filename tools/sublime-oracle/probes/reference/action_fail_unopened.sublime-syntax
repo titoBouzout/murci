@@ -1,0 +1,16 @@
+%YAML 1.2
+---
+# TEXT-EDITOR ORACLE: a case of the reference audit. See
+# `probes/reference/cases.json`, which names the sentence it is about.
+name: action_fail_unopened
+scope: source.action-fail-unopened
+file_extensions: [action_fail_unopened]
+hidden: true
+version: 2
+contexts:
+  main:
+    - match: 'a'
+      scope: k.a
+      fail: nobody
+    - match: 'b'
+      scope: k.b
