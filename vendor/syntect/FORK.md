@@ -1294,13 +1294,25 @@ headroom left to find bugs in, which makes the specification the next best sourc
 
 ### The editor has the same gap the harness had
 
-- [ ] **`src/workers/highlight.rs` ignores `replayed`**, by choice and with a
-      comment saying so: "taking it would mean rewriting the spans of lines above
-      this one in the map being built, which is its own change". So a branch that
-      resolves across a line boundary colours as it did before the upgrade. In the
-      harness that was worth 1,400 assertions; here it is a real colouring bug in
-      front of the user, and it should be judged against a number rather than left
-      as a note.
+- [x] **`src/workers/highlight.rs` takes `replayed` now.** It used to drop it,
+      with a comment saying so, and a branch that resolved across a line
+      boundary left the lines above it coloured under the reading the parser
+      had abandoned — and the lines *below* it coloured from a stack built out
+      of that reading, which was the half the comment did not mention.
+
+      Judged against a number, as this asked: lines revised by a cross-line
+      `fail` over upstream's corpus are **Markdown 427, JavaScript 288, C# 96,
+      Python 49, ShellScript 41, HTML 17, Ruby 13, SQL 8, LaTeX 8, PHP 6,
+      Rust 0**.
+
+      `Buffered` keeps each line — its text, its ops and the stack it started
+      under — for exactly as long as `ParseState::is_speculative` says it can
+      still be revised, which is nearly never; `correct` rebuilds the spans,
+      the prose runs, the colour runs, the stack and the checkpoints from the
+      earliest revised line forward.
+      `a_branch_that_resolves_on_a_later_line_recolours_the_ones_above` is the
+      regression test and fails with the call removed. `make bench` 50.7 / 45.0
+      / 30.4 µs per line, unchanged.
 
 - [x] **An `extends` pushed its parent's scope as well as its own — change 22**,
       settled by the oracle (`regexp_modes.probe`, `shellscript.probe`) and

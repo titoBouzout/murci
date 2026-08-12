@@ -23,7 +23,7 @@ use std::path::PathBuf;
 
 use crossbeam_channel::{Receiver, Sender};
 use ropey::Rope;
-use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
+use syntect::parsing::{ParseState, ScopeStack, ScopeStackOp};
 
 use crate::state::action::Action;
 use crate::state::document::DocId;
@@ -397,6 +397,9 @@ fn highlight(
     let mut prose: Vec<Prose> = Vec::new();
     let mut colors: Vec<Colored> = Vec::new();
     let mut owned = String::new();
+    // The lines a `fail` can still take back — see `Buffered`. Empty whenever
+    // no branch point is open, which is nearly always.
+    let mut buffered: Vec<Buffered> = Vec::new();
 
     for line in index * STRIDE..end {
         // Laid down on the way past, so the next request resumes here.
@@ -407,9 +410,53 @@ fn highlight(
             });
         }
         let slice = line_str(text.line(line), &mut owned);
-        // Prose is collected only for the lines that end up in the map: the
-        // stride below the window is walked to rebuild the parse state, not
-        // to be looked at.
+        // Prose, colours and interned stacks are for the lines that end up in
+        // the map and for no others: everything below the window is walked to
+        // rebuild the parse state, not to be looked at, and its runs are
+        // dropped the moment they are built. Interning them would put a few
+        // hundred scope stacks nothing is drawn under into a table every
+        // window's scheme then works out a colour for — a cost proportional to
+        // the document, on the one path that must only ever cost what is on
+        // screen.
+        let keep = line >= first;
+        // What this line starts under, for as long as a `fail` can still take
+        // it back. See `Buffered`.
+        let was = state.is_speculative().then(|| stack.clone());
+        let Ok(out) = state.parse_line(slice, set) else {
+            // A syntax that cannot make progress: uncoloured beats wrong, and
+            // the next edit rebuilds from a checkpoint. The buffer goes with
+            // it — there is nothing left to correct against.
+            buffered.clear();
+            if keep {
+                lines.push(Box::from(Vec::new()));
+            }
+            continue;
+        };
+        // A cross-line `fail` first: this line's own ops were parsed from the
+        // corrected state, so applying them to an uncorrected stack would
+        // colour it from a reading the parser has just discarded.
+        if !out.replayed.is_empty() {
+            let rebuilt = correct(
+                &out.replayed,
+                &mut buffered,
+                &mut lines,
+                &mut prose,
+                &mut colors,
+                &mut scopes,
+                &mut stack,
+                &mut proser,
+                &mut colorer,
+                first,
+            );
+            // A checkpoint above a line that has just been re-read describes a
+            // stack the parser no longer agrees with, and the next pass would
+            // resume from it. Checkpoint `i` is the state before line
+            // `i * STRIDE`, so the ones at or below the earliest rebuilt line
+            // are still true and the rest go.
+            if let Some(at) = rebuilt {
+                cache.checkpoints.truncate(at / STRIDE + 1);
+            }
+        }
         let mut extras = Extras {
             prose: (line >= first && !proser.is_empty()).then_some(ProseSink {
                 proser: &mut proser,
@@ -422,22 +469,24 @@ fn highlight(
                 out: &mut colors,
             }),
         };
-        // The colours are wanted for the lines in the window and for no
-        // others: everything below it is walked to rebuild the parse state,
-        // and its runs are dropped the moment they are built. Interning them
-        // would put a few hundred scope stacks nothing is drawn under into a
-        // table every window's scheme then works out a colour for — a cost
-        // proportional to the document, on the one path that must only ever
-        // cost what is on screen.
-        let keep = line >= first;
-        let spans = parse_line(
-            set,
+        let spans = runs_of(
             keep.then_some(&mut scopes),
-            &mut state,
             &mut stack,
             slice,
+            &out.ops,
             &mut extras,
         );
+        // Kept only while it can still be revised; once no branch is open the
+        // parser cannot reach back and neither can this.
+        match state.is_speculative() {
+            true => buffered.push(Buffered {
+                line,
+                text: slice.to_string(),
+                stack: was.unwrap_or_else(|| stack.clone()),
+                ops: out.ops,
+            }),
+            false => buffered.clear(),
+        }
         if keep {
             lines.push(spans);
         }
@@ -623,33 +672,129 @@ fn flush_color(pending: &mut Option<Pending>, line: &str, sink: &mut ColorSink<'
     });
 }
 
-/// One line: advance the state machine, and turn the scope stack at each token
-/// into a run of colour. Returns the runs in character columns.
+/// Take a cross-line `fail`'s corrections and re-colour what they revised.
+///
+/// The parser hands back a new `ops` for each line it re-read, keyed by the
+/// line it is for (counting from one). Everything from the earliest revised
+/// line forward is rebuilt: its spans, its prose runs, its colour runs and the
+/// scope stack the lines after it are coloured from — the last of those is the
+/// one that cannot be skipped, because the line being parsed when the
+/// correction arrived was parsed from the corrected stack and not from ours.
+///
+/// Lines older than the buffer are not ours to fix: the pass resumed from a
+/// checkpoint below them, or the branch outlived the buffer. They are left as
+/// they were and the rebuild starts at the oldest line that *is* held, which
+/// keeps the stack right from there on.
+///
+/// Answers the earliest line it rebuilt, because a checkpoint laid down over
+/// one of them describes a stack that has just been revised.
+#[allow(clippy::too_many_arguments)]
+fn correct(
+    replayed: &[(usize, Vec<(usize, ScopeStackOp)>)],
+    buffered: &mut [Buffered],
+    lines: &mut Vec<Box<[Span]>>,
+    prose: &mut Vec<Prose>,
+    colors: &mut Vec<Colored>,
+    scopes: &mut Scopes,
+    stack: &mut ScopeStack,
+    proser: &mut Proser,
+    colorer: &mut Colorer,
+    first: usize,
+) -> Option<usize> {
+    // The parser counts from one, and its count is the document's line number:
+    // a checkpoint carries the state's own line number with it, so a pass that
+    // resumes at line 4096 resumes the counter there too.
+    let mut earliest = usize::MAX;
+    for (at, ops) in replayed {
+        let Some(at) = at.checked_sub(1) else { continue };
+        let Some(held) = buffered.iter_mut().find(|b| b.line == at) else {
+            continue;
+        };
+        held.ops = ops.clone();
+        earliest = earliest.min(at);
+    }
+    let from = buffered.iter().position(|b| b.line >= earliest)?;
+    // Everything at or after that line is about to be built again, so what was
+    // built for it goes first. Each of the three is in line order already.
+    let at = buffered[from].line;
+    if at >= first {
+        lines.truncate(at - first);
+    }
+    prose.retain(|p| p.line < at);
+    colors.retain(|c| c.line < at);
+    *stack = buffered[from].stack.clone();
+    for held in &mut buffered[from..] {
+        let keep = held.line >= first;
+        let mut extras = Extras {
+            prose: (keep && !proser.is_empty()).then_some(ProseSink {
+                proser,
+                line: held.line,
+                out: prose,
+            }),
+            color: (keep && !colorer.is_empty()).then_some(ColorSink {
+                colorer,
+                line: held.line,
+                out: colors,
+            }),
+        };
+        held.stack = stack.clone();
+        let spans = runs_of(
+            keep.then_some(&mut *scopes),
+            stack,
+            &held.text,
+            &held.ops,
+            &mut extras,
+        );
+        if keep {
+            lines.push(spans);
+        }
+    }
+    Some(at)
+}
+
+/// A line the parser may still take back.
+///
+/// While a `branch_point` is open (`ParseState::is_speculative`) every line
+/// handed back is provisional: a `fail` on a later line rewinds to the branch
+/// and re-reads them under another alternative, and says so in
+/// `ParseLineOutput::replayed` — a new `ops` for each line it revised. That is
+/// not a rare shape. Over upstream's corpus it is 427 lines in Markdown, 288
+/// in JavaScript, 96 in C#, 49 in Python, 41 in ShellScript; each one is a
+/// line this editor used to leave coloured under the reading the parser had
+/// already abandoned.
+///
+/// So each line is kept, with the stack it *started* under and the ops it was
+/// coloured with, for exactly as long as it can still be revised. A correction
+/// then costs the lines from the earliest revised one forward — never the
+/// document, and never anything the parser is not itself still holding.
+struct Buffered {
+    line: usize,
+    text: String,
+    /// The scope stack before this line's first op.
+    stack: ScopeStack,
+    ops: Vec<(usize, ScopeStackOp)>,
+}
+
+/// One line's ops: turn the scope stack at each token into a run of colour.
+/// Returns the runs in character columns.
 ///
 /// The prose runs and the colour runs come out of the same walk: what a
 /// character is inside of is one question, and asking it three times — once
 /// for the colour, once for the spell checker, once for the swatches — would
 /// be the same state machine run three times over the same line.
-fn parse_line(
-    set: &SyntaxSet,
+///
+/// The ops are the caller's, not this function's, because a cross-line `fail`
+/// sends back a new `ops` for a line already handed over — and re-colouring
+/// that line is this function again, with the stack the line started under.
+/// See `Buffered`.
+fn runs_of(
     mut scopes: Option<&mut Scopes>,
-    state: &mut ParseState,
     stack: &mut ScopeStack,
     line: &str,
+    ops: &[(usize, ScopeStackOp)],
     extras: &mut Extras<'_>,
 ) -> Box<[Span]> {
     let Extras { prose, color } = extras;
-    // TEXT-EDITOR NOTE: `out.replayed` carries corrections to lines already
-    // handed back, which a cross-line `fail` produces. Nothing reads it yet —
-    // taking it would mean rewriting the spans of lines above this one in the
-    // map being built, which is its own change. Until then a branch that
-    // resolves across a line boundary colours as it did before the upgrade.
-    let Ok(out) = state.parse_line(line, set) else {
-        // A syntax that cannot make progress on this line: the state is no
-        // longer trustworthy, but the text is still text. Uncoloured beats
-        // wrong, and the next edit rebuilds from a checkpoint anyway.
-        return Box::from(Vec::new());
-    };
 
     // Byte offsets come back ascending, so one walk of the line converts all
     // of them: a line costs its own length, not its length times its tokens.
@@ -734,8 +879,8 @@ fn parse_line(
         }
     };
 
-    for (offset, op) in out.ops {
-        let offset = offset.min(visible);
+    for (offset, op) in ops {
+        let offset = (*offset).min(visible);
         if offset > run_start {
             let from = column_at(run_start);
             let to = column_at(offset);
@@ -764,7 +909,7 @@ fn parse_line(
             }
             run_start = offset;
         }
-        if stack.apply(&op).is_err() {
+        if stack.apply(op).is_err() {
             break;
         }
         if let Some(sink) = prose.as_mut() {
@@ -838,18 +983,54 @@ fn highlight_segments(
         let mut state = ParseState::new(syntax);
         let mut stack = ScopeStack::new();
         let mut owned = String::new();
+        // A cross-line `fail` reaches back here too — see `Buffered`. The
+        // bookkeeping is smaller than the window pass's because a composed
+        // document has no prose runs, no swatches and no checkpoints: a
+        // corrected line is one slot of `lines` written again.
+        let mut buffered: Vec<Buffered> = Vec::new();
         for line in segment.start_line..segment.end_line.min(line_count) {
             let slice = line_str(text.line(line), &mut owned);
+            let was = state.is_speculative().then(|| stack.clone());
+            let Ok(out) = state.parse_line(slice, set) else {
+                buffered.clear();
+                continue;
+            };
+            for (at, ops) in &out.replayed {
+                let Some(at) = at.checked_sub(1) else { continue };
+                let Some(from) = buffered.iter().position(|b| b.line == at) else {
+                    continue;
+                };
+                buffered[from].ops = ops.clone();
+                stack = buffered[from].stack.clone();
+                for held in &mut buffered[from..] {
+                    held.stack = stack.clone();
+                    lines[held.line] = runs_of(
+                        Some(&mut scopes),
+                        &mut stack,
+                        &held.text,
+                        &held.ops,
+                        &mut Extras::default(),
+                    );
+                }
+            }
             // No swatches in a composed document: it is a hover reply or an
             // offer, and the colours in one are not text anybody can edit.
-            lines[line] = parse_line(
-                set,
+            lines[line] = runs_of(
                 Some(&mut scopes),
-                &mut state,
                 &mut stack,
                 slice,
+                &out.ops,
                 &mut Extras::default(),
             );
+            match state.is_speculative() {
+                true => buffered.push(Buffered {
+                    line,
+                    text: slice.to_string(),
+                    stack: was.unwrap_or_else(|| stack.clone()),
+                    ops: out.ops,
+                }),
+                false => buffered.clear(),
+            }
         }
     }
     HighlightMap {
@@ -1064,6 +1245,47 @@ mod tests {
             !has(&map, 0, "meta.function"),
             "a parenthesised sum was read as a function: {:?}",
             runs(&map, 0)
+        );
+    }
+
+    /// And when the answer arrives on a *later line*, the lines already
+    /// coloured are coloured again.
+    ///
+    /// A `branch_point` that resolves across a line boundary is the shape
+    /// `ParseLineOutput::replayed` exists for: the parser rewinds, re-reads the
+    /// lines it had already handed back, and returns a new `ops` for each of
+    /// them. This used to be dropped here — with a comment saying so — and the
+    /// lines above the resolution kept the reading the parser had abandoned.
+    ///
+    /// It is not a rare shape: over upstream's corpus it is 427 lines in
+    /// Markdown, 288 in JavaScript, 96 in C#, 49 in Python, 41 in ShellScript.
+    ///
+    /// Here the `(` opens what could be a group or a parameter list, and only
+    /// the `=>` two lines below settles it. `a` and `b` are parameters, and
+    /// nothing on their own lines says so.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_branch_that_resolves_on_a_later_line_recolours_the_ones_above() {
+        if crate::syntax::sublime::without_sublimes_definitions(
+            "a_branch_that_resolves_on_a_later_line_recolours_the_ones_above",
+        ) {
+            return;
+        }
+        let source = "const f = (\n  a,\n  b\n) => a + b;\n";
+        let map = map_of(source, Language::TypeScript, (0, 4));
+        for line in [1, 2] {
+            assert!(
+                has(&map, line, "meta.function.parameters"),
+                "line {line} kept the reading the parser gave up: {:?}",
+                runs(&map, line)
+            );
+        }
+        // And the correction did not leave the lines after it standing on the
+        // stack the abandoned reading built.
+        assert!(
+            has(&map, 3, "meta.function"),
+            "the line that settled it lost the function: {:?}",
+            runs(&map, 3)
         );
     }
 
