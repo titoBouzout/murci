@@ -1622,6 +1622,11 @@ mod tests {
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "mcs_suppressed: bool",
             ),
+            (
+                "a replay saying which line it is replaying",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "replay_line: Option<Replay>",
+            ),
         ] {
             assert!(
                 file.contains(marker),
@@ -2622,6 +2627,105 @@ contexts:
             seen.iter()
                 .any(|s| s.contains("keyword.c.host") && s.contains("text.host")),
             "the host did not get its own scope back after the escape: {seen:?}"
+        );
+    }
+
+    /// A branch point created while an earlier one is being replayed belongs
+    /// to the line being replayed, not to the line the parser is on.
+    ///
+    /// A cross-line `fail` re-reads the buffered lines under the next reading,
+    /// and that re-reading can open branch points of its own. `line_number`
+    /// does not move for a replay — it counts `parse_line` calls — so those
+    /// branch points were stamped with the line the parser had reached, and
+    /// the next `fail` for one of them compared the two, found them equal, and
+    /// took the *same-line* path: it rewound the cursor into the current line
+    /// to a position belonging to an earlier one. Two more things were
+    /// relative to the wrong line with it — where in the buffer the replay
+    /// starts, and what the line had already been given before the re-parse
+    /// resumed, without which the correction came out empty and wiped the
+    /// line it was for.
+    ///
+    /// Here `Z` fails the outer branch, whose replay of line 1 opens the inner
+    /// one, and then `Z` fails that. Both readings have to reach line 1: the
+    /// correction for it carries `second.a` from the outer branch's second
+    /// reading and `inner.second` from the inner's.
+    ///
+    /// CommonMark's example 91 is the real file — `` `Foo `` then `----`, an
+    /// unterminated code span before a setext underline, where the code-span
+    /// branch is opened by the setext branch's replay. Markdown was 988
+    /// failing assertions and is 48; C# 263 and 7; JavaScript and LaTeX 230
+    /// and 76 to zero.
+    #[test]
+    fn a_branch_opened_by_a_replay_belongs_to_the_line_being_replayed() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: Nested
+scope: source.nested
+file_extensions: [nested]
+contexts:
+  main:
+    - match: '(?=A)'
+      branch_point: outer
+      branch: [outer-first, outer-second]
+  outer-first:
+    - match: 'A'
+      scope: first.a
+      set: outer-first-body
+  outer-first-body:
+    - match: 'Z'
+      fail: outer
+    - match: '\w'
+  outer-second:
+    - match: 'A'
+      scope: second.a
+      set: inner-holder
+  inner-holder:
+    - match: '(?=B)'
+      branch_point: inner
+      branch: [inner-first, inner-second]
+    - match: '\w'
+  inner-first:
+    - match: 'B'
+      scope: inner.first
+      set: inner-first-body
+  inner-first-body:
+    - match: 'Z'
+      fail: inner
+    - match: '\w'
+  inner-second:
+    - match: 'B'
+      scope: inner.second
+      set: inner-second-body
+  inner-second-body:
+    - match: '\w'
+"#]);
+        let syntax = set.find_syntax_by_name("Nested").expect("the syntax");
+        let mut state = ParseState::new(syntax);
+        // The last correction offered for line 1, which is the one a consumer
+        // keeps: a later correction for a line replaces an earlier one.
+        let mut line_one = None;
+        for line in "AB\nZ\n".split_inclusive('\n') {
+            let out = state.parse_line(line, &set).expect("the line parses");
+            for (which, ops) in out.replayed {
+                if which == 1 {
+                    line_one = Some(ops);
+                }
+            }
+        }
+        let ops = line_one.expect("line 1 was never corrected");
+        let mut stack = ScopeStack::new();
+        let mut seen = Vec::new();
+        for (_, op) in &ops {
+            stack.apply(op).expect("the op applies");
+            seen.extend(stack.as_slice().iter().map(|s| s.build_string()));
+        }
+        assert!(
+            seen.iter().any(|s| s == "second.a"),
+            "the outer branch's second reading never reached line 1: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|s| s == "inner.second"),
+            "the branch the replay opened rewound into the wrong line: {seen:?}"
         );
     }
 

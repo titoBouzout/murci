@@ -159,6 +159,25 @@ pub struct ParseState {
     /// This is upstream's open PR #664 against issue #631, taken alone; it
     /// comes back out when upstream merges it.
     skipped_branches: Vec<(usize, String)>,
+    /// TEXT-EDITOR FORK: while a cross-line `fail` is replaying a buffered
+    /// line, the line that line actually *is*.
+    ///
+    /// `line_number` counts calls to `parse_line`, and a replay does not make
+    /// one — so during a replay it still names the line the parser is really
+    /// on, several lines later. A `branch_point` created by the replayed text
+    /// was then stamped with that number, and the next `fail` for it compared
+    /// the two, found them equal, and took the *same-line* path: it rewound
+    /// the cursor to a position belonging to the replayed line and looked for
+    /// the next reading there, instead of replaying that line again under it.
+    ///
+    /// Markdown is the file. An unterminated code span before a setext
+    /// underline — CommonMark's example 91, `` `Foo `` then `----` — resolves
+    /// through two nested branch points; the second one is created during the
+    /// first one's replay, and the `fail` that follows on the *next* line was
+    /// read as same-line. The underline came out with no scopes at all, and
+    /// `markup.heading.2.markdown` was left on the stack for the rest of the
+    /// document.
+    replay_line: Option<Replay>,
     /// Corrected ops produced by a cross-line `fail` replay, to be returned
     /// as `ParseLineOutput::replayed` at the end of `parse_line`.
     /// TEXT-EDITOR FORK: each correction says which line it is for — the
@@ -267,6 +286,31 @@ struct StateLevel {
     /// and asking the stack cannot tell the two apart. Guessing it cost Python
     /// 46 → 98 failing assertions.
     mcs_suppressed: bool,
+}
+
+/// TEXT-EDITOR FORK: which line a cross-line replay is currently re-reading.
+///
+/// See [`ParseState::replay_line`]. Both halves are needed and neither can be
+/// derived from the parser's counters, because a replay does not advance them.
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct Replay {
+    /// The line's own number, counting from 0, as `line_number - 1` would give
+    /// at the top level.
+    line_number: usize,
+    /// Its index in `pending_lines`, so a branch point created on it can
+    /// replay it rather than the lines after it.
+    pending_index: usize,
+    /// What the enclosing replay has already composed for this line, before
+    /// the point the re-parse resumes from.
+    ///
+    /// A branch point created inside a replay sees an `ops` that starts empty
+    /// at the resume position, so its own `prefix_ops` would describe only the
+    /// tail of the line. Its correction then *replaces* the enclosing one —
+    /// corrections are keyed by line — and everything before the resume point
+    /// is lost. In Markdown that came out as an empty correction for the line
+    /// the heading was on, and the next line's ops popped a stack nothing had
+    /// pushed.
+    prefix: Vec<(usize, ScopeStackOp)>,
 }
 
 #[derive(Debug)]
@@ -420,6 +464,7 @@ impl ParseState {
             pending_lines: Vec::new(),
             zero_width_escape_fires: HashMap::new(),
             skipped_branches: Vec::new(),
+            replay_line: None,
             flushed_ops: Vec::new(),
             warnings: Vec::new(),
             escape_stack: Vec::new(),
@@ -1097,16 +1142,29 @@ impl ParseState {
                     match_start: *start, // position before this match's advance
                     trigger_match_start: match_start,
                     pat_scope: pat.scope.clone(),
-                    line_number: self.line_number.saturating_sub(1), // current line (already incremented)
+                    // TEXT-EDITOR FORK: the line this branch point is really
+                    // on, which is not `line_number` inside a replay. See
+                    // `replay_line`.
+                    line_number: self.cur_line_number(),
                     ops_snapshot_len: ops.len(),
                     stack_depth: self.stack.len(),
                     non_consuming_push_at_snapshot: *non_consuming_push_at,
                     first_line_snapshot: self.first_line,
                     with_prototype: pat.with_prototype.clone(),
-                    pending_lines_snapshot_len: self.pending_lines.len(),
+                    // TEXT-EDITOR FORK: see `pending_lines_mark`.
+                    pending_lines_snapshot_len: self.pending_lines_mark(),
                     escape_stack_snapshot: self.escape_stack.clone(),
                     pop_count,
-                    prefix_ops: ops.clone(),
+                    // TEXT-EDITOR FORK: inside a replay, what this line has
+                    // already been given comes first. See `Replay::prefix`.
+                    prefix_ops: match &self.replay_line {
+                        Some(replay) => {
+                            let mut prefix = replay.prefix.clone();
+                            prefix.extend(ops.iter().cloned());
+                            prefix
+                        }
+                        None => ops.clone(),
+                    },
                     capture_ops: pat
                         .captures
                         .as_ref()
@@ -1219,7 +1277,8 @@ impl ParseState {
             None => return Ok(false), // No such branch point, fail is no-op
         };
 
-        let cur_line = self.line_number.saturating_sub(1);
+        // TEXT-EDITOR FORK: see `replay_line`.
+        let cur_line = self.cur_line_number();
         let bp = &self.branch_points[bp_index];
 
         // Check validity: not >128 lines old
@@ -1302,6 +1361,17 @@ impl ParseState {
                 let mut replayed_ops: Vec<(usize, Vec<(usize, ScopeStackOp)>)> =
                     Vec::with_capacity(truncated_lines.len());
                 for (i, replay_line) in truncated_lines.iter().enumerate() {
+                    // TEXT-EDITOR FORK: this buffered line's own number, for
+                    // as long as it is the one being parsed. Saved and put
+                    // back, because a replay can nest. See `replay_line`.
+                    let outer_replay = self.replay_line.replace(Replay {
+                        line_number: (self.line_number - self.pending_lines.len()
+                            + pending_lines_snapshot_len
+                            + i)
+                            .saturating_sub(1),
+                        pending_index: pending_lines_snapshot_len + i,
+                        prefix: Vec::new(),
+                    });
                     let line_ops = if i == 0 {
                         let mut first_line_ops = prefix_ops.clone();
                         let resume_at = if let Some((j, _)) =
@@ -1311,6 +1381,12 @@ impl ParseState {
                         } else {
                             replay_line.len()
                         };
+                        // TEXT-EDITOR FORK: what this line already has, for a
+                        // branch point created by the re-parse. See
+                        // `Replay::prefix`.
+                        if let Some(replay) = self.replay_line.as_mut() {
+                            replay.prefix = first_line_ops.clone();
+                        }
                         let tail_ops =
                             self.parse_line_inner_from(replay_line, syntax_set, resume_at)?;
                         first_line_ops.extend(tail_ops);
@@ -1318,6 +1394,7 @@ impl ParseState {
                     } else {
                         self.parse_line_inner(replay_line, syntax_set)?
                     };
+                    self.replay_line = outer_replay;
                     replayed_ops.push((
                         // The line `pending_lines[snapshot + i]` is: the current
                         // line, less the buffered ones before it, plus the offset
@@ -1455,6 +1532,16 @@ impl ParseState {
             let mut replayed_ops: Vec<(usize, Vec<(usize, ScopeStackOp)>)> =
                 Vec::with_capacity(truncated_lines.len());
             for (i, replay_line) in truncated_lines.iter().enumerate() {
+                // TEXT-EDITOR FORK: as in the exhaustion replay above — see
+                // `replay_line`.
+                let outer_replay = self.replay_line.replace(Replay {
+                    line_number: (self.line_number - self.pending_lines.len()
+                        + pending_lines_snapshot_len
+                        + i)
+                        .saturating_sub(1),
+                    pending_index: pending_lines_snapshot_len + i,
+                    prefix: Vec::new(),
+                });
                 let line_ops = if i == 0 {
                     // First buffered line: compose prefix + branch ops + resume.
                     let mut first_line_ops = prefix_ops.clone();
@@ -1488,6 +1575,10 @@ impl ParseState {
                         first_line_ops.push((match_start_pos, ScopeStackOp::Push(*scope)));
                     }
                     // Resume parsing from the branch match's end position.
+                    // TEXT-EDITOR FORK: see `Replay::prefix`.
+                    if let Some(replay) = self.replay_line.as_mut() {
+                        replay.prefix = first_line_ops.clone();
+                    }
                     let tail_ops =
                         self.parse_line_inner_from(replay_line, syntax_set, match_start_pos)?;
                     first_line_ops.extend(tail_ops);
@@ -1495,6 +1586,7 @@ impl ParseState {
                 } else {
                     self.parse_line_inner(replay_line, syntax_set)?
                 };
+                self.replay_line = outer_replay;
                 replayed_ops.push((
                     self.line_number - self.pending_lines.len() + pending_lines_snapshot_len + i,
                     line_ops,
@@ -1588,6 +1680,34 @@ impl ParseState {
         search_cache.clear();
 
         Ok(true)
+    }
+
+    /// Which line the parser is on, counting from 0.
+    ///
+    /// TEXT-EDITOR FORK: `line_number` is a count of `parse_line` calls, which
+    /// a cross-line replay does not make. Everything that compares a branch
+    /// point's line against "now" has to ask this instead. See `replay_line`.
+    fn cur_line_number(&self) -> usize {
+        match &self.replay_line {
+            Some(replay) => replay.line_number,
+            None => self.line_number.saturating_sub(1),
+        }
+    }
+
+    /// Where a branch point created right now starts its replay from.
+    ///
+    /// TEXT-EDITOR FORK: at the top level that is "everything buffered after
+    /// this point", which is `pending_lines.len()` — the line being parsed is
+    /// not in the buffer yet. Inside a replay it is the buffer index of the
+    /// line being replayed, which *is* in the buffer already: a branch point
+    /// on it has to be able to replay it. Recording `len()` there said "there
+    /// is nothing to replay", so the next `fail` restored the stack into the
+    /// middle of a line it never re-read. See `replay_line`.
+    fn pending_lines_mark(&self) -> usize {
+        match &self.replay_line {
+            Some(replay) => replay.pending_index,
+            None => self.pending_lines.len(),
+        }
     }
 
     /// Get the syntax version for the current parse state

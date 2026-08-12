@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **eleven changes**, all in `src/parsing/` and one of them
+last one is 5.3.0 — with **twelve changes**, all in `src/parsing/` and one of them
 a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -523,6 +523,58 @@ predicates, and it wants the minimal repro built as a syntest first.
 regression test: two definitions, a v2 host embedding a v2 guest. Without the
 fix the guest loses the host's `embed_scope` at its first `set:` and the host's
 own scope is gone by the end of the line.
+
+## 12. A replay says which line it is replaying — `parser.rs`
+
+A cross-line `fail` re-reads the buffered lines under the next reading, and
+that re-reading opens branch points of its own. `line_number` does not move for
+a replay — it counts `parse_line` calls — so those branch points were stamped
+with the line the parser had *reached*, several lines on. The next `fail` for
+one of them compared the two, found them equal, and took the **same-line**
+path: it rewound the cursor into the current line, to a position belonging to
+an earlier one, and looked for the next reading there instead of re-reading the
+line the branch is actually on.
+
+Two more things were relative to the wrong line with it, and each was worth its
+own failure once the first was fixed:
+
+- **where in the buffer the replay starts.** A branch point records
+  `pending_lines.len()`, which at the top level means "the lines after this
+  one" because the current line is not buffered yet. Inside a replay the line
+  *is* buffered, so that recorded "nothing to replay", and the next `fail`
+  restored the stack into the middle of a line it never re-read.
+- **what the line had already been given.** A branch point's `prefix_ops` is
+  the ops emitted before it; inside a replay that vector starts empty at the
+  resume position, so the correction described only the tail. Corrections are
+  keyed by line and a later one replaces an earlier one, so an *empty*
+  correction wiped the line it was for — and the next line's ops popped a stack
+  nothing had pushed.
+
+So `ParseState::replay_line` carries all three — the line's own number, its
+index in `pending_lines`, and the prefix composed for it — and is saved and
+restored around each replayed line, because replays nest.
+
+**CommonMark's example 91 is the file**: `` `Foo `` then `----`, an
+unterminated code span before a setext underline. The setext branch's replay
+opens the code-span branch, whose `fail` then arrives on the next line. The
+underline came out with no scopes at all and `markup.heading.2.markdown` was
+left on the stack for the rest of the document — which is why Markdown's
+failures were mostly one leak counted thousands of times.
+
+**Markdown 988 → 48. C# 263 → 7. JavaScript 230 → 0. LaTeX 76 → 0.** Nothing
+regressed: Python 33, ShellScript 19, Rails 88, ASP 71, Haskell 43, PHP 1, and
+CSS, HTML, Ruby, Rust, TypeScript, Perl, SQL, XML, Clojure, Lua at zero. No
+file diverges. `make bench` 51.0–51.7 / 45.5–45.6 / 31.1–31.4 µs per line
+against 50.7 / 45.1 / 31.1.
+
+This is what C#'s 263 needed all along — they are the `parens` cascade, six
+alternatives deep, and every one of those branch points is opened by another
+one's replay. #664 (change 10) moved their shape and not their count for the
+same reason.
+
+`a_branch_opened_by_a_replay_belongs_to_the_line_being_replayed` is the
+regression test, and without the fix it reports the inner branch's *first*
+reading where the second belongs.
 
 ## The plan of work
 
