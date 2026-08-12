@@ -636,55 +636,6 @@ The cost of this arrangement is that a bare `cargo test` no longer proves the
 syntax pipeline. `make check` is the gate that does, which is what workflow
 rule 4 already asks for.
 
-## Syntax: what is silent when broken, and how to find it
-
-Each of these fails quietly — the build succeeds, the set loads, and files
-simply come out coloured wrong. None of them has a test that names it.
-
-| Invariant | Where it lives | What breaks it |
-|---|---|---|
-| A `ParseState` is only valid against the set its syntax came from | `Resolved { set, syntax }` | Handing the parser a syntax from one set and another set to resolve against. It does not fail — a context reference is an index, and the wrong set answers with whatever sits at it |
-| Third-party, then Sublime, then the user | `build.rs` | Reordering. `find_id` takes the last match, so Sublime stops winning its own `scope:` lookups |
-| Name and extension lookup is the *reverse* order | `Syntaxes::tiers` | Assuming set order and `resolve` order are the same. They are deliberately opposite |
-| The prefilter is a necessary condition only | `regex.rs` | Making it decide a match rather than veto a search, or removing the `debug_assert` that checks it against the engine it skipped |
-| A correction carries the line it is for | `ParseLineOutput::replayed` | Going back to a positional `Vec<Vec<_>>`. Pairing the i-th entry with the i-th buffered line put one line's ops on another's text, worth 1,800 failing assertions |
-| A line's ops are provisional while a branch above it is open | `replayed`, `Buffered`/`correct` | Applying `ops` without the corrections. It is not what the line comes out as, and a scope stack built from it can be unbalanced — which is exactly how `syntax_test_js.js:791` sat broken behind a file nobody could run |
-| The corpus is an oracle, and Sublime Text is *the* oracle | `make conformance`, `make oracle` | Pinning a behaviour with a hand-written definition and believing it over half a million assertions — or over the application |
-
-**To investigate a colouring difference, ask Sublime Text first.** There is an
-installation on this machine and `make oracle` puts a probe in it;
-`tools/sublime-oracle/` and `vendor/syntect/FORK.md` have the method and what it
-has already settled. A change justified by a probe and a per-language number is
-one somebody else can check; one justified by reasoning about the documentation
-is not — the documentation is silent on interaction order, which is most of what
-is left. Then, for what an oracle cannot answer:
-
-- `make corpus LANG=Java` is one folder with every failure printed — column,
-  wanted, got. `TEXTEDITOR_CONFORMANCE=<file>` narrows to one file and keeps
-  *every* failure rather than two.
-- `target/*/build/text-editor-*/out/sublimehq.report` names every skipped
-  definition and unresolved reference; the unlinked list once exposed an
-  ordering bug the count alone hid.
-- Dump scope stacks **per operation**, not the final one, which is back at the
-  root and says nothing. `Context` carries no name, so print each level's
-  `meta_scope` / `meta_content_scope` / `clear_scopes` to find it in the YAML.
-- `Syntaxes::tier_of` / `index_of` say which definition answered. "The wrong
-  copy answered" looks identical to a broken definition until you check.
-- `build.rs` does not re-run for a change in `vendor/syntect`, so `touch
-  build.rs` before measuring anything about how the set is *built*.
-
-**Time it before you call it slow, and build it before you time it.** A parser
-that hangs looks exactly like one that is slow until you put a clock on it. This
-cuts both ways: `syntax_test_java.java` was written down as "past 280 s" and
-believed for months, and when it was finally timed it was ten seconds — a whole
-folder's failures went unmeasured because of a note nobody re-ran. The clock is
-what says a file is slow, not a document.
-
-**Measure before explaining.** Every time a number here was explained away
-rather than measured, the explanation was wrong — the Bash "regression", the
-scope-stack divergences, Batch File's family, Python's 967, Java's budget. Each
-turned out to be narrower and more useful than the story about it.
-
 ## Non-negotiable invariants
 
 These are what keep the editor from freezing; a change that breaks one is a bug

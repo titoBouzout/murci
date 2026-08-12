@@ -1176,7 +1176,7 @@ have one, and none is in their tracker.
       recursion, bounded by the alternatives that exist.
 - [ ] **The `unIndentedLinePattern` spelling.** One line.
 
-### Settle the two languages whose definitions differ from ST's
+### The colouring that is still wrong, by language
 
 - [x] **C# and JavaScript are attributable after all — the definition drift is
       not the cause.** Our parser was run against **ST 4206's own copies** of both
@@ -1246,6 +1246,25 @@ have one, and none is in their tracker.
       that two loops were walking the same buffered lines. See change 24 above
       for the trace, and `csharp_tuple_type` in `tools/sublime-oracle/` for the
       columns it was measured against.
+
+- [ ] **Java's 2,977 of 49,625, which nobody has ever looked at.** The one real
+      body of colouring work left anywhere, and it is one file:
+      `syntax_test_java.java`, 11,553 lines, 6% of its assertions. It has never
+      been examined because until the corpus ran whole it could not be — the
+      file was recorded as "past 280 s on its own" and that was the stated
+      reason `make conformance` could not complete.
+
+      **That was not true, and had not been for some while.** Timed both ways
+      round — with change 24 and with its one condition disabled — the file
+      finishes either time, in about ten seconds. So nothing recent explains it;
+      somewhere between changes 10 and 23 the pathology went and nobody re-ran
+      the file to notice. Change 24 is worth 103 of the assertions (3,080 with
+      the hand-back disabled, 2,977 with it, same file, same run).
+
+      The first failures are at `:622`, on `package apple dot`.
+      `make corpus LANG=Java` prints every one. Upstream's own headline for #664
+      was their Java 9,774 → 1,987 — the same order of magnitude, and the thing
+      to compare against once somebody starts.
 
 - [ ] **Markdown's 1 is what is left, and it was taken apart without being
       fixed.** Python's went with change 23, PHP's with change 17, Haskell's
@@ -1409,6 +1428,21 @@ headroom left to find bugs in, which makes the specification the next best sourc
       asked of ST first: which frames' `meta_scope` a `pop: N + set:` trigger
       is supposed to carry when the target is the same context that is being
       left.
+
+### What is silent when broken
+
+Each of these fails quietly — the build succeeds, the set loads, and files come
+out coloured wrong. None has a test that names it, and each has been wrong at
+least once. (The ones about the *set* rather than the parser are in
+`md/syntax.md`.)
+
+| Invariant | Where it lives | What breaks it |
+|---|---|---|
+| The prefilter is a necessary condition only | `regex.rs` | Making it decide a match rather than veto a search, or removing the `debug_assert` that checks it against the engine it skipped. It has fired exactly once, over the corpus, and that was a real bug in a shipped commit |
+| A correction carries the line it is for | `ParseLineOutput::replayed` | Going back to a positional `Vec<Vec<_>>`. Pairing the i-th entry with the i-th buffered line put one line's ops on another's text, worth 1,800 failing assertions — change 8 |
+| A line's ops are provisional while a branch above it is open | `replayed`, and `Buffered`/`correct` in `src/workers/highlight.rs` | Applying `ops` without the corrections. It is not what the line comes out as, and a scope stack built from it can be unbalanced. That was wrong in the prefilter test for as long as the test existed, and sat unseen because `Java/` sorts before `JavaScript/` and the run never reached the file that showed it |
+| A replay does not nest | `replay_pending`, `run_replays` | Letting a `fail` inside a replay start a replay of its own. Two loops over the same buffered lines, last-write-wins, and the abandoned alternative is the one that survives — change 24 |
+| A branch point's liveness is asked one way | `branch_point_is_live` | Asking it inline again. It was asked in six places, four of them wrong, and a `fail:` after certain pops silently did nothing — change 20 |
 
 ### Not ours, confirmed
 
