@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **twenty changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **twenty-one changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -26,8 +26,13 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus is at **99.998%** — 10 of 534,801
-assertions failing, 41 of 45 folders perfect, no file diverging. It was 99.23%
+**Where the number stands:** the corpus is at **99.998%** — 9 of 534,801
+assertions failing and 42 of 45 folders perfect. One file still diverges from
+the parser's scope stack, `Regular Expressions`' `syntax_test_regexp.re` (3 ops,
+first at line 397, `pop of 4 with 3 on the stack`); it costs no assertion, and it
+is not new and today made it smaller: **18 ops at `dea6ab9` this morning, 3
+now**, and its first symptom changed from `clear of 1 with 0 on the stack` to
+`pop of 4 with 3 on the stack`. It was 99.23%
 before changes 6–9 and 1,003 failing before changes 10–14. Java has no number at
 all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
 Markdown used to be the other half of that and is not any more.
@@ -902,6 +907,44 @@ being one.
 perfect — which is what "latent" meant. `make bench` 51.1–51.5 / 45.6–46.3 /
 31.0 µs per line over three runs, the same band as change 16's.
 
+## 21. A `pop: N` restores what it cleared before it unwinds — `parser.rs`
+
+The atoms a `clear_scopes` took are the ones the frames *below* it pushed, so
+while the clear is in force they sit in the clear stack and not on the live one.
+Upstream unwinds the deeper frames first and emits the Restore after them, which
+Pops that many live atoms from under those frames and then puts the cleared ones
+back on top of the damage.
+
+**Haskell's string continuation is the file.**
+`literal-string-continuation` carries `clear_scopes: 2` over
+`literal-string-body`'s two-atom `meta_scope`
+(`meta.string.haskell string.quoted.double.haskell`), and the `"` that gives up
+on an unterminated continuation fires `pop: 2`. That emitted
+
+```
+Pop(1)          # the continuation's own meta_scope
+Pop(2)          # the body's — which are in the clear stack, not on the stack
+Restore
+```
+
+against a live stack with one atom to give: `pop of 2 with 1 on the stack`, **the
+last scope-stack divergence in the corpus**. The rest of the line then stayed
+inside `meta.string.haskell` where Sublime has it outside the string altogether.
+
+This is change 6's ordering — `clear_scopes` "is applied before `meta_scope` and
+`meta_content_scope`", so it is undone after them — for a plain `pop: N`, where
+change 6 did it for `pop: N + set:`. `pop: 1` is unaffected either way: the
+unwinding loop is empty, so the two positions coincide, which is what keeps the
+blast radius to the case that was wrong.
+
+**Haskell 1 → 0 and the divergence with it.** The corpus is 9 of 534,801, 42 of
+45 folders perfect. `make bench` 50.4–51.0 / 45.3–45.9 / 30.6–31.4 µs per line
+over three runs, the same band as change 16's.
+`a_pop_of_two_restores_what_it_cleared_before_it_unwinds` is the regression test.
+
+The `pop:` arm's branch-point prune was the seventh copy of the liveness
+predicate and asks `branch_point_is_live` now, like the other six (change 20).
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1015,14 +1058,11 @@ have one, and none is in their tracker.
       closing backtick cannot match `done{{cmd_break}}` with the backtick
       visible; ST reads it as the keyword because an `escape` ends the text the
       embedded syntax sees, which `` `done` `` on its own settles.
-- [ ] **And then the four singles**: C# 7 (the `parens` cascade's remainder),
-      and one each in Haskell, Markdown and Python — PHP's went with change 17.
-      Haskell's comes with
-      the corpus's one remaining scope-stack divergence (`pop of 2 with 1 on
-      the stack`, at `syntax_test_haskell.hs:4291`, an unterminated string
-      continuation) — a parser bug, and worth more than the assertion it costs.
-      Markdown's is a link reference definition that should survive a blank
-      line.
+- [ ] **And then the singles**: C# 7 (the `parens` cascade's remainder), and one
+      each in Markdown and Python — PHP's went with change 17 and Haskell's with
+      change 21. Haskell's came with
+      a scope-stack divergence, which is why it went first. Markdown's is a
+      link reference definition that should survive a blank line.
 
 ### The upgrade, when upstream's chain lands
 
@@ -1114,6 +1154,18 @@ headroom left to find bugs in, which makes the specification the next best sourc
       harness that was worth 1,400 assertions; here it is a real colouring bug in
       front of the user, and it should be judged against a number rather than left
       as a note.
+
+- [ ] **`Regular Expressions` diverges and costs nothing**, which is why it went
+      unnoticed: `syntax_test_regexp.re` passes all 2,722 of its assertions and
+      still produces 3 ops the scope stack cannot apply, the first at line 397
+      (`(?x:[ ] )`) — `pop of 4 with 3 on the stack`. **Not new, and today made
+      it smaller**: `dea6ab9` this morning had 18 ops there, first symptom
+      `clear of 1 with 0 on the stack`; `4a88c46` and now have 3. `RegExp
+      (Basic)`'s
+      `group-body` and `group-body-extended` both carry `clear_scopes: 1` and
+      the mode switches fire `pop: 3 + set:`, so it is change 6's shape rather
+      than change 21's, and the sweeps only ever grepped for assertion counts —
+      which is the other finding: **grep the divergence line too.**
 
 ### Not ours, confirmed
 

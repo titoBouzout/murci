@@ -1648,6 +1648,11 @@ mod tests {
                 "// TEXT-EDITOR FORK: an `embed:` is where the walk",
             ),
             (
+                "a pop restoring what it cleared before it unwinds",
+                include_str!("../../vendor/syntect/src/parsing/parser.rs"),
+                "if pop_count > 1 && cur_context.clear_scopes.is_some()",
+            ),
+            (
                 "the loop guard armed over the range a push reached",
                 include_str!("../../vendor/syntect/src/parsing/parser.rs"),
                 "let armed_pre = {",
@@ -2224,6 +2229,70 @@ contexts:
             !last.contains("meta.wrap") && !last.contains("meta.probe"),
             "and the `pop: 2` has to be let through — it lands below the depth \
              the push started from, so it is not the loop: {last}"
+        );
+    }
+
+    /// A `pop: N` out of a context that cleared scopes restores them *before*
+    /// it unwinds the frames underneath.
+    ///
+    /// The atoms a `clear_scopes` took are the ones the frames below pushed, so
+    /// while it is in force they are in the clear stack and not on the live
+    /// one. Unwinding those frames first pops that many *live* atoms from under
+    /// them, and the Restore then puts the cleared ones back on top of the
+    /// damage.
+    ///
+    /// Haskell's string continuation is the real one:
+    /// `literal-string-continuation` carries `clear_scopes: 2` over
+    /// `literal-string-body`'s two-atom `meta_scope`, and the `"` that ends an
+    /// unterminated continuation fires `pop: 2`. That emitted `Pop(1) Pop(2)
+    /// Restore` where the live stack had one atom to give — the corpus's last
+    /// scope-stack divergence, `pop of 2 with 1 on the stack` — and left the
+    /// rest of the line inside `meta.string.haskell`.
+    #[test]
+    fn a_pop_of_two_restores_what_it_cleared_before_it_unwinds() {
+        let set = set_of(&[
+            "%YAML 1.2
+---
+name: PopClearOrder
+scope: source.popclearorder
+version: 2
+file_extensions: [pco]
+contexts:
+  main:
+    - match: '\\\"'
+      scope: punctuation.begin
+      push: body
+    - match: y
+      scope: keyword.tail
+  body:
+    - meta_scope: meta.string string.quoted
+    - match: '\\\\'
+      scope: punctuation.continuation
+      push: cont
+  cont:
+    - clear_scopes: 2
+    - meta_scope: meta.continuation
+    - match: '\\\"'
+      scope: invalid.illegal
+      pop: 2
+",
+        ]);
+        let line = "\"\\\"y\n";
+        // The `\"` that gives up on the continuation: inside the continuation's
+        // own scope, with the string's two atoms cleared away.
+        let at = stack_at(&set, "PopClearOrder", line, "invalid.illegal");
+        assert_eq!(
+            at, "source.popclearorder meta.continuation invalid.illegal",
+            "the clear is still in force over the token that pops out of it"
+        );
+        // And after `pop: 2` the line is back at the top, with the cleared
+        // atoms neither lost nor left standing.
+        let after = stack_at(&set, "PopClearOrder", line, "keyword.tail");
+        assert_eq!(
+            after, "source.popclearorder keyword.tail",
+            "the Restore has to happen before the frames it is about are \
+             unwound, or the pop runs off the live stack and puts the string \
+             back on top of what is left"
         );
     }
 

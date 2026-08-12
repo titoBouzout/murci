@@ -1993,6 +1993,34 @@ impl ParseState {
                     // interpolation close, where `f-string-replacement-end`
                     // fires `pop: 2` that also pops
                     // `f-string-replacement-meta`.
+                    // TEXT-EDITOR FORK: and cur's own `clear_scopes` is
+                    // restored here, before the frames underneath are unwound —
+                    // not after them, which is where upstream puts it.
+                    //
+                    // The atoms a `clear_scopes` took are the ones the frames
+                    // below pushed, so while it is in force they are in the
+                    // clear stack and not on the live one. Unwinding those
+                    // frames first therefore Pops that many *live* atoms from
+                    // under them, and the Restore then puts the cleared ones
+                    // back on top of the damage.
+                    //
+                    // Haskell's string continuation is the file:
+                    // `literal-string-continuation` has `clear_scopes: 2` over
+                    // `literal-string-body`'s two-atom `meta_scope`, and its
+                    // `- match: \" … pop: 2` emitted `Pop(1) Pop(2) Restore`
+                    // where the live stack had one atom to give — the corpus's
+                    // last scope-stack divergence, `pop of 2 with 1 on the
+                    // stack`. The line after an unterminated continuation then
+                    // stayed inside `meta.string.haskell`.
+                    //
+                    // This is change 6's ordering — "clear_scopes is applied
+                    // before meta_scope and meta_content_scope", so it is undone
+                    // after them — for a plain `pop: N`, where change 6 did it
+                    // for `pop: N + set:`. `pop: 1` is unaffected either way:
+                    // the loop below is empty, so the two positions coincide.
+                    if pop_count > 1 && cur_context.clear_scopes.is_some() {
+                        ops.push((index, ScopeStackOp::Restore));
+                    }
                     for depth in 1..pop_count {
                         let level_idx = stack_len - 1 - depth;
                         let ctx = syntax_set.get_context(&self.stack[level_idx].context)?;
@@ -2012,7 +2040,10 @@ impl ParseState {
                 }
 
                 // cleared scopes are restored after the scopes from match pattern that invoked the pop are applied
-                if !initial && cur_context.clear_scopes.is_some() {
+                // TEXT-EDITOR FORK: unless the unwinding above has already put
+                // them back, which it does whenever there are frames under this
+                // one whose atoms the clear is holding. See there.
+                if !initial && pop_count <= 1 && cur_context.clear_scopes.is_some() {
                     ops.push((index, ScopeStackOp::Restore))
                 }
             }
@@ -2567,12 +2598,13 @@ impl ParseState {
                 for _ in 0..n {
                     self.stack.pop();
                 }
-                // Invalidate branch points whose stack depth is now above current stack
+                // Invalidate branch points whose alternative this pop took
+                // away. TEXT-EDITOR FORK: see `branch_point_is_live`.
+                let stack_len = self.stack.len();
                 self.branch_points
-                    .retain(|bp| bp.stack_depth <= self.stack.len());
+                    .retain(|bp| branch_point_is_live(bp, stack_len));
                 // Remove escape entries whose stack_depth >= current stack
-                self.escape_stack
-                    .retain(|e| e.stack_depth < self.stack.len());
+                self.escape_stack.retain(|e| e.stack_depth < stack_len);
                 return Ok(true);
             }
             MatchOperation::None => return Ok(false),
