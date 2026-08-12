@@ -26,18 +26,24 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus is at **99.9985%** — 8 of 534,801
-assertions failing and 43 of 45 folders perfect, and **nothing diverges from the
-parser's scope stack any more**. The last one was `Regular Expressions`'
-`syntax_test_regexp.re` — 18 ops at `dea6ab9`, 3 after change 21, 4 after change
-22, 0 after change 23, which is the bug all of them were circling: a
-`pop: N + set:` unwinding the frames under the one it replaces in a single `Pop`
-that cannot express a `clear_scopes` in the middle of them. Python's last
-failing assertion went with it, and the whole of Python is at zero. What is left
-is C#'s cluster of 7 and one in Markdown. It was 99.23%
-before changes 6–9 and 1,003 failing before changes 10–14. Java has no number at
-all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
-Markdown used to be the other half of that and is not any more.
+**Where the number stands:** the corpus runs **whole**, in 37 seconds, and is at
+**2,978 of 584,426** assertions failing with 43 of 45 folders perfect and
+**nothing diverging from the parser's scope stack any more**. The last
+divergence was `Regular Expressions`' `syntax_test_regexp.re` — 18 ops at
+`dea6ab9`, 3 after change 21, 4 after change 22, 0 after change 23, which is the
+bug all of them were circling: a `pop: N + set:` unwinding the frames under the
+one it replaces in a single `Pop` that cannot express a `clear_scopes` in the
+middle of them.
+
+**What is left is Java's 2,977 and Markdown's 1**, and Java's have never been
+looked at: the file was recorded as too slow to run, was believed, and is not.
+`EXPECTED` in `src/syntax/sublime.rs` now asserts every folder's count exactly,
+in both directions, which is what will say what a change did.
+
+Python's last failing assertion went with change 23 and the whole of Python is at
+zero; C#'s cluster of 7 went with change 24. It was 99.23% before changes 6–9 and
+1,003 failing before changes 10–14, both measured without Java, which had no
+number at all until now.
 
 ## How a parser change gets justified here
 
@@ -1104,7 +1110,7 @@ is exactly that difference.
 the same file, the same run. Markdown's one is a different question (a `fail`
 whose alternative assigns no scopes leaving the text it rewinds over as it was —
 see the plan), and Java's remaining 2,977 have never been looked at, because
-until this corpus ran whole they could not be: `md/syntax.md` §2.
+until this corpus ran whole they could not be — see the plan below.
 
 **Asked, not argued**: `csharp_tuple_type` in `tools/sublime-oracle/` has ST's
 columns for all four lines, and every one of them is
@@ -1371,8 +1377,10 @@ headroom left to find bugs in, which makes the specification the next best sourc
 
 - **The 128-line rewind bound is documented**, not an implementation detail: "the
   highlighting engine will not rewind more than 128 lines when a fail occurs".
-  Syntect applies it to branch-point expiry and **not** to `pending_lines`, which
-  is `md/syntax.md` §2's candidate fix for the Java and Markdown budget overruns.
+  Syntect applies it to branch-point expiry and **not** to `pending_lines`.
+  It was the candidate fix for the Java and Markdown budget overruns; neither
+  overruns any more, so it is now a bound on how much a replay can buffer rather
+  than a fix for anything, and nothing needs it.
 - **Build 4173 "improved accuracy of scope selectors".** Our selector matching is
   syntect's `ScopeSelectors`, and a difference there looks exactly like a colouring
   failure while being neither the parser nor the definition. It is the one part of
@@ -1472,6 +1480,34 @@ Recorded so they are not re-investigated.
   deliberately before the C# v2 migration and the regex embed grammar, which is the
   version every number in that stack is measured against.
 
+### The per-context multi-pattern automaton — a decision, and the case has got weaker
+
+Sixty-five Oniguruma searches per line remain and are most of the time spent
+colouring one. Plausibly 3–5×, and the highest-risk item anywhere in this work:
+it needs a literal extractor that understands **Oniguruma** syntax rather than
+borrowing `regex-syntax`'s, which is exactly why change 1's prefilter cannot
+cover the other half of the patterns — they use lookaround, possessive
+quantifiers and `\h`.
+
+**Three reasons to be sceptical, all measured since it was proposed:**
+
+- Raising prefilter coverage from 56% to 67% bought **no measurable time**. The
+  engine calls being skipped are not the expensive ones, and an automaton that
+  skips more of the same kind may buy nothing either.
+- Sublime does not use Oniguruma at all (build 4181, above), so its speed is not
+  a target this can be tuned towards and no per-line comparison means anything.
+- **The one pathology anybody could name turned out not to exist.** Java and
+  Markdown exceeding the corpus budget was the standing evidence that something
+  was badly wrong here; Markdown was change 10, and Java, when finally timed, had
+  already stopped being slow. There is no measured pathology left to point at,
+  only a per-line cost.
+
+**Gated on a profiler**, which this machine does not have (`perf` is absent). The
+first question for one is what share of the engine calls per line is Oniguruma
+backtracking versus `find_best_match` overhead — an answer that could make this
+step unnecessary, or point somewhere else entirely. It is the user's decision,
+not work to start on the strength of a plausible 3–5×.
+
 ### Worth having, not urgent
 
 - **#418 — read `.tmLanguage` natively.** `bat` curates several languages that only
@@ -1479,6 +1515,14 @@ Recorded so they are not re-investigated.
   skip them, as `bat` does.
 - **#541, #481** — delaying `parse_regex`'s transformations, and comments in regexes
   bloating the set. Both are size and load-time, which is 9.5 ms today.
+
+### What this fork cannot check about itself
+
+**Upstream's own test suite does not run here.** `cargo test -p syntect` does not
+compile, because `testdata/` and the dev-dependencies were dropped when
+vendoring. A change to something as central as `MatchOperation` is covered by
+`make conformance`, the fork tests, and nothing else — which is why every change
+above carries a corpus number and a probe rather than a passing suite.
 
 ## Moving it to a new version
 
