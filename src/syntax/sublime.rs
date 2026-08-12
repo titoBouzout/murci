@@ -2563,6 +2563,44 @@ mod fork_tests {
         panic!("nothing was given {wanted} in {text:?}");
     }
 
+    /// The scope stack at every column of a one-line document.
+    ///
+    /// Which is what `scoped()` in `tools/sublime-oracle/` reads out of ST —
+    /// `view.scope_name` at each column of the row, including the one past the
+    /// last character — so an answer from ST and an answer from here can be
+    /// compared as they stand. An op at column N applies *before* N, which is
+    /// what puts a `meta_scope` on the token that triggered its push.
+    fn columns(set: &SyntaxSet, name: &str, line: &str) -> Vec<String> {
+        let syntax = set
+            .find_syntax_by_name(name)
+            .unwrap_or_else(|| panic!("no syntax {name}"));
+        let mut state = ParseState::new(syntax);
+        let mut stack = ScopeStack::new();
+        let mut ops = state
+            .parse_line(line, set)
+            .expect("the line parses")
+            .ops
+            .into_iter()
+            .peekable();
+        let text = line.trim_end_matches('\n');
+        let mut out = Vec::new();
+        for column in 0..=text.len() {
+            while ops.peek().is_some_and(|(at, _)| *at <= column) {
+                let (_, op) = ops.next().expect("peeked");
+                stack.apply(&op).expect("the op applies");
+            }
+            out.push(
+                stack
+                    .as_slice()
+                    .iter()
+                    .map(|scope| scope.build_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        out
+    }
+
     /// A `push:` of several contexts, popped all the way back at a position
     /// that never moved, terminates.
     ///
@@ -2575,34 +2613,30 @@ mod fork_tests {
     /// with no outer iteration cap and nothing bounding a definition dropped
     /// into `<install>/user/syntaxes/`. Upstream's #691.
     ///
-    /// The test is that it returns at all.
+    /// The first test is that it returns at all. The second is ST's own answer:
+    /// **it does not hang, and it keeps the frames.** Asked with
+    /// `tools/sublime-oracle/probes/PushPopLoop.sublime-syntax` — which is the
+    /// definition below, `include_str!`d rather than copied, so ST and this
+    /// parser cannot be given different files — every column of `qy` comes out
+    ///
+    ///     source.pushpoploop meta.outer.ppl meta.middle.ppl meta.inner.ppl
+    ///
+    /// So the push happens, the `pop: 3` that would land back where the push
+    /// started never fires, and the character is given up instead. That is what
+    /// this parser does, column for column, and it settles the half of #691 the
+    /// arithmetic could not: a definition ST parses is not invalid, so a guard
+    /// that refuses to parse it would be wrong — and ours does not refuse, it
+    /// suppresses exactly the pop ST suppresses.
     #[test]
     fn a_multi_context_push_that_pops_all_the_way_back_does_not_hang() {
-        let set = set_of(&[
-            "%YAML 1.2
----
-name: PushPopLoop
-scope: source.pushpoploop
-file_extensions: [ppl]
-contexts:
-  main:
-    - match: (?=x)
-      push: [outer, middle, inner]
-  outer:
-    - meta_scope: meta.outer
-  middle:
-    - meta_scope: meta.middle
-  inner:
-    - meta_scope: meta.inner
-    - match: (?=x)
-      pop: 3
-",
-        ]);
-        let seen = scopes(&set, "PushPopLoop", "xy\n");
-        assert!(
-            seen.iter().any(|at| at.contains("meta.inner")),
-            "the push should still happen — only the pop that undoes it at the \
-             same byte is suppressed: {seen:?}"
+        let set = set_of(&[include_str!(
+            "../../tools/sublime-oracle/probes/PushPopLoop.sublime-syntax"
+        )]);
+        let inside = "source.pushpoploop meta.outer.ppl meta.middle.ppl meta.inner.ppl";
+        assert_eq!(
+            columns(&set, "PushPopLoop", "qy\n"),
+            vec![inside.to_string(); 3],
+            "the guard suppressed more, or less, than the pop ST suppresses"
         );
     }
 

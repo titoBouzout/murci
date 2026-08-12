@@ -886,10 +886,30 @@ and flag any non-consuming `Pop(N)` landing back at `pre_push_depth`.
 `a_multi_context_push_that_pops_all_the_way_back_does_not_hang` is the repro and
 `a_pop_past_where_the_push_started_is_not_a_loop` is the half that must keep
 working. `make bench` 50.8–51.9 / 45.6–46.8 / 31.2–31.4 µs per line over three
-runs, the same band as change 16's. **Not yet put to ST**, which is the other half of the case for the
-PR: if ST hangs on that definition the definition is invalid, and if it does not
-the guard is wrong. Either answer belongs on the PR, and asking it means loading
-a possibly-hanging definition into a running Sublime Text.
+runs, the same band as change 16's.
+
+**And it has now been put to ST, which is the other half of the case for the
+PR.** The definition is
+`tools/sublime-oracle/probes/PushPopLoop.sublime-syntax` and the answer came
+back in the same tick: **ST does not hang, and every column of `qy` is**
+
+```
+source.pushpoploop meta.outer.ppl meta.middle.ppl meta.inner.ppl
+```
+
+— the push happens, the `pop: 3` that would land back where the push started
+never fires, and the byte is given up instead. So the definition is not invalid
+and a guard that refused to parse it would be wrong; ours does not refuse, it
+suppresses the same pop ST suppresses, and the repro now asserts those three
+columns against the same file ST was given (`include_str!`, not a copy). The
+`.probe` beside it puts the line through `run_syntax_test` as well, so the
+answer is in `probes.json` on every run.
+
+Two things that made asking it safe are worth keeping: `push-pop-loop-armed.json`
+is written immediately before the risky call, and `run_tests` now writes
+`<name>-current.json` naming each file before it runs it — whichever of those is
+the last file written is the one that hung, which is the only thing that survives
+a synchronous freeze.
 
 ## 20. One liveness predicate for a branch point — `parser.rs`
 
@@ -1227,23 +1247,11 @@ the numbers live beside it.
 both directions — a folder that got worse and a folder that got better both
 fail. It is the thing that will tell you what a change did.
 
-### The two hangs — the only things where an editor is at stake
+### The two hangs — both settled, and both are in the changes above
 
-- [x] **#691 is change 19.** Not taken from upstream's diff in the end — the
-      isolated one sits on top of #686–#690 — but the same shape, arrived at
-      from the arithmetic: arm over `(pre, post]` and flag the non-consuming
-      pop whose landing depth is the pre-push depth. Four lines of YAML reach
-      it and hung the test binary for the 25 seconds it was given.
-- [ ] **Put that definition to ST.** The half of #691's case that is still
-      open, and the reason it is still open: `run_syntax_test` and `scoped` are
-      synchronous on ST's main thread, so a definition that hangs the parser
-      hangs the user's editor. If ST hangs the definition is invalid and the
-      guard is wrong to fire; if it does not, the guard is right and the PR says
-      so. Ask before running it.
-- [x] **#692's second half is change 20**, and it was four wrong copies of one
-      predicate rather than one — including `handle_fail`'s own validity check
-      and the `pop: N + push:` arm, where a `pop: N + branch:` pruned the branch
-      point it had just created. `branch_point_is_live` is the one place now.
+Nothing outstanding: #691 is change 19 — including ST's own answer to the
+definition it fires on, which was the last thing open on it — and #692's second
+half is change 20.
 
 ### What is ours to send upstream
 

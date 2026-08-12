@@ -170,6 +170,14 @@ def run_tests(name, resources, done=None):
                         done(results)
                     return
                 resource = todo.pop(0)
+                # `run_syntax_test` is synchronous on the main thread and the
+                # report is only written when the last chunk finishes, so a file
+                # that never returns takes every answer before it with it. This
+                # marker is the one thing that survives a hang: whatever it names
+                # when ST stops responding is the file that did it. One small
+                # write per test file, against a run that is minutes long.
+                write(name + "-current", {"resource": resource,
+                                          "done_so_far": len(results)})
                 first, messages = sublime_api.run_syntax_test(resource)
                 results[resource] = {
                     # The tuple's first element is the number of assertions the
@@ -588,6 +596,47 @@ def csharp_tuple_type():
     return {"text": text}
 
 
+def push_pop_loop():
+    """Does ST hang on the definition our loop guard fires on? (#691)
+
+    `PushPopLoop.sublime-syntax` is four lines: a non-consuming `push:` of three
+    contexts and a non-consuming `pop: 3` back to where it started. Upstream
+    syntect parses that forever — no iteration cap above it, and the two-character
+    line below ran the test binary for the 25 seconds it was given before it was
+    killed. The fork arms its guard over the whole range a push reached and gives
+    the byte up instead (change 19).
+
+    **The PR needs ST's answer and only ST has it.** If ST hangs, the definition
+    is invalid and a guard that fires on it is wrong to. If ST returns, the guard
+    is right and these columns say what ST did instead — which is the same
+    question as "what does a parser do when it notices", asked of the only
+    implementation that is allowed to define the answer.
+
+    **This is the one probe that can freeze the editor**, so it is armed rather
+    than merely run: `push-pop-loop-armed.json` is written immediately before the
+    view is asked to colour anything and names the definition and the text. If ST
+    stops responding, that file is the report — it says the hang was here, and
+    nothing after it in `run()` will have written anything.
+    """
+    text = "qy\n"
+    write("push-pop-loop-armed", {
+        "syntax": "Packages/text-editor-oracle/PushPopLoop.sublime-syntax",
+        "text": text,
+        "note": "if this file is the last one written, ST hung on it",
+    })
+    scoped(
+        "push_pop_loop",
+        {
+            "loop": {
+                "syntax": "Packages/text-editor-oracle/PushPopLoop.sublime-syntax",
+                "text": text,
+                "row": 0,
+            },
+        },
+    )
+    return {"text": text}
+
+
 def run():
     """Environment, then every syntax test this installation can actually run.
 
@@ -609,6 +658,10 @@ def run():
     guarded("markdown-link-def-input", markdown_link_def)
     guarded("csharp-tuple-type-input", csharp_tuple_type)
     guarded("probe-inputs", probes)
+    # Last of the ones that answer in a tick, and before the sweeps: it is the
+    # only probe here that can take the editor with it, and everything ahead of
+    # it has written its report by the time it runs. See `push_pop_loop`.
+    guarded("push-pop-loop-input", push_pop_loop)
     run_tests("probes", sorted(sublime.find_resources("*.probe")))
     run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))
 

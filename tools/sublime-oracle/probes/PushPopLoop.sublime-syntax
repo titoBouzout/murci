@@ -1,0 +1,38 @@
+%YAML 1.2
+---
+# The four lines of YAML that hang a parser with a one-depth loop guard.
+#
+# A non-consuming `push:` of three contexts, and a non-consuming `pop: 3` from
+# the innermost back to where it started. The position never moves, so the same
+# rule is offered the same byte again: unless something notices, that is a hang
+# with no iteration cap above it. Upstream syntect's guard armed one depth —
+# `stack.len() + 1`, what a push of *one* context reaches — and this unwinds
+# `pre+3 -> pre` without ever visiting `pre+1`, so nothing noticed. Ours arms the
+# whole range a push reached and flags the pop that lands back at `pre` (fork
+# change 19, upstream's #691).
+#
+# **What ST does with it is the other half of the case**, and it can only be
+# asked by running it: if ST hangs, the definition is invalid and a guard that
+# fires on it is wrong; if ST returns, the guard is right and the columns say
+# what it did instead — which character, if any, it gave up and advanced past.
+#
+# `q` rather than the `x` the fork's test uses, because a syntax test's header
+# line is parsed as code by a definition with no comment rule, and
+# `PushPopLoop.sublime-syntax` has an `x` in it. The trigger would then fire on
+# the header and the question would be asked of the wrong line.
+name: PushPopLoop
+scope: source.pushpoploop
+version: 2
+file_extensions: [ppl]
+contexts:
+  main:
+    - match: (?=q)
+      push: [outer, middle, inner]
+  outer:
+    - meta_scope: meta.outer.ppl
+  middle:
+    - meta_scope: meta.middle.ppl
+  inner:
+    - meta_scope: meta.inner.ppl
+    - match: (?=q)
+      pop: 3
