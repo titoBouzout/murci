@@ -26,8 +26,8 @@ each change is and why is below, because a re-vendor re-applies them by reading
 it (workflow rule 5). What was investigated and settled on the way is in the
 commits; it has been cut from here as it landed, and should keep being cut.
 
-**Where the number stands:** the corpus is at **99.97%** — 169 of 535,011
-assertions failing, 38 of 43 folders perfect, no file diverging. It was 99.23%
+**Where the number stands:** the corpus is at **99.98%** — 129 of 534,801
+assertions failing, 37 of 43 folders perfect, no file diverging. It was 99.23%
 before changes 6–9 and 1,003 failing before changes 10–14. Java has no number at
 all, because it exceeds the corpus budget; `md/syntax.md` §2 is that decision.
 Markdown used to be the other half of that and is not any more.
@@ -757,7 +757,11 @@ have one, and none is in their tracker.
       Sublime's HTML, and both were losing the captures of a rule made entirely
       of a variable the parent defines.
 - [ ] **Then the rest**, none of it looked at since the corrections landed:
-      Markdown 48, Haskell 43, Python 33, ShellScript 19, ASP 18, C# 7, PHP 1.
+      Haskell 43, Python 33, Markdown 31, ShellScript 14, C# 7, PHP 1. ASP is at
+      zero — its last 18 were the harness, not the colouring (#674 above).
+      Markdown's 31 are two things: a `zsh` fence whose `#!` should be
+      `comment.line.shebang.shell` and is not, and a link reference definition
+      that should survive a blank line.
 
 ### The upgrade, when upstream's chain lands
 
@@ -788,10 +792,16 @@ Upstream found three bugs in their own syntax-test harness; ours is a separate
 implementation of the same format and had two of them (#654 and #678, both fixed).
 What is left:
 
-- [ ] **#674 — assertions live on comment-only lines.** ST only allows them there;
-      a testtoken appearing mid-code is coincidental, and treating it as an
-      assertion both invents failures *and* pins the next real assertion to the
-      wrong line.
+- [x] **#674 — assertions live on comment-only lines.** Asked of ST rather than
+      argued: `probes/prefixed_assertion.probe` is two assertion lines behind a
+      `b `, and `run_syntax_test` runs **zero** assertions on it — not one that
+      fails, none at all. So a testtoken with anything but whitespace in front
+      of it is a coincidence, and reading it as an assertion did both of the
+      things #674 says it does. **Markdown 48 → 31, ShellScript 19 → 14, ASP 18
+      → 0**, and 210 assertions the corpus was counting are not asked any more.
+      Markdown is where it showed: its assertions sit inside a blockquote, so
+      every one of them has a `>` in front of the `|`, and the ones after the
+      first were being measured against the assertion above them.
 - [ ] **#647 — the 4201+ test features.** We recognise `@` labels and `>` references
       and do not check them, so some assertions are counted as passing that were
       never asked. `sublime_api.run_syntax_test` can settle how many.

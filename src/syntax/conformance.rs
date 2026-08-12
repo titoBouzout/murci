@@ -35,7 +35,14 @@
 //!
 //! An assertion line is still part of the file — it is a comment, and the
 //! parser has to go through it — but it is not what the next assertion tests
-//! against. A line with code *and* an assertion on it is both.
+//! against. **And it is one only when nothing but whitespace comes before the
+//! comment token**, which is upstream's #674 and was asked of Sublime Text
+//! rather than argued: `probes/prefixed_assertion.probe` puts two of them
+//! behind a `b ` and ST runs *zero* assertions on the file. A testtoken that
+//! turns up in the middle of a line is a coincidence, and reading it as an
+//! assertion both invents failures and pins the next real assertion to the
+//! wrong line — 17 of Markdown's were that, where a blockquote puts a `>` in
+//! front of every `|`.
 //!
 //! ### What this is not
 //!
@@ -253,8 +260,6 @@ struct Assertion<'a> {
     from: usize,
     to: usize,
     selector: &'a str,
-    /// Nothing but the assertion on this line, so it is not itself source.
-    only: bool,
     /// `@` or `>`: recognised, not checked.
     reference: bool,
 }
@@ -262,6 +267,12 @@ struct Assertion<'a> {
 fn assertion<'a>(header: &Header<'_>, line: &'a str) -> Option<Assertion<'a>> {
     let at = line.find(header.token)?;
     let before = &line[..at];
+    // Sublime's rule, asked of it: an assertion lives on a line that is nothing
+    // but the comment token and the assertion. See the module docs and
+    // `probes/prefixed_assertion.probe`.
+    if !before.trim().is_empty() {
+        return None;
+    }
     let after = &line[at + header.token.len()..];
     let space = after.len() - after.trim_start().len();
     let marker = after.trim_start();
@@ -296,19 +307,18 @@ fn assertion<'a>(header: &Header<'_>, line: &'a str) -> Option<Assertion<'a>> {
         Some(end) => (&rest[..end], rest[end..].trim()),
         None => (rest, ""),
     };
-    // Whether the line is *only* an assertion is decided by what comes before
-    // the comment token and nothing else. It used to also require the leftover
-    // after the clip to be the closing token or nothing, which worked while a
+    // Nothing is left to decide: a line that got this far has nothing but
+    // whitespace before the token, so it is an assertion and it is not source.
+    // The leftover after the clip used to be consulted, which worked while a
     // closing token was punctuation at the end of the line; now that the clip
-    // can land inside a scope name, the leftover is arbitrary text
-    // (`foo.bar foo`) and that test would call a pure assertion line "source"
-    // and measure every assertion after it against the wrong line.
+    // can land inside a scope name it is arbitrary text (`foo.bar foo`) and
+    // that test would call a pure assertion line "source" and measure every
+    // assertion after it against the wrong line.
     let _ = tail;
     Some(Assertion {
         from,
         to,
         selector,
-        only: before.trim().is_empty(),
         reference,
     })
 }
@@ -474,7 +484,7 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
     for (number, line) in lines.iter().enumerate().take(per_line.len()) {
         let bare = line.trim_end_matches(['\n', '\r']);
         let found = assertion(&header, bare);
-        let only = found.as_ref().is_some_and(|a| a.only);
+        let only = found.is_some();
 
         // The ops come from the first pass, so they are the parser's *final*
         // word on this line — a cross-line `fail` may have rewritten them long
@@ -711,23 +721,40 @@ mod tests {
         );
     }
 
-    /// A line with code on it *and* an assertion is both: the code is parsed
-    /// as source, and the next assertion is about that line.
+    /// A line with code before the comment token is source and *nothing else*:
+    /// the testtoken on it is a coincidence, not an assertion.
+    ///
+    /// This used to read the other way — that such a line is both — and Sublime
+    /// Text says otherwise. `probes/prefixed_assertion.probe` is two assertion
+    /// lines behind a `b `, and `run_syntax_test` runs **zero** assertions on
+    /// it: not one that fails, none at all. That is upstream's #674, and
+    /// reading it the old way did both of the things #674 says it does —
+    /// invented failures, and pinned the next real assertion to the wrong
+    /// line. Markdown is where it showed: its assertions sit inside a
+    /// blockquote, so every one of them has a `>` in front of the `|`, and 17
+    /// failures were assertions being measured against the assertion above
+    /// them. ShellScript had 5 more, and ASP's last 18 were all of them.
     #[test]
-    fn a_line_can_be_source_and_an_assertion_at_once() {
-        // Line 3 is both: its `<-` is about line 2 — at the column the token
-        // starts at, which is 5 — and line 3 is itself what the carets on
-        // line 4 are about. Taken for a pure assertion line, those carets
-        // would land on the `a`s and want `keyword.b`, so this fails loudly
-        // either way round.
+    fn code_before_the_token_makes_the_line_source_and_not_an_assertion() {
+        // Line 3 has a testtoken and is not an assertion, so line 4's carets
+        // are about *line 3* — columns 2 and 3 of `bbbb // <- keyword.a`.
         let seen = outcome(
             "// SYNTAX TEST \"Tiny.sublime-syntax\"\naaaaaaaa\nbbbb // <- keyword.a\n//^^ keyword.b\n",
         );
         assert_eq!(
             (seen.assertions, seen.failures),
-            (3, 0),
-            "{seen:?} — the code on the assertion line was not parsed as source"
+            (2, 0),
+            "{seen:?} — the `<-` on the source line was counted, or the carets \
+             were measured against `aaaaaaaa`"
         );
+        // And nothing on that line is read as an assertion, whichever marker
+        // it carries.
+        let head = header("// SYNTAX TEST \"x\"").expect("read");
+        assert!(assertion(&head, "bbbb // <- keyword.a").is_none());
+        assert!(assertion(&head, "bbbb //^^ keyword.a").is_none());
+        // Whitespace before it is still an assertion: that is how upstream
+        // writes them inside an indented block.
+        assert!(assertion(&head, "    //^^ keyword.a").is_some());
     }
 
     /// The scope stack this harness keeps is the *consumer's* copy, and the

@@ -316,6 +316,16 @@ def probes():
     - `past_eol` — columns beyond the end of the line under test, asserted
       against a scope nothing can have, so that ST's own error message prints the
       scopes it compared and #654's claim is read rather than predicted.
+    - `prefixed_assertion` — two assertion lines with something other than
+      whitespace before the testtoken, the second asserting what is true of the
+      *source* line above them both and false of the assertion line between. Three
+      readings, three signatures: 5 assertions and 0 failures means a prefixed
+      line is an assertion and is skipped when the next one looks for the line it
+      is about; 5 and 1 means it is an assertion but counts as source; 0 and 0
+      means a testtoken with anything before it is not an assertion at all. Ours
+      reads it the middle way, which is worth 17 of Markdown's failures — its
+      assertions sit inside a blockquote, so every one of them has a `>` in front
+      of the `|`.
     """
     return {r: sublime.load_resource(r) for r in
             sorted(sublime.find_resources("*.probe"))}
