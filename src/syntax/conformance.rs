@@ -110,6 +110,16 @@ pub struct Report {
     /// Per file, worst first: how many of its assertions failed, and of how
     /// many. A ranking rather than a list, because the tail is long.
     pub worst: Vec<(String, usize, usize)>,
+    /// Per folder — one language, as upstream files them — how many
+    /// assertions failed and how many were asked, in name order.
+    ///
+    /// This is what a regression is measured against, and the reason it is per
+    /// folder rather than one total: nothing here has ever collapsed the whole
+    /// corpus, and what *has* happened repeatedly is a change that fixed one
+    /// language and broke another. Change 14 took 53 of ASP's with Rails';
+    /// change 23 took Python's last one. A single number hides both halves of
+    /// that; a number per folder shows them.
+    pub per_folder: Vec<(String, usize, usize)>,
     /// A few failures in full, so a regression names itself rather than
     /// producing a number that is one bigger than yesterday's.
     pub examples: Vec<String>,
@@ -147,8 +157,11 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
         corrected: 0,
         diverged: Vec::new(),
         worst: Vec::new(),
+        per_folder: Vec::new(),
         examples: Vec::new(),
     };
+    let mut folders: std::collections::BTreeMap<String, (usize, usize)> =
+        std::collections::BTreeMap::new();
     for path in &files {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let name = path
@@ -167,6 +180,11 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
                 if let Some(first) = one.first_divergence {
                     report.diverged.push((name.clone(), one.diverged, first));
                 }
+                let folder = folders
+                    .entry(folder_of(&name).to_string())
+                    .or_insert((0, 0));
+                folder.0 += one.failures;
+                folder.1 += one.assertions;
                 if one.failures > 0 {
                     report.worst.push((name, one.failures, one.assertions));
                     report.examples.extend(one.examples);
@@ -174,6 +192,10 @@ pub fn run(root: &Path, set: &SyntaxSet) -> Report {
             }
         }
     }
+    report.per_folder = folders
+        .into_iter()
+        .map(|(name, (failed, total))| (name, failed, total))
+        .collect();
     report.worst.sort_by_key(|(_, failed, _)| std::cmp::Reverse(*failed));
     report.diverged.sort_by_key(|(_, ops, _)| std::cmp::Reverse(*ops));
     report
@@ -564,6 +586,19 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
         }
     }
     Some(out)
+}
+
+/// The folder a corpus file is filed under, which is its language.
+///
+/// Names here are relative to the corpus root, so the first component is the
+/// folder — `C#/tests/syntax_test_scope_C#7.cs`. A file directly at the root
+/// has none and is filed under `.`, which no table entry names, so it shows up
+/// as a folder nobody has a number for rather than being counted into one.
+fn folder_of(name: &str) -> &str {
+    match name.split_once(['/', '\\']) {
+        Some((folder, _)) => folder,
+        None => ".",
+    }
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {

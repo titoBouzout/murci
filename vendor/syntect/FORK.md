@@ -1040,6 +1040,86 @@ regression test — a guest scope, a frame whose `meta_scope` the target's
 `clear_scopes` takes, and a `pop: 3 + set:` back into that target — and it fails
 with the change removed.
 
+## 24. A `fail` inside a replay hands back rather than replaying — `parser.rs`
+
+A cross-line `fail` re-reads the buffered lines under the alternative it has
+just chosen, and it used to do that wherever it fired — including in the middle
+of another replay. Two loops then walked the same lines: the inner one finished,
+the outer one carried on from where it had got to and re-emitted *its* reading
+over the lines the inner had just corrected. Corrections are keyed by line and
+the last one wins (change 8), so the alternative the parser had **abandoned**
+won.
+
+**`syntax_test_scope_C#7.cs:620` is the file**, a tuple type declared across
+four lines:
+
+```csharp
+(
+    string Alpha,
+    MyString Beta
+) namedLetters = ("a", "b");
+```
+
+`parens` is a six-alternative branch point. Traced with the replays printed, the
+cascade is:
+
+```
+ALT replay name=parens alt=1 cur_line=627 nested=false range=0..9
+ALT replay name=parens alt=2 cur_line=627 nested=false range=0..9
+ALT replay name=parens alt=3 cur_line=620 nested=true  range=0..9
+ALT replay name=parens alt=4 cur_line=620 nested=true  range=0..9
+```
+
+Alternative 4 is `paren-tuple-type` and it never fails — the right reading, and
+the cascade does reach it. It was alternative 2's outer loop, still iterating,
+that wrote `meta.cast.cs meta.group.cs` back over it.
+
+**Now there is one driver.** `run_replays` runs rounds until nothing asks for
+another; `run_replay` is one round and stops the moment a line it re-read leaves
+a `replay_pending`. A `fail` that fires inside a replay does the state work it
+always did — restore the snapshot, advance the branch point, push the
+alternative — and then leaves the request and ends its line instead of looping.
+The rounds are appended in order, so the reading chosen *last* is the one that
+survives, which is the whole of the fix.
+
+**It terminates, and that is the part the previous attempt got wrong.** Every
+round is a branch point advancing to its next alternative or being removed, and
+neither goes backwards, so the rounds are bounded by the alternatives that
+exist. Marking the outer loops superseded and breaking out of them — keeping the
+recursion — was tried first: it put alternative 4's corrections last and took
+C#'s folder from seconds to past the corpus budget, and was reverted under the
+rule in `CLAUDE.md`. An interrupted round keeps what it produced, because the
+lines before the new round's `from` were read under a branch point that did not
+exist when they were parsed; the ones from there on are re-done.
+
+The two arms also stopped being two copies of the same loop. They differ only in
+how the first buffered line's prefix and resume position are worked out — one
+character past the branch match for an exhausted point, the trigger's own scopes
+and the alternative's meta scopes for a next alternative — and `ReplayRequest`
+is exactly that difference.
+
+**C# 7 → 0, and 103 of Java's with them.** The corpus is **2,978 of 584,426**,
+43 of 45 folders perfect, swept whole in 37 seconds. `syntax_test_java.java` is
+3,080 failures with the hand-back disabled and 2,977 with it — like for like,
+the same file, the same run. Markdown's one is a different question (a `fail`
+whose alternative assigns no scopes leaving the text it rewinds over as it was —
+see the plan), and Java's remaining 2,977 have never been looked at, because
+until this corpus ran whole they could not be: `md/syntax.md` §2.
+
+**Asked, not argued**: `csharp_tuple_type` in `tools/sublime-oracle/` has ST's
+columns for all four lines, and every one of them is
+`meta.sequence.tuple.cs`. `a_fail_inside_a_replay_does_not_lose_the_reading_that_answered`
+is the regression test — it reads the *corrected* ops, as
+`src/workers/highlight.rs` does, since reading `ops` alone would assert the
+reading the parser had already abandoned — and with the hand-back removed it
+fails on `meta.cast.cs` exactly.
+
+**It costs nothing.** `make bench` over three runs is 51.4–52.5 / 46.3–47.2 /
+30.9–31.6 µs per line (Rust / TypeScript / HTML), against 52.0–53.3 /
+46.3–47.8 / 31.2–32.5 before it. The work per replay
+is the same; there is simply less of it, because the lines are no longer read
+twice.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1088,6 +1168,12 @@ have one, and none is in their tracker.
       `find_id` and the `name_to_index` fallback both take the last.
       `a_real_update_lands_a_set_that_links` is the repro. Distinct from #673,
       which is in the same function's neighbourhood.
+- [ ] **Change 24 — a replay that does not nest.** The one with the clearest
+      repro of all of them: two loops over the same buffered lines, and the
+      alternative the parser abandoned wins because it happens to finish last.
+      It is the tail of their own replay-arbitration cluster (#655 – #663, #666,
+      #681 – #690) and settles it from a different direction — one driver, no
+      recursion, bounded by the alternatives that exist.
 - [ ] **The `unIndentedLinePattern` spelling.** One line.
 
 ### Settle the two languages whose definitions differ from ST's
@@ -1153,41 +1239,22 @@ have one, and none is in their tracker.
       closing backtick cannot match `done{{cmd_break}}` with the backtick
       visible; ST reads it as the keyword because an `escape` ends the text the
       embedded syntax sees, which `` `done` `` on its own settles.
-- [ ] **C#'s 7 and Markdown's 1 are what is left, and both were taken apart
-      without being fixed.** Python's went with change 23, PHP's with change 17,
-      Haskell's with change 21. Two probes were added for these
-      two — `csharp_tuple_type` and `markdown_link_def` — so what ST does is on
-      record whoever picks them up.
+- [x] **C#'s 7 were change 24.** A `fail` that fired while a replay was running
+      ran a replay of its own, and the outer loop then wrote its abandoned
+      reading back over the inner one's. The cascade did reach
+      `paren-tuple-type`; nothing was wrong with the branch machinery except
+      that two loops were walking the same buffered lines. See change 24 above
+      for the trace, and `csharp_tuple_type` in `tools/sublime-oracle/` for the
+      columns it was measured against.
 
-      **C#: the cascade reaches the right alternative and the replay loses it.**
-      `syntax_test_scope_C#7.cs:620` is a tuple *type* declared across four
-      lines; ST (probe) has `meta.sequence.tuple.cs` over all of it, and we come
-      out `meta.cast.cs meta.group.cs`. Traced: the `parens` branch point does
-      cascade — `fail: parens` takes it through alternatives 1, 2, 3 and 4, and
-      **alternative 4 is `paren-tuple-type` and never fails**, which is the
-      right reading. What loses it is the replay. The fail that takes
-      alternative 4 fires *while an earlier alternative's replay is re-parsing
-      a buffered line*, so two enclosing replay loops are still iterating the
-      same `pending_lines`; they carry on after the inner one has finished and
-      re-emit corrections for lines the inner replay had already corrected.
-      Corrections are keyed by line and the last one wins, so alternative 3's
-      reading overwrites alternative 4's.
+- [ ] **Markdown's 1 is what is left, and it was taken apart without being
+      fixed.** Python's went with change 23, PHP's with change 17, Haskell's
+      with change 21, C#'s with change 24. `markdown_link_def` is the probe, so
+      what ST does is on record for whoever picks it up.
 
-      **The obvious fix makes it worse.** Marking the outer loops superseded
-      when a replay runs inside a replay, and breaking out of them, does put
-      alternative 4's corrections last — and C#'s folder went from seconds to
-      past the corpus budget, so it was killed and reverted (the rule in
-      CLAUDE.md). Whatever the shape of the fix is, it is inside the nested
-      replay and it needs a bound.
-
-      **This is upstream's replay-arbitration cluster** (#655 – #663, #666,
-      #681 – #690), which "Not ours, confirmed" below says to leave alone while
-      it is still moving. Worth re-reading that decision when their chain lands
-      rather than carrying a fix of our own here.
-
-      **Markdown: we differ on what a `fail` does to text already coloured.**
+      **We differ on what a `fail` does to text already coloured.**
       `syntax_test_markdown.md:3294` is the blank line after an unterminated
-      link title. ST (probe `markdown_link_def`) puts the termination scope
+      link title. ST (probe) puts the termination scope
       `invalid.illegal.non-terminated.link-title.markdown` at the *end of the
       line before* it, and gives the blank line
       `text.html.markdown meta.link.reference.def.markdown` — the definition
@@ -1363,7 +1430,10 @@ Recorded so they are not re-investigated.
 - **The replay arbitration cluster** (#655 – #663, #666, #681 – #690) is not ours
   to carry. #687 deletes #684's hack as no longer load-bearing and #690
   discriminates on a context's name as a string, so it is still moving. Read #664
-  and #660 for the reasoning and stop.
+  and #660 for the reasoning and stop. **Change 24 is the exception, and it was
+  made on our own evidence** — a trace of the replays on one file and ST's
+  columns for it — rather than by picking up their chain. It is ours to send;
+  see "What is ours to send upstream".
 - **#679, #680** are upstream's own test data. #680 pins Packages at `v4202`,
   deliberately before the C# v2 migration and the regex embed grammar, which is the
   version every number in that stack is measured against.

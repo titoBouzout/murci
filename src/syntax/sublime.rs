@@ -4015,12 +4015,17 @@ contexts:
     /// what a definition is *supposed* to colour — every other test here was
     /// written by somebody who already believed what the code does.
     ///
-    /// **A number to move, not a bar that is met.** The floor is set below
-    /// where it stands, because the point is to notice a change: some of what
-    /// fails is a definition the build skipped, some is a third-party one answering
-    /// for a language Sublime ships tests for, and some is real work not done.
-    /// Raise the floor when the number goes up, and never lower it to make a
-    /// change pass.
+    /// **Every folder's count is exact, and `EXPECTED` is the table.** Not a
+    /// percentage floor: the one that was here asked for 71% against a real
+    /// 99.998%, so a change could have halved the colouring and still passed,
+    /// and it could not be raised because the number it would be raised to
+    /// needs a whole-corpus run that Java blocks. What is worth catching is not
+    /// a collapse — nothing has ever caused one — but a change that fixes one
+    /// language and breaks another, which is most of this fork's history. So
+    /// the assertion is equality, per folder, and it fails in *both*
+    /// directions: a folder that got worse, and a folder that got better while
+    /// the table still says what it used to. The second is the point as much
+    /// as the first — it is what makes a change say what it actually did.
     ///
     /// `#[ignore]`d and named with the one below, for the same reason: it
     /// reads eight megabytes.
@@ -4031,10 +4036,12 @@ contexts:
         // whole corpus is eight megabytes and a couple of minutes; a file that
         // is behaving badly is asked about on its own.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".syntaxes/Tests");
-        let root = match std::env::var_os("TEXTEDITOR_CORPUS") {
-            Some(one) => root.join(one),
-            None => root,
-        };
+        // Narrowed by *filtering*, not by moving the root: every name in the
+        // report has to keep its folder on the front, because the folder is
+        // what `EXPECTED` is keyed by. Rooting the run at `Tests/C#` gave
+        // names with no folder in them at all.
+        let narrowed = std::env::var_os("TEXTEDITOR_CORPUS")
+            .map(|one| one.to_string_lossy().into_owned());
         if !root.is_dir() {
             eprintln!("no corpus at {}: `make syntaxes` fetches it", root.display());
             return;
@@ -4107,25 +4114,181 @@ contexts:
         for example in report.examples.iter().take(cap) {
             eprintln!("    {example}");
         }
+        for (name, failed, total) in report.per_folder.iter() {
+            eprintln!("  {name}: {failed} of {total}");
+        }
         // Only when the whole corpus was asked for. `TEXTEDITOR_CORPUS=Java`
         // is one folder on purpose — it is how a file that is behaving badly
         // gets looked at on its own — and failing it for not being the whole
         // corpus turns `make corpus` into a command that always reports
         // failure and buries the number it was run for.
-        if std::env::var_os("TEXTEDITOR_CORPUS").is_none() {
+        if narrowed.is_none() {
             assert!(report.files > 150, "only {} files ran", report.files);
         }
-        assert!(
-            report.rate() >= FLOOR,
-            "conformance fell to {:.1}%, from a floor of {FLOOR}%",
-            report.rate()
-        );
+        // Each folder that ran, against the table. A narrowed run checks the
+        // one folder it covered and says nothing about the rest, which is what
+        // makes `make corpus LANG=X` a check rather than a print-out.
+        let mut wrong = Vec::new();
+        for (name, failed, total) in report.per_folder.iter() {
+            match EXPECTED.iter().find(|(one, _)| one == name) {
+                // A folder nobody has written a number for. New in the corpus,
+                // or `.` — a file at the root, which is not a language. Either
+                // way it is a thing to look at rather than a thing to pass.
+                None => wrong.push(format!(
+                    "{name} is not in EXPECTED: {failed} of {total} failed — add it with the count it comes out at, or `None` if it cannot finish inside the budget"
+                )),
+                Some((_, want)) if want != failed => wrong.push(format!(
+                    "{name}: {failed} of {total} failed, EXPECTED says {want} — if this is the fix, put {failed} in the table and say what moved it in the commit; never edit the table to make a change pass"
+                )),
+                Some(_) => {}
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     }
 
-    /// Where conformance stood when it was last measured — 71.9%, with 132 of
-    /// the 207 files passing every assertion — less a little room for upstream
-    /// adding tests faster than this passes them.
-    const FLOOR: f64 = 71.0;
+    /// How many assertions each folder of upstream's corpus fails today,
+    /// exactly — the whole of what conformance is asserted against.
+    ///
+    /// A folder is a language, as upstream files them.
+    ///
+    /// **Never edit an entry to make a change pass.** Going up is a regression
+    /// and going down is a fix; both want the diff that caused them named in
+    /// the commit alongside the number.
+    const EXPECTED: &[(&str, usize)] = &[
+        ("ASP",                0),       // of 5,574
+        ("ActionScript",       0),       // of 1,054
+        ("AppleScript",        0),       // of 3,139
+        ("Batch File",         0),       // of 18,521
+        ("C#",                 0),       // of 47,653
+        ("C++",                0),       // of 8,577
+        ("CSS",                0),       // of 18,306
+        ("Clojure",            0),       // of 8,568
+        ("D",                  0),       // of 10,002
+        ("Diff",               0),       // of 201
+        ("Erlang",             0),       // of 15,428
+        ("Git Formats",        0),       // of 19,715
+        ("Go",                 0),       // of 21,714
+        ("Graphviz",           0),       // of 1,039
+        ("Groovy",             0),       // of 1,283
+        ("HTML",               0),       // of 5,510
+        ("Haskell",            0),       // of 17,280
+        ("JSON",               0),       // of 523
+        ("Java",               2977),          // of 49,625
+        ("JavaScript",         0),       // of 31,632
+        ("LaTeX",              0),       // of 15,742
+        ("Lisp",               0),       // of 8,222
+        ("Lua",                0),       // of 4,192
+        ("Makefile",           0),       // of 1,615
+        ("Markdown",           1),       // of 25,936
+        ("Matlab",             0),       // of 3,028
+        ("OCaml",              0),       // of 1,123
+        ("Objective-C",        0),       // of 7,063
+        ("PHP",                0),       // of 21,338
+        ("Pascal",             0),       // of 2,274
+        ("Perl",               0),       // of 16,537
+        ("Python",             0),       // of 27,957
+        ("R",                  0),       // of 1,089
+        ("Rails",              0),       // of 4,273
+        ("Regular Expressions", 0),       // of 2,722
+        ("RestructuredText",   0),       // of 181
+        ("Ruby",               0),       // of 4,647
+        ("Rust",               0),       // of 12,157
+        ("SQL",                0),       // of 46,974
+        ("Scala",              0),       // of 5,612
+        ("ShellScript",        0),       // of 69,265
+        ("TCL",                0),       // of 1,206
+        ("TOML",               0),       // of 2,907
+        ("Textile",            0),       // of 1,894
+        ("XML",                0),       // of 8,473
+        ("YAML",               0),       // of 2,655
+    ];
+
+    /// A `fail` that fires while a replay is running does not replay itself,
+    /// and the reading chosen last is the one that survives.
+    ///
+    /// `syntax_test_scope_C#7.cs:620` is a tuple *type* declared across four
+    /// lines. `parens` is a six-alternative branch point and the cascade does
+    /// reach the right one — `paren-tuple-type` never fails — but alternatives
+    /// 3 and 4 both used to replay *inside* alternative 2's replay, and when
+    /// the inner one finished the outer carried on and re-emitted its own
+    /// reading over the lines the inner had just corrected. Corrections are
+    /// keyed by line and the last one wins, so the abandoned alternative won:
+    /// the construct came out `meta.cast.cs meta.group.cs`.
+    ///
+    /// Sublime Text has `meta.sequence.tuple.cs` over all four lines — asked
+    /// rather than argued, `csharp_tuple_type` in `tools/sublime-oracle/`, and
+    /// the columns are in the probe's report. What pins it here is the corrected
+    /// reading, not the provisional one: `replayed` carries the lines a
+    /// cross-line `fail` rewrote, and reading `ops` alone would assert what the
+    /// parser had already abandoned.
+    ///
+    /// Fails without `ParseState::replay_pending`: the last correction for the
+    /// declaration line is alternative 2's, and `meta.cast.cs` is in it.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_fail_inside_a_replay_does_not_lose_the_reading_that_answered() {
+        if super::without_sublimes_definitions(
+            "a_fail_inside_a_replay_does_not_lose_the_reading_that_answered",
+        ) {
+            return;
+        }
+        let syntaxes = super::Syntaxes::load();
+        let set = syntaxes.set();
+        let syntax = set.find_syntax_by_name("C#").expect("C# is in the set");
+        let source = [
+            "class K\n",
+            "{\n",
+            "    void M()\n",
+            "    {\n",
+            "        (\n",
+            "            string Alpha,\n",
+            "            MyString Beta\n",
+            "        ) namedLetters = (\"a\", \"b\");\n",
+            "    }\n",
+            "}\n",
+        ];
+        // What each line finally comes out as: its own ops, then every
+        // correction a later line's `fail` made to it, in the order they
+        // arrived. That is the same thing `src/workers/highlight.rs` does with
+        // `replayed`, and the whole point of this test is the difference
+        // between the two.
+        let mut state = ParseState::new(syntax);
+        let mut final_ops: Vec<Vec<(usize, syntect::parsing::ScopeStackOp)>> = Vec::new();
+        for line in source {
+            let out = state.parse_line(line, set).expect("the line parses");
+            for (number, ops) in out.replayed {
+                // The parser counts lines from one, as `conformance.rs` does.
+                if let Some(slot) = number.checked_sub(1).and_then(|i| final_ops.get_mut(i)) {
+                    *slot = ops;
+                }
+            }
+            final_ops.push(out.ops);
+        }
+        // Line 4 is the bare `(` that opens the tuple type; line 7 closes it.
+        for line in [4usize, 7] {
+            let mut stack = ScopeStack::new();
+            let mut seen = Vec::new();
+            for (_, op) in &final_ops[line] {
+                stack.apply(op).expect("the op applies");
+                seen.push(
+                    stack
+                        .as_slice()
+                        .iter()
+                        .map(|scope| scope.build_string())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
+            assert!(
+                seen.iter().any(|one| one.contains("meta.sequence.tuple.cs")),
+                "line {line} is not a tuple: {seen:?}"
+            );
+            assert!(
+                !seen.iter().any(|one| one.contains("meta.cast.cs")),
+                "line {line} kept the alternative the parser gave up: {seen:?}"
+            );
+        }
+    }
 
     /// Every line of upstream's own test corpus, through the parser, with the
     /// prefilter checking itself against the engine on every search it skips.
@@ -4199,16 +4362,44 @@ contexts:
             };
             parsed += 1;
             let mut state = syntect::parsing::ParseState::new(syntax);
-            let mut stack = ScopeStack::new();
-            for line in text.split_inclusive('\n') {
+            // Corrections applied before anything is applied to the stack, as
+            // `conformance.rs` does and as `src/workers/highlight.rs` does.
+            //
+            // The op stream a line is first handed back is *provisional* while
+            // a branch point above it is open: a cross-line `fail` rewinds and
+            // re-reads it, and `replayed` is what it comes out as. Applying the
+            // provisional stream instead asserts something that was never
+            // promised — and it duly failed, on
+            // `JavaScript/syntax_test_js.js:791`, a `bar() {}` under a bare
+            // `@foo` decorator, with "Tried to restore cleared scopes, but none
+            // were cleared". That is the abandoned reading's Restore against a
+            // Clear the corrected reading never emitted, and it had been true
+            // for as long as this test has existed: nobody saw it because
+            // `Java/` sorts before `JavaScript/` and the run never got past it.
+            let mut per_line: Vec<Vec<(usize, syntect::parsing::ScopeStackOp)>> = Vec::new();
+            for (number, line) in text.split_inclusive('\n').enumerate() {
                 lines += 1;
-                let ops = state
+                let at = number + 1;
+                let out = state
                     .parse_line(line, set)
-                    .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-                for (_, op) in ops.ops {
-                    stack
-                        .apply(&op)
-                        .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+                    .unwrap_or_else(|e| panic!("{}:{at}: {e}", file.display()));
+                for (of, corrected) in out.replayed {
+                    // The parser counts from one.
+                    if let Some(slot) = of.checked_sub(1).and_then(|i| per_line.get_mut(i)) {
+                        *slot = corrected;
+                    }
+                }
+                per_line.push(out.ops);
+            }
+            let mut stack = ScopeStack::new();
+            for (number, ops) in per_line.iter().enumerate() {
+                for (_, op) in ops {
+                    // Numbered, because neither of these says anything without
+                    // the line: that message over eight megabytes is a needle
+                    // with no haystack coordinates.
+                    stack.apply(op).unwrap_or_else(|e| {
+                        panic!("{}:{}: {e}", file.display(), number + 1)
+                    });
                 }
             }
         }

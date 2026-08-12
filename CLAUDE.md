@@ -396,11 +396,17 @@ what is active, so the same name works from a chord and from a right-click.
      sample code in a couple of hundred languages, with the scopes each line
      should come out with written in its comments. That is the only thing that
      says what a definition is *supposed* to produce, rather than what this
-     code currently does: 99.998% of its assertions pass — 10 of 534,801 — and
-     41 of its 45 folders pass every one, so it is a number to move and not a
-     bar that is met. Swept one folder at a time: Java alone exceeds the
-     budget, which is `md/syntax.md` §2.
-     Never lower the floor to make a change pass. It also runs the prefilter
+     code currently does: **2,978 of 584,426 assertions fail**, and 43 of its 45
+     folders pass every one — all but one of those failures are Java's, which
+     had no number at all until the file that was said to be too slow was timed
+     and turned out not to be (`md/syntax.md` §2). It runs whole, in 37 seconds,
+     with nothing left out.
+     **Every folder's count is asserted exactly** — `EXPECTED`, one row per
+     folder, checked for whichever folders the run covered. It fails in both
+     directions: a folder that got worse, and a folder that got *better* while
+     the table still says what it used to, which is what makes a change say
+     what it actually did. Never edit a row to make a change pass; put the new
+     number in and say in the commit what moved it. It also runs the prefilter
      against the engine on every search it skips, which is what caught a
      prefilter skipping a search it should not have, in OCaml, after
      everything else passed — and it is what found upstream's Perl hang, which
