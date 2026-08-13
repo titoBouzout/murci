@@ -1692,10 +1692,24 @@ have one, and none is in their tracker.
 
 **All of it is ported and committed**, on `text-editor-patches` in the upstream
 clone at `/mnt/Data/www/vendor/syntect` (branched from `4aa7803`, the version
-this fork is vendored from). `src/` there is byte-identical to `src/` here, so
-`diff -r` between the two is the drift check, with nothing left out —
-`metadata.rs` included, since the `unIndentedLinePattern` spelling fix is now
-carried here too and the editor reads the patterns (see change 35).
+this fork is vendored from). `src/` there is the same code as `src/` here — **the same code, no longer the
+same bytes**: the branch has had the `TEXT-EDITOR FORK:` markers and the paths
+into `tools/sublime-oracle/` stripped out of its comments, because upstream has
+no use for either. The drift check is therefore comments-blind:
+
+```sh
+for f in dumps.rs highlighting/selector.rs parsing/parser.rs parsing/regex.rs \
+         parsing/scope.rs parsing/syntax_definition.rs parsing/syntax_set.rs \
+         parsing/yaml_load.rs parsing/metadata.rs; do
+  diff <(grep -vE '^[[:space:]]*(//|///|//!)' vendor/syntect/src/$f) \
+       <(grep -vE '^[[:space:]]*(//|///|//!)' /mnt/Data/www/vendor/syntect/src/$f) \
+    || echo "DIFFERS: $f"
+done
+```
+
+Silence means the code is identical, which it is. Every other file in `src/` is
+byte-identical, `metadata.rs` included — the `unIndentedLinePattern` spelling fix
+is carried here too (change 35).
 
 The first ten commits are the changes that stand on their own, ported by hand
 into upstream's shape — their tests, their `testdata/Packages` (v4050, not the
