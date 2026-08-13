@@ -342,14 +342,14 @@ impl Default for Metrics {
             ui_font_size: 11.0,
             note_font_scale: 0.75,
 
-            tabbar_height: 30.0,
+            tabbar_height: 28.0,
             // Air above the tabs and none below: the gap under them is what
             // would stop the tab in force from meeting the document it belongs
             // to. The one above is dropped while the window is against the edge
             // of the screen — see `ui::render` — so a maximised window's tabs
             // are hit by throwing the pointer at the top of the screen.
             tabbar_padding: Edges::new(3.0, 0.0, 0.0, 3.0),
-            tab_padding: Edges::new(2.0, 4.0, 2.0, 8.0),
+            tab_padding: Edges::new(2.0, 6.0, 2.0, 8.0),
             // The same air the strip keeps at its own edge, so the gap between
             // two tabs is *one* margin rather than each tab's own: at four
             // against the strip's three, the first tab stood closer to the
@@ -385,7 +385,7 @@ impl Default for Metrics {
             statusbar_gap: 12.0,
             statusbar_item_padding: 4.0,
 
-            editor_padding: Edges::new(3.0, 0.0, 0.0, 14.0),
+            editor_padding: Edges::new(3.0, 0.0, 0.0, 13.0),
             gutter_padding: Edges::symmetric(0.0, 4.0),
             fold_scale: 0.9375,
             diagnostic_scale: 0.875,

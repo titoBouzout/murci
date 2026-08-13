@@ -843,16 +843,17 @@ fn paint_tab(
         // white rather than towards the text, because "lit" has to mean lit in
         // a light scheme too, where a step towards the text darkens.
         painter.rect_filled(face, rounding, theme.bg.lerp_to_gamma(Color32::WHITE, 0.03));
-        // The line along the top that says which tab you are in. Not the
-        // accent: a bar of grey names with one sky-blue stripe in it reads as a
-        // warning, and the stripe is not information — the panel shape under it
-        // already says which tab is active. So it is the tab's own colour,
-        // lifted towards the text just enough to be a highlight on the edge
-        // rather than a mark on it.
+        // The line along the top that says which tab you are in: the accent,
+        // most of the way back towards the tab's own colour. The accent at full
+        // strength is a sky-blue stripe on a bar of grey names and reads as a
+        // warning; a third of the way there is the same colour saying the same
+        // thing quietly, and it is still the accent — it moves when
+        // `colors.json` moves it, rather than being a grey that happens to sit
+        // where the accent used to.
         painter.rect_filled(
             Rect::from_min_size(face.left_top(), Vec2::new(face.width(), 2.0)),
             metrics.top_rounding(metrics.tab_rounding),
-            theme.bg.lerp_to_gamma(theme.text, 0.28),
+            theme.bg.lerp_to_gamma(theme.accent, 0.35),
         );
     } else {
         painter.rect_filled(

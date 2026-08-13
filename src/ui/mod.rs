@@ -237,7 +237,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.extend(tabbar::ui(state, ui));
         });
 
-    egui::CentralPanel::no_frame()
+    let document_area = egui::CentralPanel::no_frame()
         .frame(egui::Frame::NONE.fill(theme.bg))
         .show(ui, |ui| match state.win().active_tab.and_then(|i| state.win().tabs.get(i)) {
             Some(tab) => {
@@ -268,7 +268,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // Over everything, because it is over everything: the palette is how a
     // command with no chord is reached, so it has to be reachable from
     // whatever is on screen.
-    actions.extend(palette::ui(state, ui));
+    actions.extend(palette::ui(state, ui, document_area.response.rect));
 
     // Last, and over the palette too: a question the editor cannot go on
     // without is over everything by definition.

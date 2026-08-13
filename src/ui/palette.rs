@@ -19,7 +19,12 @@ use crate::state::action::Action;
 use crate::state::palette::Value;
 
 /// Draw the palette over this window, if it has one up.
-pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
+///
+/// `over` is the region it belongs to — the document area, below the tab bar
+/// and beside the sidebar. The palette hangs from the top of it and is centred
+/// across it, so it reads as having come out of the bar above rather than as
+/// floating somewhere over the window.
+pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
     let Some(palette) = state.win().palette.as_ref() else {
         return Vec::new();
     };
@@ -99,10 +104,10 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     let shown = matches.len().min(rows_shown);
     let screen = ui.ctx().content_rect();
     let width = metrics.palette_width.min(screen.width() - 16.0);
-    let pos = Pos2::new(
-        screen.center().x - width * 0.5,
-        screen.top() + (screen.height() * 0.12).min(120.0),
-    );
+    // Directly under the tab bar, centred on the text it is about: an offset
+    // down the screen made it look dropped there at random, and the two edges
+    // it lines up with are the ones already on screen.
+    let pos = Pos2::new(over.center().x - width * 0.5, over.top());
 
     egui::Area::new(Id::new(("palette", state.win().id.0)))
         .order(Order::Foreground)
@@ -407,7 +412,7 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run_ui(raw, |frame| {
-            crate::ui::palette::ui(state, frame);
+            crate::ui::palette::ui(state, frame, frame.max_rect());
         });
         ctx.memory(|m| m.area_rect(Id::new(("palette", state.win().id.0))))
             .expect("the palette was drawn")
@@ -479,7 +484,7 @@ mod tests {
         let picked = |ctx: &egui::Context, state: &AppState| -> bool {
             let fill = state.theme().selection;
             let out = ctx.run_ui(raw(), |frame| {
-                crate::ui::palette::ui(state, frame);
+                crate::ui::palette::ui(state, frame, frame.max_rect());
             });
             out.shapes.iter().any(|clipped| {
                 matches!(&clipped.shape, egui::epaint::Shape::Rect(r) if r.fill == fill)

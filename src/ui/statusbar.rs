@@ -37,6 +37,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // its neighbour than two plain facts are from each other, twice that
         // between two buttons: the unevenness you see before you can name it.
         ui.spacing_mut().button_padding.x = pad;
+        // No outline on anything here. The line is a row of words, and a word
+        // that grows a box round it when the pointer passes reads as the bar
+        // rearranging itself: egui rings a hovered, held or open widget, which
+        // is right for a dialog's buttons and wrong for a fact you can click.
+        // The plate behind it is what says it is clickable — that is what the
+        // hover fill is for — and the ring on top only adds a second edge.
+        let widgets = &mut ui.visuals_mut().widgets;
+        for widget in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
+            widget.bg_stroke = egui::Stroke::NONE;
+        }
         ui.spacing_mut().item_spacing.x = (theme.metrics.statusbar_gap - pad * 2.0).max(0.0);
         // The focused view, not the active tab: while a popup is up, that is
         // where the caret the user is moving actually is. Except when the
@@ -60,23 +70,27 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
         // With several carets the total is what matters — one caret's own
         // range says nothing about what Cut is about to take.
-        let selected: usize = view
-            .carets()
-            .iter()
-            .map(|c| {
-                let (a, b) = c.range();
-                b.min(doc.len_chars()) - a.min(doc.len_chars())
-            })
-            .sum();
+        let (selected, selected_lines) = selection(doc, view);
         if selected > 0 {
-            fact(ui, pad, small(format!("({selected} selected)")));
+            fact(ui, pad, small(format!("{selected} chars selected")));
         }
         if view.carets().len() > 1 {
             fact(ui, pad, small(format!("{} carets", view.carets().len())));
         }
 
         divider(ui, pad);
-        fact(ui, pad, small(format!("{} lines", doc.len_lines())));
+        // How many lines there are, and — while something is selected — how
+        // many of them the selection reaches into. It belongs beside the total
+        // rather than beside the caret: it is the same subject, read as a
+        // fraction of it.
+        fact(
+            ui,
+            pad,
+            small(match selected_lines {
+                0 => format!("{} lines", doc.len_lines()),
+                n => format!("{} lines ({n} selected)", doc.len_lines()),
+            }),
+        );
         // What the file is: how big, and what branch it is on. Both are about
         // the file rather than the caret, and both sit beside the line count
         // for that reason.
@@ -243,6 +257,48 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 /// `item_spacing` is exactly how a line ends up with three different gaps in it.
 /// The padding goes on both kinds, so the spacing between any two of them
 /// measures the same distance between what is actually read.
+/// How much is selected, in characters and in lines, across every caret.
+///
+/// Both are totals: one caret's own range says nothing about what Cut is about
+/// to take. The line count is the lines the selections *reach into*, counted
+/// once each — carets are sorted and disjoint, so two selections sharing a line
+/// are the only way to double count, and the last line counted is what stops
+/// it. A selection ending exactly at the start of a line has not reached into
+/// that line, so it does not count.
+///
+/// Costs one `char_to_line` per caret, which is a walk of the rope's index, not
+/// of the document.
+fn selection(doc: &Document, view: &crate::state::tab::EditorView) -> (usize, usize) {
+    let len = doc.len_chars();
+    let mut chars = 0;
+    let mut lines = 0;
+    let mut counted: Option<usize> = None;
+    for caret in view.carets() {
+        let (a, b) = caret.range();
+        let (a, b) = (a.min(len), b.min(len));
+        if a == b {
+            continue;
+        }
+        chars += b - a;
+        let first = doc.text.char_to_line(a);
+        let last = doc.text.char_to_line(b);
+        // The line the selection ends on, unless it ends where that line began.
+        let last = match last > first && b == doc.text.line_to_char(last) {
+            true => last - 1,
+            false => last,
+        };
+        let from = match counted {
+            Some(done) if done >= first => done + 1,
+            _ => first,
+        };
+        if last >= from {
+            lines += last - from + 1;
+        }
+        counted = Some(counted.map_or(last, |done| done.max(last)));
+    }
+    (chars, lines)
+}
+
 fn fact(ui: &mut egui::Ui, pad: f32, text: egui::RichText) -> egui::Response {
     egui::Frame::new()
         .inner_margin(egui::Margin {

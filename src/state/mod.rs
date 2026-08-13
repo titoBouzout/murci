@@ -8388,6 +8388,18 @@ impl AppState {
     /// guards run here rather than at either caller, because the document can
     /// have moved on while the formatter was running just as easily as while
     /// the server was thinking.
+    /// Nothing came back about the word under the pointer.
+    ///
+    /// Said only when the user asked. A hover the *pointer* asked for is one
+    /// the user did not: the answer is usually nothing at all, and reporting it
+    /// throws away whatever the status line was actually saying — a save, a
+    /// search count — every time the pointer comes to rest anywhere.
+    fn nothing_to_say(&mut self, ask: &PendingAsk) {
+        if !ask.auto {
+            self.set_status(format!("no {}", ask.kind.label()));
+        }
+    }
+
     fn open_hover(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
         if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
             return;
@@ -8405,7 +8417,7 @@ impl AppState {
             .map(|d| diagnostics_markdown(d, ask.anchor))
             .unwrap_or_default();
         if markdown.trim().is_empty() && complaint.is_empty() {
-            self.set_status(format!("no {}", ask.kind.label()));
+            self.nothing_to_say(&ask);
             return;
         }
         let markdown = format!("{complaint}{markdown}");
@@ -8419,7 +8431,7 @@ impl AppState {
             .unwrap_or_default();
         let rendered = crate::syntax::markdown::render(&markdown, language);
         if rendered.text.trim().is_empty() {
-            self.set_status(format!("no {}", ask.kind.label()));
+            self.nothing_to_say(&ask);
             return;
         }
         let title = ask.kind.label().to_string();
