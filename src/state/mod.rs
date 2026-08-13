@@ -1531,8 +1531,19 @@ impl AppState {
                 // Through the settings, not around them: the scheme in force
                 // *is* `editor.json`'s answer, and writing it anywhere else
                 // would leave the file disagreeing with the window.
+                //
+                // And every window's, which is an exception to the eighth rule
+                // argued here: the palette shows a scheme in *all* of them
+                // while you walk the list, because the question it answers is
+                // what your code looks like in it and the second window is the
+                // second language you have open. An answer that kept it in the
+                // one window that happened to be asking would take back most
+                // of what it had just shown — and, when that window is not the
+                // first, would leave `editor.json` unwritten, so the scheme
+                // was gone by the next start. It is the syntax pin's case:
+                // what a scheme is about is code, not the window it is read in.
                 self.win_mut().palette = None;
-                self.settings_mut().syntax_colors = name;
+                self.set_everywhere(|settings| settings.syntax_colors = name.clone());
                 self.show_own_colors();
                 let message = match self.theme_errors.first() {
                     Some(first) => format!("syntax colours: {first}"),
@@ -18628,17 +18639,20 @@ mod tests {
         assert_eq!(showing(&state, first), was);
         assert_eq!(state.settings().syntax_colors, original);
 
-        // Answering it is the other half: the scheme previewed last is kept by
-        // the window that was asking, this time as the settings' answer — and
-        // the window that was only being shown it goes back to its own, which
-        // is the eighth rule.
+        // Answering it keeps what was being shown, in every window it was
+        // being shown in — an answer that kept it only where the palette
+        // happened to be open would take back most of what it showed, and
+        // where that is not the first window nothing would reach
+        // `editor.json` at all. So the settings of both say so, which is what
+        // makes it survive a restart.
         state.apply(Action::OpenPalette(palette::Kind::SyntaxColors), &w);
         state.apply(Action::PreviewSyntaxColors("Nord".to_string()), &w);
         state.apply(Action::SetSyntaxColors("Nord".to_string()), &w);
         assert!(state.win().palette.is_none());
         assert_eq!(state.settings().syntax_colors, "Nord");
-        assert_ne!(showing(&state, second), was);
-        assert_eq!(showing(&state, first), was, "the other window was not asked");
+        assert_eq!(state.file_settings().syntax_colors, "Nord", "and the file follows");
+        assert_eq!(showing(&state, second), "Nord");
+        assert_eq!(showing(&state, first), "Nord");
     }
 
     /// Text the editor made is one tab, however many times it is asked for:

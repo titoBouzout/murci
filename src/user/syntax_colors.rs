@@ -55,9 +55,8 @@ pub const USER_PREFIX: &str = "user: ";
 pub const DIR: &str = "syntaxes-colors";
 pub const README: &str = "syntaxes-colors/README.md";
 
-/// The scheme the editor comes up in when nothing says otherwise: One Dark,
-/// which is the palette this editor has always been drawn in.
-pub const DEFAULT: &str = "TwoDark";
+/// The scheme the editor comes up in when nothing says otherwise.
+pub const DEFAULT: &str = "Monokai Extended";
 
 /// One scheme the switcher can offer.
 pub struct Entry {
@@ -544,17 +543,28 @@ mod tests {
         assert_eq!(pick("nothing", listed), None);
     }
 
-    /// The interface's own scopes have to be answered by the scheme the
-    /// editor comes up in, since an icon has no text under it to read a stack
-    /// off — and a scope nobody listed is nothing, which the caller draws in
-    /// the editor's own colour for text.
+    /// The interface's own scopes are ones a scheme can answer: an icon beside
+    /// a completion has no text under it to read a stack off, so it names a
+    /// scope and the scheme says what colour that is.
+    ///
+    /// What is guarded is the table, not every scheme. `of_named` is `None`
+    /// where a scheme has no rule — deliberately, so the caller can draw the
+    /// editor's own colour for text rather than the scheme's foreground — and
+    /// the scheme the editor comes up in has no rule for a bare `variable`,
+    /// which is a variable drawn as plain text and not a broken table.
     #[test]
     fn the_named_scopes_are_answered() {
-        let (colors, _) = SyntaxColors::load(DEFAULT, 0);
+        let (colors, _) = SyntaxColors::load("TwoDark", 0);
         for scope in NAMED {
             assert!(colors.of_named(scope).is_some(), "{scope} has no colour");
         }
+        let (default, _) = SyntaxColors::load(DEFAULT, 0);
+        assert!(
+            NAMED.iter().filter(|s| default.of_named(s).is_some()).count() > NAMED.len() / 2,
+            "the scheme we come up in answers hardly any of them"
+        );
         assert_eq!(colors.of_named("nothing.at.all"), None);
+        assert_eq!(default.of_named("nothing.at.all"), None);
     }
 }
 

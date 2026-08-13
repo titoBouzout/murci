@@ -39,7 +39,7 @@
   "gutter_diagnostics": true,
 
   // Which colours the code is drawn in: the name of a scheme in syntaxes-colors/, or one of the thirty-odd built in. The colours of the editor itself are theme/colors.json, and they follow this one unless that file says otherwise.
-  "syntax_colors": "TwoDark",
+  "syntax_colors": "Monokai Extended",
 
   // Let a view scroll past the last line, leaving the end of the file above the bottom.
   "scroll_past_end": true,
