@@ -4601,16 +4601,17 @@ impl AppState {
     /// always starts at the root of the disk. Bounded by how many roots the
     /// sidebar shows, which is what a person put there by hand.
     ///
-    /// **Shift asks for the whole path** — from the tree's menu, from the
-    /// palette, or as part of the chord. There used to be a preference for
-    /// which of the two "copy relative path" meant, which is a question asked
-    /// in the settings file and answered days later at the moment you want the
-    /// other one; a modifier is asked and answered in the same gesture, and it
-    /// is the modifier every file manager already uses for it.
+    /// **Shift asks for it from the root**: the same text with a `/` in front
+    /// of it — `/src/main.rs` rather than `src/main.rs`. That is the form a
+    /// link in a page wants and the form a path in a document is read as, and
+    /// it is still the project's path rather than this machine's, so it means
+    /// the same file in someone else's checkout. The whole path from the root
+    /// of the disk is what "Copy Path" is for.
+    ///
+    /// A modifier rather than a preference: which of the two you want is
+    /// decided by what you are pasting into, and a preference asks that
+    /// question in a settings file days before the moment it is answered.
     pub fn relative_path(&self, path: &Path) -> PathBuf {
-        if self.modifiers.shift {
-            return path.to_path_buf();
-        }
         let root = self
             .tree()
             .roots
@@ -4618,9 +4619,16 @@ impl AppState {
             .chain(self.win().workspace.iter())
             .filter(|root| path.starts_with(root))
             .max_by_key(|root| root.components().count());
-        match root.and_then(|root| path.strip_prefix(root).ok()) {
-            Some(below) => below.to_path_buf(),
-            None => path.to_path_buf(),
+        let below = match root.and_then(|root| path.strip_prefix(root).ok()) {
+            Some(below) => below,
+            // Nothing in the sidebar holds it, so there is nothing for it to be
+            // below: the whole path, which already starts at a root — the
+            // disk's — and which Shift can add nothing to.
+            None => return path.to_path_buf(),
+        };
+        match self.modifiers.shift {
+            true => Path::new("/").join(below),
+            false => below.to_path_buf(),
         }
     }
 
@@ -17338,7 +17346,8 @@ mod tests {
 
     /// A path is copied relative to the folder it is shown under — the
     /// innermost one, so promoting a folder changes what its files are below —
-    /// and Shift asks for the whole thing instead.
+    /// and Shift puts a `/` in front of it: the same path, read from the root
+    /// of the project rather than from wherever the paste lands.
     #[test]
     fn a_relative_path_is_relative_to_the_folder_it_is_shown_under() {
         let (w, _rx) = Workers::new();
@@ -17359,9 +17368,11 @@ mod tests {
             PathBuf::from("/elsewhere/x.rs")
         );
 
-        // The command copies it escaped, and Shift makes it absolute — from a
-        // menu, from the palette or as part of a chord, since what answers is
-        // the modifiers the frame was drawn with rather than the widget.
+        // The command copies it escaped, and Shift reads it from the root —
+        // the same text with a `/` in front of it, never this machine's path.
+        // From a menu, from the palette or as part of a chord alike, since what
+        // answers is the modifiers the frame was drawn with rather than the
+        // widget that was clicked.
         let target = crate::keymap::command::Target::Paths(vec![file.clone()]);
         let copied = |state: &AppState| match crate::keymap::Command::CopyRelativePath
             .to_action_for(state, &target)
@@ -17371,7 +17382,17 @@ mod tests {
         };
         assert_eq!(copied(&state), "a%20b.rs");
         state.apply(Action::SetModifiers(egui::Modifiers::SHIFT), &w);
-        assert_eq!(copied(&state), "/p/deep/nested/a%20b.rs");
+        assert_eq!(copied(&state), "/a%20b.rs");
+        assert_eq!(
+            state.relative_path(Path::new("/p/src/main.rs")),
+            PathBuf::from("/src/main.rs")
+        );
+        // Nothing holds it, so there is nothing to be below and nothing for
+        // the slash to say: the whole path, as without the modifier.
+        assert_eq!(
+            state.relative_path(Path::new("/elsewhere/x.rs")),
+            PathBuf::from("/elsewhere/x.rs")
+        );
         // And back to the relative one the moment it is let go.
         state.apply(Action::SetModifiers(egui::Modifiers::NONE), &w);
         assert_eq!(copied(&state), "a%20b.rs");
