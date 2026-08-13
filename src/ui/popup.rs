@@ -479,10 +479,15 @@ fn ask_bar(
         visuals.widgets.inactive.weak_bg_fill = theme.chrome_active.gamma_multiply(0.7);
         visuals.widgets.hovered.weak_bg_fill = theme.chrome_active;
         visuals.widgets.active.weak_bg_fill = theme.chrome_active;
-        let radius = metrics.rounding(metrics.row_rounding);
-        visuals.widgets.inactive.corner_radius = radius;
-        visuals.widgets.hovered.corner_radius = radius;
-        visuals.widgets.active.corner_radius = radius;
+        // Square, whatever the rest of the chrome is rounded to. They sit in
+        // the corner of a box that has its own radius, a padding away from two
+        // of its edges, and a second set of curves that close a millimetre
+        // inside the first reads as a smaller box drawn on top rather than as
+        // buttons on a page.
+        let square = egui::CornerRadius::ZERO;
+        visuals.widgets.inactive.corner_radius = square;
+        visuals.widgets.hovered.corner_radius = square;
+        visuals.widgets.active.corner_radius = square;
         let button_h = (height - pad.vertical()).max(1.0);
         let mut x = rect.left() + pad.left;
         for (label, ask) in asks {
