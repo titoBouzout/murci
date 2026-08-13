@@ -385,9 +385,9 @@ impl Default for Metrics {
             statusbar_gap: 12.0,
             statusbar_item_padding: 4.0,
 
-            editor_padding: Edges::new(3.0, 0.0, 0.0, 9.0),
+            editor_padding: Edges::new(3.0, 0.0, 0.0, 14.0),
             gutter_padding: Edges::symmetric(0.0, 4.0),
-            fold_scale: 0.75,
+            fold_scale: 0.9375,
             diagnostic_scale: 0.875,
             line_spacing: 0.0,
             scrollbar_width: 9.0,

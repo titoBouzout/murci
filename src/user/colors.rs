@@ -33,9 +33,9 @@ pub const DEFAULT_COLORS: &str = include_str!("../../assets/theme/colors.json");
 /// it — and three lists that must agree is two lists that will not.
 macro_rules! colors {
     // A colour is three bytes, or four when it is drawn over something and has
-    // to let it through — the band under the line you are on, the viewport over
-    // the minimap. The alpha is part of the default the same way it is part of
-    // a `#rrggbbaa` in the file, so there is one place a colour is said.
+    // to let it through. The alpha is part of the default the same way it is
+    // part of a `#rrggbbaa` in the file, so there is one place a colour is
+    // said.
     ($($field:ident = $name:literal, $doc:literal, $r:literal $g:literal $b:literal $($a:literal)?;)*) => {
         /// The colours of the interface. Cloned per window: a window wears its
         /// own, and the cheapest way to give it some is a copy.
@@ -109,7 +109,7 @@ colors! {
     border = "border", "The hairline between one section and the next.", 0x14 0x16 0x19;
     text = "text", "Ordinary text, in the document and in the chrome.", 0xc8 0xcc 0xd4;
     text_dim = "text_dim", "Text that is there for reference rather than to be read.", 0x7d 0x84 0x90;
-    accent = "accent", "What marks the thing in force: the active tab, the picked row.", 0x56 0x9c 0xd6;
+    accent = "accent", "What marks the thing in force: the active tab, the picked row, the pane over the minimap. Anything drawn in a shade of it moves with it.", 0x56 0x9c 0xd6;
     gutter = "gutter", "Behind the line numbers.", 0x1e 0x20 0x24;
     gutter_text = "gutter_text", "A line number.", 0x4b 0x51 0x5b;
     gutter_text_active = "gutter_text_active", "The line number of a line a caret is on.", 0xa9 0xb1 0xbd;
@@ -127,7 +127,6 @@ colors! {
     spelling = "spelling", "The dotted mark under a word the prose checker cannot spell.", 0xb0 0x7c 0xd8;
     grammar = "grammar", "The same, for a matter of grammar, style or punctuation rather than spelling.", 0x5c 0xa8 0x9e;
     occurrence = "occurrence", "The line under the other places the name the caret is in is used.", 0xa6 0xe2 0x2e;
-    minimap_viewport = "minimap_viewport", "The pane over the minimap marking the part of the file on screen. Drawn over the diagram, so it is translucent — the fourth pair of digits is how much of it shows.", 0xa9 0xb1 0xbd 0x50;
     tag_match = "tag_match", "The line under the tag name the caret is in and under the name of the tag that answers it.", 0x6f 0xc3 0xdf;
 }
 

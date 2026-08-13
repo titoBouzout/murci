@@ -109,6 +109,14 @@ pub struct EditorView {
     /// been drawn once, which means "nobody has measured this yet" and leaves
     /// the clamp to the line count alone.
     pub tail: f32,
+    /// How many columns wide the text area was last frame, reported with
+    /// `rows` and for the same reason: it is the widget that knows what the
+    /// gutter, the minimap and the rail left for the text, and therefore where
+    /// word wrap breaks a line. Zero until it has been drawn once.
+    ///
+    /// The keyboard needs it because Up and Down step by a *visual row*, and
+    /// under wrapping what a row is is a question about this view's width.
+    pub cols: usize,
     /// Whether this view is following its caret: every frame it draws, a caret
     /// that is not on screen is scrolled back onto it.
     ///
@@ -164,6 +172,7 @@ impl EditorView {
             scroll_x: 0.0,
             rows: 0,
             tail: -1.0,
+            cols: 0,
             follow_cursor: false,
             center_cursor: false,
             word_wrap: false,

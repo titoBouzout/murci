@@ -67,6 +67,10 @@ const BAND_WASH: f32 = 0.16;
 /// the corner of the eye, so it sits behind the text it maps rather than
 /// competing with it for attention.
 const MAP_DIM: f32 = 0.55;
+/// How much of the accent the pane over the minimap keeps. The diagram under it
+/// has to stay legible — a pane that hid the shape it marks a place in would be
+/// worse than no pane — so it is a tint, not a cover.
+const MAP_VIEWPORT: f32 = 0.25;
 /// Characters read per minimap line. Bounds the cost of one absurdly long line,
 /// however wide the strip has been dragged.
 const MAP_MAX_CHARS: usize = 400;
@@ -504,11 +508,12 @@ fn draw(
     // the width of *this* window that say where the end of the file lands, so
     // the widget is the only thing that can work it out, and it reports it the
     // way it reports its rows.
-    if view.rows != rows_fit || view.tail != max_scroll {
+    if view.rows != rows_fit || view.tail != max_scroll || view.cols != view_cols as usize {
         actions.push(Action::ViewportRows {
             tab,
             rows: rows_fit,
             tail: max_scroll,
+            cols: view_cols as usize,
         });
     }
 
@@ -1029,11 +1034,9 @@ fn draw(
                 } else {
                     n
                 };
-                let s = s.min(n).clamp(row_start, row_end);
-                let e = e.min(n).max(s + 1).clamp(row_start, row_end);
-                if e <= s {
+                let Some((s, e)) = mark_on_row(s, e, n, (row_start, row_end)) else {
                     continue;
-                }
+                };
                 let x1 = x_of(s);
                 let x2 = x_of(e);
                 let color = theme.severity(item.severity);
@@ -1079,11 +1082,9 @@ fn draw(
                 } else {
                     n
                 };
-                let s = s.min(n).clamp(row_start, row_end);
-                let e = e.min(n).max(s + 1).clamp(row_start, row_end);
-                if e <= s {
+                let Some((s, e)) = mark_on_row(s, e, n, (row_start, row_end)) else {
                     continue;
-                }
+                };
                 let x1 = x_of(s);
                 let x2 = x_of(e).max(x1 + char_w);
                 let color = match item.misspelling {
@@ -2776,6 +2777,28 @@ fn occurrence_watch(cx: &Ctx<'_>, ui: &egui::Ui, id: egui::Id, tab: TabId) -> Ve
 /// Underline a character range, one segment per visual row it covers — a
 /// wrapped link is still one link. Bounded by the rows on screen, like
 /// everything else here.
+/// The part of a complaint's range that belongs on one visual row, in
+/// characters of its line — `None` when none of it does.
+///
+/// A range with nothing between its ends is widened to a character first, so a
+/// complaint about an insertion point is still visible, and *then* clipped to
+/// the row. That order is the whole of this function. The other way round —
+/// clip, then widen — turns a range that ended on an earlier row into
+/// `row_start..row_start + 1`, and paints a mark under the first character of
+/// the row: with word wrap on, under the first character of every row a long
+/// line takes after the one the complaint was actually on.
+fn mark_on_row(
+    start: usize,
+    end: usize,
+    len: usize,
+    row: (usize, usize),
+) -> Option<(usize, usize)> {
+    let start = start.min(len);
+    let end = end.min(len).max(start + 1);
+    let (start, end) = (start.max(row.0), end.min(row.1));
+    (end > start).then_some((start, end))
+}
+
 fn underline(
     painter: &egui::Painter,
     m: &Metrics,
@@ -3459,6 +3482,34 @@ fn first_line_showing(
     visible
 }
 
+/// The character ranges of the visual rows one line wraps to at `width`,
+/// relative to the start of the line — what `Layout::visible` computes for the
+/// lines on screen, for one line that may not be.
+///
+/// One line's worth of work. It is what moving a caret by a *row* is measured
+/// in (`resolve_motion`), so the wrapping the keyboard steps through and the
+/// wrapping on the screen are the same function and cannot disagree.
+pub fn wrap_ranges(
+    doc: &Document,
+    tab_width: usize,
+    width: usize,
+    line: usize,
+) -> Vec<(usize, usize)> {
+    let (start, end) = doc.line_range(line);
+    let raw: String = doc.text.slice(start..end).to_string();
+    let (_, cols, _) = expand(&raw, tab_width, false);
+    wrap_rows(&raw, &cols, end - start, width.max(1))
+}
+
+/// Which of those rows a character offset is on. The same tie as
+/// `Layout::caret`: an offset at a wrap point belongs to the row that *starts*
+/// there, which is where it is drawn and where typing would continue.
+pub fn row_of(rows: &[(usize, usize)], offset: usize) -> usize {
+    rows.iter()
+        .position(|(start, end)| offset >= *start && offset < *end)
+        .unwrap_or(rows.len().saturating_sub(1))
+}
+
 /// How many rows a line takes when wrapped at `width`, or — given a character
 /// offset into it — how many of them reach that character. One line's worth of
 /// work, asked only about the lines a scroll is being measured against.
@@ -3469,19 +3520,10 @@ fn line_rows(
     line: usize,
     upto: Option<usize>,
 ) -> usize {
-    let (start, end) = doc.line_range(line);
-    let raw: String = doc.text.slice(start..end).to_string();
-    let (_, cols, _) = expand(&raw, tab_width, false);
-    let rows = wrap_rows(&raw, &cols, end - start, width);
+    let rows = wrap_ranges(doc, tab_width, width, line);
     match upto {
         None => rows.len(),
-        // The same tie as `Layout::caret`: a caret at a wrap point belongs to
-        // the row that *starts* there, which is where typing would continue.
-        Some(offset) => rows
-            .iter()
-            .position(|(start, end)| offset >= *start && offset < *end)
-            .map(|index| index + 1)
-            .unwrap_or(rows.len()),
+        Some(offset) => row_of(&rows, offset) + 1,
     }
 }
 
@@ -3822,12 +3864,16 @@ fn draw_minimap(
         flush(run.take(), col.min(cols));
     }
 
-    // The viewport, over the diagram: a colour of its own rather than a shade
-    // of the text's, because how much of the map shows through it is the one
-    // thing about the strip a person is likely to want to change — the pane has
-    // to be findable at a glance without hiding the shape it sits on, and where
-    // that line falls depends on the scheme the code is coloured with.
-    painter.rect_filled(rail.thumb, 0.0, theme.minimap_viewport);
+    // The viewport, over the diagram: the accent, faintly. The pane marks the
+    // part of the file you are in, which is exactly what the accent is for
+    // everywhere else — the tab in force, the picked row — so it is a shade of
+    // that rather than a colour of its own, and it moves when the accent does.
+    //
+    // `gamma_multiply` on a `Color32` scales the alpha with the channels, so
+    // this is the accent at a quarter of its opacity: findable at a glance, and
+    // the shape of the map still legible underneath it, which is the whole
+    // point of drawing a pane over a diagram instead of a block.
+    painter.rect_filled(rail.thumb, 0.0, theme.accent.gamma_multiply(MAP_VIEWPORT));
 }
 
 /// Where the wheel is taking this view, while it is still on its way there.
@@ -4878,6 +4924,37 @@ mod tests {
         let layout = flat_layout(0, 10);
         let pos = Pos2::new(200.0, m.rect.top() - 50.0);
         assert_eq!(layout.line_at(&m, pos), 0);
+    }
+
+    /// A complaint about the second word of a long line marks that word, and
+    /// nothing on the rows the line wraps to below it. Clipping the range to
+    /// the row before widening it to a character used to leave a mark under the
+    /// first character of every row after it.
+    #[test]
+    fn a_mark_does_not_leak_onto_the_next_wrapped_row() {
+        // "aaaa bbbb cccc dddd", wrapped ten columns wide: rows 0..10, 10..20.
+        let (line, word) = (19usize, (5usize, 9usize));
+        assert_eq!(
+            mark_on_row(word.0, word.1, line, (0, 10)),
+            Some((5, 9)),
+            "the word it is about, on the row it is on"
+        );
+        assert_eq!(
+            mark_on_row(word.0, word.1, line, (10, 19)),
+            None,
+            "and nothing at all on the row below it"
+        );
+    }
+
+    /// A complaint with nothing between its ends is still a character wide, on
+    /// the row the character it hangs off is on.
+    #[test]
+    fn a_mark_with_no_width_is_still_drawn_once() {
+        assert_eq!(mark_on_row(12, 12, 19, (10, 19)), Some((12, 13)));
+        assert_eq!(mark_on_row(12, 12, 19, (0, 10)), None);
+        // At a wrap point, it belongs to the row that starts there.
+        assert_eq!(mark_on_row(10, 10, 19, (0, 10)), None);
+        assert_eq!(mark_on_row(10, 10, 19, (10, 19)), Some((10, 11)));
     }
 
     /// Grabbing the horizontal thumb must not move the view either.

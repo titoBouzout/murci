@@ -514,7 +514,7 @@ pub enum Action {
     /// they are what "the last line at the bottom" means, and nothing outside
     /// the widget knows them: the height says how many rows fit, and the width
     /// says how many rows the wrapped end of the file takes.
-    ViewportRows { tab: TabId, rows: usize, tail: f32 },
+    ViewportRows { tab: TabId, rows: usize, tail: f32, cols: usize },
     /// The lines the editor is about to draw — text rows and minimap rows
     /// together, end exclusive. Colouring is worth what is on screen, so this
     /// is what says what that is; the state layer answers it only when the

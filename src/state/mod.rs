@@ -2751,10 +2751,11 @@ impl AppState {
             }
             // The window changed shape: the end of the file may now be closer
             // than the view is scrolled, so the clamp runs again.
-            Action::ViewportRows { tab, rows, tail } => {
+            Action::ViewportRows { tab, rows, tail, cols } => {
                 if let Some(view) = self.views.get_mut(&tab) {
                     view.rows = rows;
                     view.tail = tail;
+                    view.cols = cols;
                 }
                 let max = self.max_scroll_line(tab);
                 if let Some(view) = self.views.get_mut(&tab) {
@@ -7314,16 +7315,13 @@ impl AppState {
     /// spaces already in it are the ones this was turned on to remove — and
     /// after that a save costs the lines somebody actually wrote in.
     ///
-    /// A line a caret is sitting at the end of is left alone. Indenting a blank
-    /// line and then saving would otherwise delete the indent out from under
-    /// the caret, which is the editor undoing the thing you just did.
+    /// Where a caret is makes no difference. Saving is the user asking for the
+    /// file the setting describes, and a line left with its spaces because
+    /// somebody happened to be resting on it is the one line that does not
+    /// match — an exception nobody can see, which comes back as a diff later.
+    /// The carets ride the edits like any other (`map_position`), so one
+    /// sitting in the whitespace lands at the end of the text that is left.
     fn trim_trailing(&mut self, tab: TabId, doc_id: DocId, w: &Workers) {
-        let carets: Vec<usize> = self
-            .views
-            .values()
-            .filter(|v| v.doc == doc_id)
-            .flat_map(|v| v.carets().iter().map(|c| c.cursor))
-            .collect();
         let before: Vec<Caret> = self
             .views
             .get(&tab)
@@ -7369,10 +7367,6 @@ impl AppState {
                 }
             }
             if from == end {
-                continue;
-            }
-            // Somebody is typing here.
-            if carets.iter().any(|c| *c > from && *c <= end) {
                 continue;
             }
             edits.push(Edit {
@@ -10432,6 +10426,11 @@ impl AppState {
         let Some(doc) = self.docs.get(view.doc) else {
             return;
         };
+        // Where this view breaks lines, which is what Up and Down step by. Zero
+        // columns means it has never been drawn, and then there is no wrapping
+        // to speak of yet.
+        let wrap = view.word_wrap.then_some(view.cols).filter(|cols| *cols > 0);
+        let tab_width = self.settings().tab_width;
 
         let carets = view
             .carets()
@@ -10453,7 +10452,14 @@ impl AppState {
                         };
                     }
                 }
-                let (pos, goal) = resolve_motion(doc, &view.folds, caret, motion);
+                let (pos, goal) = resolve_motion(
+                    doc,
+                    &view.folds,
+                    caret,
+                    motion,
+                    wrap,
+                    tab_width,
+                );
                 Caret {
                     cursor: pos,
                     anchor: if extend { caret.anchor } else { pos },
@@ -10544,7 +10550,15 @@ impl AppState {
             return;
         }
         let (start, end) = doc.line_range(target);
-        let goal = edge.goal_col.unwrap_or(edge.cursor - doc.text.line_to_char(line));
+        // A column of carets is a *line* gesture — one caret per line — so the
+        // column is the one in the line. A view that wraps carries a goal
+        // measured inside a visual row instead (`resolve_motion`), which is a
+        // different number, so it is not the one to carry across here.
+        let column = edge.cursor - doc.text.line_to_char(line);
+        let goal = match view.word_wrap {
+            true => column,
+            false => edge.goal_col.unwrap_or(column),
+        };
         let pos = (start + goal).min(end);
 
         let mut carets = view.carets().to_vec();
@@ -11564,21 +11578,22 @@ fn resolve_motion(
     folds: &fold::Folds,
     caret: &Caret,
     motion: Motion,
+    wrap: Option<usize>,
+    tab_width: usize,
 ) -> (usize, Option<usize>) {
     let text = &doc.text;
     let len = text.len_chars();
     let pos = caret.cursor.min(len);
     let line = text.char_to_line(pos);
+    let last_visible = folds.visible_lines(doc.len_lines()).saturating_sub(1);
 
     // Up and down move by *rows*, not by lines: the line below a folded block
     // is the next line the eye meets, which is the line after the block. So the
     // step is taken in the coordinates the screen counts in and turned back
     // into a line at the end — the same two maps the widget lays rows out with,
     // and the identity when nothing is folded.
-    let vertical = |rows: isize, goal: Option<usize>| -> (usize, Option<usize>) {
-        let last = folds
-            .visible_lines(doc.len_lines())
-            .saturating_sub(1) as isize;
+    let by_line = |rows: isize, goal: Option<usize>| -> (usize, Option<usize>) {
+        let last = last_visible as isize;
         let target = folds.to_doc((folds.to_visible(line) as isize + rows).clamp(0, last) as usize);
         // Going up with nowhere left to go lands at column zero rather than
         // staying put: the row above the first row is the start of the
@@ -11591,6 +11606,77 @@ fn resolve_motion(
         let col = goal.unwrap_or_else(|| pos - text.line_to_char(line));
         let (start, end) = doc.line_range(target);
         ((start + col).min(end), Some(col))
+    };
+
+    // And with word wrap on, a row is not a line either: a line worth three
+    // rows is three presses of Down to cross, because three rows is what the
+    // eye counts down the page. Stepping by lines there skips the whole of a
+    // wrapped paragraph in one keystroke, which is the bug this arm exists to
+    // stop — and Page Up and Page Down are already measured in the rows the
+    // window fits, so they want the same walk.
+    //
+    // Bounded by the rows asked for, never by the document: one line's
+    // wrapping is worked out per line actually stepped over, by the same
+    // function the widget lays the screen out with, so the keyboard and the
+    // screen cannot come to different answers about where a break is.
+    let by_row = |width: usize, rows: isize, goal: Option<usize>| -> (usize, Option<usize>) {
+        use crate::tabs::editor::{row_of, wrap_ranges};
+        let mut at = line;
+        let mut ranges = wrap_ranges(doc, tab_width, width, at);
+        let mut row = row_of(&ranges, pos - text.line_to_char(at));
+        // The goal is kept *within the row*, so walking down a wrapped
+        // paragraph stays under itself instead of sliding to the left edge the
+        // moment a line wraps.
+        let col = goal.unwrap_or(pos - text.line_to_char(at) - ranges[row].0);
+        let mut left = rows.unsigned_abs();
+        let mut moved = 0usize;
+        while left > 0 {
+            if rows > 0 {
+                if row + 1 < ranges.len() {
+                    row += 1;
+                } else {
+                    let visible = folds.to_visible(at);
+                    if visible >= last_visible {
+                        break;
+                    }
+                    at = folds.to_doc(visible + 1);
+                    ranges = wrap_ranges(doc, tab_width, width, at);
+                    row = 0;
+                }
+            } else if row > 0 {
+                row -= 1;
+            } else {
+                let visible = folds.to_visible(at);
+                if visible == 0 {
+                    break;
+                }
+                at = folds.to_doc(visible - 1);
+                ranges = wrap_ranges(doc, tab_width, width, at);
+                row = ranges.len() - 1;
+            }
+            left -= 1;
+            moved += 1;
+        }
+        // The top of the document, as `by_line` has it.
+        if rows < 0 && moved == 0 {
+            return (doc.line_range(at).0, None);
+        }
+        let (row_start, row_end) = ranges[row];
+        // The furthest along this row the caret may land: the end of the line
+        // on its last row, and one short of the break on any other. A caret
+        // sitting exactly on a wrap point is drawn at the *start of the next
+        // row* — so landing there would move the caret two rows for one press,
+        // which is the jump this whole arm is about.
+        let limit = match row + 1 == ranges.len() {
+            true => row_end,
+            false => row_end.saturating_sub(1).max(row_start),
+        };
+        (doc.line_range(at).0 + (row_start + col).min(limit), Some(col))
+    };
+
+    let vertical = |rows: isize, goal: Option<usize>| match wrap {
+        Some(width) if width > 0 => by_row(width, rows, goal),
+        _ => by_line(rows, goal),
     };
 
     // Which way this motion is going, for the step out of a fold below.
@@ -17089,11 +17175,11 @@ mod tests {
         assert_eq!(state.docs.get(doc).unwrap().history.steps().len(), 2);
     }
 
-    /// Saving with the setting on takes the spaces off the ends of lines —
-    /// without touching the terminator, and without pulling the indent out from
-    /// under a caret that is sitting on it.
+    /// Saving with the setting on takes the spaces off the ends of every line,
+    /// without touching the terminator — including the line a caret is resting
+    /// on, which rides the edit down to the end of what is left.
     #[test]
-    fn saving_trims_the_ends_of_lines_but_not_the_line_being_typed() {
+    fn saving_trims_the_ends_of_lines_including_the_one_under_a_caret() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         state.settings_mut().trim_trailing_whitespace_on_save = true;
@@ -17103,8 +17189,8 @@ mod tests {
 
         state.docs.get_mut(doc).unwrap().text =
             Rope::from_str("one   \ntwo\t\nthree\n    \n");
-        // A caret at the end of the indented blank line: somebody is writing
-        // there, and the indent is the thing they just typed.
+        // A caret at the end of the indented blank line: it is trimmed like any
+        // other, and the caret comes back to the start of the line.
         let at = state.docs.get(doc).unwrap().text.line_to_char(3) + 4;
         state
             .views
@@ -17115,9 +17201,11 @@ mod tests {
         state.trim_trailing(tab, doc, &w);
         assert_eq!(
             state.docs.get(doc).unwrap().text.to_string(),
-            "one\ntwo\nthree\n    \n"
+            "one\ntwo\nthree\n\n"
         );
-        // And it is one undo, not three.
+        let caret = state.views.get(&tab).unwrap().carets()[0].cursor;
+        assert_eq!(caret, state.docs.get(doc).unwrap().text.line_to_char(3));
+        // And it is one undo, not four.
         assert_eq!(state.docs.get(doc).unwrap().history.steps().len(), 1);
         state.apply(Action::Undo { tab }, &w);
         assert_eq!(
@@ -18057,6 +18145,85 @@ mod tests {
             3,
             "down is a row, so it clears the block"
         );
+    }
+
+    /// With word wrap on, Down is a *visual* row: a line worth three rows takes
+    /// three presses to cross, rather than one that skips the whole paragraph.
+    #[test]
+    fn down_walks_the_rows_of_a_wrapped_line() {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        // Ten characters per row, so the first line is three rows and the
+        // second is one.
+        let text = "aaaa bbbb cccc dddd eeee\nlast\n";
+        let doc = state.docs.insert(Document::new(None, Rope::from_str(text)));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        {
+            let view = state.views.get_mut(&tab).unwrap();
+            view.word_wrap = true;
+            view.cols = 10;
+            view.set_cursor(0, false);
+        }
+        let down = |state: &mut AppState| {
+            state.apply(
+                Action::MoveCursor { tab, motion: Motion::Down, extend: false },
+                &workers,
+            )
+        };
+        // "aaaa bbbb " / "cccc dddd " / "eeee", then the line below.
+        down(&mut state);
+        assert_eq!(state.views[&tab].cursor(), 10, "the second row of line one");
+        down(&mut state);
+        assert_eq!(state.views[&tab].cursor(), 20, "the third");
+        down(&mut state);
+        assert_eq!(
+            state.docs[doc].line_of(state.views[&tab].cursor()),
+            1,
+            "and only now the next line"
+        );
+        // And back up the same way.
+        for expected in [20, 10, 0] {
+            state.apply(
+                Action::MoveCursor { tab, motion: Motion::Up, extend: false },
+                &workers,
+            );
+            assert_eq!(state.views[&tab].cursor(), expected);
+        }
+    }
+
+    /// The goal column is kept within the row, so walking down a wrapped
+    /// paragraph stays under itself instead of sliding to the left edge — and
+    /// a caret never lands on the wrap point itself, which is drawn a row
+    /// further down than the row it was moved to.
+    #[test]
+    fn a_wrapped_walk_keeps_its_column() {
+        let (workers, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let text = "aaaa bbbb cccc dddd eeee\n";
+        let doc = state.docs.insert(Document::new(None, Rope::from_str(text)));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        {
+            let view = state.views.get_mut(&tab).unwrap();
+            view.word_wrap = true;
+            view.cols = 10;
+            view.set_cursor(2, false);
+        }
+        state.apply(
+            Action::MoveCursor { tab, motion: Motion::Down, extend: false },
+            &workers,
+        );
+        assert_eq!(state.views[&tab].cursor(), 12, "column two of the next row");
+
+        // Column nine of a row that breaks after the space at nine: the caret
+        // stops before the break rather than on it.
+        state.views.get_mut(&tab).unwrap().set_cursor(9, false);
+        state.apply(
+            Action::MoveCursor { tab, motion: Motion::Down, extend: false },
+            &workers,
+        );
+        assert_eq!(state.views[&tab].cursor(), 19);
     }
 
     /// Folding a block around a block that is already folded, and then opening
@@ -19655,13 +19822,13 @@ mod tests {
         // rather than taken from whichever way the preference ships.
         state.settings_mut().scroll_past_end = false;
 
-        state.apply(Action::ViewportRows { tab, rows: 30, tail: -1.0 }, &w);
+        state.apply(Action::ViewportRows { tab, rows: 30, tail: -1.0, cols: 80 }, &w);
         state.apply(Action::Scroll { tab, dx: 0.0, dy: 9_999.0 }, &w);
         assert_eq!(state.views[&tab].scroll_y, 71.0);
 
         // A taller window shows more, so there is less left to scroll to, and
         // the view is pulled back rather than left past the end.
-        state.apply(Action::ViewportRows { tab, rows: 90, tail: -1.0 }, &w);
+        state.apply(Action::ViewportRows { tab, rows: 90, tail: -1.0, cols: 80 }, &w);
         assert_eq!(state.views[&tab].scroll_y, 11.0);
 
         // And with scrolling past the end allowed, the last line may sit at
@@ -19830,7 +19997,7 @@ mod tests {
         ));
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
-        state.apply(Action::ViewportRows { tab, rows: 40, tail: 0.0 }, &workers);
+        state.apply(Action::ViewportRows { tab, rows: 40, tail: 0.0, cols: 80 }, &workers);
 
         let frame = |state: &mut AppState, ctx: &egui::Context, time: f64, focused: bool| {
             let mut viewports = egui::ViewportIdMap::default();

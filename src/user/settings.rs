@@ -403,7 +403,7 @@ impl Default for Settings {
             // that stopping to read is remembered.
             place_dwell_ms: 900,
             match_tags: true,
-            trim_trailing_whitespace_on_save: false,
+            trim_trailing_whitespace_on_save: true,
             syntax_by_extension: std::collections::BTreeMap::new(),
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             window_decorations: false,
@@ -734,7 +734,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("match_tags", "Whether a caret in a tag name underlines it and the name of the tag that answers it. Textual like auto_close_tags, so it works in every language and inside strings; the search is bounded by match_scan_limit."),
     ("place_lines", "How big a place is, in lines: what back and forward treat as one thing you were working on. Moving the caret inside one is that place moving, not a new one, so an hour in one function is one step back and it returns to where you left off. Larger is a coarser trail, smaller a finer one."),
     ("place_dwell_ms", "How long the caret has to stay somewhere for it to have been a place you were, in milliseconds. Only decides what nothing else has: somewhere you edited is kept because you worked there, and somewhere you left in one big move is kept because that is what a goto or a search hit is. 0 keeps every region the caret lands in, however briefly."),
-    ("trim_trailing_whitespace_on_save","Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of."),
+    ("trim_trailing_whitespace_on_save","Take the spaces and tabs off the ends of lines when saving. Never the line terminator; where the carets are makes no difference."),
     ("syntax_by_extension", "Which syntax to colour an extension with, whatever the definitions would pick: {\"json\": \"JSON (with comments)\"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu."),
     ("syntax_source", "Where \"Update Sublime Syntaxes\" fetches definitions from: a .tar.gz of <Package>/<Name>.sublime-syntax."),
 ];

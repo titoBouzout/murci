@@ -89,8 +89,8 @@
   // How long the caret has to stay somewhere for it to have been a place you were, in milliseconds. Only decides what nothing else has: somewhere you edited is kept because you worked there, and somewhere you left in one big move is kept because that is what a goto or a search hit is. 0 keeps every region the caret lands in, however briefly.
   "place_dwell_ms": 900,
 
-  // Take the spaces and tabs off the ends of lines when saving. Never the line terminator, and never the line a caret is sitting on the end of.
-  "trim_trailing_whitespace_on_save": false,
+  // Take the spaces and tabs off the ends of lines when saving. Never the line terminator; where the carets are makes no difference.
+  "trim_trailing_whitespace_on_save": true,
 
   // Which syntax to colour an extension with, whatever the definitions would pick: {"json": "JSON (with comments)"}. The key is a bare extension, or a whole file name for files without one; the value is a syntax's name as the status bar spells it. Set from the status bar's syntax menu.
   "syntax_by_extension": {},
