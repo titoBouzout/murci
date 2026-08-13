@@ -5,6 +5,12 @@
   // How long the caret sits in a name before the server is asked where else in the file that name is used, and those places are underlined. 0 turns the underlines off.
   "occurrence_delay_ms": 250,
 
+  // Open the list of what could be typed here as you type, rather than only when it is asked for. Off leaves the chord working and only stops the asking.
+  "complete_while_typing": true,
+
+  // How many characters of a word are typed before that list opens on its own. The characters the server names as triggers — a dot, Rust's ::, a quote in a path — open it at once whatever this says.
+  "complete_after_chars": 2,
+
   // Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped.
   "format_code": true,
 

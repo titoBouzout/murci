@@ -489,6 +489,16 @@ pub enum Action {
     /// built once, from this text, rather than built from what the server sent
     /// and composed a second time underneath the reader.
     Formatted { request: u64, markdown: String },
+    /// Walk the list of completions, wrapping. Nothing to do when there is no
+    /// list, which is what leaves the arrow keys to the carets.
+    MoveCompletion { by: isize },
+    /// Type the completion in force at every caret. `index` is the row that
+    /// was clicked; from the keyboard it is `None`, which means the one the
+    /// list is on.
+    AcceptCompletion { index: Option<usize> },
+    /// Take the list down without typing anything — Escape, a click in the
+    /// text, a caret that walked out of the word it was filtering.
+    CloseCompletion,
     /// Take down the popup on top — what Escape means while one is up.
     ClosePopup,
     CloseAllPopups,
@@ -854,6 +864,12 @@ pub enum Action {
         detail: String,
     },
     LspStatusChanged { language: Language, status: LspStatus },
+    /// The characters a server wants to be asked about completions at, from
+    /// what it said it can do. Per language, like the status beside it, and
+    /// read only to decide whether a keystroke is worth a round trip — a `.`
+    /// is where completion earns its keep, and nothing else here would know
+    /// that Rust also means it by `::`.
+    LspTriggers { language: Language, chars: Vec<char> },
     /// A server died with documents announced to it — tsserver runs out of
     /// heap on a big enough project and node aborts. Nothing on our side
     /// noticed before: the documents stayed marked as announced, so every

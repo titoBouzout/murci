@@ -158,6 +158,21 @@
   // Corner radius of the picked row's highlight.
   "palette_row_rounding": 3.0,
 
+  // How many rows of the completion list stand on screen at once. The rest are scrolled to, by the arrows or the wheel.
+  "completion_rows": 10,
+
+  // The widest that list may open. It measures itself around the longest name it is showing and stops here, wrapping nothing: a name is one word and a box that cut it in half would be a list of halves.
+  "completion_max_width": 520.0,
+
+  // Height of one of its rows.
+  "completion_row_height": 20.0,
+
+  // Air inside the list, around the rows.
+  "completion_padding": [4.0,4.0,4.0,4.0],
+
+  // The column each row's icon occupies, left of the name, so the names line up whatever kind of thing they are.
+  "completion_icon_width": 16.0,
+
   // Air inside one context-menu entry.
   "menu_item_padding": [3.0,6.0,3.0,6.0],
 

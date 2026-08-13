@@ -131,5 +131,16 @@
 
   { "keys": "ctrl+,", "command": "open_settings" },
   { "keys": "ctrl+alt+k", "command": "open_keymap" },
-  { "keys": "ctrl+shift+u", "command": "open_user_folder" }
+  { "keys": "ctrl+shift+u", "command": "open_user_folder" },
+
+  // What could be typed here. Last in the file on purpose: a later binding
+  // wins, and all five of these resolve to nothing at all while there is no
+  // list up — so Down is a line, Enter a newline, Tab an indent and Escape
+  // whatever else claims it, right up to the frame the list appears.
+  { "keys": "ctrl+space", "command": "complete" },
+  { "keys": "down", "command": "completion_next" },
+  { "keys": "up", "command": "completion_previous" },
+  { "keys": "enter", "command": "accept_completion" },
+  { "keys": "tab", "command": "accept_completion" },
+  { "keys": "escape", "command": "cancel_completion" }
 ]

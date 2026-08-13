@@ -418,6 +418,20 @@ pub enum Command {
     SearchWeb,
     /// Take down the popup on top, or all of them.
     ClosePopup { all: bool },
+    /// Ask what could be typed here and show the list. The same list typing
+    /// opens on its own; this is how it is opened where nothing would have
+    /// opened it — mid-word, after a bracket, with `complete_while_typing`
+    /// turned off.
+    Complete,
+    /// Walk that list. Bound to the bare arrows, and resolving to nothing when
+    /// there is no list — which is what leaves Down a line in the editor for
+    /// all the time there is not one.
+    CompletionMove { by: isize },
+    /// Type the row the list is on. Bound to Enter and Tab the same way: with
+    /// no list up they are a newline and an indent, and neither is eaten.
+    AcceptCompletion,
+    /// Take the list down and type nothing.
+    CancelCompletion,
     /// Offer to install the language server for what is being edited: a popup
     /// naming what was looked for and what would be run.
     InstallLanguageServer,
@@ -720,6 +734,7 @@ impl Command {
             ("Go To Line…".into(), Command::GotoLinePrompt),
             ("Go To Symbol…".into(), Command::GotoSymbol),
             ("Show Type".into(), Command::Hover),
+            ("Autocomplete".into(), Command::Complete),
             (
                 "Go to Definition".into(),
                 Command::Goto {
@@ -1230,6 +1245,11 @@ impl Command {
             "install_language_server" | "install_lsp" => Command::InstallLanguageServer,
             "update_syntaxes" | "update_syntax_definitions" => Command::UpdateSyntaxes,
             "search_web" | "search_the_web" | "web_search" => Command::SearchWeb,
+            "complete" | "autocomplete" | "show_completions" => Command::Complete,
+            "completion_next" | "next_completion" => Command::CompletionMove { by: 1 },
+            "completion_previous" | "previous_completion" => Command::CompletionMove { by: -1 },
+            "accept_completion" | "insert_completion" => Command::AcceptCompletion,
+            "cancel_completion" | "close_completions" => Command::CancelCompletion,
             "close_popup" => Command::ClosePopup { all: false },
             "close_popups" | "close_all_popups" => Command::ClosePopup { all: true },
             "uppercase" | "upper_case" => Command::Recase(Case::Upper),
@@ -1975,6 +1995,30 @@ impl Command {
                 peek: *peek,
                 auto: false,
             },
+            Command::Complete => Action::LspQuery {
+                view: view?,
+                kind: Ask::Complete,
+                at: at(),
+                peek: false,
+                auto: false,
+            },
+            // All three are nothing to do without a list, and that is the
+            // whole of how they share their chords with the editor: an
+            // unresolved command never consumes the key, so Down is a line,
+            // Enter a newline, Tab an indent and Escape whatever else claims
+            // it — until the frame a list is actually up.
+            Command::CompletionMove { by } => {
+                state.completions()?;
+                Action::MoveCompletion { by: *by }
+            }
+            Command::AcceptCompletion => {
+                state.completions()?;
+                Action::AcceptCompletion { index: None }
+            }
+            Command::CancelCompletion => {
+                state.completions()?;
+                Action::CloseCompletion
+            }
             Command::InstallLanguageServer => Action::OfferInstall { view: view? },
             Command::UpdateSyntaxes => Action::UpdateSyntaxes,
             // Nothing to close means nothing to do, which leaves Escape for

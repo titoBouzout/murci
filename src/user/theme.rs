@@ -287,6 +287,21 @@ pub struct Metrics {
     /// every row, so the names line up whatever they are marked with.
     pub palette_icon_width: f32,
     pub palette_row_rounding: f32,
+    /// The list of what could be typed here: how many rows of it stand on
+    /// screen, how wide it may open, and how tall one row is.
+    ///
+    /// Its own numbers rather than the palette's, though they start out alike:
+    /// the palette is a thing you stop and look at in the middle of the
+    /// window, and this hangs off the caret in the middle of the text. One of
+    /// them wants to be big enough to read a list in and the other small
+    /// enough not to bury the line you are typing.
+    pub completion_rows: usize,
+    pub completion_max_width: f32,
+    pub completion_row_height: f32,
+    pub completion_padding: Edges,
+    /// The column an item's icon occupies, left of its name — the same on
+    /// every row, so the names line up whatever they are marked with.
+    pub completion_icon_width: f32,
     pub menu_item_padding: Edges,
     pub menu_max_height: f32,
     /// Air inside a tooltip, around what it says.
@@ -412,6 +427,11 @@ impl Default for Metrics {
             palette_row_height: 22.0,
             palette_padding: Edges::all(6.0),
             palette_row_rounding: 3.0,
+            completion_rows: 10,
+            completion_max_width: 520.0,
+            completion_row_height: 20.0,
+            completion_padding: Edges::all(4.0),
+            completion_icon_width: 16.0,
             menu_item_padding: Edges::symmetric(3.0, 6.0),
             // No ceiling of its own: a menu is as tall as the entries in it,
             // and the only thing that may cut it short is the window it has to
@@ -604,6 +624,11 @@ impl Metrics {
         self.palette_width = self.palette_width.clamp(200.0, 1600.0);
         self.palette_rows = self.palette_rows.clamp(3, 40);
         self.palette_row_height = self.palette_row_height.clamp(12.0, 60.0);
+        // Below three rows a list is not a list; past a dozen it is the file
+        // it is being typed into, covered up.
+        self.completion_rows = self.completion_rows.clamp(3, 30);
+        self.completion_max_width = self.completion_max_width.clamp(160.0, 1600.0);
+        self.completion_row_height = self.completion_row_height.clamp(12.0, 60.0);
         self.palette_padding = edges(self.palette_padding);
         self.palette_row_rounding = self.palette_row_rounding.clamp(0.0, 20.0);
         self.menu_item_padding = edges(self.menu_item_padding);
@@ -737,6 +762,11 @@ pub const DOCS: &[(&str, &str)] = &[
     ("palette_icon_width", "The column a symbol's icon occupies in the palette, left of its name. The same on every row, so the names line up whatever they are marked with."),
     ("palette_padding", "Air inside the palette's frame."),
     ("palette_row_rounding", "Corner radius of the picked row's highlight."),
+    ("completion_rows", "How many rows of the completion list stand on screen at once. The rest are scrolled to, by the arrows or the wheel."),
+    ("completion_max_width", "The widest that list may open. It measures itself around the longest name it is showing and stops here, wrapping nothing: a name is one word and a box that cut it in half would be a list of halves."),
+    ("completion_row_height", "Height of one of its rows."),
+    ("completion_padding", "Air inside the list, around the rows."),
+    ("completion_icon_width", "The column each row's icon occupies, left of the name, so the names line up whatever kind of thing they are."),
     ("menu_item_padding", "Air inside one context-menu entry."),
     ("menu_max_height", "How tall a context menu may grow before it scrolls. 0 means no ceiling but the window's."),
     ("tooltip_padding", "Air inside a tooltip, around what it says."),

@@ -404,6 +404,12 @@ pub enum Ask {
     /// underline under the other places the name you are standing in is used,
     /// and it is drawn instead of being reported.
     Occurrences,
+    /// What could be typed here (`textDocument/completion`). A position query
+    /// like the rest, and the only one whose answer is a *list to type from*
+    /// rather than something to read — so it is the only one asked while the
+    /// user is still typing, and the only one that may be asked again before
+    /// the last answer has been looked at.
+    Complete,
 }
 
 impl Ask {
@@ -417,6 +423,7 @@ impl Ask {
             Ask::References => "textDocument/references",
             Ask::Symbols => "textDocument/documentSymbol",
             Ask::Occurrences => "textDocument/documentHighlight",
+            Ask::Complete => "textDocument/completion",
         }
     }
 
@@ -431,6 +438,7 @@ impl Ask {
             Ask::References => "references",
             Ask::Symbols => "symbols",
             Ask::Occurrences => "occurrences",
+            Ask::Complete => "completions",
         }
     }
 }
@@ -486,6 +494,61 @@ pub struct Symbol {
     pub depth: usize,
 }
 
+/// One thing that could be typed here, as `textDocument/completion` reports it.
+///
+/// LSP-native coordinates, like [`Loc`] and [`Symbol`], and for the same
+/// reason: the document is what turns a line and a UTF-16 column into an
+/// offset, and the document is not here.
+///
+/// Everything a *list* needs and nothing more. There is no documentation field
+/// and nothing is resolved (`completionItem/resolve`): a paragraph about the
+/// thing under the caret is what the hover is for, and asking for one per row
+/// is a round trip per arrow key. `detail` is the one line servers already
+/// send with the row — a signature, a type — and it is drawn beside the name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completion {
+    /// What the row says, and what most servers also mean to insert.
+    pub label: String,
+    /// The server's one-line gloss, empty when it offers none.
+    pub detail: String,
+    /// `CompletionItemKind` from the protocol: 3 is a function, 6 a variable.
+    /// Kept as the number for the reason [`Symbol::kind`] is — what it means
+    /// to the screen is an icon and a colour, and that belongs where the icons
+    /// are.
+    pub kind: u32,
+    /// The text that actually goes in, which is not always the label:
+    /// `println!` is offered as `println` in some servers' labels and inserted
+    /// with its bang, and a method may be offered as `map(…)` and inserted as
+    /// `map`.
+    pub insert: String,
+    /// What the typed prefix is matched against. The label for nearly
+    /// everything; servers that offer `#[derive]` as `derive` set it so that
+    /// typing `#` still finds the row.
+    pub filter: String,
+    /// The server's own idea of the order, which beats ours where two rows
+    /// score the same: `sortText` is how rust-analyzer floats the field you
+    /// actually meant above thirty trait methods.
+    pub sort: String,
+    /// `insertTextFormat == 2`: the text carries tab stops (`${1:name}`) that
+    /// [`crate::state::completion`] flattens.
+    pub snippet: bool,
+    /// The thing exists and should not be used any more, by either of the two
+    /// spellings the protocol has for it. Drawn struck through.
+    pub deprecated: bool,
+    /// Where the server says the replaced run *starts* (`textEdit.range`),
+    /// when it named one. The end is always the caret: a completion replaces
+    /// what has been typed towards it, never what is after it — the protocol
+    /// allows an `insertReplaceEdit` that eats the rest of the word, and this
+    /// client asks for the insert half of it.
+    pub start: Option<(usize, usize)>,
+    /// Edits elsewhere in the file that go in with it: the `use` line an
+    /// auto-import completion needs. Applied only when nothing has been typed
+    /// over them — see `AppState::accept_completion`.
+    pub extra: Vec<(Span, String)>,
+    /// The server's pick: what the list opens on rather than the first row.
+    pub preselect: bool,
+}
+
 /// What came back. Versioned by the request id, not by content: the state that
 /// asked knows which document and which buffer version the answer belongs to,
 /// and drops it when that has moved on.
@@ -500,6 +563,11 @@ pub enum LspReply {
     /// What a file declares, in the order the server listed it — which is the
     /// order they appear in the file for every server worth using.
     Symbols(Vec<Symbol>),
+    /// What could be typed here, in the order the server listed it, and
+    /// whether it said the list is partial (`isIncomplete`) — which is the
+    /// server saying "ask me again when they type more", and the only thing
+    /// that makes a keystroke cost a round trip once a list is up.
+    Completions { items: Vec<Completion>, incomplete: bool },
     /// The server answered, and the answer was nothing.
     Empty,
     Failed(String),
@@ -1027,6 +1095,32 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
 
                     LspMessage::Internal(Internal::Initialized(key, caps)) => {
                         let language = key.0;
+                        // The characters this server wants to be asked at:
+                        // `.` for nearly everything, `::` for rust-analyzer,
+                        // a quote for the servers that complete a path inside
+                        // a string. Said once, when the server says what it
+                        // can do, and read by the editor to decide whether a
+                        // keystroke is worth a round trip — a list that only
+                        // ever opened on a letter would never open after the
+                        // dot, which is where completion earns its keep.
+                        //
+                        // Per language rather than per root, like the status
+                        // beside it: two projects in one language are two
+                        // copies of the same server and answer this the same.
+                        let triggers: Vec<char> = caps
+                            .get("completionProvider")
+                            .and_then(|c| c.get("triggerCharacters"))
+                            .and_then(|t| t.as_array())
+                            .map(|list| {
+                                list.iter()
+                                    .filter_map(|c| c.as_str())
+                                    .filter_map(|c| c.chars().next_back())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if !triggers.is_empty() {
+                            let _ = actions.send(Action::LspTriggers { language, chars: triggers });
+                        }
                         if let Some(server) = servers.get_mut(&key) {
                             server.initialized = true;
                             server.incremental = sync_kind(&caps) == 2;
@@ -1320,6 +1414,7 @@ fn provides(caps: &Value, kind: Ask) -> bool {
         Ask::References => "referencesProvider",
         Ask::Symbols => "documentSymbolProvider",
         Ask::Occurrences => "documentHighlightProvider",
+        Ask::Complete => "completionProvider",
     };
     !matches!(caps.get(field), Some(Value::Bool(false)))
 }
@@ -1508,6 +1603,36 @@ fn ensure<'a>(
                     "implementation": { "linkSupport": false },
                     "declaration": { "linkSupport": false },
                     "references": { "dynamicRegistration": false },
+                    // What could be typed here. `snippetSupport` is on because
+                    // several servers offer a bare name without it and the
+                    // call with its arguments with it, and the arguments are
+                    // most of the answer — `state::completion` flattens the
+                    // tab stops it cannot honour and selects the first of
+                    // them, which is what makes the placeholder something to
+                    // type over. No `documentationFormat`: a list of rows is
+                    // not where a paragraph is read, and the hover is one
+                    // keystroke away.
+                    "completion": {
+                        "dynamicRegistration": false,
+                        // No `contextSupport`, so no `context` is sent with
+                        // the request. It would say which character set the
+                        // list off, and every server treats a request without
+                        // one as the user having asked for it outright — which
+                        // is the answer that is never wrong. What the trigger
+                        // characters are actually *for* here is deciding
+                        // whether to ask at all, and that is this side's
+                        // question: see `Action::LspTriggers`.
+                        "contextSupport": false,
+                        "completionItem": {
+                            "snippetSupport": true,
+                            "deprecatedSupport": true,
+                            "preselectSupport": true,
+                            // The two ranges of an `InsertReplaceEdit`, of
+                            // which this client takes the insert half: see
+                            // `parse_completions`.
+                            "insertReplaceSupport": true,
+                        },
+                    },
                 },
                 "workspace": {
                     "workspaceFolders": true,
@@ -1692,6 +1817,13 @@ fn read_loop(
                                     false => LspReply::Ranges(ranges),
                                 }
                             }
+                            Ask::Complete => {
+                                let (items, incomplete) = parse_completions(result);
+                                match items.is_empty() {
+                                    true => LspReply::Empty,
+                                    false => LspReply::Completions { items, incomplete },
+                                }
+                            }
                             _ => {
                                 let locations = parse_locations(result);
                                 if locations.is_empty() {
@@ -1786,6 +1918,93 @@ fn read_loop(
             _ => {}
         }
     }
+}
+
+/// `CompletionList` or a bare array of items, into the rows a list is made of.
+///
+/// The protocol has accumulated three ways to say what a row inserts — the
+/// label, `insertText`, and a `textEdit` carrying its own range — and two
+/// shapes of the last one (`TextEdit`, and the `InsertReplaceEdit` that offers
+/// a second range for eating the word the caret is inside). They collapse to
+/// two answers here: the string that goes in, and where the run it replaces
+/// begins. Everything else about the item is dropped rather than carried, for
+/// the reason [`Completion`] gives.
+fn parse_completions(result: &Value) -> (Vec<Completion>, bool) {
+    let (array, incomplete) = match result {
+        Value::Array(items) => (items.as_slice(), false),
+        Value::Object(list) => (
+            list.get("items").and_then(|i| i.as_array()).map(|a| a.as_slice()).unwrap_or(&[]),
+            list.get("isIncomplete").and_then(|i| i.as_bool()).unwrap_or(false),
+        ),
+        _ => (&[][..], false),
+    };
+    let text = |value: Option<&Value>| -> Option<String> {
+        value.and_then(|v| v.as_str()).map(str::to_string).filter(|s| !s.is_empty())
+    };
+    let items = array
+        .iter()
+        .filter_map(|item| {
+            let label = text(item.get("label"))?;
+            // A `textEdit` says both what goes in and what it goes in place
+            // of. The `insert` range is the one to take from an
+            // `InsertReplaceEdit`: `replace` covers the rest of the word the
+            // caret is standing in, and eating text to the *right* of the
+            // caret is not what typing a name does.
+            let edit = item.get("textEdit");
+            let range = edit
+                .and_then(|e| e.get("insert").or_else(|| e.get("range")))
+                .and_then(|r| r.get("start"))
+                .and_then(|start| Some((
+                    start.get("line")?.as_u64()? as usize,
+                    start.get("character")?.as_u64()? as usize,
+                )));
+            let insert = text(edit.and_then(|e| e.get("newText")))
+                .or_else(|| text(item.get("insertText")))
+                .unwrap_or_else(|| label.clone());
+            let extra = item
+                .get("additionalTextEdits")
+                .and_then(|e| e.as_array())
+                .map(|edits| edits.iter().filter_map(one_edit).collect())
+                .unwrap_or_default();
+            Some(Completion {
+                filter: text(item.get("filterText")).unwrap_or_else(|| label.clone()),
+                sort: text(item.get("sortText")).unwrap_or_else(|| label.clone()),
+                detail: text(item.get("detail")).unwrap_or_default(),
+                kind: item.get("kind").and_then(|k| k.as_u64()).unwrap_or(0) as u32,
+                snippet: item.get("insertTextFormat").and_then(|f| f.as_u64()) == Some(2),
+                // Both spellings: `deprecated` is the old one and still what
+                // several servers send, `tags` carrying a `1` is the new.
+                deprecated: item.get("deprecated").and_then(|d| d.as_bool()).unwrap_or(false)
+                    || item
+                        .get("tags")
+                        .and_then(|t| t.as_array())
+                        .is_some_and(|tags| tags.iter().any(|t| t.as_u64() == Some(1))),
+                preselect: item.get("preselect").and_then(|p| p.as_bool()).unwrap_or(false),
+                start: range,
+                label,
+                insert,
+                extra,
+            })
+        })
+        .collect();
+    (items, incomplete)
+}
+
+/// One `TextEdit`: the span it covers and what goes in its place.
+fn one_edit(value: &Value) -> Option<(Span, String)> {
+    let range = value.get("range")?;
+    let at = |end: &str, field: &str| -> Option<usize> {
+        Some(range.get(end)?.get(field)?.as_u64()? as usize)
+    };
+    Some((
+        Span {
+            line: at("start", "line")?,
+            character: at("start", "character")?,
+            end_line: at("end", "line")?,
+            end_character: at("end", "character")?,
+        },
+        value.get("newText")?.as_str()?.to_string(),
+    ))
 }
 
 /// `Hover.contents`, in all three shapes the protocol has accumulated:
@@ -2109,6 +2328,67 @@ mod tests {
 
         // Anything else is no symbols rather than a panic.
         assert!(parse_symbols(&Value::Null).is_empty());
+    }
+
+    /// The three ways a server says what a row inserts, and the two shapes of
+    /// the list holding them.
+    #[test]
+    fn completions_come_out_of_every_shape_the_protocol_has() {
+        // A bare array is a complete list.
+        let (items, incomplete) = parse_completions(&json!([{ "label": "len" }]));
+        assert_eq!(items.len(), 1);
+        assert!(!incomplete);
+        // The label stands in for everything the item did not say.
+        assert_eq!(items[0].insert, "len");
+        assert_eq!(items[0].filter, "len");
+        assert_eq!(items[0].sort, "len");
+
+        let (items, incomplete) = parse_completions(&json!({
+            "isIncomplete": true,
+            "items": [
+                { "label": "push", "insertText": "push($0)", "insertTextFormat": 2, "kind": 2 },
+                {
+                    "label": "#[derive]",
+                    "filterText": "derive",
+                    "sortText": "0001",
+                    "detail": "attribute",
+                    "textEdit": {
+                        "insert": { "start": { "line": 3, "character": 4 }, "end": { "line": 3, "character": 6 } },
+                        "replace": { "start": { "line": 3, "character": 4 }, "end": { "line": 3, "character": 9 } },
+                        "newText": "#[derive($1)]",
+                    },
+                    "additionalTextEdits": [{
+                        "range": {
+                            "start": { "line": 0, "character": 0 },
+                            "end": { "line": 0, "character": 0 },
+                        },
+                        "newText": "use std::io;\n",
+                    }],
+                },
+                { "label": "old", "tags": [1] },
+            ],
+        }));
+        assert!(incomplete, "the server wants asking again");
+        assert_eq!(items.len(), 3);
+        assert!(items[0].snippet);
+        assert_eq!(items[0].insert, "push($0)");
+        // The edit says both what goes in and where the run it replaces
+        // starts — the *insert* range, never the one that eats the rest of
+        // the word.
+        assert_eq!(items[1].insert, "#[derive($1)]");
+        assert_eq!(items[1].start, Some((3, 4)));
+        assert_eq!(items[1].filter, "derive");
+        assert_eq!(items[1].detail, "attribute");
+        assert_eq!(items[1].extra.len(), 1, "the import it needs comes with it");
+        // Both spellings of "do not use this any more".
+        assert!(items[2].deprecated);
+        assert!(!items[0].deprecated);
+
+        // Nothing at all, in both spellings, is no rows rather than a row.
+        assert!(parse_completions(&Value::Null).0.is_empty());
+        assert!(parse_completions(&json!({ "items": [] })).0.is_empty());
+        // A row with no label is a row with nothing to show.
+        assert!(parse_completions(&json!([{ "detail": "x" }])).0.is_empty());
     }
 
     /// Three shapes of `Hover.contents`, one markdown string out. Servers in

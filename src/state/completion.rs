@@ -1,0 +1,359 @@
+//! The list of what could be typed here, while it is up.
+//!
+//! One session per window, hanging off the view it was asked in, holding the
+//! rows a server sent and the order the typed prefix puts them in. It is *not*
+//! a popup: a popup is a view, with a rope and carets behind it (see
+//! [`crate::state::popup`]), and this is a list of names with nothing to edit
+//! in it. The keyboard stays in the document — which is the whole point, since
+//! the way to narrow this list is to carry on typing into the text underneath.
+//!
+//! Three things keep it cheap, and they are the three the editor asks of
+//! anything derived:
+//!
+//! - **The prefix is never stored.** It is the text between `start` and the
+//!   caret, read from the rope when it is wanted. A copy would be a second
+//!   idea of what has been typed, and the first frame it disagreed the list
+//!   would be answering about something the user cannot see.
+//! - **The order is computed when the text changes, never per frame.** Scoring
+//!   is proportional to the rows the server sent, which is the answer's size
+//!   and not the project's; the *drawing* is proportional to the rows on
+//!   screen (`ui::completion` builds only those).
+//! - **A stale session draws nothing.** `AppState::completions` hands one out
+//!   only while the document version and the caret are still the ones it was
+//!   filtered for, so a caret moved by an arrow key or a click takes the list
+//!   down on the same frame rather than a frame later.
+
+use crate::state::document::DocId;
+use crate::state::tab::TabId;
+use crate::workers::lsp::Completion;
+
+/// The list a view has up, and where it is being typed.
+pub struct Session {
+    /// The view being typed into. A completion belongs to the text it is going
+    /// into, not to the window: a popup is an editor too, and a list opened in
+    /// one must not type into the tab behind it.
+    pub view: TabId,
+    pub doc: DocId,
+    /// Where the run being replaced begins — what the server said its edit
+    /// covers, else the start of the word the caret was in. The end is the
+    /// caret, always: a completion replaces what has been typed towards it.
+    pub start: usize,
+    /// Every row the server sent, in the order it sent them.
+    pub items: Vec<Completion>,
+    /// Indices into `items`, best match first: what is actually on screen.
+    /// Recomputed by [`Session::refilter`] when the text changes.
+    pub shown: Vec<u32>,
+    /// Which of `shown` is in force, as a position in that list.
+    pub selected: usize,
+    /// The server said its list was partial (`isIncomplete`): it wants asking
+    /// again as more is typed, rather than the rows being narrowed here.
+    pub incomplete: bool,
+    /// The document version and the caret `shown` was computed for. Anything
+    /// else on screen means the list is about text that is no longer there,
+    /// and it is dropped rather than drawn.
+    pub version: u64,
+    pub at: usize,
+}
+
+impl Session {
+    /// Put the rows the prefix matches in front, best first.
+    ///
+    /// Cost is one pass over the rows the server sent plus a sort of the ones
+    /// that matched — paid when the text changes, which is a keystroke, and
+    /// never on a frame that merely draws.
+    pub fn refilter(&mut self, prefix: &str) {
+        let mut matched: Vec<(i32, u32)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| score(prefix, &item.filter).map(|s| (s, index as u32)))
+            .collect();
+        // Our score first, then the server's own order (`sortText`), then the
+        // order it listed them in. The middle one is doing real work: it is
+        // how rust-analyzer floats the field you meant above thirty trait
+        // methods that match the same three letters, and it knows things about
+        // the position that no scoring of the names can.
+        matched.sort_by(|(a_score, a), (b_score, b)| {
+            b_score
+                .cmp(a_score)
+                .then_with(|| self.items[*a as usize].sort.cmp(&self.items[*b as usize].sort))
+                .then(a.cmp(b))
+        });
+        self.shown = matched.into_iter().map(|(_, index)| index).collect();
+        // The list opens on the server's own pick when it named one and the
+        // prefix has not yet said otherwise — `preselect` is a server saying
+        // "this is the one", and it is right about the position more often
+        // than a score over the names can be.
+        self.selected = match prefix.is_empty() {
+            true => self
+                .shown
+                .iter()
+                .position(|i| self.items[*i as usize].preselect)
+                .unwrap_or(0),
+            false => 0,
+        };
+    }
+
+    /// The row in force, if there is one.
+    pub fn item(&self) -> Option<&Completion> {
+        self.items.get(*self.shown.get(self.selected)? as usize)
+    }
+
+    /// Walk the list, wrapping — a list you can fall off the end of is one you
+    /// have to look at to use.
+    pub fn move_by(&mut self, by: isize) {
+        if self.shown.is_empty() {
+            return;
+        }
+        let count = self.shown.len() as isize;
+        let at = self.selected.min(self.shown.len() - 1) as isize;
+        self.selected = (at + by).rem_euclid(count) as usize;
+    }
+}
+
+/// How well `prefix` matches a name, or `None` when it does not match at all.
+///
+/// A prefix is what somebody typed towards a name they already half know, so
+/// this is not the palette's scorer with different numbers: there, a query is
+/// words picked out of a caption; here, the first letters are nearly always
+/// the first letters, and the interesting question is which of the forty names
+/// that begin the same way is meant.
+///
+/// Case is a hint until it is typed: all lower case matches anything, and a
+/// capital anywhere in what was typed means it was meant, so `str` finds
+/// `String` and `String` does not find `stringify`. Typing lower case is what
+/// everybody does when they mean to be quick, and typing a capital is nobody's
+/// accident.
+pub fn score(prefix: &str, name: &str) -> Option<i32> {
+    if prefix.is_empty() {
+        return Some(0);
+    }
+    let cased = prefix.chars().any(char::is_uppercase);
+    let mut score = 0;
+    let mut chars = name.char_indices().peekable();
+    let mut previous: Option<usize> = None;
+    let mut first = true;
+    for wanted in prefix.chars() {
+        let lower = wanted.to_lowercase().next().unwrap_or(wanted);
+        loop {
+            let (at, ch) = chars.next()?;
+            let same = match cased {
+                true => ch == wanted,
+                false => ch.to_lowercase().next().unwrap_or(ch) == lower,
+            };
+            if !same {
+                continue;
+            }
+            if ch == wanted {
+                score += 2;
+            }
+            // Running along the name rather than picking letters out of it.
+            if previous == Some(at) {
+                score += 8;
+            }
+            // Or at the start of a word, which is what `snake_case`,
+            // `kebab-case`, `Path::separated` and `camelCase` each mean by it.
+            let before = name[..at].chars().next_back();
+            let boundary = match before {
+                None => true,
+                Some(p) => {
+                    !p.is_alphanumeric() || (p.is_lowercase() && ch.is_uppercase())
+                }
+            };
+            if boundary {
+                score += 6;
+            }
+            if first && at == 0 {
+                // The name simply begins with what was typed. Worth saying
+                // loudly: it is the difference between `len` finding `len`
+                // and `len` finding `clone_from_slice`.
+                score += 16;
+            }
+            first = false;
+            score += 1;
+            previous = Some(at + ch.len_utf8());
+            break;
+        }
+    }
+    // Between two names matched the same way, the shorter one is the closer
+    // fit — and a leading underscore is a name asking not to be picked.
+    Some(score - name.chars().count() as i32 / 8 - i32::from(name.starts_with('_')) * 4)
+}
+
+/// A snippet as it arrives, flattened to text this editor can type, plus the
+/// run inside it to leave selected.
+///
+/// There are no tab stops here: they are a mode — the keyboard means something
+/// else until you leave it — and this editor has no modes. What a snippet is
+/// still worth is its *shape*, so `map(${1:f})` goes in as `map(f)` with `f`
+/// selected, and the next thing typed replaces it. The stops after the first
+/// are flattened to their defaults and left as ordinary text, which is what
+/// they would have become anyway.
+///
+/// `$0`, where the server says the caret finally belongs, wins when there is
+/// no placeholder to select — that is a snippet whose shape is "put me here",
+/// like a pair of brackets to type between.
+pub fn flatten(text: &str) -> (String, Option<(usize, usize)>) {
+    let mut out = String::new();
+    // Characters, not bytes: what comes back from here is a span for a caret.
+    let mut count = 0usize;
+    // The lowest-numbered placeholder with something to select, and `$0`.
+    let mut first: Option<(u32, usize, usize)> = None;
+    let mut zero: Option<usize> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        // An escaped dollar, backslash or brace is the character itself.
+        if ch == '\\' {
+            if let Some(next) = chars.peek().copied().filter(|c| "$\\{}".contains(*c)) {
+                chars.next();
+                out.push(next);
+                count += 1;
+                continue;
+            }
+            out.push(ch);
+            count += 1;
+            continue;
+        }
+        if ch != '$' {
+            out.push(ch);
+            count += 1;
+            continue;
+        }
+        // `$1`, a bare stop with nothing in it.
+        if chars.peek().is_some_and(|c| c.is_ascii_digit()) {
+            let mut number = 0u32;
+            while let Some(digit) = chars.peek().and_then(|c| c.to_digit(10)) {
+                number = number.saturating_mul(10).saturating_add(digit);
+                chars.next();
+            }
+            if number == 0 {
+                zero.get_or_insert(count);
+            }
+            continue;
+        }
+        // `${1}`, `${1:default}` and `${1|one,two|}`, the last of which offers
+        // a choice and is written out as the first of them.
+        if chars.peek() != Some(&'{') {
+            out.push(ch);
+            count += 1;
+            continue;
+        }
+        chars.next();
+        let mut number = 0u32;
+        let mut digits = false;
+        while let Some(digit) = chars.peek().and_then(|c| c.to_digit(10)) {
+            number = number.saturating_mul(10).saturating_add(digit);
+            digits = true;
+            chars.next();
+        }
+        if !digits {
+            // `${name}` — a variable, not a stop. Nothing here knows what
+            // `TM_FILENAME` is worth, and a name in braces is better dropped
+            // than typed out.
+            for c in chars.by_ref() {
+                if c == '}' {
+                    break;
+                }
+            }
+            continue;
+        }
+        let mut body = String::new();
+        match chars.peek() {
+            Some(':') => {
+                chars.next();
+                // Nested stops inside a default are flattened by the same
+                // rules, which is what the recursion is for.
+                let mut depth = 0usize;
+                for c in chars.by_ref() {
+                    match c {
+                        '{' => depth += 1,
+                        '}' if depth == 0 => break,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    body.push(c);
+                }
+                body = flatten(&body).0;
+            }
+            Some('|') => {
+                chars.next();
+                let mut choices = String::new();
+                while let Some(c) = chars.next() {
+                    if c == '|' {
+                        // The `}` that closes it.
+                        chars.next();
+                        break;
+                    }
+                    choices.push(c);
+                }
+                body = choices.split(',').next().unwrap_or_default().to_string();
+            }
+            _ => {
+                chars.next();
+            }
+        }
+        let start = count;
+        count += body.chars().count();
+        out.push_str(&body);
+        if number == 0 {
+            zero.get_or_insert(start);
+        } else if !body.is_empty() && first.is_none_or(|(n, _, _)| number < n) {
+            first = Some((number, start, count));
+        }
+    }
+    let select = match (first, zero) {
+        (Some((_, start, end)), _) => Some((start, end)),
+        (None, Some(at)) => Some((at, at)),
+        (None, None) => None,
+    };
+    (out, select)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What somebody typing towards a name expects to find first.
+    #[test]
+    fn a_name_that_begins_with_what_was_typed_wins() {
+        let of = |prefix: &str, name: &str| score(prefix, name).unwrap_or(i32::MIN);
+        assert!(of("len", "len") > of("len", "clone_from_slice"));
+        assert!(of("str", "String") > of("str", "as_bytes"));
+        // Word starts are how a short prefix reaches a long name.
+        assert!(of("cfs", "clone_from_slice") > of("cfs", "cfxsomething_else_entirely"));
+        assert!(of("nc", "newCount") > of("nc", "unclear"));
+        // Case typed exactly is a hint, and case typed loosely still finds it.
+        assert!(of("String", "String") > of("string", "String"));
+        assert!(score("string", "String").is_some());
+        // But a name that does not contain the letters at all is not a match,
+        // whatever the case.
+        assert!(score("String", "stringify").is_none());
+        assert!(score("zzz", "String").is_none());
+        // Nothing typed matches everything, and is the row order untouched.
+        assert_eq!(score("", "anything"), Some(0));
+        // A name asking not to be picked is not picked over one that is not.
+        assert!(of("new", "new") > of("new", "_new"));
+    }
+
+    /// A snippet is flattened to its shape, with the first stop selected.
+    #[test]
+    fn snippets_become_text_and_a_selection() {
+        assert_eq!(flatten("map(${1:f})"), ("map(f)".into(), Some((4, 5))));
+        // The lowest-numbered stop, not the first written.
+        assert_eq!(
+            flatten("${2:b} ${1:a}"),
+            ("b a".into(), Some((2, 3))),
+        );
+        // A choice is written out as the first of them.
+        assert_eq!(flatten("${1|pub,pub(crate)|} fn"), ("pub fn".into(), Some((0, 3))));
+        // With nothing to select, `$0` says where the caret goes.
+        assert_eq!(flatten("println!($0)"), ("println!()".into(), Some((9, 9))));
+        // Bare stops leave nothing behind, and an escaped dollar is a dollar.
+        assert_eq!(flatten("assert!($1)"), ("assert!()".into(), None));
+        assert_eq!(flatten("\\$$1x"), ("$x".into(), None));
+        // A variable nobody here can answer is dropped, not typed out.
+        assert_eq!(flatten("// ${TM_FILENAME}"), ("// ".into(), None));
+        // Text with nothing in it is text.
+        assert_eq!(flatten("plain"), ("plain".into(), None));
+    }
+}

@@ -1,5 +1,6 @@
 pub mod button;
 pub mod color;
+pub mod completion;
 pub mod context_menu;
 pub mod dialog;
 pub mod icon;
@@ -178,6 +179,15 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         };
         actions.extend(state.keymap.dispatch(state, ui.ctx()));
         actions.extend(dropped(ui.ctx()));
+        // A list of completions that is no longer about anything: the caret
+        // walked out of the word, the text was undone under it, the keyboard
+        // went to the sidebar or a palette opened over the top. It stopped
+        // being drawn on the frame that happened — `completions` is checked at
+        // the read, so nothing can show a stale one — and this is what stops
+        // it sitting there afterwards holding a server's whole answer.
+        if state.win().completion.is_some() && state.completions().is_none() {
+            actions.push(Action::CloseCompletion);
+        }
         actions
     };
     let theme = state.theme();

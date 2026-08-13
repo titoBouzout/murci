@@ -46,6 +46,23 @@ pub struct Lsp {
     /// through a line with the arrow keys asks about the word you stopped in
     /// rather than every word you passed through.
     pub occurrence_delay_ms: u64,
+    /// Whether a list of what could be typed opens on its own while you type,
+    /// rather than only when it is asked for by name.
+    ///
+    /// Off does not take anything away: the chord still opens the list, and
+    /// everything about it works the same. What it turns off is the *asking* —
+    /// a round trip on the character that starts a word, and another on every
+    /// character the server calls a trigger.
+    pub complete_while_typing: bool,
+    /// How many characters of a word have to be typed before that list opens
+    /// on its own. The characters the server asked to be told about — `.`,
+    /// `::` — ignore this and open it at once, which is the point of their
+    /// being triggers.
+    ///
+    /// Below two, a list opens on the first letter of every word in every
+    /// comment; much above three it opens once the word is nearly typed, which
+    /// is after it would have been any use.
+    pub complete_after_chars: usize,
     /// Whether the code in an answer is run through the formatter that
     /// language already has (rustfmt, black, prettier, gofmt…), so a signature
     /// written as one enormous line arrives broken into lines that fit.
@@ -88,6 +105,8 @@ impl Default for Lsp {
         Lsp {
             hover_delay_ms: 450,
             occurrence_delay_ms: 250,
+            complete_while_typing: true,
+            complete_after_chars: 2,
             format_code: true,
             popup_code_width: 60,
             answer_timeout_ms: 30_000,
@@ -133,6 +152,10 @@ impl Lsp {
         if self.occurrence_delay_ms > 0 {
             self.occurrence_delay_ms = self.occurrence_delay_ms.clamp(100, 5_000);
         }
+        // A list that opens on nothing typed at all is every name in the
+        // project over the top of the file; past a handful the word is
+        // finished before it appears.
+        self.complete_after_chars = self.complete_after_chars.clamp(1, 8);
         // Narrower than this a formatter produces a column of fragments.
         self.popup_code_width = self.popup_code_width.clamp(20, 400);
         // A second is not enough for a server that is still indexing, and past
@@ -158,6 +181,8 @@ impl Lsp {
 pub const DOCS: &[(&str, &str)] = &[
     ("hover_delay_ms", "How long the pointer rests on a word before the language server is asked what it is. 0 turns the hover off; the chord still asks."),
     ("occurrence_delay_ms", "How long the caret sits in a name before the server is asked where else in the file that name is used, and those places are underlined. 0 turns the underlines off."),
+    ("complete_while_typing", "Open the list of what could be typed here as you type, rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
+    ("complete_after_chars", "How many characters of a word are typed before that list opens on its own. The characters the server names as triggers — a dot, Rust's ::, a quote in a path — open it at once whatever this says."),
     ("format_code", "Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped."),
     ("popup_code_width", "How many columns code in an answer is broken to. It is what that formatter is told to fit into, and what the popup itself breaks the lines it did not reach to — a language with no formatter installed, or a fragment it refused. Prose is never broken here: a paragraph is one line and the popup wraps it at whatever width the box came to, so the two are read the way each wants to be."),
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),

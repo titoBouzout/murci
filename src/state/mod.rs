@@ -1,5 +1,6 @@
 pub mod action;
 pub mod codec;
+pub mod completion;
 pub mod derived;
 pub mod dialog;
 pub mod document;
@@ -220,6 +221,11 @@ pub struct AppState {
     pub tree_cache: crate::state::filetree::TreeCache,
     pub search: SearchState,
     pub lsp: HashMap<Language, LspStatus>,
+    /// The characters each language's server wants to be asked for
+    /// completions at, from what it said when it started. Bounded by the
+    /// languages that have a server running, and read on exactly one thing:
+    /// whether the character just typed is worth a round trip.
+    pub lsp_triggers: HashMap<Language, Vec<char>>,
 
     /// Every root folder this editor has ever been pointed at, sorted, as it
     /// stands in `folders.json`. Shared by every window: it is a list of places
@@ -628,6 +634,7 @@ impl Default for AppState {
             pending_drop: None,
             carrying: None,
             close_after_save: HashMap::new(),
+            lsp_triggers: HashMap::new(),
             asks: HashMap::new(),
             next_ask: 1,
             pending_peek: None,
@@ -4253,6 +4260,16 @@ impl AppState {
             Action::LspStatusChanged { language, status } => {
                 self.lsp.insert(language, status);
             }
+            Action::LspTriggers { language, chars } => {
+                self.lsp_triggers.insert(language, chars);
+            }
+            Action::MoveCompletion { by } => {
+                if let Some(session) = self.win_mut().completion.as_mut() {
+                    session.move_by(by);
+                }
+            }
+            Action::AcceptCompletion { index } => self.accept_completion(index, w),
+            Action::CloseCompletion => self.win_mut().completion = None,
             Action::LspServerLost { language, root, reopen } => {
                 // The server that knew about these documents is gone, so they
                 // are not announced anywhere any more — say so first, or
@@ -8138,13 +8155,21 @@ impl AppState {
         // a squiggle would be a popup nobody asked for, and "no language
         // server for Markdown" on the status line every time the caret stops
         // would be the status line saying it forever.
-        let quiet = kind == Ask::Occurrences;
+        //
+        // The other is the list of what could be typed, when it was the typing
+        // itself that asked: a letter typed into a file whose language has no
+        // server must not put a complaint on the screen or a sentence on the
+        // status line — that would be the editor answering back on every
+        // keystroke. Asked for by name it is a question like any other, and
+        // answered like one.
+        let quiet = kind == Ask::Occurrences || (kind == Ask::Complete && auto);
         // And a quiet question that cannot be asked still answers, with
         // nothing: the caret is in a word this file has no server to ask
         // about, and saying so is what stops the clock coming round and asking
         // again about the same word for as long as it rests there.
-        let nothing_here = |state: &mut AppState| {
-            state.mark_occurrences(view, doc_id, pos, Vec::new());
+        let nothing_here = |state: &mut AppState| match kind {
+            Ask::Complete => state.close_completions_of(view),
+            _ => state.mark_occurrences(view, doc_id, pos, Vec::new()),
         };
         // Every way out of here from now on is a way a squiggle would be left
         // unexplained, so each of them offers the complaint first: what the
@@ -8331,6 +8356,16 @@ impl AppState {
                     self.win_mut().palette = Some(palette);
                 }
             }
+            LspReply::Completions { items, incomplete } => {
+                self.open_completions(&ask, items, incomplete)
+            }
+            // Nothing to type: the list simply does not open, and the
+            // keystroke that asked for it stays what it was. Never the status
+            // line — a message every time a word has no completions is the
+            // status line reporting on typing.
+            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Complete => {
+                self.close_completions_of(ask.view)
+            }
             // Where else this name is used, under the name. Not a popup, not a
             // list, not the status line: it is drawn, and the only thing that
             // happens here is that the view is told where.
@@ -8462,6 +8497,349 @@ impl AppState {
         let doc = self.docs.get(editor.doc)?;
         let found = editor.occurrences.as_ref()?;
         (found.version == doc.version && Some(found.word) == self.caret_word(view)).then_some(found)
+    }
+
+    /// The list of what could be typed here, as it stands *now*.
+    ///
+    /// The one way to reach it, and checked at the read rather than thrown
+    /// away at the write, for the reason `caret_occurrences` gives: there is
+    /// then no frame in which the caret has moved and the list has not. An
+    /// arrow key, a click, an undo, a reload — none of them has to know this
+    /// exists, and all of them take it down on the frame they happen.
+    ///
+    /// The caret it is about is the primary one — the exception the third rule
+    /// asks to be argued at the site, and the same argument `caret_word`
+    /// makes: this is one question asked of a server about one position, and
+    /// which position is "where you are typing" is exactly what `primary()`
+    /// means. What is *typed* when a row is accepted goes in at every caret.
+    pub fn completions(&self) -> Option<&completion::Session> {
+        let session = self.win().completion.as_ref()?;
+        // A list belongs to the view it is being typed into, and only answers
+        // while the keyboard is there. A popup in front, the file tree, a
+        // palette, a dialog: each is its own keyboard, and a list left over
+        // behind one of them must not be what Enter means — least of all a
+        // dialog's, where Enter is answering a question (the tenth rule).
+        if self.focus() != Some(session.view)
+            || self.win().pane != Pane::Editor
+            || self.win().palette.is_some()
+            || self.win().dialog.is_some()
+        {
+            return None;
+        }
+        let view = self.views.get(&session.view)?;
+        let doc = self.docs.get(view.doc)?;
+        let live = doc.version == session.version
+            && view.cursor() == session.at
+            && !session.shown.is_empty();
+        live.then_some(session)
+    }
+
+    /// Where the list hangs from: the first character of the run it would
+    /// replace, so the names line up under what has been typed towards them.
+    pub fn completion_anchor(&self) -> Option<(TabId, usize)> {
+        let session = self.completions()?;
+        Some((session.view, session.start))
+    }
+
+    /// What a server said could be typed here, turned into the list.
+    ///
+    /// The reply has already been checked against the version it was asked
+    /// about (`lsp_reply`); what is checked here is the *caret*, which can
+    /// move without the text changing. A list of names for a word the caret
+    /// has walked out of is an answer to a question nobody is asking any more.
+    fn open_completions(
+        &mut self,
+        ask: &PendingAsk,
+        items: Vec<crate::workers::lsp::Completion>,
+        incomplete: bool,
+    ) {
+        let Some(view) = self.views.get(&ask.view) else {
+            return;
+        };
+        let doc_id = view.doc;
+        if view.cursor() != ask.anchor {
+            return;
+        }
+        let separators = self.settings().word_separators.clone();
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+        let caret = ask.anchor.min(doc.len_chars());
+        // Where the run being replaced starts. The server's own answer when it
+        // gave one, and the word the caret is in when it did not.
+        //
+        // The *first* item's range stands for all of them: the protocol lets
+        // every row name its own, and no server has ever sent a list where
+        // they disagree — while asking each of two thousand rows would be two
+        // thousand walks along a line to convert a column that is the same
+        // column every time. A row that did disagree would replace one
+        // character too many or too few, which is a wrong completion and not a
+        // broken buffer.
+        let start = items
+            .iter()
+            .find_map(|item| item.start)
+            .map(|(line, character)| doc.char_of_lsp(line, character))
+            .unwrap_or_else(|| word_at(&doc.text, caret, &separators).0)
+            .min(caret);
+        let prefix = doc.text.slice(start..caret).to_string();
+        let mut session = completion::Session {
+            view: ask.view,
+            doc: doc_id,
+            start,
+            items,
+            shown: Vec::new(),
+            selected: 0,
+            incomplete,
+            version: doc.version,
+            at: caret,
+        };
+        session.refilter(&prefix);
+        // A list with nothing in it is not a list. It is also not a message:
+        // the user is typing, and the answer to "nothing matches what you have
+        // typed" is the text they are typing.
+        self.win_mut().completion = match session.shown.is_empty() {
+            true => None,
+            false => Some(session),
+        };
+    }
+
+    /// Take down whatever list this view has up.
+    fn close_completions_of(&mut self, view: TabId) {
+        if self.win().completion.as_ref().is_some_and(|c| c.view == view) {
+            self.win_mut().completion = None;
+        }
+    }
+
+    /// What an edit means for the list: narrow it, ask again, or open one.
+    ///
+    /// Called from `edit` for every edit that changed text, which is the only
+    /// thing that can change what could be typed here. Three answers, and the
+    /// cheapest of them is the common one:
+    ///
+    /// - **A letter, with a list up:** the rows are scored against the longer
+    ///   prefix here. No round trip — that is what makes typing through a list
+    ///   cost nothing, and it is why the answer is kept whole rather than as
+    ///   the rows that matched when it arrived.
+    /// - **A trigger character, or a letter with no list up:** ask. The
+    ///   question supersedes any question already out (`lsp_query` cancels
+    ///   it), so a fast typist has one in flight, never a queue.
+    /// - **Anything else:** the list goes. A space, a bracket, a newline, a
+    ///   paste, an undo — none of them is a longer name being typed.
+    fn refresh_completions(&mut self, view: TabId, op: &EditOp, w: &Workers) {
+        // Exactly one character, and typed rather than pasted: a paste is not
+        // somebody working towards a name, and text arriving from anywhere but
+        // the keyboard has no reason to open a list over the top of it.
+        let typed = match op {
+            EditOp::Insert(text) => {
+                let mut chars = text.chars();
+                chars.next().filter(|_| chars.next().is_none())
+            }
+            _ => None,
+        };
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let doc_id = editor.doc;
+        let caret = editor.cursor();
+        let separators = self.settings().word_separators.clone();
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+        // The rope, so the borrow of `self` ends here: what follows both reads
+        // the text and takes the list down. A clone of a rope is an `Arc`
+        // bump, not a copy of the file.
+        let language = doc.language;
+        let (version, caret) = (doc.version, caret.min(doc.len_chars()));
+        let text = doc.text.clone();
+        let word = |c: char| is_word_char(c, &separators);
+        let trigger = typed.is_some_and(|c| {
+            self.lsp_triggers.get(&language).is_some_and(|chars| chars.contains(&c))
+        });
+        // The list that is up, if it is still about this view and this word.
+        // Deleting back past where it started is leaving the word it is about.
+        let open = self
+            .win()
+            .completion
+            .as_ref()
+            .is_some_and(|c| c.view == view && c.doc == doc_id && caret >= c.start);
+        if open && !trigger {
+            let start = self.win().completion.as_ref().map(|c| c.start).unwrap_or(0);
+            let prefix = text.slice(start..caret).to_string();
+            // A separator inside the prefix is the word having ended: the
+            // caret is past a bracket or a space that the list was never about.
+            if prefix.chars().any(|c| !word(c)) {
+                return self.close_completions_of(view);
+            }
+            // The server said its list was partial, so a longer prefix is a
+            // different list and only it knows what is in it.
+            if self.win().completion.as_ref().is_some_and(|c| c.incomplete) {
+                return self.lsp_query(view, Ask::Complete, None, false, true, w);
+            }
+            if let Some(session) = self.win_mut().completion.as_mut() {
+                session.refilter(&prefix);
+                session.version = version;
+                session.at = caret;
+            }
+            // Narrowed to nothing: the word being typed is not one the server
+            // offered, and a list of no rows would hang there saying so.
+            if self.win().completion.as_ref().is_some_and(|c| c.shown.is_empty()) {
+                self.close_completions_of(view);
+            }
+            return;
+        }
+        self.close_completions_of(view);
+        if !self.lsp_settings.complete_while_typing {
+            return;
+        }
+        // A character the server asked to hear about (`.`, `::`), or a letter
+        // being typed into a word. Not the first letter of every word in a
+        // comment: the run has to reach the minimum, which is what stops a
+        // list opening on every `a` and `I`.
+        let letters = match typed.is_some_and(word) {
+            true => caret - word_at(&text, caret, &separators).0,
+            false => 0,
+        };
+        if trigger || letters >= self.lsp_settings.complete_after_chars.max(1) {
+            self.lsp_query(view, Ask::Complete, None, false, true, w);
+        }
+    }
+
+    /// Type the row in force, at every caret.
+    ///
+    /// The third rule, and the reason this is not `set_carets` followed by an
+    /// insert: a completion is a thing being typed, and everything being typed
+    /// goes in everywhere something is being typed. What the list was *asked*
+    /// about is the primary caret — one question, one round trip — and what it
+    /// answers with lands at all of them.
+    ///
+    /// It is one undo step, whatever it took: the name, the run it replaced at
+    /// each caret, and the `use` line an auto-import brought with it. Ctrl+Z
+    /// after accepting a completion has to be the completion, not the import
+    /// with the name left behind.
+    fn accept_completion(&mut self, index: Option<usize>, w: &Workers) {
+        let Some(session) = self.completions() else {
+            return;
+        };
+        let view = session.view;
+        let doc_id = session.doc;
+        let at = session.at;
+        let back = at.saturating_sub(session.start);
+        let item = match index {
+            Some(row) => session.shown.get(row).and_then(|i| session.items.get(*i as usize)),
+            None => session.item(),
+        };
+        let Some(item) = item else {
+            return;
+        };
+        // A snippet is flattened to its shape, with the first placeholder left
+        // selected so the next thing typed replaces it: there are no tab stops
+        // here, and `state::completion::flatten` says why.
+        let (text, select) = match item.snippet {
+            true => completion::flatten(&item.insert),
+            false => (item.insert.clone(), None),
+        };
+        let extra = item.extra.clone();
+        let separators = self.settings().word_separators.clone();
+        let Some(document) = self.docs.get(doc_id) else {
+            return;
+        };
+        if document.read_only {
+            return;
+        }
+        let before: Vec<Caret> = match self.views.get(&view) {
+            Some(editor) => editor.carets().to_vec(),
+            None => return,
+        };
+        // What each caret replaces: the run it has typed towards the name.
+        //
+        // The primary caret takes the server at its word — `back` is the range
+        // it named. Every other caret takes the shorter of that and the word
+        // it is actually standing in, so a completion accepted at ten carets
+        // can only ever replace less than it was asked to, never eat text at
+        // nine of them that nobody was typing over.
+        let targets: Vec<(usize, usize)> = before
+            .iter()
+            .map(|caret| {
+                let (start, end) = caret.range();
+                let run = start - word_at(&document.text, start, &separators).0;
+                let back = match start == at {
+                    true => back,
+                    false => back.min(run),
+                };
+                (start - back, end)
+            })
+            .collect();
+        // The edits the server wants elsewhere in the file — the `use` line an
+        // auto-import needs. In its own coordinates, resolved against the text
+        // as it stands now rather than against the version they were computed
+        // for: the only thing typed since is the word at the caret, which
+        // cannot move a line or a column above it, and a line and a column is
+        // what these are written in. One that would land inside what a caret
+        // is replacing is dropped — two edits over the same run is a mangled
+        // buffer, and this side is the one the user is looking at.
+        let mut ranges: Vec<(usize, usize, String)> = extra
+            .iter()
+            .map(|(span, text)| {
+                let start = document.char_of_lsp(span.line, span.character);
+                let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
+                (start, end, text.clone())
+            })
+            .filter(|(start, end, _)| !targets.iter().any(|(a, b)| start < b && a < end))
+            .collect();
+        ranges.extend(targets.iter().map(|(a, b)| (*a, *b, text.clone())));
+        ranges.sort_by_key(|(start, _, _)| *start);
+        let mut edits: Vec<Edit> = ranges
+            .iter()
+            .map(|(start, end, text)| Edit {
+                start: *start,
+                removed: document.text.slice(*start..*end).to_string(),
+                inserted: text.clone(),
+            })
+            .filter(|edit| edit.removed != edit.inserted)
+            .collect();
+        // Bottom-up from here on, which is the order they are applied in and
+        // therefore the order they are recorded in — an undo runs the inverses
+        // backwards. It is also the order `map_position` wants: it walks the
+        // list applying each edit's shift, so a position must meet the edits
+        // *below* it before the ones above have moved it.
+        edits.reverse();
+        self.win_mut().completion = None;
+        if edits.is_empty() {
+            return;
+        }
+        let Some(document) = self.docs.get_mut(doc_id) else {
+            return;
+        };
+        for edit in &edits {
+            document.apply_edit(edit);
+        }
+        // Where each caret ends up: after what it just typed, or around the
+        // placeholder inside it. `map_position` is what moves the carets that
+        // an import above them pushed down.
+        let inserted = text.chars().count();
+        let after: Vec<Caret> = before
+            .iter()
+            .zip(&targets)
+            .map(|(caret, (start, _))| {
+                let start = document::map_position(*start, &edits);
+                let (anchor, cursor) = match select {
+                    Some((from, to)) if to <= inserted => (start + from, start + to),
+                    _ => (start + inserted, start + inserted),
+                };
+                Caret { anchor, cursor, goal_col: None, primary: caret.primary }
+            })
+            .collect();
+        if let Some(editor) = self.views.get_mut(&view) {
+            editor.set_carets(after.clone());
+        }
+        self.follow_edits(view, doc_id, &edits);
+        self.record(
+            doc_id,
+            Transaction::new(Carets::Of(view, before, after), edits),
+            history::Grouping::Alone,
+        );
+        self.request_highlight(doc_id, w);
+        self.notify_lsp_change(doc_id, w);
     }
 
     /// The complaint at a position on its own, as the popup a hover is.
@@ -9623,6 +10001,13 @@ impl AppState {
             if window.report.is_some_and(|r| r.view == id) {
                 window.report = None;
             }
+            // And so does a list of what could be typed into it. It draws
+            // nothing once the view is gone — `completions` looks the view up
+            // — but it would sit there holding a server's whole answer until
+            // something else opened one.
+            if window.completion.as_ref().is_some_and(|c| c.view == id) {
+                window.completion = None;
+            }
         }
         if self.views.values().any(|v| v.doc == view.doc) {
             return;
@@ -10441,6 +10826,10 @@ impl AppState {
 
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
+        // And what the text now is may be a longer name being typed towards a
+        // list that is already up, or the `.` that opens one. Last, because it
+        // asks about the text as it stands after the edit.
+        self.refresh_completions(tab, &op, w);
     }
 
     /// Open the wheel on the colour at a character.
@@ -20203,6 +20592,216 @@ mod tests {
         state.settings_mut().scroll_past_end = true;
         state.apply(Action::Scroll { tab, dx: 0.0, dy: 9_999.0 }, &w);
         assert_eq!(state.views[&tab].scroll_y, 100.0);
+    }
+
+    /// A completion is typed at every caret, replaces what was typed towards
+    /// it, and is one thing to undo — the name, every run it went in place of,
+    /// and the import that came with it.
+    #[test]
+    fn a_completion_is_typed_at_every_caret() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("use std;
+fn main() { pri
+  let x = pri;
+}
+");
+        state.docs[doc].version += 1;
+        let was = state.docs[doc].text.to_string();
+        // Two carets, each having typed `pri`.
+        let first = was.find("pri").unwrap();
+        let second = was.rfind("pri").unwrap();
+        let caret = |at: usize, primary: bool| Caret {
+            anchor: at + 3,
+            cursor: at + 3,
+            goal_col: None,
+            primary,
+        };
+        state.views.get_mut(&tab).unwrap().set_carets(vec![
+            caret(first, true),
+            caret(second, false),
+        ]);
+        let at = first + 3;
+
+        let request = complete(&mut state, tab, at);
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Completions {
+                    items: vec![
+                        // With the import it needs, which is what a server
+                        // sends as `additionalTextEdits`.
+                        crate::workers::lsp::Completion {
+                            extra: vec![(
+                                crate::workers::lsp::Span {
+                                    line: 0,
+                                    character: 0,
+                                    end_line: 0,
+                                    end_character: 0,
+                                },
+                                "use std::io;\n".to_string(),
+                            )],
+                            ..completion("println!", "println!(${1:x})")
+                        },
+                        completion("print!", "print!(${1:x})"),
+                    ],
+                    incomplete: false,
+                },
+            },
+            &w,
+        );
+        let session = state.completions().expect("a list");
+        assert_eq!(session.shown.len(), 2, "both match `pri`");
+        // The shorter of two names that begin the same way is the closer fit.
+        assert_eq!(session.item().map(|i| i.label.as_str()), Some("print!"));
+        assert_eq!(session.start, at - 3, "back to the start of what was typed");
+
+        // The one that is not first, taken from the keyboard.
+        state.apply(Action::MoveCompletion { by: 1 }, &w);
+        assert_eq!(
+            state.completions().and_then(|s| s.item()).map(|i| i.label.as_str()),
+            Some("println!")
+        );
+        state.apply(Action::AcceptCompletion { index: None }, &w);
+        let now = state.docs[doc].text.to_string();
+        assert!(now.starts_with("use std::io;\nuse std;"), "the import came with it: {now}");
+        assert!(now.contains("fn main() { println!(x)"), "{now}");
+        assert!(now.contains("let x = println!(x);"), "at the other caret too: {now}");
+        assert!(state.completions().is_none(), "and the list is done with");
+        // The placeholder is left selected at every caret, so the next thing
+        // typed replaces it rather than joining it.
+        let carets = state.views[&tab].carets().to_vec();
+        assert_eq!(carets.len(), 2);
+        for caret in &carets {
+            let (start, end) = caret.range();
+            assert_eq!(state.docs[doc].text.slice(start..end).to_string(), "x");
+        }
+
+        // One press takes the whole of it back.
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(state.docs[doc].text.to_string(), was);
+    }
+
+    /// Typing narrows the list where it stands. No question is asked — that is
+    /// what makes typing through a list free — and a word the list has nothing
+    /// for takes it down rather than leaving an empty box on the screen.
+    #[test]
+    fn typing_narrows_the_list_without_asking_again() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        state.docs[doc].text = Rope::from_str("fn main() { pr
+");
+        state.docs[doc].version += 1;
+        let at = state.docs[doc].text.to_string().find("pr").unwrap() + 2;
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret {
+            anchor: at,
+            cursor: at,
+            goal_col: None,
+            primary: true,
+        }]);
+
+        let request = complete(&mut state, tab, at);
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Completions {
+                    items: vec![
+                        completion("println!", "println!"),
+                        completion("proc_macro", "proc_macro"),
+                    ],
+                    incomplete: false,
+                },
+            },
+            &w,
+        );
+        assert_eq!(state.completions().map(|s| s.shown.len()), Some(2));
+        let asked = state.asks.len();
+
+        state.apply(Action::Edit { tab, op: EditOp::Insert("i".into()) }, &w);
+        assert_eq!(state.completions().map(|s| s.shown.len()), Some(1), "`pri` is one of them");
+        assert_eq!(state.asks.len(), asked, "and nothing was asked to find that out");
+
+        // A letter none of them has: the list is not an empty box, it is gone.
+        state.apply(Action::Edit { tab, op: EditOp::Insert("z".into()) }, &w);
+        assert!(state.completions().is_none());
+    }
+
+    /// The list is about the word the caret is in. Move the caret and it is
+    /// about nothing — checked at the read, so there is no frame in which the
+    /// caret has moved and the list has not.
+    #[test]
+    fn a_list_is_dropped_the_moment_the_caret_leaves() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let at = state.docs[doc].text.to_string().find("main").unwrap() + 4;
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret {
+            anchor: at,
+            cursor: at,
+            goal_col: None,
+            primary: true,
+        }]);
+        let request = complete(&mut state, tab, at);
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Completions {
+                    items: vec![completion("main", "main")],
+                    incomplete: false,
+                },
+            },
+            &w,
+        );
+        assert!(state.completions().is_some());
+
+        // The caret moves without the text changing, which no edit reports.
+        state.views.get_mut(&tab).unwrap().set_carets(vec![Caret {
+            anchor: 0,
+            cursor: 0,
+            goal_col: None,
+            primary: true,
+        }]);
+        assert!(state.completions().is_none(), "about a word nobody is in");
+        // And the keys it claims go back to being the editor's on that frame.
+        let next = crate::keymap::Command::CompletionMove { by: 1 };
+        assert!(next.to_action(&state).is_none());
+    }
+
+    /// One row, as a server sends it.
+    fn completion(label: &str, insert: &str) -> crate::workers::lsp::Completion {
+        crate::workers::lsp::Completion {
+            label: label.to_string(),
+            detail: String::new(),
+            kind: 3,
+            snippet: insert.contains("${"),
+            insert: insert.to_string(),
+            filter: label.to_string(),
+            sort: label.to_string(),
+            deprecated: false,
+            start: None,
+            extra: Vec::new(),
+            preselect: false,
+        }
+    }
+
+    /// A question about what could be typed at `at`, as `lsp_query` files one.
+    fn complete(state: &mut AppState, view: TabId, at: usize) -> u64 {
+        let doc = state.views[&view].doc;
+        let request = state.next_ask;
+        state.next_ask += 1;
+        state.asks.insert(
+            request,
+            PendingAsk {
+                kind: Ask::Complete,
+                view,
+                anchor: at,
+                doc,
+                version: state.docs[doc].version,
+                peek: false,
+                auto: true,
+                formatted: true,
+            },
+        );
+        request
     }
 
     fn ask(state: &mut AppState, view: TabId, kind: Ask, peek: bool) -> u64 {

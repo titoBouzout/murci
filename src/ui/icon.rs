@@ -212,6 +212,47 @@ pub fn symbol(kind: u32) -> (&'static str, &'static str) {
     }
 }
 
+/// The same, for a row of the completion list: what to draw beside a name the
+/// server offered, and what colour to draw it in.
+///
+/// A second table rather than a second use of [`symbol`] because the protocol
+/// numbers these differently — `12` is a function in a symbol list and a
+/// *value* here — and a mapping that was one number out would put a variable's
+/// mark beside every function in the file with nothing to show it was wrong.
+/// The glyphs and the scopes are the same vocabulary, so the two lists read
+/// alike wherever they name the same kind of thing.
+pub fn completion(kind: u32) -> (&'static str, &'static str) {
+    const PLAIN: &str = "";
+    match kind {
+        1 => ("\u{e262}", PLAIN),                        // Text        text_fields
+        2 => ("\u{e24a}", "entity.name.function"),       // Method      functions
+        3 => ("\u{e24a}", "entity.name.function"),       // Function
+        4 => ("\u{e24a}", "entity.name.type"),           // Constructor
+        5 => ("\u{e893}", "variable.other.member"),      // Field       label
+        6 => ("\u{e86f}", "variable"),                   // Variable    code
+        7 => ("\u{e72c}", "entity.name.type"),           // Class       category
+        8 => ("\u{e87b}", "entity.name.type"),           // Interface   extension
+        9 => ("\u{e8f0}", "entity.name.namespace"),      // Module      view_module
+        10 => ("\u{e893}", "variable.other.member"),     // Property
+        11 => ("\u{e400}", "constant.numeric"),          // Unit        looks_one
+        12 => ("\u{e899}", "constant"),                  // Value       lock
+        13 => ("\u{e896}", "entity.name.type"),          // Enum        list
+        14 => ("\u{e8b8}", "keyword"),                   // Keyword     settings
+        15 => ("\u{e14f}", "string"),                    // Snippet     content_paste
+        16 => ("\u{e40a}", "constant"),                  // Color       palette
+        17 => (FILE, PLAIN),                              // File
+        18 => ("\u{e157}", "entity.name.namespace"),     // Reference   link
+        19 => (FOLDER, "entity.name.namespace"),          // Folder
+        20 => ("\u{e893}", "constant"),                  // EnumMember
+        21 => ("\u{e899}", "constant"),                  // Constant
+        22 => ("\u{e72c}", "entity.name.type"),          // Struct
+        23 => ("\u{e87b}", "entity.name.function"),      // Event
+        24 => ("\u{e8b8}", "keyword.operator"),          // Operator
+        25 => ("\u{e86f}", "entity.name.type"),          // TypeParameter
+        _ => ("\u{e893}", PLAIN),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The application icon, for the windows themselves.
 // ---------------------------------------------------------------------------

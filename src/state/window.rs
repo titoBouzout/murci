@@ -124,6 +124,14 @@ pub struct Window {
     /// time, like the dialog: it is opened by pointing at a mark, and pointing
     /// at another one is asking about that one instead.
     pub report: Option<Report>,
+    /// What could be typed where the caret is, while the list is up. One at a
+    /// time, like the report and the wheel: it belongs to the caret being
+    /// typed at, and there is only ever one of those being typed at.
+    ///
+    /// Per window rather than per view because it is a thing on the screen —
+    /// the other window's list is not this window's business, and a view that
+    /// stops being looked at should not keep one alive behind a tab.
+    pub completion: Option<crate::state::completion::Session>,
     /// The colour wheel, while one is open over this window. One at a time,
     /// like the report and for the same reason: it is opened by pointing at a
     /// value, and pointing at another one is asking about that one.
@@ -218,6 +226,7 @@ impl Window {
             palette: None,
             dialog: None,
             report: None,
+            completion: None,
             picker: None,
             marked_symbol: None,
             pane: Pane::default(),

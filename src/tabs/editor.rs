@@ -2302,6 +2302,19 @@ fn draw(
         actions.extend(crate::ui::color::show(state, ui, &pick, anchor));
     }
 
+    // And the list of what could be typed, which hangs off the first character
+    // of the word being typed rather than off the caret: the names stand under
+    // what is being typed towards them. Drawn from here for the same reason
+    // everything else here is — this is where a character's place on screen is
+    // known — and only in the view it belongs to.
+    if let Some((_, start)) = state.completion_anchor().filter(|(v, _)| *v == tab) {
+        let caret = layout
+            .caret(&m, start.min(doc.len_chars()))
+            .map(|(index, x)| (x, top + index as f32 * row_h - frac * row_h));
+        let anchor = crate::ui::popup::anchor_at(rect, gutter_w, caret, row_h);
+        actions.extend(crate::ui::completion::show(state, ui, tab, anchor, row_h));
+    }
+
     if let Some(report) = state.win().report.filter(|r| r.view == tab) {
         if let Some(correction) = doc.correction_at(report.at) {
             let caret = layout
