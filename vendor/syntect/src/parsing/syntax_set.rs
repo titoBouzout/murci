@@ -2472,6 +2472,67 @@ mod tests {
         assert!(ss.find_syntax_by_name("Orphan").is_some());
     }
 
+    /// A refused `extends` leaves a syntax that can still be parsed.
+    ///
+    /// The missing-parent path already ensures `main` and `__start` exist,
+    /// with a comment saying why: `ParseState::new` would panic otherwise. The
+    /// other two refusals — a version mismatch, and parents deriving from
+    /// different base syntaxes — did not go through it, so a definition that is
+    /// *nothing but* an `extends` reached the set with no contexts at all and
+    /// the first line parsed with it took the process down.
+    ///
+    /// It is a file a user writes: two lines extending a shipped `version: 2`
+    /// syntax without repeating the version. Nothing in a curated package set
+    /// can reach it.
+    #[test]
+    fn extends_refused_for_a_version_mismatch_still_parses() {
+        let base = SyntaxDefinition::load_from_str(
+            r#"
+            name: BaseV2
+            scope: source.basev2
+            file_extensions: [basev2]
+            version: 2
+            contexts:
+              main:
+                - match: 'x'
+                  scope: keyword.base
+            "#,
+            true,
+            None,
+        )
+        .unwrap();
+        // Version 1 by omission, and nothing of its own — every context it has
+        // would have come from the parent.
+        let child = SyntaxDefinition::load_from_str(
+            r#"
+            name: ChildV1
+            scope: source.childv1
+            file_extensions: [childv1]
+            extends: BaseV2.sublime-syntax
+            "#,
+            true,
+            None,
+        )
+        .unwrap();
+
+        let mut builder = SyntaxSetBuilder::new();
+        builder.add(base);
+        builder.add(child);
+        let ss = builder.build();
+
+        let syntax = ss
+            .syntaxes()
+            .iter()
+            .find(|s| s.name == "ChildV1")
+            .expect("the child is in the set");
+        // Parses rather than panicking in `ParseState::new`, which is the
+        // whole of it.
+        let mut parse_state = ParseState::new(syntax);
+        parse_state.parse_line("x\n", &ss).expect("parse failed");
+        // And hidden, as the missing-parent case already does: it colours
+        // nothing, so it should not be offered by name or by extension.
+        assert!(syntax.hidden, "a syntax whose extends was refused is not hidden");
+    }
     #[test]
     fn extends_multiple_parents_must_share_common_base() {
         // Per Sublime docs: all parents in `extends` list must derive from the same base syntax.
@@ -3265,7 +3326,13 @@ mod tests {
             clear_ops
         );
 
-        // v1: both ctx_a and ctx_b apply their clear_scopes — two Clear ops
+        // v1 is not the same rule, which this test used to assert: a version 1
+        // `push:` of several contexts clears their `clear_scopes` *added up*,
+        // once, before either `meta_scope`. Compatibility, "Multiple Target
+        // Push Actions with `clear_scopes`", and ST 4206 answers that way — the
+        // trigger token sees the sum in force, and the column after it sees
+        // version 2's interleaving, which is why the summed clear is put back
+        // and the per-context ones applied in the non-initial phase.
         let v1_syntax = SyntaxDefinition::load_from_str(
             r#"
             name: V1MultiClear
@@ -3307,11 +3374,24 @@ mod tests {
             .filter(|(_, op)| matches!(op, ScopeStackOp::Clear(_)))
             .collect();
 
-        // v1: both ctx_a's clear_scopes and ctx_b's clear_scopes should produce TWO Clear ops
+        let v1_clears: Vec<_> = ops2
+            .iter()
+            .filter_map(|(_, op)| match op {
+                ScopeStackOp::Clear(a) => Some(*a),
+                _ => None,
+            })
+            .collect();
+
+        // The sum first, for the trigger token, then the interleaved pair the
+        // text after it is under.
         assert_eq!(
-            v1_clear_ops.len(),
-            2,
-            "v1: push [ctx_a, ctx_b] should produce TWO Clear ops (one per context); \
+            v1_clears,
+            vec![
+                ClearAmount::TopN(3),
+                ClearAmount::TopN(1),
+                ClearAmount::TopN(2)
+            ],
+            "v1: push [ctx_a(1), ctx_b(2)] clears the sum for its trigger alone; \
              got: {:?}",
             v1_clear_ops
         );
@@ -3636,6 +3716,50 @@ mod tests {
     }
 
     #[cfg(feature = "yaml-load")]
+    #[cfg(feature = "yaml-load")]
+    /// A path that two definitions answer for resolves to the last of them,
+    /// which is what every other lookup here does.
+    ///
+    /// One builder holding two copies of a package is the supported way to let
+    /// a user's `Packages` override the one that shipped: `add_from_folder` is
+    /// called twice and the second copy wins everywhere else. Taking the first
+    /// match here made a syntax with two parents resolve one of them out of each
+    /// copy, which the "parents derive from different base syntaxes" check then
+    /// refuses — so the child inherits nothing at all.
+    #[test]
+    fn find_parent_index_takes_the_last_definition_at_a_path() {
+        let syntax = |name: &str, scope: &str| SyntaxDefinition {
+            name: name.to_string(),
+            file_extensions: vec![],
+            scope: Scope::new(scope).unwrap(),
+            first_line_match: None,
+            hidden: false,
+            variables: HashMap::new(),
+            contexts: HashMap::new(),
+            extends: vec![],
+            version: 1,
+        };
+        // The same package twice, as a second `add_from_folder` leaves it.
+        let syntax_definitions = vec![syntax("JSX", "source.jsx"), syntax("JSX", "source.jsx")];
+        let path_syntaxes = vec![
+            ("Packages/JavaScript/JSX.sublime-syntax".to_string(), 0usize),
+            ("User/Packages/JavaScript/JSX.sublime-syntax".to_string(), 1usize),
+        ];
+        let mut name_to_index = HashMap::new();
+        name_to_index.insert("JSX".to_string(), 1);
+
+        let result = SyntaxSetBuilder::find_parent_index(
+            "JSX.sublime-syntax",
+            &path_syntaxes,
+            &syntax_definitions,
+            &name_to_index,
+        );
+        assert_eq!(
+            result,
+            Some(1),
+            "the path lookup disagreed with the name lookup about which copy answers"
+        );
+    }
     #[test]
     fn find_parent_index_resolves_relative_paths() {
         // Simulates a syntax loaded from "Packages/Test/syntaxes/Child.sublime-syntax"

@@ -3488,14 +3488,21 @@ mod tests {
             ]
         );
 
+        // The embedded SQL arrives with *one* scope of its own, not the chain of
+        // its ancestors': `SQL (Basic)` extends `SQL (MySQL)` extends `SQL`, and
+        // a child that inherits `main` used to keep every parent's file scope in
+        // front of its own — `source.sql source.sql.mysql source.sql.basic`,
+        // where Sublime Text pushes the child's alone. See the
+        // `add_initial_contexts` regeneration in `resolve_extends`.
+        //
+        // Here that is also why nothing of the guest's is left: this is a
+        // version 2 `embed_scope`, which *replaces* the embedded syntax's own
+        // scope. Replacing one atom of three left two behind.
         assert_eq!(
             ops(&mut state, "wow", ss),
             vec![
                 (0, Push(Scope::new("meta.string.heredoc.ruby").unwrap())),
                 (0, Push(Scope::new("source.sql.embedded.ruby").unwrap()),),
-                (0, Push(Scope::new("source.sql").unwrap())),
-                (0, Push(Scope::new("source.sql.mysql").unwrap())),
-                (0, Push(Scope::new("source.sql.basic").unwrap())),
                 (0, Push(Scope::new("meta.column-name.sql").unwrap())),
                 (3, Pop(1)),
             ]
@@ -3504,7 +3511,7 @@ mod tests {
         assert_eq!(
             ops(&mut state, "SQL", ss),
             vec![
-                (0, Pop(4)),
+                (0, Pop(1)),
                 (0, Pop(1)),
                 (0, Push(Scope::new("meta.string.heredoc.ruby").unwrap())),
                 (0, Push(Scope::new("meta.tag.heredoc.ruby").unwrap())),
@@ -5781,7 +5788,7 @@ contexts:
             "expected exactly one replayed line, got {:?}",
             out2.replayed
         );
-        let has_fallback = out2.replayed[0].iter().any(|(_, op)| {
+        let has_fallback = out2.replayed[0].1.iter().any(|(_, op)| {
             matches!(op, ScopeStackOp::Push(s) if format!("{:?}", s).contains("fallback.content"))
         });
         assert!(
@@ -5790,7 +5797,7 @@ contexts:
             out2.replayed[0]
         );
         // The try.word scope must NOT appear in the replayed ops.
-        let has_try_word = out2.replayed[0].iter().any(|(_, op)| {
+        let has_try_word = out2.replayed[0].1.iter().any(|(_, op)| {
             matches!(op, ScopeStackOp::Push(s) if format!("{:?}", s).contains("try.word"))
         });
         assert!(
@@ -5872,7 +5879,7 @@ contexts:
         // The replayed ops for line 1 must still push prefix.word at col 0
         // (from prefix_ops, emitted pre-branch), not overwrite with
         // fallback.content.
-        let replayed_has_prefix = out2.replayed[0].iter().any(|(_, op)| {
+        let replayed_has_prefix = out2.replayed[0].1.iter().any(|(_, op)| {
             matches!(op, ScopeStackOp::Push(s) if format!("{:?}", s).contains("prefix.word"))
         });
         assert!(
@@ -5881,7 +5888,7 @@ contexts:
             out2.replayed[0]
         );
         // fallback.content should appear for the post-TRY remainder.
-        let replayed_has_fallback = out2.replayed[0].iter().any(|(_, op)| {
+        let replayed_has_fallback = out2.replayed[0].1.iter().any(|(_, op)| {
             matches!(op, ScopeStackOp::Push(s) if format!("{:?}", s).contains("fallback.content"))
         });
         assert!(
@@ -6004,7 +6011,7 @@ contexts:
             "expected no warnings at the 128-line boundary, got: {:?}",
             all_warnings
         );
-        let has_fallback = out_fail.replayed[0].iter().any(|(_, op)| {
+        let has_fallback = out_fail.replayed[0].1.iter().any(|(_, op)| {
             matches!(op, ScopeStackOp::Push(s) if format!("{:?}", s).contains("fallback.content"))
         });
         assert!(
@@ -6258,6 +6265,399 @@ contexts:
         );
     }
 
+    /// A `fail` naming a branch point nobody opened is an ordinary rule: its
+    /// text is consumed, its `scope` applies, and the line carries on.
+    ///
+    /// The reference: "If a `fail` action specifies a `branch_point` that was
+    /// never pushed on the stack, or has already been popped off of it, it will
+    /// have no effect." It is the *action* that has no effect.
+    ///
+    /// `handle_fail` answered an unresolvable name with `Ok(false)`, which is
+    /// what `parse_next_token` returns to mean *stop parsing this line*, so
+    /// everything after the match came out unscoped. CSS has such a rule —
+    /// `- match: ';' fail: property-or-selector` — reachable outside any branch.
+    #[test]
+    fn fail_for_a_branch_point_nobody_opened_has_no_effect() {
+        let syntax_str = r#"
+name: StrayFail
+scope: source.stray-fail
+contexts:
+  main:
+    - match: 'a'
+      scope: keyword.a
+    - match: ';'
+      scope: punctuation.semi
+      fail: nobody
+    - match: 'b'
+      scope: keyword.b
+"#;
+        let syntax = SyntaxDefinition::load_from_str(syntax_str, true, None).unwrap();
+        let ss = link(syntax);
+        let mut state = ParseState::new(&ss.syntaxes()[0]);
+        let states = stack_states(ops(&mut state, "a;b\n", &ss));
+        assert!(
+            states.iter().any(|s| s.contains("punctuation.semi")),
+            "the rule's own scope was dropped: {:?}",
+            states
+        );
+        assert!(
+            states.iter().any(|s| s.contains("keyword.b")),
+            "the rest of the line after the stray fail was never parsed: {:?}",
+            states
+        );
+    }
+    /// Version 1: a capture that begins before the last one that applied gets
+    /// no scope. Version 2 applies all of them.
+    ///
+    /// Compatibility, "Regex Capture Group Order". The documentation states the
+    /// result the wrong way round — its example is `(?:(x)|(y))+` over `yx` and
+    /// it says the `x` loses its scope, where ST 4206 drops the `y` and keeps
+    /// the `x` — so this is asked of the application, not read. The rule is a
+    /// cursor over the groups in capture-index order, and the cursor is the
+    /// last applied group's *start*: against its end, `((a)b)` would lose its
+    /// inner capture, which is most captures in most definitions, and ST keeps
+    /// it.
+    #[test]
+    fn version_1_capture_that_goes_backwards_gets_no_scope() {
+        fn pushed(version: u32, body: &str, line: &str) -> Vec<String> {
+            let syntax_str = format!(
+                "name: Ver\nscope: source.ver\nversion: {}\ncontexts:\n{}",
+                version, body
+            );
+            let syntax = SyntaxDefinition::load_from_str(&syntax_str, true, None).unwrap();
+            let ss = link(syntax);
+            let mut state = ParseState::new(&ss.syntaxes()[0]);
+            let mut names = Vec::new();
+            for (_, op) in ops(&mut state, line, &ss) {
+                if let ScopeStackOp::Push(scope) = op {
+                    names.push(format!("{:?}", scope));
+                }
+            }
+            names
+        }
+
+        let alternating = "  main:\n    - match: '(?:(x)|(y))+'\n      captures:\n        1: identifier.x\n        2: identifier.y\n";
+        let v1 = pushed(1, alternating, "yx\n");
+        assert!(
+            v1.iter().any(|s| s.contains("identifier.x")),
+            "the group that moved forward lost its scope: {:?}",
+            v1
+        );
+        assert!(
+            !v1.iter().any(|s| s.contains("identifier.y")),
+            "the group that begins behind the cursor was still scoped: {:?}",
+            v1
+        );
+        let v2 = pushed(2, alternating, "yx\n");
+        assert!(
+            v2.iter().any(|s| s.contains("identifier.x")) && v2.iter().any(|s| s.contains("identifier.y")),
+            "version 2 applies both: {:?}",
+            v2
+        );
+
+        // The cursor is carried from group to group: `c` at column 0 is dropped
+        // after groups 1 and 2 have applied at columns 1 and 2.
+        let three = "  main:\n    - match: '(?:(a)|(b)|(c))+'\n      captures:\n        1: identifier.a\n        2: identifier.b\n        3: identifier.c\n";
+        let v1 = pushed(1, three, "cab\n");
+        assert!(
+            v1.iter().any(|s| s.contains("identifier.a")) && v1.iter().any(|s| s.contains("identifier.b")),
+            "{:?}",
+            v1
+        );
+        assert!(
+            !v1.iter().any(|s| s.contains("identifier.c")),
+            "the cursor was not carried past the group before: {:?}",
+            v1
+        );
+
+        // And a nested capture is not a step backwards, at either version.
+        let nested = "  main:\n    - match: '((a)b)'\n      captures:\n        1: outer.one\n        2: inner.two\n";
+        let v1 = pushed(1, nested, "ab\n");
+        assert!(
+            v1.iter().any(|s| s.contains("inner.two")),
+            "nesting is not what the gate is about: {:?}",
+            v1
+        );
+        assert_eq!(v1, pushed(2, nested, "ab\n"));
+    }
+    /// A version 1 `push:` of several contexts clears their `clear_scopes`
+    /// added up, for the trigger token and for nothing after it.
+    ///
+    /// Compatibility, "Multiple Target Push Actions with `clear_scopes`", with
+    /// the documentation's own example. Both phases are asserted because they
+    /// disagree, and ST 4206 says so: the trigger sees the sum applied before
+    /// either `meta_scope`, and the column after it sees version 2's
+    /// interleaving. Getting only the first half right leaves every line after
+    /// the push inside a scope the file had cleared.
+    #[test]
+    fn version_1_push_clears_the_sum_for_its_trigger_alone() {
+        fn columns(version: u32, line: &str) -> Vec<String> {
+            let syntax_str = format!(
+                r#"
+name: Ver
+scope: source.lang
+version: {}
+contexts:
+  main:
+    - meta_content_scope: meta.main
+    - match: '[a-zA-Z0-9]+\b'
+      scope: identifier
+      push:
+        - context2
+        - context3
+  context2:
+    - meta_scope: meta.ctx2
+    - clear_scopes: 1
+  context3:
+    - meta_scope: meta.ctx3
+    - clear_scopes: 1
+    - match: \n
+      pop: true
+"#,
+                version
+            );
+            let syntax = SyntaxDefinition::load_from_str(&syntax_str, true, None).unwrap();
+            let ss = link(syntax);
+            let mut state = ParseState::new(&ss.syntaxes()[0]);
+            let line_ops = ops(&mut state, line, &ss);
+            let mut out = Vec::new();
+            let mut stack = ScopeStack::new();
+            let mut iter = line_ops.into_iter().peekable();
+            let text = line.trim_end_matches('\n');
+            for column in 0..=text.len() {
+                while iter.peek().is_some_and(|(at, _)| *at <= column) {
+                    let (_, op) = iter.next().unwrap();
+                    stack.apply(&op).unwrap();
+                }
+                out.push(
+                    stack
+                        .as_slice()
+                        .iter()
+                        .map(|s| s.build_string())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
+            out
+        }
+
+        let one = columns(1, "abc 1\n");
+        assert_eq!(
+            one[0], "meta.ctx2 meta.ctx3 identifier",
+            "the two clears were not added up and applied before either meta scope"
+        );
+        assert_eq!(
+            one[3], "source.lang meta.ctx3",
+            "the summed clear outlived the token it belongs to"
+        );
+
+        let two = columns(2, "abc 1\n");
+        assert_eq!(two[0], "source.lang meta.ctx3 identifier");
+        assert_eq!(two[3], "source.lang meta.ctx3");
+    }
+    /// A version 1 `embed:`'s escape text is outside the context that holds
+    /// it, and a version 2 one is inside it.
+    ///
+    /// Compatibility, "Embed Escape Match and Meta Scopes", with the
+    /// documentation's own example. ST 4206 agrees at both versions and adds
+    /// the part the sentence does not say: it is *only* the escape's token —
+    /// the column after it is back inside both scopes, which is what makes this
+    /// a pop and a re-push around the token rather than the context ending
+    /// early.
+    #[test]
+    fn version_1_embed_escape_is_outside_the_context_that_holds_it() {
+        fn columns(version: u32, line: &str) -> Vec<String> {
+            let syntax_str = format!(
+                r#"
+name: Ver
+scope: source.lang
+version: {}
+contexts:
+  main:
+    - match: (?=')
+      push: context1
+  context1:
+    - meta_scope: meta.group
+    - meta_content_scope: meta.content
+    - match: \'
+      scope: punctuation.begin
+      embed: embed
+      escape: \'
+      escape_captures:
+        0: punctuation.end
+  embed:
+    - match: '[a-z]+'
+      scope: word
+"#,
+                version
+            );
+            let syntax = SyntaxDefinition::load_from_str(&syntax_str, true, None).unwrap();
+            let ss = link(syntax);
+            let mut state = ParseState::new(&ss.syntaxes()[0]);
+            let line_ops = ops(&mut state, line, &ss);
+            let mut out = Vec::new();
+            let mut stack = ScopeStack::new();
+            let mut iter = line_ops.into_iter().peekable();
+            let text = line.trim_end_matches('\n');
+            for column in 0..=text.len() {
+                while iter.peek().is_some_and(|(at, _)| *at <= column) {
+                    let (_, op) = iter.next().unwrap();
+                    stack.apply(&op).unwrap();
+                }
+                out.push(
+                    stack
+                        .as_slice()
+                        .iter()
+                        .map(|s| s.build_string())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+            }
+            out
+        }
+
+        let one = columns(1, "'abc'\n");
+        assert_eq!(
+            one[4], "source.lang punctuation.end",
+            "the escape's text kept the scopes of the context holding the embed"
+        );
+        assert_eq!(
+            one[5], "source.lang meta.group meta.content",
+            "the context the embed fired from did not end at its escape"
+        );
+
+        let two = columns(2, "'abc'\n");
+        assert_eq!(two[4], "source.lang meta.group meta.content punctuation.end");
+        assert_eq!(one[0], two[0], "and the opening quote is the same at both");
+    }
+    /// A `pop: N + embed:`'s escape still wears the meta scopes of the context
+    /// the `embed:` was declared in.
+    ///
+    /// The reference's own example under "Using pop with another action" is a
+    /// `paragraph` context with a `meta_scope` whose ```` ```py ```` fence
+    /// fires `pop: 1` and embeds Python; nothing in it says what the closing
+    /// fence gets, so ST 4206 was asked. Its columns for `p<a>t` are what make
+    /// this a retarget rather than a deferral — the frame is off the stack for
+    /// everything except its own escape:
+    ///
+    /// | column | ST |
+    /// |---|---|
+    /// | `p`, the push trigger | `m.para` |
+    /// | `<`, firing `pop: 1 + embed:` | no `m.para` — the pop is a lookahead |
+    /// | `a`, the embedded text | `m.embedded`, no `m.para` |
+    /// | `>`, the escape | **`m.para`** |
+    /// | `t`, after it | none |
+    #[test]
+    fn pop_n_embed_escape_wears_the_context_it_left() {
+        let syntax_str = r#"
+name: PopEmbed
+scope: source.pop-embed
+version: 2
+contexts:
+  main:
+    - match: 'p'
+      push: para
+  para:
+    - meta_scope: m.para
+    - match: '<'
+      scope: k.open
+      pop: 1
+      embed: inner
+      embed_scope: m.embedded
+      escape: '>'
+  inner:
+    - match: 'a'
+      scope: k.a
+"#;
+        let syntax = SyntaxDefinition::load_from_str(syntax_str, true, None).unwrap();
+        let ss = link(syntax);
+        let mut state = ParseState::new(&ss.syntaxes()[0]);
+        let line_ops = ops(&mut state, "p<a>t\n", &ss);
+
+        let mut columns = Vec::new();
+        let mut stack = ScopeStack::new();
+        let mut iter = line_ops.into_iter().peekable();
+        for column in 0..5 {
+            while iter.peek().is_some_and(|(at, _)| *at <= column) {
+                let (_, op) = iter.next().unwrap();
+                stack.apply(&op).unwrap();
+            }
+            columns.push(
+                stack
+                    .as_slice()
+                    .iter()
+                    .map(|s| s.build_string())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+
+        // Column 1, the trigger, is left out on purpose: ST has no `m.para` on
+        // it, because the pop of a `pop: N + embed:` is a lookahead and unwinds
+        // before the match takes its scopes. That is a different rule, and a
+        // different change — see #687, which is about exactly that phase.
+        assert_eq!(
+            columns[0], "source.pop-embed m.para",
+            "the push trigger is inside the context it pushes"
+        );
+        assert_eq!(
+            columns[2], "source.pop-embed m.embedded k.a",
+            "the pop really did happen at the trigger"
+        );
+        assert_eq!(
+            columns[3], "source.pop-embed m.para",
+            "the escape did not wear the frame the pop took off"
+        );
+        assert_eq!(
+            columns[4], "source.pop-embed",
+            "and it kept it past its own token"
+        );
+    }
+    /// A cross-line `fail` says *which* line each correction is for.
+    ///
+    /// `d` opens a branch, `q` is buffered under the first alternative, and `z`
+    /// on the third line fails it — which must correct the first two lines, and
+    /// name them.
+    #[test]
+    fn a_cross_line_fail_names_the_lines_it_corrects() {
+        let syntax_str = r#"
+name: Late
+scope: source.late
+contexts:
+  main:
+    - match: 'd'
+      scope: keyword.d
+      branch_point: bp
+      branch:
+        - alt-a
+        - alt-b
+  alt-a:
+    - meta_scope: meta.a
+    - match: '(?=z)'
+      fail: bp
+    - match: '\S'
+      scope: other.a
+  alt-b:
+    - meta_scope: meta.b
+    - match: '\S'
+      scope: other.b
+"#;
+        let syntax = SyntaxDefinition::load_from_str(syntax_str, true, None).unwrap();
+        let ss = link(syntax);
+        let mut state = ParseState::new(&ss.syntaxes()[0]);
+        let mut corrected: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (n, line) in "d\nq\nz\n".split_inclusive('\n').enumerate() {
+            let out = state.parse_line(line, &ss).expect("parses");
+            if !out.replayed.is_empty() {
+                corrected.push((n, out.replayed.iter().map(|(at, _)| *at).collect()));
+            }
+        }
+        assert_eq!(
+            corrected,
+            vec![(2, vec![1, 2])],
+            "the fail on the third line should correct the first two, and name them"
+        );
+    }
     #[test]
     fn branch_fail_nonexistent_name() {
         // `fail: nonexistent` should be a silent no-op — no panic, parsing continues.
@@ -6336,7 +6736,7 @@ contexts:
         // The first replayed line (replay of "TRY\n") should have fallback.content
         // because fallback-ctx matches `.*`. After that pop, lines 2-3 are parsed
         // by main, which matches `.*` → main.other.
-        let has_fallback = out4.replayed[0].iter().any(|(_, op)| {
+        let has_fallback = out4.replayed[0].1.iter().any(|(_, op)| {
             matches!(op, ScopeStackOp::Push(s) if format!("{:?}", s).contains("fallback.content"))
         });
         assert!(
@@ -6346,7 +6746,7 @@ contexts:
         );
 
         // No replayed line should have try.word (all are under fallback path)
-        for (i, line_ops) in out4.replayed.iter().enumerate() {
+        for (i, (_, line_ops)) in out4.replayed.iter().enumerate() {
             let has_try_word = line_ops.iter().any(|(_, op)| {
                 matches!(op, ScopeStackOp::Push(s) if format!("{:?}", s).contains("try.word"))
             });
@@ -6415,7 +6815,7 @@ contexts:
         );
 
         // Replayed line should have fallback.content, not try.word
-        let replay_has_fallback = out2.replayed[0].iter().any(|(_, op)| {
+        let replay_has_fallback = out2.replayed[0].1.iter().any(|(_, op)| {
             matches!(op, ScopeStackOp::Push(s) if format!("{:?}", s).contains("fallback.content"))
         });
         assert!(

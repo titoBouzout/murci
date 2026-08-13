@@ -1610,14 +1610,43 @@ half is change 20.
 #631 asks for one cluster per PR with a minimal synthetic repro. All of these
 have one, and none is in their tracker.
 
-**Ten of them are ported and committed**, on `text-editor-patches` in the
-upstream clone at `/mnt/Data/www/vendor/syntect` (branched from `4aa7803`, the
-version this fork is vendored from). One commit each, in upstream's own shape:
-their tests, their `testdata/Packages` — v4050, not the corpus here — their
-`known_syntest_failures*.txt` regenerated where a change moves them, and no
-`TEXT-EDITOR FORK` markers or paths of ours in the comments. `cargo test`
-passes whole (193 + 8 + 1 + 13), and `make syntest` and `make syntest-fancy`
-agree with the recorded tables.
+**All of it is ported and committed**, on `text-editor-patches` in the upstream
+clone at `/mnt/Data/www/vendor/syntect` (branched from `4aa7803`, the version
+this fork is vendored from). `src/` there is byte-identical to `src/` here, so
+`diff -r` between the two is the drift check — the one exception is
+`metadata.rs`, which carries the `unIndentedLinePattern` spelling fix that this
+fork deliberately does not (see the note at `SyntaxRules` in
+`src/syntax/mod.rs`).
+
+The first ten commits are the changes that stand on their own, ported by hand
+into upstream's shape — their tests, their `testdata/Packages` (v4050, not the
+corpus here), their `known_syntest_failures*.txt` regenerated where a change
+moves them. The eleventh brings the remaining twenty-four over wholesale, and
+says what each file gains. `cargo test` passes whole there (193 + 8 + 1 + 13,
+199 with `--features metadata`), and `make syntest` / `make syntest-fancy` agree
+with the recorded tables.
+
+**Upstream's own corpus goes 34,874 failing assertions to 141, with no panics
+left**, which is the first end-to-end number this fork has ever had against a
+tree that is not ours: ASP, Batch File, JSP, LaTeX, PHP, Python, Rails, Java,
+TypeScript and Markdown all reach zero, Haskell 50 → 6, Bash 285 → 62, Zsh
+604 → 15. What remains is C#11 (35), C# Generics (3), `git_config` (17), the
+Bash and Zsh residue and four one-assertion files — all of them measured against
+Packages **v4050**, where this fork measures against a newer set and is at zero.
+
+Three things had to be fixed on their side for that to run at all, and each is
+a finding: `assets/*.packdump` cannot be read once `MatchOperation::Push` gains
+its `pop_count` (their `cargo test` aborts on a 7-exabyte allocation until
+`make packs` is re-run); their `examples/syntest.rs` has to re-walk the file
+from the top after folding in corrections, because a `Restore` in a corrected
+line can be paired with a `Clear` on a line that was not corrected — Java panics
+with `NoClearedScopesToRestore` otherwise; and two of their own tests assert
+pre-fork behaviour (`can_parse_backrefs`, and the v1 half of
+`v2_push_multiple_clear_scopes_each_applies`).
+
+Those three, and the upstream test modules generally, are the reason the fork's
+own copies of them are now the corrected ones: the fixes were synced back, so
+the trees stay identical.
 
 Two things came out of the port that nothing here could have found:
 
@@ -1647,19 +1676,19 @@ Two things came out of the port that nothing here could have found:
       `find_id` and the `name_to_index` fallback both take the last.
       `a_real_update_lands_a_set_that_links` is the repro. Distinct from #673,
       which is in the same function's neighbourhood.
-- [ ] **Change 24 — a replay that does not nest.** *Not ported*: it replaces their recursive replay with `replay_pending` / `run_replays`, which is a rewrite of `handle_fail` rather than a hunk, and it is the riskiest of the set. It is the one left to do on that branch. The one with the clearest
+- [x] **Change 24 — a replay that does not nest.** *Ported* with the wholesale commit rather than on its own — it replaces their recursive replay with `replay_pending` / `run_replays`, which is a rewrite of `handle_fail` and not a hunk. Splitting it out for a PR of its own is work that is still to do. The one with the clearest
       repro of all of them: two loops over the same buffered lines, and the
       alternative the parser abandoned wins because it happens to finish last.
       It is the tail of their own replay-arbitration cluster (#655 – #663, #666,
       #681 – #690) and settles it from a different direction — one driver, no
       recursion, bounded by the alternatives that exist.
-- [ ] **Change 26 — a `pop: N + branch:` that unwinds only when it first fires.** *Not portable to master*: it sits on change 7, which is their own #667 + #687 and is not merged, so there is no `Push { pop_count }` to hang it on. It goes as a follow-up when those land.
+- [x] **Change 26 — a `pop: N + branch:` that unwinds only when it first fires.** *Ported* with the wholesale commit, which brings change 7 with it. As a PR of its own against master it is still *not portable*: it sits on change 7, which is their own #667 + #687 and is not merged, so there is no `Push { pop_count }` to hang it on. It goes as a follow-up when those land.
       Worth 2,875 assertions on its own and the easiest of these to argue: the
       rewind re-emits the trigger by hand and the list of what it re-emits was
       simply missing an entry, which `lookahead_unwind_ops` makes one function
       both callers use. `a_pop_n_branch_unwinds_what_it_names_on_the_retry_as_well`
       is the repro. It sits on top of change 7, so it goes with it or after it.
-- [ ] **Change 27 — the cross-line half of #664.** *Not portable to master*: #664 is not merged, and this is the other arm of it — a follow-up to that PR by construction. Their own PR does the
+- [x] **Change 27 — the cross-line half of #664.** *Ported* with the wholesale commit. As a PR it is a follow-up to #664 by construction, and #664 is not merged. Their own PR does the
       fall-through for a branch that runs out on the line it started on; the
       replay path still steps one character past the match, which is the same
       bug they are fixing, one arm over.
