@@ -793,6 +793,14 @@ def residue_files():
     are not kept here; the numbers are in `FORK.md`, and re-asking them needs
     the old `Packages`, which lives in the clone.
 
+    ASP's and Go's v4050 files were here for a day and are not: they were what
+    caught the first attempt at the past-EOL rule breaking seven files it was not
+    aimed at (ST passes both of them whole, 993 and 4,383 assertions). That job
+    is done, the rule is pinned by `past_eol_next_row.probe` and its two
+    siblings, and the branch's own `known_syntest_failures.txt` is where a
+    regression would show next time. 357 KB of somebody else's stale corpus is
+    not.
+
     These four are the ones that mean something. Their bytes are **identical**
     to the current corpus, their definitions are identical too, ST passes every
     assertion in them, and this parser passes every assertion in them through
