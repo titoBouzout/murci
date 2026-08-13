@@ -10,12 +10,19 @@ use egui::{Id, Order, Pos2, Rect, Stroke, Vec2};
 
 use crate::state::action::Action;
 use crate::state::popup::{Popup, PopupKind};
+use crate::workers::lsp::Ask;
 use crate::tabs::editor::digits;
 use crate::ui::Ctx;
 
 /// Lines measured to size the box. A constant, not the document: the width of
 /// a popup must not cost a walk of what is in it.
 const MEASURED: usize = 40;
+/// Air between two of the things a hover offers to ask next, and at the two
+/// ends of the row. Not in `theme.json`: the row is one strip of chrome with
+/// four words on it, and a gap inside a strip is not a thing anybody lays a
+/// window out with.
+const ASK_SPACING: f32 = 2.0;
+const ASK_EDGE: f32 = 4.0;
 
 /// Draw one popup over the view that opened it, anchored at `anchor` — the
 /// bottom-left of the character it was asked about.
@@ -33,26 +40,31 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         )
     });
 
-    // A popup that wraps is measured around the *code* in it and lets the
-    // prose flow into whatever that comes to. A hover reply is two kinds of
-    // text in one document: fenced code the language's own formatter has
-    // already broken to `popup_code_width`, and prose that arrives as one
-    // enormous line per paragraph. Sizing the box to the longest line would
-    // hand the paragraph a box the width of the screen and leave the code
-    // rattling around inside it, so the paragraph's length is capped at the
-    // width the code was formatted to and it wraps there instead.
+    // A popup is measured around the longest line it has, and `popup_max_width`
+    // is what stops that being the width of the screen: past there the box
+    // stops growing and the text wraps into it.
+    //
+    // The prose is measured at its true length on purpose. It used to be capped
+    // at `popup_code_width` — the number the formatter was told to break the
+    // *code* to — on the argument that a paragraph is one enormous line and
+    // sizing the box to it would leave the code rattling around inside. But a
+    // paragraph is not a line: what that cap actually did was wrap every
+    // sentence at sixty columns in a box that had room for far more, which is
+    // mail written for a terminal read on a phone — text broken twice, once by
+    // a width nobody is looking at and once by the one they are. The code keeps
+    // the line breaks its own formatter gave it, which is the only wrapping in
+    // here anybody chose; everything else wraps at the edge of the box.
     let wraps = state.view(popup.id).is_some_and(|v| v.word_wrap);
     let doc = state
         .view(popup.id)
         .and_then(|v| state.docs.get(v.doc));
-    let cap = if wraps { state.lsp_settings.popup_code_width.max(8) } else { usize::MAX };
     let (lines, cols) = match doc {
         Some(doc) => {
             let cols = doc
                 .text
                 .lines()
                 .take(MEASURED)
-                .map(|l| l.len_chars().min(cap))
+                .map(|l| l.len_chars())
                 .max()
                 .unwrap_or(0);
             // How many *rows* those lines come to once they have wrapped —
@@ -80,8 +92,17 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // a strip saying "hover" over the top of that is a label on a label. The
     // ones you can *do* something with — open a location, run an install, keep
     // a peek — keep theirs, because that is where the doing lives.
-    let titled = !matches!(popup.kind, PopupKind::Info);
-    let chrome_h = if titled { title_h } else { 4.0 };
+    let titled = !matches!(popup.kind, PopupKind::Info | PopupKind::Hover);
+    // A bare view fills the box and pays for the air around its own text (see
+    // `inset` in `tabs::editor`), so the frame leaves it no margin: the strip
+    // behind a complaint, the current line's wash and a selection all run to
+    // the border, and only the words are inset. A peek is a real editor with a
+    // gutter, and keeps the margin a frame gives it.
+    let bare = popup.content.chrome().is_bare();
+    // What a hover offers to ask next, along the bottom.
+    let asks = asks_for(state, popup);
+    let ask_h = if asks.is_empty() { 0.0 } else { state.ui_font_size() + 12.0 };
+    let chrome_h = if titled { title_h } else { 0.0 } + ask_h;
     // Room for the gutter and a little air, then clamped both ways. A popup
     // dragged by its corner keeps what it was dragged to instead: measuring it
     // again would undo the drag every frame.
@@ -98,15 +119,37 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let chrome = popup.content.chrome();
     // The same two numbers the editor lays itself out with: the gutter's own
     // width, plus the air between it and the first character.
-    let gutter_w = m.editor_padding.left
-        + if chrome.gutter {
-            digits(lines) as f32 * char_w + m.gutter_padding.horizontal() + 2.0
-        } else {
-            0.0
-        };
-    let floor = if titled { m.popup_min_width } else { m.popup_min_width_bare };
-    let wanted_h = lines as f32 * row_h + chrome_h + pad.vertical()
-        + m.editor_padding.top;
+    let gutter_w = if chrome.gutter {
+        m.editor_padding.left + digits(lines) as f32 * char_w + m.gutter_padding.horizontal() + 2.0
+    } else {
+        // Nothing there at all: a bare view starts its text at `popup_padding`,
+        // which the box is already measured with below.
+        0.0
+    };
+    // How narrow the box may be. A bare popup is allowed to be as small as the
+    // few words in it — except that a row of things to ask next cannot be
+    // narrower than the words on it, or the last button would be cut off by the
+    // border. So the row is measured, once, and the box is at least that wide.
+    let ask_w = match asks.is_empty() {
+        true => 0.0,
+        false => {
+            let font = egui::FontId::proportional(state.ui_font_size());
+            let spacing = ui.spacing().button_padding.x * 2.0 + ASK_SPACING;
+            asks.iter()
+                .map(|(label, _)| {
+                    ui.ctx().fonts_mut(|f| {
+                        f.layout_no_wrap((*label).into(), font.clone(), theme.text).size().x
+                    }) + spacing
+                })
+                .sum::<f32>()
+                + ASK_EDGE * 2.0
+        }
+    };
+    let floor = if titled { m.popup_min_width } else { m.popup_min_width_bare }.max(ask_w);
+    let wanted_h = lines as f32 * row_h
+        + chrome_h
+        + pad.vertical()
+        + if bare { 0.0 } else { m.editor_padding.top };
 
     // How tall it gets is not a choice and never was: below the character it
     // points at, or above when there is more room there, and as much of that
@@ -163,6 +206,12 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                     ui.set_min_size(size);
                     ui.set_max_size(size);
                     ui.vertical(|ui| {
+                        // Nothing between the strips: a title bar, the text and
+                        // the row of asks are three bands of one box, and
+                        // egui's default gap would show as a hairline of page
+                        // between them — as well as making the box taller than
+                        // it was measured to be.
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         // The title bar goes edge to edge — it is chrome, and
                         // chrome inset from the border reads as floating. The
                         // padding is around the *text*, which is what it is
@@ -170,23 +219,35 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                         if titled {
                             actions.extend(title_bar(cx, ui, popup, title_h));
                         }
+                        let margin = match bare {
+                            true => egui::Margin::ZERO,
+                            false => pad.margin(),
+                        };
+                        let taken = match bare {
+                            true => 0.0,
+                            false => pad.vertical(),
+                        };
                         let body = Vec2::new(
-                            (size.x - pad.horizontal()).max(char_w),
-                            (size.y - chrome_h - pad.vertical()).max(row_h),
+                            match bare {
+                                true => size.x,
+                                false => (size.x - pad.horizontal()).max(char_w),
+                            },
+                            (size.y - chrome_h - taken).max(row_h),
                         );
-                        egui::Frame::NONE
-                            .inner_margin(pad.margin())
-                            .show(ui, |ui| {
-                                ui.allocate_ui(body, |ui| {
-                                    ui.set_min_size(body);
-                                    let inner = Ctx {
-                                        state,
-                                        tab: Some(popup.id),
-                                        is_active_tab: focused,
-                                    };
-                                    actions.extend(popup.content.ui(&inner, ui));
-                                });
+                        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                            ui.allocate_ui(body, |ui| {
+                                ui.set_min_size(body);
+                                let inner = Ctx {
+                                    state,
+                                    tab: Some(popup.id),
+                                    is_active_tab: focused,
+                                };
+                                actions.extend(popup.content.ui(&inner, ui));
                             });
+                        });
+                        if !asks.is_empty() {
+                            actions.extend(ask_bar(cx, ui, popup, &asks, ask_h));
+                        }
                     });
                 });
             actions.extend(resize_grip(ui, popup, size, m.grip));
@@ -257,6 +318,89 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     actions
 }
 
+/// What a hover offers to ask next: the four position queries a server can
+/// answer about the word the popup is already about.
+///
+/// A hover says what a thing *is*; every one of these is the obvious next
+/// question about it, and each was reachable only by dismissing the popup and
+/// pressing a chord over the same word. They are commands, not a private path
+/// out of this widget — the same `Command::Goto` the palette and the keymap
+/// resolve — and they are asked about the popup's `origin` and `anchor`, which
+/// is the word the answer on screen is about and not wherever the caret has
+/// since gone.
+///
+/// Empty for every other kind of popup: a list of places, an install offer and
+/// a scope name are not things a language server has a definition of.
+fn asks_for(state: &crate::state::AppState, popup: &Popup) -> Vec<(&'static str, Ask)> {
+    if !matches!(popup.kind, PopupKind::Hover) {
+        return Vec::new();
+    }
+    // Only where a server could answer. A hover popup is also how a *squiggle*
+    // is explained — the prose checker's, in a file no language server has ever
+    // heard of — and offering to go to the definition of a misspelling is a row
+    // of four buttons that can only say no.
+    let language = state
+        .view(popup.origin)
+        .and_then(|v| state.docs.get(v.doc))
+        .map(|d| d.language);
+    match language.is_some_and(|l| crate::workers::lsp::spec_for(l).is_some()) {
+        true => vec![
+            ("definition", Ask::Definition),
+            ("type", Ask::TypeDefinition),
+            ("implementation", Ask::Implementation),
+            ("references", Ask::References),
+        ],
+        false => Vec::new(),
+    }
+}
+
+/// The row of them along the bottom, edge to edge like the title bar and in
+/// the same chrome: a popup is a box with the answer in the middle and what
+/// you can do about it around the outside.
+fn ask_bar(
+    cx: &Ctx<'_>,
+    ui: &mut egui::Ui,
+    popup: &Popup,
+    asks: &[(&'static str, Ask)],
+    height: f32,
+) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let state = cx.state;
+    let theme = state.theme();
+    let size = state.ui_font_size();
+    ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
+        let rect = ui.max_rect();
+        ui.painter().rect_filled(rect, 0.0, theme.chrome);
+        ui.painter().line_segment(
+            [rect.left_top(), rect.right_top()],
+            Stroke::new(1.0, theme.border),
+        );
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = ASK_SPACING;
+            ui.add_space(ASK_EDGE);
+            for (label, ask) in asks {
+                let button =
+                    egui::Button::new(egui::RichText::new(*label).size(size).color(theme.text_dim))
+                        .frame(false);
+                if ui.add(button).clicked() {
+                    // A popup that has been used is not one the pointer is
+                    // still merely near: asking from it pins it, or the answer
+                    // would arrive into a box that had already gone away.
+                    actions.push(Action::PinPopup { view: popup.id });
+                    actions.push(Action::LspQuery {
+                        view: popup.origin,
+                        kind: *ask,
+                        at: Some(popup.anchor),
+                        peek: false,
+                        auto: false,
+                    });
+                }
+            }
+        });
+    });
+    actions
+}
+
 /// The edge you drag to make a popup wider or narrower.
 ///
 /// The right edge, not the corner: height is not a thing anybody sets here, so
@@ -319,7 +463,7 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
         PopupKind::Install { .. } => Some("nothing runs until you say so"),
         PopupKind::Syntaxes { running: true } => Some("fetching"),
         PopupKind::Syntaxes { .. } => Some("restart not needed"),
-        PopupKind::Info => None,
+        PopupKind::Info | PopupKind::Hover => None,
     };
     ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
         ui.painter().rect_filled(ui.max_rect(), 0.0, theme.chrome);

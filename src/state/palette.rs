@@ -50,6 +50,14 @@ pub enum Kind {
     Line,
     /// The symbols of the file being read, as the language server names them.
     Symbol,
+    /// Where a name is used across the project, as the server answered.
+    ///
+    /// A list of places is a list to pick from, and a list to pick from is this
+    /// widget — never a second one that looks like it. References in particular
+    /// is the answer that is routinely dozens of rows across a dozen files,
+    /// which is what a fuzzy filter over `path:line` is *for*: a popup holding
+    /// them is a document you scroll looking for the file you meant.
+    Locations,
     /// A git operation waiting on something to be typed: the commit message,
     /// the branch to check out, the URL to clone. The same field as the line
     /// number — what is typed *is* the answer — with the half-finished
@@ -74,6 +82,7 @@ impl Kind {
             Kind::Folder => "open a folder you have worked in".to_string(),
             Kind::Line => "go to line".to_string(),
             Kind::Symbol => "go to a symbol in this file".to_string(),
+            Kind::Locations => "go to one of these".to_string(),
             // The operation says what it is waiting for, so a field asking for
             // a commit message and one asking for a URL are the same widget
             // with the operation's own words in it.
@@ -431,6 +440,43 @@ impl Palette {
             rows,
             query: String::new(),
             selected,
+            preview: None,
+        }
+    }
+
+    /// The places a server answered with, one row each: the file it is in and
+    /// the line and column in it, shortened against the folder being worked in
+    /// so the part that differs is at the front where the query reaches it.
+    ///
+    /// Cost is one pass over one answer, once, when it arrives — never a walk
+    /// of the project, whatever the server had to read to find them.
+    pub fn locations(
+        locations: &[crate::workers::lsp::Loc],
+        root: Option<&std::path::Path>,
+    ) -> Palette {
+        let rows: Vec<Row> = locations
+            .iter()
+            .map(|loc| {
+                let shown = root
+                    .and_then(|r| loc.path.strip_prefix(r).ok())
+                    .unwrap_or(loc.path.as_path());
+                Row::plain(
+                    format!("{}:{}", shown.display(), loc.line + 1),
+                    Value::Place {
+                        path: loc.path.clone(),
+                        line: loc.line,
+                        character: loc.character,
+                        end_line: loc.line,
+                        end_character: loc.character,
+                    },
+                )
+            })
+            .collect();
+        Palette {
+            kind: Kind::Locations,
+            rows,
+            query: String::new(),
+            selected: 0,
             preview: None,
         }
     }

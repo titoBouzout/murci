@@ -153,7 +153,13 @@ impl Popup {
 }
 
 pub enum PopupKind {
-    /// Composed text: a hover reply, or a message. Read-only.
+    /// What a language server said about the word under the pointer, composed
+    /// out of its markdown. Untitled like `Info` — the words are the answer and
+    /// a strip saying "hover" over them says nothing — but it carries the row
+    /// of things you can ask *next* about that same word, which is the whole of
+    /// why it is a kind of its own and not another `Info`.
+    Hover,
+    /// Composed text: a message, a scope name. Read-only.
     Info,
     /// A place per line. Enter opens the one the caret is on.
     Locations(Vec<Loc>),

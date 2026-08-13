@@ -41,6 +41,13 @@ impl Chrome {
         gutter: false,
         minimap: false,
     };
+
+    /// Nothing around the text at all — which is a popup's view, and nothing
+    /// else. It is what says the view fills the box it is drawn in and leaves
+    /// the air around its text itself; see `inset` in `ui`.
+    pub fn is_bare(self) -> bool {
+        self == Chrome::BARE
+    }
 }
 
 pub struct EditorTab {
@@ -385,7 +392,24 @@ fn draw(
     );
     let [diag_x, numbers_x, fold_x] = starts;
     let gutter_edge = if has_gutter { edge } else { 0.0 };
-    let gutter_w = gutter_edge + metrics.editor_padding.left;
+    // The air this view leaves around its text.
+    //
+    // A view with chrome is a tab's and takes the editor's own padding, which
+    // is the gap between the gutter and the first character. A bare one is a
+    // popup's, and takes the *popup's* padding — applied here rather than as a
+    // margin around the widget, so the view fills the popup and only the text
+    // is inset. That is what puts a severity band behind a complaint against
+    // the popup's border, the way the title bar of a titled one is: a band that
+    // stopped a padding short on every side read as a coloured rectangle
+    // floating inside the box rather than as the box's own headline. And with
+    // no gutter to keep the text off, there is nothing left for
+    // `editor_padding.left` to be the air between — it was simply a margin the
+    // popup was paying twice.
+    let inset = match chrome.is_bare() {
+        true => metrics.popup_padding,
+        false => metrics.editor_padding,
+    };
+    let gutter_w = gutter_edge + inset.left;
 
     let size = ui.available_size();
     let (response, full_painter) = ui.allocate_painter(size, Sense::click_and_drag());
@@ -394,8 +418,8 @@ fn draw(
 
     // The air above the first line comes off the room there is for lines, or
     // the last one would be pushed under the bottom edge by exactly that much.
-    let top = rect.top() + metrics.editor_padding.top;
-    let room = (rect.bottom() - top).max(row_h);
+    let top = rect.top() + inset.top;
+    let room = (rect.bottom() - inset.bottom - top).max(row_h);
     let visible_rows = ((room / row_h).ceil() as usize).saturating_add(1);
     // Whole rows, which is a different number: what fits *completely* is what
     // "the last line at the bottom" means. Reported only when it changes, so a
@@ -467,9 +491,9 @@ fn draw(
         let bar = with_bar
             .then(|| Rail::layout(&m, view, visible_count, max_scroll, content_max, None, 0.0))
             .flatten();
-        let inset = bar.as_ref().map(|b| b.rect.width()).unwrap_or(0.0);
+        let taken = bar.as_ref().map(|b| b.rect.width()).unwrap_or(0.0);
         let map = minimap.and_then(|w| {
-            Rail::layout(&m, view, visible_count, max_scroll, content_max, Some(w), inset)
+            Rail::layout(&m, view, visible_count, max_scroll, content_max, Some(w), taken)
         });
         (map, bar)
     };
@@ -482,7 +506,7 @@ fn draw(
             .or(bar.as_ref())
             .map(|r| r.rect.left())
             .unwrap_or(rect.right());
-        ((right - rect.left() - gutter_w) / char_w).floor().max(4.0)
+        ((right - inset.right - rect.left() - gutter_w) / char_w).floor().max(4.0)
     };
     let (probe_map, probe_bar) = strips(coarse, coarse);
     let probe_wrap = view
@@ -505,7 +529,8 @@ fn draw(
         .as_ref()
         .or(bar.as_ref())
         .map(|r| r.rect.left())
-        .unwrap_or(rect.right());
+        .unwrap_or(rect.right())
+        - inset.right;
     let view_cols = cols_of(&map, &bar);
     let wrap = view.word_wrap.then(|| view_cols as usize);
     // The same number `AppState` clamps scrolling with: it is the height and
@@ -569,6 +594,15 @@ fn draw(
     }
     let painter =
         full_painter.with_clip_rect(Rect::from_min_max(rect.min, Pos2::new(text_right, rect.bottom())));
+    // Whether what fills a row runs past where the text stops. It does in a
+    // popup, where the inset is the box's padding rather than a gap inside a
+    // window with a minimap and a rail along its right — there is nothing over
+    // there for a wash to run under, only the border.
+    let bleed = chrome.is_bare();
+    let band_painter = match bleed {
+        true => &full_painter,
+        false => &painter,
+    };
 
     // Everything on screen, laid out once: the paint pass, the caret and hit
     // testing all read this, and it is bounded by the rows that fit.
@@ -751,12 +785,39 @@ fn draw(
                 })
                 .ok();
             if let Some(band) = found.and_then(|i| doc.bands.get(i)) {
-                painter.rect_filled(
-                    Rect::from_min_size(
-                        Pos2::new(rect.left() + gutter_edge, y),
-                        Vec2::new(rect.width() - gutter_edge, row_h),
+                // Out to the border of the box, and — for the row against an
+                // edge of it — up to that edge as well. The text of a bare view
+                // is inset by `popup_padding` (see `inset` above), so a wash
+                // that stopped where the text stops would leave a hairline of
+                // page between the complaint and the frame on three sides, and
+                // the complaint would read as a coloured rectangle floating in
+                // the popup rather than as the popup's own headline. Only when
+                // the row really is against the edge: scrolled, the text runs
+                // under the inset and the wash goes with it.
+                let (mut y0, mut y1) = (y, y + row_h);
+                let mut corners = egui::CornerRadius::ZERO;
+                let r = metrics.rounding(metrics.popup_rounding).nw;
+                if bleed {
+                    if (y - top).abs() < 0.5 {
+                        y0 = rect.top();
+                        // The box's own corners, or the wash would square off
+                        // the two the frame rounded and stand a shade outside
+                        // its border.
+                        corners.nw = r;
+                        corners.ne = r;
+                    }
+                    if y1 >= rect.bottom() - inset.bottom - 0.5 {
+                        y1 = rect.bottom();
+                        corners.sw = r;
+                        corners.se = r;
+                    }
+                }
+                band_painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(rect.left() + gutter_edge, y0),
+                        Pos2::new(rect.right(), y1),
                     ),
-                    0.0,
+                    corners,
                     theme.severity(band.severity).gamma_multiply(BAND_WASH),
                 );
             }

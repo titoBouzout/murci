@@ -110,6 +110,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // row. Whatever `tabbar_padding` asks for above the tabs is blank chrome
     // over the whole strip, buttons included — and it is nothing at all while
     // the window is against the edge of the screen, which `ui::render` decides.
+    //
+    // The tab's *name* sits a shade below this, by however much `tab_padding`
+    // is taller above than below: a name belongs to the box it is written in
+    // and is set against the seam where that box meets the document, while
+    // these belong to the strip and are centred in it.
     let buttons_y = full.center().y;
     // The corner controls: the folder list, then the window's own buttons. They
     // belong in the window's top-right corner — and that corner is only this
@@ -881,16 +886,23 @@ fn paint_tab(
     // is the name's inset against the mark's, and those two are equal only when
     // the numbers behind them are not.
     //
-    // Its middle is the tab's middle — the box it is drawn inside — which is
-    // also the line the window's buttons are on, since those are centred on the
-    // same padded rect. It used to be offset up by half
-    // `tabbar_padding` to sit on the unpadded bar's centre instead, which left
-    // every dirty dot and close cross floating a point and a half above the
-    // middle of its own tab.
-    let close_center = Pos2::new(
-        face.right() - metrics.tab_padding.right - CLOSE_BOX * 0.5,
-        face.center().y,
-    );
+    // Its middle is the middle of the tab's *content* — the box `tab_padding`
+    // leaves inside the face — and not the middle of the face itself. That is
+    // what lets the name and the mark be nudged off centre together: a taller
+    // top padding than bottom drops the pair towards the tab's lower edge,
+    // where the tab meets the document, and a tab whose name rides low against
+    // that seam reads as attached to the page rather than floating in the bar.
+    // Centring on the face instead ignored the padding entirely, so the only
+    // way to move the name was to move the whole strip.
+    //
+    // It used to be offset up by half `tabbar_padding` to sit on the unpadded
+    // bar's centre instead, which left every dirty dot and close cross floating
+    // a point and a half above the middle of its own tab.
+    let content_y = face.top()
+        + metrics.tab_padding.top
+        + (face.height() - metrics.tab_padding.vertical()) * 0.5;
+    let close_center =
+        Pos2::new(face.right() - metrics.tab_padding.right - CLOSE_BOX * 0.5, content_y);
     // Two rects around the same centre: the one the affordance is *drawn* in,
     // which is what the name has to stop short of, and the slightly larger one
     // the pointer is tested against. The name used to stop short of the hit

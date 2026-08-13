@@ -1511,6 +1511,9 @@ impl AppState {
                     palette::Kind::Symbol => {
                         palette::Palette::symbols(std::path::PathBuf::new(), &[], (0, 0))
                     }
+                    // A server's answer too, and opened by it for the same
+                    // reason: there is nothing to list until one arrives.
+                    palette::Kind::Locations => palette::Palette::locations(&[], None),
                     // The git kinds are the middle of an operation rather than
                     // a question anyone opens: `git_run` puts the field up with
                     // what it is waiting for, and the branch list is a worker's
@@ -8249,6 +8252,16 @@ impl AppState {
                     },
                     w,
                 ),
+                // Where a name is *used* is a list to pick from — dozens of
+                // rows across a dozen files — so it is the palette, with the
+                // path and the line in each row for the query to reach. The
+                // other queries answer with a handful of places you read as a
+                // list and peek into, which is what the popup is for.
+                _ if matches!(ask.kind, Ask::References) => {
+                    let root = self.win().workspace.clone();
+                    self.win_mut().palette =
+                        Some(palette::Palette::locations(&locations, root.as_deref()));
+                }
                 _ => self.open_locations(&ask, locations, w),
             },
             // The list of what this file declares, which is a list to pick from
@@ -8518,7 +8531,7 @@ impl AppState {
         view.minimap = false;
         // A hover nobody asked for stays out of the way: no keyboard, and gone
         // when the pointer moves on.
-        self.open_popup(ask.view, ask.anchor, title, PopupKind::Info, view, ask.auto, w);
+        self.open_popup(ask.view, ask.anchor, title, PopupKind::Hover, view, ask.auto, w);
     }
 
     /// Rewrite every line terminator in a document, as one undoable change.
@@ -20794,7 +20807,7 @@ mod tests {
             &workers,
         );
         let popup = state.win().popups.last().expect("the complaint opened no popup");
-        assert!(matches!(popup.kind, PopupKind::Info));
+        assert!(matches!(popup.kind, PopupKind::Hover));
         let text = state.docs[state.views[&popup.id].doc].text.to_string();
         assert!(text.contains("unknown word"), "the popup says {text:?}");
 
@@ -21289,7 +21302,25 @@ mod tests {
             character: 0,
         };
 
-        let many = ask(&mut state, tab, Ask::References, false);
+        // Where a name is used goes to the palette — a list to pick from —
+        // with a row per place.
+        let used = ask(&mut state, tab, Ask::References, false);
+        state.apply(
+            Action::LspReply {
+                request: used,
+                reply: LspReply::Locations(vec![loc(0), loc(1)]),
+            },
+            &w,
+        );
+        let palette = state.win().palette.as_ref().expect("references opened no palette");
+        assert!(matches!(palette.kind, palette::Kind::Locations));
+        assert_eq!(palette.rows.len(), 2);
+        assert!(state.win().popups.is_empty());
+        state.apply(Action::ClosePalette, &w);
+
+        // Every other query answering with several places is still a list you
+        // read and peek into.
+        let many = ask(&mut state, tab, Ask::Implementation, false);
         state.apply(
             Action::LspReply {
                 request: many,
