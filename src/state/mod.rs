@@ -12959,6 +12959,10 @@ mod tests {
             // nothing on the line after it.
             bracket_indent: Some(r"^\s*(?:else|(?:else\s+)?if|while|for)\b[^;]*$".into()),
             disable_indent_next_line: None,
+            // C's own says preprocessor directives, `template<…>` headers and
+            // standalone comment delimiters; the `#` is the half these tests
+            // reach.
+            unindented_line: Some(r"^\s*#".into()),
         }
     }
 

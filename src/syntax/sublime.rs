@@ -415,11 +415,32 @@ impl Syntaxes {
         // whatever the first entry that has one says. An entry written for
         // `source.c` can carry the comment token while the one written for
         // `source.c++` carries only the indent patterns.
+        //
+        // And never from a selector this reader cannot honour. `syntect`'s
+        // `ScopeSelectors` splits on `,` and `|` and has no conjunction at all,
+        // so `(source.c | source.c++) & comment.block` parses into four
+        // selectors of which one is a bare `source.c++` — and matches a file
+        // that is not in a comment at all. C++'s `Indentation Rules -
+        // Comments` is exactly that, and its `unIndentedLinePattern` is `.`:
+        // taken at face value, every line of every C++ file is outside the
+        // indentation. Nothing in this repository noticed until the spelling
+        // fix made that key readable, because it was the only field those files
+        // carry.
+        //
+        // A `&` means the entry is about a scope *inside* the file, and this is
+        // a summary of the language — there is no caret here to ask about. Every
+        // one in the corpus is a symbol-list or comment-block rule, so skipping
+        // them loses nothing and keeps the rest exact. The real fix is a
+        // selector grammar with conjunction in it, which is upstream's; see
+        // `vendor/syntect/FORK.md`.
+        let honourable =
+            |set: &syntect::parsing::MetadataSet| !set.selector_string.contains('&');
         let first = |what: &dyn Fn(&MetadataItems) -> Option<String>| -> Option<String> {
             scoped
                 .items
                 .iter()
                 .filter(|(_, set)| !set.selector_string.trim().is_empty())
+                .filter(|(_, set)| honourable(set))
                 .find_map(|(_, set)| what(&set.items))
         };
         // Which of `TM_COMMENT_START`, `_2` and `_3` the *line* comment came out
@@ -487,7 +508,12 @@ impl Syntaxes {
                     .as_ref()
                     .and_then(|r| usable(&r.regex_str().to_string()))
             }),
-
+            unindented_line: first(&|items| {
+                items
+                    .unindented_line_pattern
+                    .as_ref()
+                    .and_then(|r| usable(&r.regex_str().to_string()))
+            }),
         }
     }
 
@@ -1383,16 +1409,45 @@ mod tests {
         let found = syntaxes.resolve(None, Language::C, Some(&path), "");
         let rules = syntaxes.rules_for(found.syntax);
         assert!(rules.bracket_indent.is_some(), "C hangs an indent on an `if`");
-        // And nothing carries an `unIndentedLinePattern`, because `syntect`
-        // cannot read the key — see the note beside `SyntaxRules`. Asserted
-        // rather than assumed: the day upstream fixes the spelling, this fails
-        // and the field is worth adding.
+        // And the `unIndentedLinePattern`s read, which they did not until the
+        // spelling was fixed in `vendor/syntect` — the key has a capital I and
+        // `rename_all = "camelCase"` cannot produce it, so every one of them was
+        // dropped in silence and this asserted 0 for months. The second number
+        // is here so that "some of them" cannot pass by the metadata being
+        // empty.
         let metadata = self_metadata(&syntaxes);
-        assert_eq!(
-            metadata.0, 0,
-            "`unIndentedLinePattern` reads now: add the field back"
+        assert!(
+            metadata.0 > 10,
+            "`unIndentedLinePattern` stopped reading: {} scopes carry one",
+            metadata.0
         );
-        assert!(metadata.1 > 40, "and the patterns that do read, still do");
+        assert!(metadata.1 > 40, "and the patterns that always read, still do");
+        // C++ is the file the spelling cost: a `#define` is outside the
+        // indentation, so it opens nothing however it ends.
+        let path = std::path::PathBuf::from("main.cpp");
+        let found = syntaxes.resolve(None, Language::Cpp, Some(&path), "");
+        let cpp = syntaxes.rules_for(found.syntax);
+        assert!(cpp.unindented_line.is_some(), "C++ excludes lines from the engine");
+        assert!(
+            !cpp.opens_block("#define FOO {"),
+            "a macro is not a block"
+        );
+        assert!(
+            cpp.opens_block("void f() {"),
+            "and an ordinary brace still opens one"
+        );
+        // The line after a directive takes its indent from the line above it,
+        // not from the directive — which is the whole of "excluded".
+        assert_eq!(
+            cpp.indent_after(&crate::syntax::Indenting {
+                line: "#define FOO 1",
+                indent: "",
+                above: Some(("void f() {", "")),
+                step: "    ",
+            }),
+            Some("    ".to_string()),
+            "the body of the function was forgotten because a `#define` was in it"
+        );
         assert_eq!(
             rules
                 .indent_after(&crate::syntax::Indenting {
@@ -1698,6 +1753,11 @@ mod tests {
                 "the unfiltered regex a backreference pattern gets",
                 include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
                 "Regex::new_unfiltered",
+            ),
+            (
+                "the `unIndentedLinePattern` spelling, which is not camelCase",
+                include_str!("../../vendor/syntect/src/parsing/metadata.rs"),
+                "rename = \"unIndentedLinePattern\"",
             ),
             (
                 "the uncompressed dump writer",

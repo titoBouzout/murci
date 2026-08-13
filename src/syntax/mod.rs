@@ -592,25 +592,28 @@ pub struct SyntaxRules {
     /// A line matching this one opens nothing, whatever else it looks like: a
     /// C `if` with its statement already on it, a one-line block.
     pub disable_indent_next_line: Option<String>,
+    /// A line matching this one is not part of the indentation at all: a C
+    /// preprocessor directive, a `template<…>` header, an ObjC `@end`, a
+    /// standalone `/*` or `*/`.
+    ///
+    /// Not "opens nothing" — that is [`SyntaxRules::disable_indent_next_line`],
+    /// which is about a line that *is* code and happens not to open a block.
+    /// This one is excluded from the engine: it does not open, it does not
+    /// close, and it is not what the line after it takes its indent from. C++'s
+    /// pattern says so in its own comment — "they need to be excluded from
+    /// indentation engine here".
+    ///
+    /// **`syntect` could not read it until this fork fixed the spelling.**
+    /// `MetadataItems` is `#[serde(rename_all = "camelCase")]` over
+    /// `unindented_line_pattern`, which comes to `unindentedLinePattern`, and
+    /// the key in every one of these files is `unIndentedLinePattern`, with a
+    /// capital I. `KEYS_WE_USE` had the spelling right, so the file was accepted
+    /// and that one key dropped in silence: 0 of the 145 scopes in the dump
+    /// carried it, against 59 carrying an increase pattern. One
+    /// `#[serde(rename)]` in `vendor/syntect/src/parsing/metadata.rs`, and it is
+    /// on the branch of patches this fork owes upstream.
+    pub unindented_line: Option<String>,
 }
-
-// There is no `unindented_line` here, and it is not an omission. Sublime's
-// `unIndentedLinePattern` is the answer to "this line is not part of the
-// indentation at all" — a C preprocessor directive, a `template<…>` header, an
-// ObjC `@end` — and **`syntect` cannot read it.** `MetadataItems` is
-// `#[serde(rename_all = "camelCase")]` over a field spelled
-// `unindented_line_pattern`, which comes to `unindentedLinePattern`; the key in
-// every one of these files is `unIndentedLinePattern`, with a capital I.
-// `KEYS_WE_USE` has the spelling right, so the file is accepted and that one
-// key is dropped in silence: 0 of the 145 scopes in the dump carry it, against
-// 59 that carry an increase pattern, and upstream's own
-// `ScopedMetadata::unindented_line` can never answer `true`.
-//
-// One line to fix, in their struct, and not ours to fix: this fork carries a
-// patch when the alternative is an editor that hangs, and the cost of not
-// having this is that `#define FOO {` opens a block. To go upstream rather
-// than into the fork — see `vendor/syntect/FORK.md`, "What is ours to send
-// upstream", where it is still unsent.
 
 /// The two lines the indent of a new line is worked out from.
 ///
@@ -656,6 +659,27 @@ impl SyntaxRules {
         };
         let deeper = || Some(format!("{}{}", at.indent, at.step));
 
+        // A line outside the indentation entirely — a `#define`, a `template<…>`
+        // header — is answered as if it were not there: the question is put to
+        // the line above instead, which is what `unIndentedLinePattern` means by
+        // "excluded from indentation engine". So `void f() {` followed by a
+        // `#define` still indents the body, and a `#define` after a plain
+        // statement leaves the next line where that statement was.
+        //
+        // One line of history is all `Indenting` carries, so this looks up
+        // exactly one: a run of directives answers from the last of them. That
+        // is the same shape as everything else here — the editor asks about the
+        // caret's line and the one above it, and nothing walks the document.
+        if matches(&self.unindented_line, at.line) {
+            let (above, above_indent) = at.above?;
+            return self.indent_after(&Indenting {
+                line: above,
+                indent: above_indent,
+                above: None,
+                step: at.step,
+            });
+        }
+
         // "This line opens nothing, whatever else it looks like", asked before
         // the patterns that say it does.
         if matches(&self.disable_indent_next_line, at.line) {
@@ -693,15 +717,36 @@ impl SyntaxRules {
     /// The question `indent_after` asks of the caret's line and `dedent_on_type`
     /// asks of the line above: they need the same answer and it is one place.
     pub fn opens_block(&self, line: &str) -> bool {
+        // Never, for a line the language excludes from its indentation:
+        // `#define FOO {` is a macro, not a block, and C++'s
+        // `unIndentedLinePattern` is what says so.
+        if self.is_unindented(line) {
+            return false;
+        }
         [self.increase_indent.as_deref(), self.bracket_indent.as_deref()]
             .into_iter()
             .flatten()
             .any(|pattern| matches_line(pattern, line))
     }
 
+    /// Is this line outside the language's indentation altogether?
+    ///
+    /// See [`SyntaxRules::unindented_line`]. Asked in three places — before
+    /// opening a block, before closing one, and at the top of `indent_after` —
+    /// because "excluded from the engine" has to mean all three or it means
+    /// nothing.
+    pub fn is_unindented(&self, line: &str) -> bool {
+        self.unindented_line
+            .as_deref()
+            .is_some_and(|p| matches_line(p, line))
+    }
+
     /// Does `line` close a block — a `}` or an `end` that belongs one step out
     /// of the line above it?
     pub fn closes_block(&self, line: &str) -> bool {
+        if self.is_unindented(line) {
+            return false;
+        }
         self.decrease_indent
             .as_deref()
             .is_some_and(|p| matches_line(p, line))

@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **thirty-four changes**, all in `src/parsing/` and one of
+last one is 5.3.0 — with **thirty-five changes**, all in `src/parsing/` and one of
 them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
@@ -23,7 +23,7 @@ files simply come out coloured worse or a line costs twice what it should.
 
 **What the fork is, in one sentence, because the copy of this list in
 `CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
-with the changes below — thirty-four of them at the last count, of which three
+with the changes below — thirty-five of them at the last count, of which three
 are the difference between an editor and an editor that hangs or falls over, one
 is what a line of colouring costs, and the rest are what a definition is supposed
 to produce.
@@ -1564,6 +1564,60 @@ against 51.0–52.5 / 45.6–46.7 / 30.7–31.8 before them; the set loads in
 9.1–9.5 ms. The corpus runs whole in 37 s, plus 86–89 for the debug prefilter
 half.
 
+## 35. `unIndentedLinePattern` is spelled with a capital I — `metadata.rs`
+
+`MetadataItems` is `#[serde(rename_all = "camelCase")]` over
+`unindented_line_pattern`, which comes to `unindentedLinePattern`; every
+`.tmPreferences` file spells the key `unIndentedLinePattern`, and Sublime spells
+this one that way and no other. So the value was dropped on load — silently,
+because `KEYS_WE_USE` has the spelling right and every other item in the file is
+read. 0 of the 145 scopes in the dump carried one, against 59 carrying an
+increase pattern.
+
+One `#[serde(rename)]`. It was left out of this fork for months on the argument
+that a patch here has to be worth carrying and the cost of this one is
+`#define FOO {` opening a block — an argument that stopped applying the moment
+the fix was written for the upstream branch, since the alternative was the two
+trees disagreeing about a file.
+
+**It is a feature here, not just a patch.** `SyntaxRules::unindented_line` is
+the pattern, `is_unindented` the question, and it is asked in three places,
+because "excluded from indentation engine" — C++'s own comment on its
+pattern — has to mean all three or it means nothing: `opens_block` and
+`closes_block` answer `false` for such a line, and `indent_after` puts the
+question to the line *above* instead, so `void f() {` followed by a `#define`
+still indents the body and a `#define` after a statement leaves the next line
+where that statement was. One line of history is all `Indenting` carries, so a
+run of directives answers from the last of them.
+
+**And it found a selector bug the moment it could read anything** — change 36.
+
+## 36. `syntect` has no scope-selector conjunction, and a comment rule leaked into every C++ file — `selector.rs`, unfixed
+
+`ScopeSelectors::from_str` splits on `,` and `|` and stops there. There is no
+`&`, no grouping and no error: `(source.c | source.c++ | source.objc |
+source.objc++) & comment.block` parses into four selectors, one of which is a
+bare ` source.c++ `, so `does_match` answers `Some(MatchPower(2.0))` for the
+stack `[source.c++]` — a file that is not in a comment at all.
+
+C++'s `Indentation Rules - Comments` is that selector, and the only thing it
+carries is `unIndentedLinePattern: .` — every line unindented, *inside a block
+comment*. Taken at face value it says every line of every C++ file is outside
+the indentation, which is exactly what change 35 produced on its first run:
+`void f() {` stopped opening a block.
+
+Nothing here noticed before because that key was the one thing the spelling bug
+hid, and it is the only field those comment files carry.
+
+**The workaround is in `Syntaxes::rules_for`**, which skips any entry whose
+selector contains a `&`: this is a summary of a *language*, there is no caret to
+ask about, and every `&` selector in the corpus is a symbol-list or
+comment-block rule. The real fix is a selector grammar with conjunction and
+grouping in it. It is not written: it is upstream's `selector.rs`, it affects
+`.tmTheme` matching as much as metadata, and it is what "Build 4173 improved
+accuracy of scope selectors" — recorded below as unspent — finally has
+something concrete under it.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass
@@ -1613,10 +1667,9 @@ have one, and none is in their tracker.
 **All of it is ported and committed**, on `text-editor-patches` in the upstream
 clone at `/mnt/Data/www/vendor/syntect` (branched from `4aa7803`, the version
 this fork is vendored from). `src/` there is byte-identical to `src/` here, so
-`diff -r` between the two is the drift check — the one exception is
-`metadata.rs`, which carries the `unIndentedLinePattern` spelling fix that this
-fork deliberately does not (see the note at `SyntaxRules` in
-`src/syntax/mod.rs`).
+`diff -r` between the two is the drift check, with nothing left out —
+`metadata.rs` included, since the `unIndentedLinePattern` spelling fix is now
+carried here too and the editor reads the patterns (see change 35).
 
 The first ten commits are the changes that stand on their own, ported by hand
 into upstream's shape — their tests, their `testdata/Packages` (v4050, not the
@@ -1676,6 +1729,12 @@ Two things came out of the port that nothing here could have found:
       `find_id` and the `name_to_index` fallback both take the last.
       `a_real_update_lands_a_set_that_links` is the repro. Distinct from #673,
       which is in the same function's neighbourhood.
+- [ ] **Change 36 — scope selectors have no conjunction.** Not written, and the
+      largest thing left: `(A | B) & C` parses as four selectors and one of them
+      matches on its own. The repro is three lines — `ScopeSelectors::from_str`
+      and one `does_match` — and it is a correctness bug in `.tmTheme` matching
+      as much as in metadata. `rules_for`'s `&` guard here is a workaround for
+      it, not a fix.
 - [x] **Change 24 — a replay that does not nest.** *Ported* with the wholesale commit rather than on its own — it replaces their recursive replay with `replay_pending` / `run_replays`, which is a rewrite of `handle_fail` and not a hunk. Splitting it out for a PR of its own is work that is still to do. The one with the clearest
       repro of all of them: two loops over the same buffered lines, and the
       alternative the parser abandoned wins because it happens to finish last.
@@ -1703,7 +1762,8 @@ second implementation.
       lines, ST's answer on record, and it is not only about a test file: a
       `.tmTheme` selector with a doubled dot in it silently matches nothing
       today. `an_empty_component_of_a_scope_name_is_not_an_atom` is the repro.
-- [x] **The `unIndentedLinePattern` spelling.** One line. *Ported.*
+- [x] **The `unIndentedLinePattern` spelling.** One line. *Ported*, and now
+      carried here as well — change 35.
 - [x] **Change 34 — a `pop: N + embed:`'s escape.** *Ported* (the test asserts every column but the trigger, which needs #687). Two fields and a push/pop
       pair, with ST's columns for the reference's own example as the argument.
       It is the kind upstream takes: a documented example that comes out
@@ -2204,7 +2264,7 @@ above carries a corpus number and a probe rather than a passing suite.
    vendor/syntect` swept several hundred fingerprint files into a commit.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the thirty-four changes **by hand**, reading them out of this file. By
+3. Re-apply the thirty-five changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because
