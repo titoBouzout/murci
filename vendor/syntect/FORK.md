@@ -1736,8 +1736,34 @@ difference.** Two causes, and ST settled both:
   its testtoken, where their harness and ST disagree about which column `<-`
   names.
 
-So their table can go 141 → 121 with a harness fix that has nothing to do with
-the parser, and what is left after that is a `Packages` bump.
+**Their harness is fixed on the branch, and the table is 141 → 85.** Both rules
+were probed before they were written, because the first attempt at one of them
+was wrong in a way only the corpus caught:
+
+- **The closing testtoken is everything after the quoted path.** Their header
+  regex kept only punctuation, so the `clojure` in `#! SYNTAX TEST "…" clojure`
+  was not treated as one and every assertion in the two shebang files compared a
+  selector ST would have clipped. Upstream's #678, and this fork's own
+  `probes/tail_*.probe` are the record.
+- **A column past the end of the line is the corresponding column of the next
+  row.** `probes/past_eol_next_row.probe`, `…_first_column.probe` and
+  `…_empty_line.probe` are the three that pin it: the first passes for
+  `comment.line` — the assertion line below — the second fails for
+  `punctuation.definition.comment`, which is only that line's first column, and
+  the third shows an empty target line has all of its columns compared rather
+  than none. Upstream's #654.
+
+  The first attempt at this fixed the four files and broke seven others (ASP 13,
+  HTML 13, Rails 13, Java 11, Go 2 …), all in the replay path, where the
+  corrected line's own runs were being handed in as "the line after". Their
+  harness now builds the runs of every buffered line in a first pass. **The
+  corpus is what said so** — the four files it was aimed at were green either
+  way.
+
+  `Bash 62 → 26` was not aimed at at all: a third of that file's failures were
+  past-EOL assertions being measured against the wrong text.
+
+What is left there is 85, and all of it is stale test data against v4050.
 
 Three things had to be fixed on their side for that to run at all, and each is
 a finding: `assets/*.packdump` cannot be read once `MatchOperation::Push` gains
