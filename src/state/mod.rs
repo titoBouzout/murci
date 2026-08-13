@@ -1533,7 +1533,7 @@ impl AppState {
                 // would leave the file disagreeing with the window.
                 self.win_mut().palette = None;
                 self.settings_mut().syntax_colors = name;
-                self.reload_window_colors();
+                self.show_own_colors();
                 let message = match self.theme_errors.first() {
                     Some(first) => format!("syntax colours: {first}"),
                     None => format!("syntax colours: {}", self.win().syntax.name),
@@ -1542,40 +1542,50 @@ impl AppState {
             }
             Action::ClosePalette => {
                 // A palette that was showing you an answer rather than telling
-                // you about one puts back what was in force before it opened:
-                // dismissing it is saying no, and a no that left the window in
-                // the twentieth scheme you walked past would be the palette
-                // answering for you.
-                let put_back = self
+                // you about one puts every window back to the scheme its own
+                // settings name: dismissing it is saying no, and a no that left
+                // a window in the twentieth scheme walked past would be the
+                // palette answering for you. Nothing was written, so the
+                // settings are still the truth to go back to — including the
+                // other windows', which were never asked in the first place.
+                let previewed = self
                     .win_mut()
                     .palette
                     .take()
                     .and_then(|palette| palette.preview)
-                    .map(|preview| preview.original);
-                if let Some(name) = put_back {
-                    self.show_colors(&name);
+                    .is_some();
+                if previewed {
+                    self.show_own_colors();
                 }
             }
             Action::PreviewSyntaxColors(name) => {
-                // The window only: nothing is written, so `editor.json` never
-                // hears about the schemes looked at on the way to the one that
-                // is kept. What is showing is remembered on the palette, so a
-                // frame that lands on the row already on screen asks for
-                // nothing — a scheme is a file read and seventy selectors run
-                // over every window of highlights.
-                let showing = self
-                    .win()
-                    .palette
-                    .as_ref()
-                    .and_then(|p| p.preview.as_ref())
-                    .map(|preview| preview.showing.clone());
+                // Every window, not just this one: the question a scheme has to
+                // answer is what your *code* looks like in it, and the second
+                // window is the second language you have open. It is a look,
+                // not an answer — nothing is written, so `editor.json` never
+                // hears about the schemes passed on the way to the one that is
+                // kept, and the other windows go back to their own the moment
+                // this palette is answered or dismissed (the eighth rule: a
+                // scheme is still a window's).
+                //
+                // What is showing is remembered on the palette, so a frame that
+                // lands on the row already on screen asks for nothing — a
+                // scheme is a file read and seventy selectors run over every
+                // window of highlights.
+                let showing = self.win().palette.as_ref().and_then(|p| p.preview.clone());
                 if showing.as_deref() != Some(name.as_str()) {
                     if let Some(preview) =
                         self.win_mut().palette.as_mut().and_then(|p| p.preview.as_mut())
                     {
-                        preview.showing = name.clone();
+                        *preview = name.clone();
                     }
-                    self.show_colors(&name);
+                    self.theme_rev += 1;
+                    let (syntax, errors) = SyntaxColors::load(&name, self.theme_rev);
+                    for window in &mut self.windows {
+                        window.syntax = syntax.clone();
+                    }
+                    self.theme_errors = errors;
+                    self.repaint_highlights();
                 }
             }
             Action::SetPaletteQuery(query) => {
@@ -4327,25 +4337,35 @@ impl AppState {
         self.repaint_highlights();
     }
 
-    /// Give this window the scheme it just picked. Its own colours are not
-    /// touched: a scheme is a statement about code, and the window it is being
-    /// read in is not part of the question.
-    fn reload_window_colors(&mut self) {
-        let name = self.settings().syntax_colors.clone();
-        self.show_colors(&name);
-    }
-
-    /// Colour this window's code with a named scheme, saying nothing about
-    /// whether that is the answer.
+    /// Give every window the scheme its own settings name.
     ///
-    /// Split out from `reload_window_colors` for the preview: walking the
-    /// colour palette shows each scheme as you land on it, and a preview that
-    /// went through the settings would write `editor.json` once per arrow
-    /// press — and leave the file holding whichever one Escape was pressed on.
-    fn show_colors(&mut self, name: &str) {
+    /// The way back from a preview, which is the one thing that puts a scheme
+    /// on a window without the window having asked for it: the settings were
+    /// never touched, so they are still what each window's answer is, and one
+    /// pass over them undoes the look in all of them. It is also what a scheme
+    /// being *chosen* comes to — the window that chose it has new settings by
+    /// then, and the rest go back to theirs.
+    ///
+    /// One read per distinct scheme, so however many windows are open on the
+    /// same one is one file read; `colors.json` is not re-read, because the
+    /// interface's colours are not what changed (`reload_colors` is that).
+    fn show_own_colors(&mut self) {
         self.theme_rev += 1;
-        let (syntax, errors) = SyntaxColors::load(name, self.theme_rev);
-        self.win_mut().syntax = syntax;
+        let mut built: Vec<(String, SyntaxColors)> = Vec::new();
+        let mut errors = Vec::new();
+        for i in 0..self.windows.len() {
+            let name = self.windows[i].settings.syntax_colors.clone();
+            let syntax = match built.iter().find(|(n, _)| *n == name) {
+                Some((_, syntax)) => syntax.clone(),
+                None => {
+                    let (syntax, scheme_errors) = SyntaxColors::load(&name, self.theme_rev);
+                    errors.extend(scheme_errors);
+                    built.push((name, syntax.clone()));
+                    syntax
+                }
+            };
+            self.windows[i].syntax = syntax;
+        }
         self.theme_errors = errors;
         self.repaint_highlights();
     }
@@ -5108,7 +5128,7 @@ impl AppState {
             // differs — the ordinary window inherited them already.
             if scheme_moved {
                 self.window = id;
-                self.reload_window_colors();
+                self.show_own_colors();
             }
             restoring.push((id, window));
         }
@@ -18582,29 +18602,43 @@ mod tests {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         let original = state.settings().syntax_colors.clone();
+        // A second window, working on another file type: what a scheme does to
+        // *that* is half of what is being looked at.
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+        let showing = |state: &AppState, id: crate::state::window::WindowId| {
+            state.windows.iter().find(|w| w.id == id).expect("the window").syntax.name.clone()
+        };
+        let first = state.windows[0].id;
         state.apply(Action::OpenPalette(palette::Kind::SyntaxColors), &w);
-        let key = state.win().syntax.name.clone();
+        let was = showing(&state, first);
+        assert_eq!(showing(&state, second), was, "a new window inherited the scheme");
 
-        // Landing on a row is that scheme on screen — and nothing in the
-        // settings, so `editor.json` never hears about it.
+        // Landing on a row is that scheme on screen in every window, and
+        // nothing in anyone's settings: `editor.json` never hears about it.
         state.apply(Action::PreviewSyntaxColors("Nord".to_string()), &w);
-        assert_ne!(state.win().syntax.name, key, "the window is showing Nord");
+        assert_ne!(showing(&state, second), was, "the palette's window shows Nord");
+        assert_ne!(showing(&state, first), was, "and so does the other one");
         assert_eq!(state.settings().syntax_colors, original, "and nothing was kept");
 
-        // Escape, a click past it, anything that closes it unanswered: back to
-        // what was in force.
+        // Escape, a click past it, anything that closes it unanswered: every
+        // window back to the scheme its own settings name.
         state.apply(Action::ClosePalette, &w);
-        assert_eq!(state.win().syntax.name, key, "the scheme it opened on is back");
+        assert_eq!(showing(&state, second), was, "the scheme it opened on is back");
+        assert_eq!(showing(&state, first), was);
         assert_eq!(state.settings().syntax_colors, original);
 
-        // Answering it is the other half: the scheme previewed last is kept,
-        // and this time it is the settings' answer.
+        // Answering it is the other half: the scheme previewed last is kept by
+        // the window that was asking, this time as the settings' answer — and
+        // the window that was only being shown it goes back to its own, which
+        // is the eighth rule.
         state.apply(Action::OpenPalette(palette::Kind::SyntaxColors), &w);
         state.apply(Action::PreviewSyntaxColors("Nord".to_string()), &w);
         state.apply(Action::SetSyntaxColors("Nord".to_string()), &w);
         assert!(state.win().palette.is_none());
         assert_eq!(state.settings().syntax_colors, "Nord");
-        assert_ne!(state.win().syntax.name, key);
+        assert_ne!(showing(&state, second), was);
+        assert_eq!(showing(&state, first), was, "the other window was not asked");
     }
 
     /// Text the editor made is one tab, however many times it is asked for:

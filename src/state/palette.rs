@@ -160,23 +160,7 @@ impl Row {
     }
 }
 
-/// A palette that answers the moment a row is *picked out* rather than when it
-/// is chosen: the colour schemes, where the only way to know whether one suits
-/// the file you are reading is to see the file in it.
-///
-/// So walking the list applies each scheme as you land on it, and what was in
-/// force when the palette opened is remembered here — Escape, or a click past
-/// it, puts that back. Nothing is written to `editor.json` until Enter or a
-/// click, which is what makes previewing free: the file on disk never hears
-/// about the twenty schemes you looked at on the way.
-pub struct Preview {
-    /// The answer in force when it opened, put back when it closes unanswered.
-    pub original: String,
-    /// What is on screen at this moment — so the drawing knows whether the row
-    /// under the pick is already showing, and asks for a load only when it is
-    /// not. Otherwise every frame would reload the scheme.
-    pub showing: String,
-}
+
 
 pub enum Value {
     Command(Command),
@@ -244,8 +228,22 @@ pub struct Palette {
     /// Which of the *matching* rows is picked, counted from the top of the
     /// matches rather than of the rows: what moves when you press Down.
     pub selected: usize,
-    /// Set only on the kinds that show you the answer before you commit to it.
-    pub preview: Option<Preview>,
+    /// What this palette is *showing* rather than what it has been told, for
+    /// the kinds that answer the moment a row is picked out: the colour
+    /// schemes, where the only way to know whether one suits the file you are
+    /// reading is to see the file in it. Walking the list applies each scheme
+    /// as you land on it, in every window, so one pass down the list is that
+    /// scheme over every file type you have open; nothing is written to
+    /// `editor.json` until Enter or a click, and closing it unanswered puts
+    /// every window back to the scheme its own settings name.
+    ///
+    /// It holds the name so the drawing can tell whether the row under the
+    /// pick is already on screen and ask for a load only when it is not —
+    /// otherwise every frame would read a scheme and recolour every window.
+    ///
+    /// `None` on every other kind: a palette that changes nothing until it is
+    /// answered.
+    pub preview: Option<String>,
 }
 
 impl Palette {
@@ -292,10 +290,7 @@ impl Palette {
             query: String::new(),
             selected,
             // The one palette that shows you the answer as you walk past it.
-            preview: Some(Preview {
-                original: current.to_string(),
-                showing: current.to_string(),
-            }),
+            preview: Some(current.to_string()),
         }
     }
 

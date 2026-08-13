@@ -84,7 +84,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
     if let Some(preview) = palette.preview.as_ref()
         && let Some((_, index)) = matches.get(selected)
         && let Value::Scheme(name) = &palette.rows[*index].value
-        && preview.showing != *name
+        && preview != name
     {
         actions.push(Action::PreviewSyntaxColors(name.clone()));
     }
@@ -128,12 +128,33 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     ui.set_max_width(width);
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     let mut query = palette.query.clone();
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut query)
-                            .desired_width(f32::INFINITY)
-                            .font(egui::FontId::proportional(state.ui_font_size()))
-                            .hint_text(palette.kind.hint()),
-                    );
+                    // The field is a row of the palette and is given a row's
+                    // air: the padding the frame wears inside it, so a theme
+                    // that opens the palette up opens the field with it, and
+                    // nothing here is a number typed into a widget.
+                    //
+                    // And no ring around it. Every other field in the editor is
+                    // one of several things that could have the keyboard, and
+                    // the ring says which does; the palette has exactly one
+                    // place to type and takes the keyboard the frame it opens,
+                    // so a ring saying so is a line drawn round the whole
+                    // widget to tell the user what they just pressed.
+                    let edit = ui
+                        .scope(|ui| {
+                            let visuals = ui.visuals_mut();
+                            visuals.selection.stroke = Stroke::NONE;
+                            visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+                            visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+                            visuals.widgets.active.bg_stroke = Stroke::NONE;
+                            ui.add(
+                                egui::TextEdit::singleline(&mut query)
+                                    .desired_width(f32::INFINITY)
+                                    .margin(metrics.palette_padding)
+                                    .font(egui::FontId::proportional(state.ui_font_size()))
+                                    .hint_text(palette.kind.hint()),
+                            )
+                        })
+                        .inner;
                     // While it is up it has the keyboard — there is nothing
                     // else in it to type into, and a palette you have to click
                     // before you can type is a palette that wasted the chord.
@@ -177,11 +198,27 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     // above it: that count changes the moment "nothing by that
                     // name" is drawn, and a scroll area whose id moves is a
                     // scroll area that has forgotten where it was.
+                    // Both ends of the height, because a ceiling alone is not
+                    // one: a scroll area is no taller than the room its parent
+                    // offers, and the room an `Area` offers is the size it was
+                    // measured at *last* frame (`AreaState::rect`). So a
+                    // palette narrowed to three matches offered three rows'
+                    // worth of room, and the next list — thirty schemes — was
+                    // cut to three and stayed there, since every frame after it
+                    // was measuring the frame before. The floor makes the
+                    // viewport what the matches say it is whatever the parent
+                    // thinks, on the frame the list changes.
                     let mut area = egui::ScrollArea::vertical()
                         .id_salt("palette_rows")
                         .max_height(view_h)
+                        .min_scrolled_height(view_h)
                         .auto_shrink([false, false]);
-                    if ui.data(|d| d.get_temp::<usize>(drawn_for)) != Some(selected) {
+                    // The pick *and* the list it is a position in: a palette
+                    // that repopulates opens on the row in force, which is the
+                    // row nothing scrolled to when only the number was watched
+                    // and the number happened to be the same.
+                    let pick = (selected, matches.len());
+                    if ui.data(|d| d.get_temp::<(usize, usize)>(drawn_for)) != Some(pick) {
                         let mut offset = ui.data(|d| d.get_temp::<f32>(at)).unwrap_or(0.0);
                         let top = selected as f32 * pitch;
                         if top < offset {
@@ -281,7 +318,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     // moved pick against, and the pick it was drawn for.
                     ui.data_mut(|d| {
                         d.insert_temp(at, out.state.offset.y);
-                        d.insert_temp(drawn_for, selected);
+                        d.insert_temp(drawn_for, pick);
                     });
                 });
         });
@@ -352,6 +389,123 @@ pub(super) fn score(query: &str, text: &str) -> Option<i32> {
 mod tests {
     use super::*;
     use crate::keymap::Command;
+    use crate::state::palette::Kind;
+    use crate::workers::Workers;
+
+    /// How tall the palette stood on one pass of one context. The context is
+    /// the caller's, and passed *between* changes to the state, because that
+    /// is the situation the height has to be right in: egui only paints when
+    /// something asks it to, so a palette that repopulates and comes out the
+    /// wrong height on the frame it repopulated stays that way — there is no
+    /// second frame coming to put it right.
+    fn drawn(ctx: &egui::Context, state: &AppState) -> f32 {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |frame| {
+            crate::ui::palette::ui(state, frame);
+        });
+        ctx.memory(|m| m.area_rect(Id::new(("palette", state.win().id.0))))
+            .expect("the palette was drawn")
+            .height()
+    }
+
+    /// A palette is as tall as the list it is showing, on the frame it starts
+    /// showing it. The height is the scroll area's, and a scroll area is no
+    /// taller than the room its parent offers — which, inside an `Area`, is the
+    /// size that area was measured at on the frame *before*. So a list narrowed
+    /// to a handful and then repopulated came out the height of the handful,
+    /// and nothing was going to ask for another frame to fix it.
+    #[test]
+    fn a_repopulated_palette_is_as_tall_as_its_new_list() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let rows = state.metrics().palette_rows;
+        let row = state.metrics().palette_row_height;
+        let ctx = egui::Context::default();
+
+        state.apply(Action::OpenPalette(Kind::Command), &w);
+        // Twice, only to let the area be measured at all: it has never been
+        // seen before, so the first pass lays it out at egui's default size.
+        drawn(&ctx, &state);
+        let full = drawn(&ctx, &state);
+        assert!(
+            full > rows as f32 * row,
+            "a screenful of commands: {full} for {rows} rows of {row}"
+        );
+
+        // Narrowed to a handful, it shrinks — which is the point of it.
+        state.apply(Action::SetPaletteQuery("restore default".into()), &w);
+        let narrow = drawn(&ctx, &state);
+        assert!(narrow < full, "it did not shrink: {narrow} of {full}");
+
+        // And a different question, with a list of its own, is that list's
+        // height straight away rather than the height of the one before it.
+        state.apply(Action::OpenPalette(Kind::SyntaxColors), &w);
+        assert_eq!(drawn(&ctx, &state), full, "it stayed the size of the last list");
+    }
+
+    /// The pick is on screen, however far down the list it is. The rows drawn
+    /// are the ones in the viewport and nothing else, so a viewport that did
+    /// not follow the arrows does not merely show the wrong thing — the picked
+    /// row is not built at all, which is what this reads.
+    #[test]
+    fn walking_the_list_keeps_the_pick_in_view() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let ctx = egui::Context::default();
+        // The clock moves between frames, so the fade an area comes up with is
+        // over by the time anything is measured: a row half faded in is the
+        // right colour multiplied by how far through it is, and this is a test
+        // about where a row is rather than about the fade.
+        let clock = std::cell::Cell::new(0.0);
+        let raw = || {
+            clock.set(clock.get() + 1.0);
+            egui::RawInput {
+                time: Some(clock.get()),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            }
+        };
+        // Whether the picked row was painted: it is the one row filled with
+        // the selection colour, and only rows inside the viewport are built.
+        let picked = |ctx: &egui::Context, state: &AppState| -> bool {
+            let fill = state.theme().selection;
+            let out = ctx.run_ui(raw(), |frame| {
+                crate::ui::palette::ui(state, frame);
+            });
+            out.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::epaint::Shape::Rect(r) if r.fill == fill)
+            })
+        };
+
+        state.apply(Action::OpenPalette(Kind::Command), &w);
+        picked(&ctx, &state);
+        assert!(picked(&ctx, &state), "the first row is picked to begin with");
+
+        // Well past a screenful, and back again the other way: the list is
+        // walked, not jumped to, so every step has to bring the viewport with
+        // it rather than the last one happening to land somewhere visible.
+        let count = crate::keymap::Command::catalogue().len();
+        for _ in 0..(state.metrics().palette_rows + 5) {
+            state.apply(Action::MovePaletteSelection { by: 1, count }, &w);
+            assert!(picked(&ctx, &state), "the pick walked off the bottom");
+        }
+        for _ in 0..(state.metrics().palette_rows + 5) {
+            state.apply(Action::MovePaletteSelection { by: -1, count }, &w);
+            assert!(picked(&ctx, &state), "the pick walked off the top");
+        }
+        // And wrapping round the end lands on a row that is on screen too.
+        state.apply(Action::MovePaletteSelection { by: -1, count }, &w);
+        assert!(picked(&ctx, &state), "the pick wrapped off the list");
+    }
 
     /// An empty query lists everything, in the order the catalogue is written.
     #[test]
