@@ -387,7 +387,7 @@ impl Default for Metrics {
 
             editor_padding: Edges::new(3.0, 0.0, 0.0, 13.0),
             gutter_padding: Edges::symmetric(0.0, 4.0),
-            fold_scale: 0.9375,
+            fold_scale: 1.015625,
             diagnostic_scale: 0.875,
             line_spacing: 0.0,
             scrollbar_width: 9.0,

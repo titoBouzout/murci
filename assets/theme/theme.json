@@ -96,7 +96,7 @@
   "gutter_padding": [0.0,4.0,0.0,4.0],
 
   // How big a fold arrow is drawn, as a fraction of the editor's font_size — so it stays the size of the line numbers beside it at any font. Its column is exactly that wide, with the gutter's own air on each side. Whether folding happens at all is `folding` in settings.json.
-  "fold_scale": 0.9375,
+  "fold_scale": 1.015625,
 
   // How big the mark for a line the language server complained about is drawn, as a fraction of the editor's font_size, so it stays the size of the line numbers beside it at any font. A little under one, because an icon fills its em box where a digit does not. Its column at the gutter's left edge is exactly that wide, with the gutter's own air on each side. Whether it is drawn at all is `gutter_diagnostics` in settings.json.
   "diagnostic_scale": 0.875,
