@@ -29,8 +29,8 @@
   // What marks the thing in force: the active tab, the picked row, the pane over the minimap. Anything drawn in a shade of it moves with it.
   "accent": "#569cd6",
 
-  // Behind the line numbers.
-  "gutter": "#1e2024",
+  // Behind the line numbers. A notch under `bg`, so the strip reads as a column beside the text rather than the first few characters of it.
+  "gutter": "#1b1d21",
 
   // A line number.
   "gutter_text": "#4b515b",

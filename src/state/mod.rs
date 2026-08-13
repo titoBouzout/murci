@@ -18147,6 +18147,63 @@ mod tests {
         );
     }
 
+    /// From every position in a wrapped document, Up lands exactly one visual
+    /// row higher, all the way to the top — over tabs, blank lines, a word too
+    /// long to break, and three wrap widths.
+    ///
+    /// A sweep rather than a case: the ways this can go wrong are a caret that
+    /// sticks, one that skips a row, and one that lands on a wrap point (which
+    /// is drawn a row further down than the row it was moved to, and so reads
+    /// as no movement at all). None of the three shows up in a hand-picked
+    /// example, and all three show up here.
+    #[test]
+    fn up_lands_one_visual_row_higher_from_anywhere() {
+        let (workers, _rx) = Workers::new();
+        let text = "short\n\n\taaaa bbbb cccc dddd eeee ffff gggg hhhh\nverylongwordwithnospacesatallhereokay\ntail\n\nlast line\n";
+        for cols in [8usize, 13, 20] {
+            let mut state = AppState::default();
+            let doc = state.docs.insert(Document::new(None, Rope::from_str(text)));
+            state.open_doc_tab(doc);
+            let tab = state.active_tab_id().unwrap();
+            let len = state.docs[doc].len_chars();
+            let tw = state.settings().tab_width;
+            // The visual row of a position, counted from the top of the file.
+            let vrow = |state: &AppState, pos: usize| -> usize {
+                let d = &state.docs[doc];
+                let line = d.text.char_to_line(pos);
+                let mut n = 0;
+                for l in 0..line {
+                    n += crate::tabs::editor::wrap_ranges(d, tw, cols, l).len();
+                }
+                let r = crate::tabs::editor::wrap_ranges(d, tw, cols, line);
+                n + crate::tabs::editor::row_of(&r, pos - d.text.line_to_char(line))
+            };
+            for start in 0..=len {
+                {
+                    let view = state.views.get_mut(&tab).unwrap();
+                    view.word_wrap = true;
+                    view.cols = cols;
+                    view.set_cursor(start, false);
+                }
+                let mut rb = vrow(&state, state.views[&tab].cursor());
+                for _ in 0..40 {
+                    state.apply(
+                        Action::MoveCursor { tab, motion: Motion::Up, extend: false },
+                        &workers,
+                    );
+                    let after = state.views[&tab].cursor();
+                    let ra = vrow(&state, after);
+                    if rb > 0 {
+                        assert_eq!(ra, rb - 1, "cols {cols}, from {start}: row {rb}");
+                    } else {
+                        assert_eq!(after, 0, "cols {cols}, from {start}: the top");
+                    }
+                    rb = ra;
+                }
+            }
+        }
+    }
+
     /// With word wrap on, Down is a *visual* row: a line worth three rows takes
     /// three presses to cross, rather than one that skips the whole paragraph.
     #[test]

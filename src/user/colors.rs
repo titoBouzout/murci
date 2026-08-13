@@ -110,7 +110,7 @@ colors! {
     text = "text", "Ordinary text, in the document and in the chrome.", 0xc8 0xcc 0xd4;
     text_dim = "text_dim", "Text that is there for reference rather than to be read.", 0x7d 0x84 0x90;
     accent = "accent", "What marks the thing in force: the active tab, the picked row, the pane over the minimap. Anything drawn in a shade of it moves with it.", 0x56 0x9c 0xd6;
-    gutter = "gutter", "Behind the line numbers.", 0x1e 0x20 0x24;
+    gutter = "gutter", "Behind the line numbers. A notch under `bg`, so the strip reads as a column beside the text rather than the first few characters of it.", 0x1b 0x1d 0x21;
     gutter_text = "gutter_text", "A line number.", 0x4b 0x51 0x5b;
     gutter_text_active = "gutter_text_active", "The line number of a line a caret is on.", 0xa9 0xb1 0xbd;
     current_line = "current_line", "The band across the line a caret is on.", 0x26 0x29 0x2f;
