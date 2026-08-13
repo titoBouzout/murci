@@ -2257,7 +2257,12 @@ above carries a corpus number and a probe rather than a passing suite.
 1. Clone upstream, copy `src/`, `assets/`, `Cargo.toml`, `Readme.md`,
    `CHANGELOG.md`, `DESIGN.md` and `LICENSE.txt` over `vendor/syntect`, and
    drop the `[dev-dependencies]` and `[[bench]]` sections from its
-   `Cargo.toml`. Keep `assets/`: `default-syntaxes` includes it.
+   `Cargo.toml`. `assets/` is kept because upstream's own tests read it —
+   this editor does not: `default-syntaxes` is **off** here, since the only
+   thing it offers is `SyntaxSet::load_defaults_*`, and those dumps are
+   upstream's own and no longer match `MatchOperation::Push`. Calling one would
+   abort the process on a nonsense allocation, which is what upstream's
+   `cargo test` did until `make packs` was re-run on the branch.
    **Name what changed rather than adding the folder wholesale.**
    `vendor/syntect/target/` is a cargo build directory; `.gitignore` covers it
    as `vendor/*/target` now, which it did not when a `git add -A

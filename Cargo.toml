@@ -42,7 +42,20 @@ slotmap = "1.1.1"
 trash = { version = "5.2.6", default-features = false, features = ["coinit_apartmentthreaded"] }
 syntect = { version = "5.3.0", default-features = false, features = [
     "parsing",
-    "default-syntaxes",
+    # No `default-syntaxes`. It is the feature behind
+    # `SyntaxSet::load_defaults_newlines()`, which nothing here calls: the set
+    # this editor uses is built by `build.rs` from `.syntaxes/` and dumped
+    # beside it. **And that call would now abort the process** — the dumps in
+    # `vendor/syntect/assets/` are upstream's, `MatchOperation::Push` changed
+    # shape in the fork, and `bincode` reading a struct that no longer matches
+    # asks for an allocation of nonsense size. It is off so that nobody can
+    # reach it by accident.
+    #
+    # Not about size, which was the first guess and was wrong: the binary is
+    # 29,569,744 bytes with the feature and 29,570,256 without, because the
+    # `include_bytes!` sits inside functions nothing calls and the linker was
+    # already dropping it. `default-themes` below is a different feature, and
+    # it *is* used (`ThemeSet::load_defaults`).
     "yaml-load",
     "regex-onig",
     # `.tmTheme` is a plist, and it is the format every colour scheme on the
