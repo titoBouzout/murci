@@ -133,9 +133,12 @@ pub enum Command {
     /// The same, through the desktop's "open with" chooser, so the application
     /// is picked rather than assumed.
     OpenWith,
-    /// A unified diff of the two selected paths, in a tab. Not a `git::Op` on
-    /// the Git menu even though git runs it: it is about two files, works on
-    /// files no repository has heard of, and belongs where the two of them were
+    /// A unified diff of the two selected paths, in a tab. Two files, or two
+    /// folders — `--no-index` walks a pair of directories and answers with one
+    /// patch over everything under them, which is the same question asked of
+    /// bigger things, so the entry is simply "Compare". Not a `git::Op` on the
+    /// Git menu even though git runs it: it is about two paths, works on files
+    /// no repository has heard of, and belongs where the two of them were
     /// picked.
     Compare,
     /// Show the target in the desktop's file manager.
@@ -506,7 +509,7 @@ impl Command {
             ("Revert File".into(), Command::Reload),
             ("Reveal in File Manager".into(), Command::Reveal),
             ("Open With…".into(), Command::OpenWith),
-            ("Compare Two Files".into(), Command::Compare),
+            ("Compare".into(), Command::Compare),
             ("Open File Under Cursor".into(), Command::OpenUnderCursor),
             ("Locate in Sidebar".into(), Command::Locate),
             // The two halves, by name: the motions inside the tree are not

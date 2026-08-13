@@ -44,7 +44,7 @@ pub struct Git {
     /// `Diff (whitespace)`: the same, whitespace and all, for when whitespace
     /// is the thing being looked at.
     pub diff_whitespace: Vec<String>,
-    /// `Compare Two Files`, which is the one that is not about a repository:
+    /// `Compare`, which is the one that is not about a repository:
     /// `--no-index` diffs any two paths on disk. No `-w` — one file against
     /// another, and whitespace is one of the ways two files differ.
     pub compare: Vec<String>,
@@ -231,7 +231,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("status", "Status. The paths that were picked are appended to every list here, as `-- <paths>`; nothing is appended when the whole repository was picked."),
     ("diff", "Diff: the working tree against HEAD. `-w` ignores re-indentation, and `-U15` is how many lines of context each hunk carries."),
     ("diff_whitespace", "Diff (whitespace): the same diff with whitespace changes shown, for when whitespace is what you are looking at."),
-    ("compare", "Compare Two Files, the one that needs no repository: `--no-index` diffs any two paths on disk."),
+    ("compare", "Compare, the one that needs no repository: `--no-index` diffs any two paths on disk — two files, or two folders."),
     ("log_patch", "Diff (previous): the last few commits as patches. `-n` is how many."),
     ("log", "Log: the graph, one line a commit. The `--pretty` format is the line."),
     ("log_long", "Log (long): the same, with the files each commit touched."),

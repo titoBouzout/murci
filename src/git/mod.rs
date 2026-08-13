@@ -192,7 +192,10 @@ pub enum Op {
     /// Two paths against each other, `--no-index`: the one operation here that
     /// is not about a repository at all. git is used because it is the diff
     /// that is already installed and already coloured — `--no-index` compares
-    /// anything on disk, in a repository or nowhere near one.
+    /// anything on disk, in a repository or nowhere near one, and two
+    /// *folders* as readily as two files: it walks the pair and answers with
+    /// one patch over everything under them. Which is why the entry says
+    /// "Compare" and not what kind of thing it compares.
     Compare,
     /// The last few commits *as patches* — what changed recently in this file,
     /// rather than who changed it.
@@ -227,9 +230,12 @@ pub enum Op {
     /// layer turns a successful move into `Action::PathMoved`, which is the
     /// only thing that may retarget a document.
     Move(String),
-    /// Not a git command at all — a line appended to the repository's
-    /// `.gitignore`. It lives here because it is on the Git menu and it is
-    /// what "ignore this" means.
+    /// Ignore what was picked. There is no git command that adds a rule —
+    /// the rules are a file — so the line goes in the repository's own
+    /// `.gitignore`, anchored, and a folder is written as a folder. git is
+    /// asked the two things only it can answer: whether the path is ignored
+    /// already by any of the files in force, and whether it is tracked, since
+    /// a rule about a tracked file does nothing until it leaves the index.
     Ignore,
 }
 
@@ -265,13 +271,16 @@ pub enum Outcome {
 }
 
 /// One thing to do. Almost always a `git` invocation; `Ignore` is the
-/// exception, and is here rather than in a second worker because it is the
-/// same menu, the same repository and the same reply.
+/// exception — it writes a file, asking git about the paths first — and is
+/// here rather than in a second worker because it is the same menu, the same
+/// repository and the same reply.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Step {
     /// argv *after* `git`.
     Git(Vec<String>),
-    /// Paths to append to the repository's `.gitignore`.
+    /// Paths to ignore, as they are spelled from the root. What each one
+    /// becomes as a line is the worker's to decide: it is the side that can
+    /// look at the disk and ask git.
     Ignore(Vec<String>),
 }
 
@@ -312,7 +321,7 @@ impl Run {
             .iter()
             .map(|step| match step {
                 Step::Git(argv) => format!("git {}", argv.join(" ")),
-                Step::Ignore(rel) => format!("append to .gitignore: {}", rel.join(" ")),
+                Step::Ignore(rel) => format!("ignore in .gitignore: {}", rel.join(" ")),
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -663,8 +672,9 @@ impl Op {
     pub fn writes(&self) -> bool {
         match self {
             Op::Status | Op::Diff { .. } | Op::Compare | Op::LogPatch | Op::Log { .. } => false,
-            // The one that is not a git command at all: it appends a line to a
-            // file of its own and cannot collide with anything.
+            // The one that writes no git object: a line in a file of its own,
+            // and two questions asked of git that take no lock. Nothing here
+            // can collide with anything.
             Op::Ignore => false,
             _ => true,
         }

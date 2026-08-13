@@ -2716,7 +2716,7 @@ impl AppState {
                     view.follow_cursor = false;
                     view.center_cursor = false;
                 }
-                self.scrolled(tab, moved);
+                self.scrolled(tab, moved, w);
             }
             Action::ScrollTo { tab, y, x, follow } => {
                 let max = self.max_scroll_line(tab);
@@ -2735,7 +2735,7 @@ impl AppState {
                     view.follow_cursor = follow;
                     view.center_cursor = false;
                 }
-                self.scrolled(tab, moved);
+                self.scrolled(tab, moved, w);
             }
             // The caret came back into view by itself — the text moved under
             // it, or the user scrolled back to where they were typing — so
@@ -7694,9 +7694,31 @@ impl AppState {
     /// offsets it already has. That was enough to take down the report a click
     /// on a mark had just opened — one frame later, before it had been drawn
     /// once, so clicking a squiggle looked like it did nothing at all.
-    fn scrolled(&mut self, tab: TabId, moved: bool) {
+    /// And the same for a popup: it hangs at the character it was asked
+    /// about, and once that character is off the screen it has nowhere to
+    /// point — `anchor_at` puts it in the corner of the view, which is a box
+    /// about a word that is no longer there. A hover, a definition, a peek:
+    /// they answer a question about a place, and scrolling is leaving it.
+    fn scrolled(&mut self, tab: TabId, moved: bool, w: &Workers) {
         if moved {
             self.close_report_of(tab);
+            self.close_popup_of(tab, w);
+        }
+    }
+
+    /// Take down the popup hanging off a view, and everything opened from it,
+    /// in whichever window it is in — a view scrolls in its own window, and
+    /// that is not always the one the pointer is over.
+    fn close_popup_of(&mut self, view: TabId, w: &Workers) {
+        let Some((window, index)) = self.popup_at(|p| p.origin == view) else {
+            return;
+        };
+        let doomed: Vec<Popup> = match self.windows.iter_mut().find(|w| w.id == window) {
+            Some(win) if index < win.popups.len() => win.popups.split_off(index),
+            _ => return,
+        };
+        for popup in doomed {
+            self.release_view(popup.id, w);
         }
     }
 
@@ -7705,6 +7727,20 @@ impl AppState {
     fn close_report_of(&mut self, tab: TabId) {
         for window in self.windows.iter_mut() {
             if window.report.is_some_and(|r| r.view == tab) {
+                window.report = None;
+            }
+        }
+    }
+
+    /// The same for every view of a document: what an *edit* takes down, since
+    /// the character the box points at is in the rope, not in one view of it.
+    fn close_report_of_doc(&mut self, doc: DocId) {
+        let views = &self.views;
+        for window in self.windows.iter_mut() {
+            if window
+                .report
+                .is_some_and(|r| views.get(&r.view).is_some_and(|v| v.doc == doc))
+            {
                 window.report = None;
             }
         }
@@ -9486,7 +9522,12 @@ impl AppState {
         let lines = view.folds.visible_lines(
             self.docs.get(view.doc).map(|d| d.len_lines()).unwrap_or(0),
         );
-        if self.settings().scroll_past_end {
+        // Not in a popup, whatever the setting says: a popup is exactly as tall
+        // as its answer, so there is no page to write on below the last line —
+        // room to scroll past it is room to scroll the answer off the top and
+        // be left looking at an empty box. The preference is about a document
+        // you are typing in, and a popup is something you are reading.
+        if self.settings().scroll_past_end && !self.is_popup(tab) {
             return lines.saturating_sub(1) as f32;
         }
         // What the widget measured, when it has: only it knows where the text
@@ -10262,6 +10303,12 @@ impl AppState {
     /// document; nothing here walks the document.
     fn follow_edits(&mut self, edited: TabId, doc: DocId, edits: &[Edit]) {
         let len = self.docs.get(doc).map(|d| d.len_chars()).unwrap_or(0);
+        // The prose report points at a character in this text, and the text
+        // just moved: the word it is about has been typed over, or has slid
+        // along. It is a glance, like it is under a scroll, and it goes — for
+        // every view of this document, since the box may be pointing into
+        // another window's tab on the same file.
+        self.close_report_of_doc(doc);
         // The folds move with the text exactly as the carets do, and in every
         // view of it including the one that typed: a fold is the user saying
         // "hide these lines", which is authoritative, so it is stored as
@@ -11479,6 +11526,14 @@ fn resolve_motion(
             .visible_lines(doc.len_lines())
             .saturating_sub(1) as isize;
         let target = folds.to_doc((folds.to_visible(line) as isize + rows).clamp(0, last) as usize);
+        // Going up with nowhere left to go lands at column zero rather than
+        // staying put: the row above the first row is the start of the
+        // document, which is where the eye goes and what every other editor
+        // does. The goal column is dropped with it — the caret was moved
+        // deliberately, so the next Down starts from where it now is.
+        if rows < 0 && target == line {
+            return (doc.line_range(target).0, None);
+        }
         let col = goal.unwrap_or_else(|| pos - text.line_to_char(line));
         let (start, end) = doc.line_range(target);
         ((start + col).min(end), Some(col))
@@ -18925,6 +18980,84 @@ mod tests {
         // be pointing at whatever slid into that place.
         state.apply(Action::Scroll { tab, dx: 3.0, dy: 0.0 }, &w);
         assert!(state.win().report.is_none(), "the text moved under it");
+    }
+
+    /// Typing takes the report down: the word it is about has just been
+    /// edited, so the box is asking about text that is no longer there. The
+    /// same reason a scroll takes it down — the text moved under it.
+    #[test]
+    fn typing_takes_the_report_down() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let version = state.docs[doc].version;
+        state.docs[doc].corrections.accept(
+            version,
+            vec![crate::state::document::Correction {
+                line: 0,
+                start_u16: 3,
+                end_line: 0,
+                end_u16: 7,
+                message: "Possible spelling mistake found.".into(),
+                short: "Spelling".into(),
+                replacements: vec!["main".into()],
+                rule: "MORFOLOGIK_RULE_EN_US".into(),
+                category: "TYPOS".into(),
+                misspelling: true,
+                text: "main".into(),
+                language: "en-US".into(),
+            }],
+        );
+        state.apply(
+            Action::ShowReport { view: tab, at: 4, pointer: None },
+            &w,
+        );
+        assert!(state.win().report.is_some());
+        state.apply(
+            Action::Edit { tab, op: EditOp::Insert("x".into()) },
+            &w,
+        );
+        assert!(state.win().report.is_none(), "typed under the box");
+    }
+
+    /// A popup points at a character; scrolling takes that character away, so
+    /// the popup goes with it rather than sliding into the corner of the view
+    /// as a box about a word nobody can see.
+    #[test]
+    fn scrolling_takes_the_popup_down() {
+        let (workers, _rx) = Workers::new();
+        let w = workers;
+        let mut state = AppState::default();
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Rope::from_str(&"x\n".repeat(200)),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let request = ask(&mut state, tab, Ask::Hover, false);
+        state.apply(
+            Action::LspReply { request, reply: LspReply::Hover("what it is".into()) },
+            &w,
+        );
+        assert_eq!(state.win().popups.len(), 1, "the hover is up");
+
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 0.0 }, &w);
+        assert_eq!(state.win().popups.len(), 1, "a wheel that moved nothing");
+
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 3.0 }, &w);
+        assert!(state.win().popups.is_empty(), "the text moved under it");
+    }
+
+    /// Up on the first line is not a keystroke that does nothing: there is no
+    /// row above it, so the caret goes to the start of the document.
+    #[test]
+    fn up_on_the_first_line_lands_at_column_zero() {
+        let (mut state, w, tab) = with_a_file();
+        state.apply(Action::PlaceCursor { tab, pos: 5, extend: false }, &w);
+        state.apply(
+            Action::MoveCursor { tab, motion: Motion::Up, extend: false },
+            &w,
+        );
+        assert_eq!(state.views[&tab].cursor(), 0, "nowhere up but the start");
     }
 
     /// Ignoring one word takes one mark off the screen and leaves the rest of

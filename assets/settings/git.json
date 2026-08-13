@@ -8,7 +8,7 @@
   // Diff (whitespace): the same diff with whitespace changes shown, for when whitespace is what you are looking at.
   "diff_whitespace": ["diff","HEAD","--no-color","-U15"],
 
-  // Compare Two Files, the one that needs no repository: `--no-index` diffs any two paths on disk.
+  // Compare, the one that needs no repository: `--no-index` diffs any two paths on disk — two files, or two folders.
   "compare": ["diff","--no-index","--no-color","-U15"],
 
   // Diff (previous): the last few commits as patches. `-n` is how many.

@@ -291,12 +291,70 @@ fn say(actions: &Sender<Action>, req: u64, budget: &Arc<AtomicUsize>, text: &str
     let _ = actions.send(Action::GitOutput { req, chunk: text });
 }
 
-/// Append what was picked to the repository's `.gitignore`.
+/// Ask git a yes-or-no question about a path: the exit status is the answer.
 ///
-/// The one entry on the Git menu that is not a git command — git has no way to
-/// say "ignore this", it has a file that says so. The repository's own, not the
-/// nearest one going up: which file a line lands in should be something you can
-/// predict from the row you right-clicked.
+/// `check-ignore` and `ls-files --error-unmatch` both answer by exiting, and
+/// both are the only thing that knows what they know — which patterns are in
+/// force here (the repository's file, the ones above it, `info/exclude`, the
+/// user's global one) and what is in the index. Guessing either from the text
+/// of one `.gitignore` is how "ignore this" ends up writing a line that
+/// changes nothing. `None` when git could not be run at all, which is not a
+/// "no".
+fn git_says(root: &std::path::Path, argv: &[&str]) -> Option<bool> {
+    Command::new("git")
+        .args(argv)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .status()
+        .ok()
+        .map(|status| status.success())
+}
+
+/// The line that ignores exactly this path and nothing else.
+///
+/// Two things a bare name gets wrong, and they are the difference between
+/// ignoring what was right-clicked and ignoring things that share its name:
+///
+/// - **Anchored.** `build` is a pattern matching *every* `build` at every
+///   depth; `/build` is the one in this repository's root. What the user
+///   pointed at is one path, so the line written is about one path.
+/// - **A folder says so.** A trailing slash makes the pattern match
+///   directories only, which is the semantic difference between ignoring a
+///   folder and ignoring a file that happens to have the same name. It also
+///   lets git skip the whole subtree instead of walking it to test each file.
+///
+/// And the glob characters in the name are escaped, so a file genuinely called
+/// `a[1].txt` is not a character class.
+fn ignore_line(rel: &str, dir: bool) -> String {
+    let mut line = String::with_capacity(rel.len() + 2);
+    line.push('/');
+    for ch in rel.chars() {
+        if matches!(ch, '*' | '?' | '[' | ']' | '\\') {
+            line.push('\\');
+        }
+        line.push(ch);
+    }
+    if dir {
+        line.push('/');
+    }
+    line
+}
+
+/// Ignore what was picked, and say what that did.
+///
+/// Git has no command that adds a rule — the rules are a file, and this writes
+/// the repository's own rather than the nearest one going up, so which file a
+/// line lands in is something you can predict from the row you right-clicked.
+/// What git *is* asked is the two questions only it can answer: whether the
+/// path is ignored already (by any of the files in force, not just this one),
+/// and whether it is tracked — because a rule about a tracked file does
+/// nothing at all, and silently doing nothing is the failure worth a sentence.
+/// The untracking itself is not done here: `git rm --cached` stages a deletion
+/// of the user's file, and that is not what "ignore this" was asked to mean.
 fn ignore(root: &std::path::Path, rel: &[String]) -> (bool, String) {
     if rel.is_empty() {
         return (false, "nothing picked to ignore".into());
@@ -304,27 +362,61 @@ fn ignore(root: &std::path::Path, rel: &[String]) -> (bool, String) {
     let path = root.join(".gitignore");
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let mut text = existing.replace("\r\n", "\n");
-    let mut added: Vec<&str> = Vec::new();
+    let mut added: Vec<String> = Vec::new();
+    let mut known: Vec<&String> = Vec::new();
     for entry in rel {
-        // Already there is already done: a menu entry pressed twice must not
-        // write the same line twice.
-        if text.lines().any(|line| line.trim() == entry) {
+        // Already ignored is already done: a menu entry pressed twice, or a
+        // path a pattern further up already covers, must not add a line.
+        if git_says(root, &["check-ignore", "-q", "--", entry]) == Some(true) {
+            known.push(entry);
+            continue;
+        }
+        let line = ignore_line(entry, root.join(entry).is_dir());
+        // The same line by hand, unanchored or not: still there, still ours
+        // not to write twice.
+        if text.lines().any(|l| l.trim() == line || l.trim() == *entry) {
+            known.push(entry);
             continue;
         }
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        text.push_str(entry);
+        text.push_str(&line);
         text.push('\n');
-        added.push(entry);
+        added.push(line);
     }
     if added.is_empty() {
         return (true, format!("already ignored: {}", rel.join(" ")));
     }
-    match std::fs::write(&path, &text) {
-        Ok(()) => (true, format!("ignored: {}", added.join(" "))),
-        Err(err) => (false, format!("{}: {err}", path.display())),
+    if let Err(err) = std::fs::write(&path, &text) {
+        return (false, format!("{}: {err}", path.display()));
     }
+    // A tracked path keeps being tracked: git's ignore rules are about files it
+    // is not already following, so the line just written has no effect until
+    // the path leaves the index. Said, with the command that does it, rather
+    // than run — staging the removal of somebody's file is a decision.
+    let tracked: Vec<&String> = rel
+        .iter()
+        .filter(|entry| {
+            git_says(root, &["ls-files", "--error-unmatch", "--", entry]) == Some(true)
+        })
+        .collect();
+    let mut said = format!("ignored: {}", added.join(" "));
+    if !known.is_empty() {
+        said.push_str(&format!("\nalready ignored: {}", join(&known)));
+    }
+    if !tracked.is_empty() {
+        said.push_str(&format!(
+            "\nstill tracked, so the rule does nothing yet: {}\nto untrack, keeping the file: git rm -r --cached -- {}",
+            join(&tracked),
+            join(&tracked),
+        ));
+    }
+    (true, said)
+}
+
+fn join(paths: &[&String]) -> String {
+    paths.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -333,34 +425,53 @@ mod tests {
 
     /// Ignoring appends, never duplicates, and never rewrites what was already
     /// in the file — it is the user's file, and we are adding a line to it.
+    /// What it appends is anchored, and a folder is written as a folder.
     #[test]
     fn ignoring_appends_once() {
         let root = std::env::temp_dir().join(format!("te-gitignore-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join(".gitignore"), "# mine\ntarget\n").unwrap();
+        std::fs::write(root.join(".gitignore"), "# mine\n/target/\n").unwrap();
 
         let (ok, said) = ignore(&root, &["build".into()]);
         assert!(ok, "{said}");
         let text = std::fs::read_to_string(root.join(".gitignore")).unwrap();
-        assert_eq!(text, "# mine\ntarget\nbuild\n");
+        assert_eq!(text, "# mine\n/target/\n/build\n");
 
-        // Again is not again.
-        let (ok, said) = ignore(&root, &["build".into(), "target".into()]);
+        // A folder on disk is ignored as a folder.
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        let (ok, said) = ignore(&root, &["out".into()]);
         assert!(ok, "{said}");
         assert_eq!(
             std::fs::read_to_string(root.join(".gitignore")).unwrap(),
-            "# mine\ntarget\nbuild\n"
+            "# mine\n/target/\n/build\n/out/\n"
+        );
+
+        // Again is not again.
+        let (ok, said) = ignore(&root, &["build".into(), "out".into()]);
+        assert!(ok, "{said}");
+        assert_eq!(
+            std::fs::read_to_string(root.join(".gitignore")).unwrap(),
+            "# mine\n/target/\n/build\n/out/\n"
         );
 
         // A file that has no trailing newline still gets a line of its own.
-        std::fs::write(root.join(".gitignore"), "target").unwrap();
+        std::fs::write(root.join(".gitignore"), "/target/").unwrap();
         ignore(&root, &["build".into()]);
         assert_eq!(
             std::fs::read_to_string(root.join(".gitignore")).unwrap(),
-            "target\nbuild\n"
+            "/target/\n/build\n"
         );
 
         let _ = crate::workers::delete::dir_all(&root);
+    }
+
+    /// What a line has to say to be about one path: anchored to the root, a
+    /// folder marked as one, and the glob characters in a name escaped.
+    #[test]
+    fn an_ignore_line_is_about_exactly_one_path() {
+        assert_eq!(ignore_line("build", false), "/build");
+        assert_eq!(ignore_line("build", true), "/build/");
+        assert_eq!(ignore_line("src/a[1].txt", false), "/src/a\\[1\\].txt");
     }
 }
