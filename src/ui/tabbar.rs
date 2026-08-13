@@ -548,14 +548,24 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     //
     // Its own layer, above the document and clipped to nothing: the strip's
     // painter is clipped to the strip, which is exactly what this is outside
-    // of. A pointer that leaves the *window* is past what any painter of ours
-    // can reach — there `carrying` sets the cursor shape, which is the only
-    // mark another window's screen will show.
+    // of. And past the window's edge that layer cannot reach either, so out
+    // there the same tab is drawn into a window of its own that follows the
+    // pointer across the desktop — `ui::carried` is the one that decides which,
+    // and this code does not know the difference. The cursor still says what
+    // letting go would do; it is no longer the only thing left of the tab.
     if let Some((index, rect, response)) = ghost {
-        let mut painter = super::carried_layer(ui.ctx(), state.win().id);
-        painter.set_opacity(super::CARRIED_OPACITY);
-        actions.extend(paint_tab(
-            state, ui, &painter, &font, index, rect, rect, border, true, true, &response,
+        // There is a pointer: `ghost` is only set while one is dragging this.
+        let pointer = response.interact_pointer_pos().unwrap_or(rect.center());
+        actions.extend(super::carried(
+            ui.ctx(),
+            state.win().id,
+            rect,
+            pointer,
+            |painter, rect| {
+                paint_tab(
+                    state, ui, painter, &font, index, rect, rect, border, true, true, &response,
+                )
+            },
         ));
     }
 

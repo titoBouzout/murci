@@ -312,6 +312,164 @@ pub fn carried_layer(
     ))
 }
 
+/// What the pointer is carrying, once it has carried it off the window.
+///
+/// A window can only paint inside itself, so the thing in the pointer's hand
+/// vanished at the edge and the cursor shape was all that was left of it — the
+/// gesture said "you are holding nothing" for the whole of the part where you
+/// are choosing where to put it. So past the edge it is drawn by a window of
+/// its own: a borderless, transparent, always-on-top scrap that the pointer
+/// goes straight through, moved to follow it. The same shapes either way, so
+/// crossing the edge changes where the tab is drawn and nothing about what it
+/// looks like.
+///
+/// `shapes` are in the ghost's own coordinates — its top-left is the origin —
+/// which is what makes them a thing that can be replayed into another window at
+/// all, and what keeps them identical from frame to frame while the pointer
+/// travels.
+#[derive(Clone)]
+pub struct Ghost {
+    /// Where the pointer is on the desktop, when the display server says where
+    /// windows are: a window can only be *placed* where that is known, so this
+    /// is `None` on Wayland and the ghost is not shown there — the same reason
+    /// `Carried` gives, and the same nothing-to-be-done about it.
+    pub at: Option<egui::Pos2>,
+    /// How big the thing is, which is how big its window is.
+    pub size: egui::Vec2,
+    /// Where the pointer has hold of it, from its top-left: what the drag
+    /// started on stays under the pointer, out here as much as in the row.
+    pub grab: egui::Vec2,
+    pub shapes: Vec<egui::epaint::ClippedShape>,
+}
+
+/// The one ghost. Two things cannot be in one hand, so there is one of these
+/// for the whole program rather than one per window — and it lives in egui's
+/// data, which every viewport shares, because the window that records it is
+/// never the window that draws it.
+fn ghost_id() -> egui::Id {
+    egui::Id::new("carried-ghost")
+}
+
+/// Draw what the pointer is carrying, wherever the pointer has taken it: into
+/// this window's own layer while it is still inside, into the ghost once it is
+/// out. `paint` is handed the painter and the rectangle to draw in — which is
+/// the one it was given while the pointer is here, and the same rectangle at
+/// the origin while it is out there, since a ghost's window starts where the
+/// thing does.
+///
+/// Recording is drawing: the shapes are painted into a scratch layer and taken
+/// straight back out of it, so the thing is described exactly once and by the
+/// code that knows what it looks like. Taking them out is what stops them being
+/// painted here as well — half a tab against the window's edge under a whole
+/// one in the ghost is two tabs, and the seam between them moves.
+pub fn carried<T>(
+    ctx: &egui::Context,
+    window: crate::state::window::WindowId,
+    rect: egui::Rect,
+    pointer: egui::Pos2,
+    paint: impl FnOnce(&egui::Painter, egui::Rect) -> T,
+) -> T {
+    if ctx.viewport_rect().contains(pointer) {
+        // Still ours to draw. Nothing is left in the ghost, so the window it
+        // had goes on the frame the pointer comes back in.
+        ctx.data_mut(|d| d.remove::<Ghost>(ghost_id()));
+        let mut painter = carried_layer(ctx, window);
+        painter.set_opacity(CARRIED_OPACITY);
+        return paint(&painter, rect);
+    }
+
+    let layer = egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::new(("carried-record", window.0)),
+    );
+    let mut painter = ctx.layer_painter(layer);
+    painter.set_opacity(CARRIED_OPACITY);
+    let out = paint(&painter, egui::Rect::from_min_size(egui::Pos2::ZERO, rect.size()));
+    // The whole layer, emptied: it is ours alone and holds exactly what was
+    // just painted into it, so there is no index arithmetic to get wrong and
+    // nothing of anyone else's to take away.
+    let list = ctx.graphics_mut(|g| std::mem::take(g.entry(layer)));
+    let ghost = Ghost {
+        at: ctx
+            .input(|i| i.viewport().inner_rect)
+            .map(|window| window.min + pointer.to_vec2()),
+        size: rect.size(),
+        grab: pointer - rect.min,
+        shapes: list.all_entries().cloned().collect(),
+    };
+    ctx.data_mut(|d| d.insert_temp(ghost_id(), ghost));
+    out
+}
+
+/// The ghost's own window, for as long as there is something in it.
+///
+/// Taken rather than read: whatever was carried was recorded during this
+/// frame's drawing, so an empty hand is simply a frame in which nobody
+/// recorded anything, and the window closes because egui closes a viewport
+/// that was not shown. Nothing has to remember that a drag ended.
+///
+/// It is drawn from the frame loop, outside every window, because it is not
+/// one of the editor's windows: it holds no tabs, takes no keyboard, and the
+/// pointer passes through it — it is the pointer's hand made visible, and it is
+/// over whatever the desktop has under it, ours or not.
+pub fn ghost(ctx: &egui::Context) {
+    let ghost = ctx.data_mut(|d| {
+        let ghost = d.get_temp::<Ghost>(ghost_id());
+        d.remove::<Ghost>(ghost_id());
+        ghost
+    });
+    let Some(ghost) = ghost else {
+        return;
+    };
+    let Some(at) = ghost.at else {
+        return;
+    };
+    let builder = egui::ViewportBuilder::default()
+        .with_position(at - ghost.grab)
+        .with_inner_size(ghost.size)
+        // Everything that says "this is not a window you work in": no frame to
+        // grab, no entry in the task switcher, no focus taken from what the
+        // user is dragging over, and a pointer that goes straight through it —
+        // without that last one it would be under the pointer for the whole
+        // drag and the drop would land on it.
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_taskbar(false)
+        .with_active(false)
+        // And what it is, said in the desktop's own vocabulary: X11 has a
+        // window type for exactly this, and a window manager that knows the
+        // word gives it no frame, no place in the task switcher, no focus and
+        // no animation on the way up. Ignored everywhere else, which costs
+        // nothing — the four lines above already ask for the same things in
+        // the terms winit can ask for them in.
+        .with_window_type(egui::X11WindowType::Dnd)
+        .with_always_on_top()
+        .with_transparent(true)
+        .with_mouse_passthrough(true);
+    ctx.show_viewport_immediate(
+        egui::ViewportId::from_hash_of("carried-ghost"),
+        builder,
+        |ctx, _class| {
+            // The shapes back exactly as they were recorded, clip rectangles
+            // and all — which is why they go into the layer rather than through
+            // a painter, whose one clip rectangle would replace the several
+            // they were drawn with. There is nothing to lay out here: the panel
+            // is only something with a layer of its own to put them in.
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let layer = ui.layer_id();
+                    ui.ctx().graphics_mut(|g| {
+                        let list = g.entry(layer);
+                        for shape in &ghost.shapes {
+                            list.add(shape.clip_rect, shape.shape.clone());
+                        }
+                    });
+                });
+        },
+    );
+}
+
 /// Let go of a drag the window manager has just taken over.
 ///
 /// `StartDrag` and `BeginResize` hand the pointer to the display server, which

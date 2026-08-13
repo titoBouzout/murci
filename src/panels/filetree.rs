@@ -780,10 +780,10 @@ impl Panel for FileTreePanel {
         // rows themselves are drawn under the pointer, faded, wherever it has
         // taken them — over the list, over the document, over the tabs — which
         // is the only thing that says *what* is being carried while it is
-        // anywhere but the row it came from. Past the window's edge there is
-        // nothing of ours to draw on and the window it is heading for lights up
-        // instead, so out there the cursor is all there is, exactly as for a
-        // tab.
+        // anywhere but the row it came from. Past the window's edge they are
+        // drawn into a window of their own that follows the pointer across the
+        // desktop — `ui::carried`, exactly as for a tab — over the top of the
+        // window they are heading for, which lights up under them.
         //
         // The carry is remembered here rather than at the end of the function,
         // because the reorder below returns early when the root it was moving
@@ -800,7 +800,7 @@ impl Panel for FileTreePanel {
                     false => egui::CursorIcon::Grabbing,
                 });
             }
-            if let Some(at) = pointer.filter(|_| down && !lost && landing != Landing::Away) {
+            if let Some(at) = pointer.filter(|_| down && !lost) {
                 let lane = lane.unwrap_or(out.inner_rect.x_range());
                 // The block lines itself up with the list exactly where letting
                 // go would put it *in* the list, and follows the pointer freely
@@ -820,16 +820,13 @@ impl Panel for FileTreePanel {
                     true => (lane.min, lane.span()),
                     false => (at.x - held.grab.x, held.width),
                 };
-                paint_carried(
-                    ui,
-                    state.win().id,
+                let block = egui::Rect::from_min_size(
                     egui::pos2(x, at.y - held.grab.y),
-                    width,
-                    row_h,
-                    &held,
-                    metrics,
-                    theme,
+                    Vec2::new(width, row_h * carried_lines(&held) as f32),
                 );
+                crate::ui::carried(ui.ctx(), state.win().id, block, at, |painter, block| {
+                    paint_carried(painter, block, row_h, &held, metrics, theme);
+                });
             }
             // Let go: what that means is where it landed.
             //
@@ -1259,32 +1256,34 @@ fn held_rows(rows: &[crate::state::filetree::Row<'_>], paths: &[std::path::PathB
     held
 }
 
+/// How many lines the carried block is: the rows themselves, and one more for
+/// the ones there was no room to draw. Asked before the block is drawn as well
+/// as while drawing it — how tall it is is how tall its ghost window is.
+fn carried_lines(carry: &Carry) -> usize {
+    let extra = carry.count.saturating_sub(carry.held.len());
+    carry.held.len() + usize::from(extra > 0)
+}
+
 /// What the pointer is holding, drawn where the pointer is.
 ///
-/// On a layer of its own above everything, and clipped to nothing: the list it
-/// came out of is a scroll area that clips, and the whole point of this is that
-/// the rows can be carried over the document, over the tabs, out to the edge of
-/// the window. Past that edge there is nothing of ours to draw on and the
-/// cursor shape carries it instead — the same as a tab.
-#[allow(clippy::too_many_arguments)]
+/// The painter is whichever one the pointer has earned — this window's carried
+/// layer, above everything and clipped to nothing, or the ghost window's, past
+/// the edge of it — so this only says what the block looks like, in the
+/// rectangle it is given. `ui::carried` is where the two are chosen between.
 fn paint_carried(
-    ui: &egui::Ui,
-    window: crate::state::window::WindowId,
-    top_left: egui::Pos2,
-    width: f32,
+    painter: &egui::Painter,
+    block: egui::Rect,
     row_h: f32,
     carry: &Carry,
     metrics: &crate::user::theme::Metrics,
     theme: &crate::ui::theme::Theme,
 ) {
     let extra = carry.count.saturating_sub(carry.held.len());
-    let lines = carry.held.len() + usize::from(extra > 0);
+    let lines = carried_lines(carry);
     if lines == 0 {
         return;
     }
-    let mut painter = crate::ui::carried_layer(ui.ctx(), window);
-    painter.set_opacity(crate::ui::CARRIED_OPACITY);
-    let block = egui::Rect::from_min_size(top_left, Vec2::new(width, row_h * lines as f32));
+    let top_left = block.min;
     // One plate under the whole stack rather than one per row: they are being
     // carried as a single thing, and a gap between them would say they are
     // still in a list.

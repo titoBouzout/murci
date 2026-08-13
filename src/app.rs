@@ -617,6 +617,15 @@ impl eframe::App for App {
             });
         }
 
+        // And whatever the pointer carried off the edge of a window, in a
+        // window of its own that follows it: recorded by the window it came out
+        // of, a moment ago, while that window was being drawn. It is shown from
+        // here rather than from in there because it is not a window of the
+        // editor's — it is over the desktop, over other programs, over our own
+        // other windows — and because a viewport shown from inside another
+        // immediate one would be a child of it, closing when it does.
+        ui::ghost(&ctx);
+
         // A tab let go of outside its window is still looking for one. Keep
         // the windows painting until it finds one — the pointer arriving in
         // another window is an event that window has to be drawn to notice —
@@ -748,6 +757,21 @@ impl eframe::App for App {
         if state.should_quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+
+    /// What every window is cleared to before a frame is drawn — and the only
+    /// thing the ghost window is, where the tab it holds has a rounded corner
+    /// or is not there at all.
+    ///
+    /// Nothing, therefore. eframe's default is a dark grey at two thirds alpha,
+    /// so a transparent viewport comes up as a smoked-glass rectangle rather
+    /// than as the shape drawn in it — and there is one clear colour for every
+    /// viewport, so this is the ghost's answer being given to all of them. That
+    /// costs the editor's own windows nothing: they are opaque windows whose
+    /// alpha the display server ignores, and a `CentralPanel` fills every pixel
+    /// of them with the theme's background before anything else is drawn.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
     }
 
     fn on_exit(&mut self) {
