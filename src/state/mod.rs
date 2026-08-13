@@ -7447,10 +7447,63 @@ impl AppState {
         });
     }
 
+    /// Where a document is on screen, and so how badly its colours are wanted:
+    /// `Front` in the window being worked in, `Behind` in another one, `None`
+    /// when nothing is showing it at all.
+    ///
+    /// What a window shows is the tab on show and every popup over it — a
+    /// popup is a view like any other and the pointer is on it. A restore that
+    /// has not landed yet is asked about as what it is *going* to show: while
+    /// `pending_active` names a tab, that is the one this window will be
+    /// looking at, and the tabs arriving before it are each momentarily the
+    /// active one on their way past. Without that, ten files coming back would
+    /// each be the front of the window for the instant they were read.
+    ///
+    /// Bounded by the windows and their popups, which is what a person opened
+    /// by hand.
+    fn showing(&self, doc: DocId) -> Option<crate::workers::highlight::Priority> {
+        use crate::workers::highlight::Priority;
+        let mut found = None;
+        for win in &self.windows {
+            // A pending index that no tab has yet means this window is showing
+            // nothing it will still be showing a moment from now.
+            let on_show = match win.pending_active {
+                Some(index) => win.tabs.get(index).map(|tab| tab.id),
+                None => win.active_tab_id(),
+            };
+            let shows = on_show
+                .into_iter()
+                .chain(win.popups.iter().map(|popup| popup.id))
+                .filter_map(|id| self.views.get(&id))
+                .any(|view| view.doc == doc);
+            if shows {
+                if win.id == self.window {
+                    return Some(Priority::Front);
+                }
+                found = Some(Priority::Behind);
+            }
+        }
+        found
+    }
+
     /// Ask the colourer for the window this document is showing, or mark for
     /// redispatch if a pass is already running. At most one job per document
     /// is ever in flight, so a slow pass can never build a backlog.
+    ///
+    /// A document nobody is showing asks for nothing. Colours are for a view
+    /// to draw, and a buffer behind nine other tabs has no view to draw them
+    /// in — so ten files restored are not ten passes ahead of the one the user
+    /// is looking at, and a replace across files does not colour a window of
+    /// every file it touched. Nothing is lost by not asking: `dirty_from` is
+    /// only spent by a request that goes out, so it keeps accumulating, and the
+    /// editor asks for exactly the lines it is drawing on the first frame it
+    /// draws them — `covers` and the map's version are the two questions it
+    /// puts, and either one says the map in hand cannot answer. Being drawn is
+    /// what makes a document worth colouring, so being drawn is what asks.
     fn request_highlight(&mut self, doc: DocId, w: &Workers) {
+        let Some(priority) = self.showing(doc) else {
+            return;
+        };
         // Resolved here rather than on the worker, because both halves of it
         // live here: what somebody said about this one file beats what they
         // said about its extension, and the worker only obeys the answer.
@@ -7487,6 +7540,7 @@ impl AppState {
             text: document.text.clone(),
             dirty_from,
             window: document.highlight_window,
+            priority,
             segments: document.segments.clone(),
             // Empty when the checker is off, and then the colourer does not
             // even look: a file nobody is checking pays nothing for this.
@@ -22056,15 +22110,90 @@ mod tests {
         assert_eq!(state.settings().word_wrap, wrapped);
     }
 
+    /// A buffer behind other tabs is not coloured. Ten files restored used to
+    /// be ten passes through the colourer — one window of each, into a map
+    /// nobody was looking at — ahead of the one tab that was actually on
+    /// screen, because every file asked for colours the moment it was read.
+    ///
+    /// What is *shown* asks. Everything else keeps its `dirty_from` and asks
+    /// on the first frame it is drawn.
+    #[test]
+    fn a_document_nobody_is_showing_asks_for_no_colours() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let hidden = state.view(state.active_tab_id().unwrap()).unwrap().doc;
+        state.apply(Action::NewFile, &w);
+        let shown = state.view(state.active_tab_id().unwrap()).unwrap().doc;
+        assert_ne!(hidden, shown);
+        for doc in [hidden, shown] {
+            state.docs.get_mut(doc).unwrap().highlights.inflight = false;
+        }
+
+        // Something that asks for every document at once: the checker's scopes
+        // are part of the map, so turning it on invalidates the lot.
+        let mut config = (*state.language_tool).clone();
+        config.enabled = !config.enabled;
+        state.set_language_tool(config, &w);
+
+        assert!(
+            state.docs.get(shown).unwrap().highlights.inflight,
+            "the tab on screen is coloured"
+        );
+        assert!(
+            !state.docs.get(hidden).unwrap().highlights.inflight,
+            "the one behind it is not, until something draws it"
+        );
+        assert_eq!(
+            state.docs.get(hidden).unwrap().dirty_from,
+            0,
+            "and what it would have asked for is still owed, not spent"
+        );
+    }
+
+    /// A window part way through a restore shows the tab the session named, not
+    /// whichever file happened to land last.
+    ///
+    /// Each restored tab arrives active — that is how they end up in order —
+    /// so "the active tab" would call every one of ten files the front of the
+    /// window for the instant it was read, which is the thing not colouring
+    /// hidden buffers exists to stop. While `pending_active` names a tab, that
+    /// is what this window is going to be looking at.
+    #[test]
+    fn a_restore_colours_the_tab_it_is_going_to_show() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let first = state.view(state.active_tab_id().unwrap()).unwrap().doc;
+
+        // The session said "tab 2", and only one tab has arrived: this window
+        // is showing nothing it will still be showing when the reads land.
+        state.win_mut().pending_active = Some(2);
+        assert!(
+            state.showing(first).is_none(),
+            "a tab on its way past is not the one being restored"
+        );
+
+        // The tab it named is here.
+        state.apply(Action::NewFile, &w);
+        state.apply(Action::NewFile, &w);
+        let third = state.view(state.win().tabs[2].id).unwrap().doc;
+        assert_eq!(
+            state.showing(third),
+            Some(crate::workers::highlight::Priority::Front),
+            "the tab the session asked for is the one being waited on"
+        );
+    }
+
     /// Turning the prose checker back on asks for the colours again.
     ///
     /// The prose runs are part of the highlight map, so switching the checker
     /// off and on changes what the colourer is looking for and every map in
-    /// hand is marked stale. Nothing else asks for the pass, though: the editor
-    /// widget sends `HighlightWindow` only when the map cannot cover the lines
-    /// it is about to paint, and a stale map still covers them. So the checker
-    /// came back on and no report ever appeared — not until the user scrolled
-    /// somewhere new or typed. The request has to be made here.
+    /// hand is marked stale. The request has to be made here: the editor widget
+    /// asks for a stale map too, but only for a view that is being drawn and
+    /// only once it *is* drawn, and the tab this happened over may be showing
+    /// text it has no complaint about yet. Asking here is what makes the report
+    /// appear without the user scrolling somewhere new or typing first.
     #[test]
     fn turning_the_prose_checker_on_asks_for_the_colours_again() {
         let (w, _rx) = Workers::new();

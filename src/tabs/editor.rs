@@ -537,11 +537,20 @@ fn draw(
             last = last.max(folds.to_doc(rail.map_top.floor() as usize + map_rows + 1));
         }
         last = last.min(line_count).min(first + MAX_COLOURED);
-        let covered = doc
+        // Two questions, and either one means the map in hand cannot answer for
+        // this frame: does it reach these lines, and was it made from this
+        // text. The second is why a document only asks while it is drawn is
+        // safe — a buffer edited behind other tabs (a replace across files, a
+        // reload, a rename) asked for nothing at the time, and this is the
+        // frame it comes back on show. Colours a version behind are still
+        // drawn while the answer is on its way; what is not allowed is nobody
+        // having asked.
+        let answers = doc
             .highlights
             .get()
-            .is_some_and(|map| map.covers(first, last));
-        if !covered && !doc.highlights.inflight {
+            .is_some_and(|map| map.covers(first, last))
+            && !doc.highlights.is_stale(doc.version);
+        if !answers && !doc.highlights.inflight {
             actions.push(Action::HighlightWindow {
                 doc: view.doc,
                 first,

@@ -56,9 +56,31 @@ const MARGIN: usize = 64;
 /// 60 µs a line that is a quarter of a second before another document's turn.
 const CATCH_UP: usize = 4096;
 
+/// How badly the answer is wanted, which is the same question as where the
+/// document is on screen.
+///
+/// The worker serves every document in the program, and they are not worth the
+/// same: the file the user is looking at while they type is the one whose
+/// colours are late, and a file showing in a window behind it can wait the
+/// millisecond a viewport costs. Nothing here decides *whether* a document is
+/// coloured — the state layer does not ask at all for one nobody is showing —
+/// only which of the ones that were asked for goes first.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Priority {
+    /// A view in the window the user is in.
+    Front,
+    /// A view in another window: on screen, so it is answered, but never ahead
+    /// of the window being worked in.
+    Behind,
+}
+
 pub struct HighlightRequest {
     pub doc: DocId,
     pub version: u64,
+    /// Where the document asking is on screen. Worked out by the state layer,
+    /// which is the only place that knows what is on show; the worker only
+    /// obeys it.
+    pub priority: Priority,
     pub language: Language,
     /// What the document is called on disk, when it is a file: the extension
     /// is how a language the `Language` menu never heard of still gets a
@@ -197,28 +219,42 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
     // flight, and this one has not replied yet, so nothing new can arrive for
     // the document it belongs to.
     let mut resume: Option<Box<HighlightRequest>> = None;
+    // What has been asked for and not yet done, at most one entry per document
+    // for the same reason. Requests wait here rather than being coloured as
+    // they are taken off the channel, so the choice of what to do next is made
+    // over everything that is waiting instead of over whichever arrived first:
+    // ten files landing at once must not put the window the user is looking at
+    // tenth. Bounded by the documents that are on screen, which is what the
+    // state layer asks for at all.
+    #[allow(clippy::vec_box)]
+    let mut pending: Vec<Box<HighlightRequest>> = Vec::new();
 
     loop {
-        // Block only when there is nothing half-done. With a walk in hand the
-        // queue is drained first — a document somebody is looking at now beats
-        // finishing a walk into one they were looking at a moment ago — and
-        // then the walk carries on.
-        let msg = match resume.is_some() {
-            true => match rx.try_recv() {
+        // Block only when there is nothing to do. Anything waiting is taken
+        // first — a document somebody is looking at now beats both a queued
+        // pass and finishing a walk into one they were looking at a moment
+        // ago — and work happens only once the channel has run dry, so no
+        // choice is ever made with a message still unread.
+        let msg = match pending.is_empty() && resume.is_none() {
+            true => match rx.recv() {
+                Ok(msg) => Some(msg),
+                Err(_) => return,
+            },
+            false => match rx.try_recv() {
                 Ok(msg) => Some(msg),
                 Err(crossbeam_channel::TryRecvError::Empty) => None,
                 Err(crossbeam_channel::TryRecvError::Disconnected) => return,
             },
-            false => match rx.recv() {
-                Ok(msg) => Some(msg),
-                Err(_) => return,
-            },
         };
         let Some(msg) = msg else {
-            // Nothing waiting: another slice of the walk. `highlight` resumes
-            // from the furthest checkpoint it laid, so the request describes
-            // where it is going, never how far it has got.
-            let req = resume.take().expect("a resumed pass with nothing to resume");
+            // Nothing waiting: the most wanted pass there is, else another
+            // slice of the walk. `highlight` resumes from the furthest
+            // checkpoint it laid, so the request describes where it is going,
+            // never how far it has got.
+            let req = match take_next(&mut pending) {
+                Some(req) => req,
+                None => resume.take().expect("a resumed pass with nothing to resume"),
+            };
             let (doc, version) = (req.doc, req.version);
             match highlight(&syntaxes, &mut docs, req) {
                 Pass::More(req) => resume = Some(req),
@@ -237,14 +273,18 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             Message::Drop(doc) => {
                 docs.remove(&doc);
                 // Its checkpoints are gone, so a walk into it would start from
-                // the top of a document nobody is showing.
+                // the top of a document nobody is showing — and neither is a
+                // pass that was still waiting its turn when it went.
                 resume = resume.filter(|req| req.doc != doc);
+                pending.retain(|req| req.doc != doc);
             }
             Message::Reload => {
                 syntaxes = Syntaxes::load();
                 docs.clear();
                 // Every checkpoint was produced by a syntax that may no longer
-                // exist, the half-finished walk's included.
+                // exist, the half-finished walk's included. What is queued is
+                // kept: it says which lines of which document are wanted, which
+                // is still true, and it will be coloured by the new set.
                 resume = None;
                 // A definition dropped into the user folder is a name the menu
                 // did not have a moment ago.
@@ -270,28 +310,40 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 }
             }
             Message::Request(req) => {
-                let doc = req.doc;
-                let version = req.version;
-                match highlight(&syntaxes, &mut docs, req) {
-                    Pass::More(req) => resume = Some(req),
-                    Pass::Done(map, syntax, rules) => {
-                        if actions
-                            .send(Action::Highlights {
-                                doc,
-                                version,
-                                syntax,
-                                rules,
-                                map,
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
+                // Queued, not coloured: what to do next is decided in the
+                // branch above, once nothing is left to read. One entry per
+                // document — the state layer keeps one job in flight per
+                // document and so cannot send a second, and replacing rather
+                // than appending means it stays true here whatever it does.
+                pending.retain(|queued| queued.doc != req.doc);
+                pending.push(req);
             }
         }
     }
+}
+
+/// The pass to run next: the first one for a view in the window the user is
+/// in, else the one that has been waiting longest.
+///
+/// Passing one over cannot starve it. There is at most one request per
+/// document and only the documents on screen are ever asked for, so the queue
+/// is a handful of entries at its worst; a `Behind` request waits for the
+/// `Front` ones in front of it, each of which is a viewport of work, and is
+/// then the oldest thing there. Nothing is dropped and nothing is reordered
+/// within a rank.
+// Boxed because that is how a request arrives and how a half-finished one
+// waits: the channel carries `Box<HighlightRequest>` and so does `resume`, and
+// a request holds a rope and four strings.
+#[allow(clippy::vec_box)]
+fn take_next(pending: &mut Vec<Box<HighlightRequest>>) -> Option<Box<HighlightRequest>> {
+    if pending.is_empty() {
+        return None;
+    }
+    let at = pending
+        .iter()
+        .position(|req| req.priority == Priority::Front)
+        .unwrap_or(0);
+    Some(pending.remove(at))
 }
 
 /// What one pass of the colourer produced: the window, or the news that it is
@@ -1041,6 +1093,80 @@ fn highlight_segments(
     }
 }
 
+/// What the queue does, which needs no syntax set at all: one entry per
+/// document, and the window the user is in served first.
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    /// Ids come from a slotmap, so a test that wants four distinct ones mints
+    /// them the way the editor does.
+    fn ids() -> Vec<DocId> {
+        let mut docs: slotmap::SlotMap<DocId, ()> = slotmap::SlotMap::with_key();
+        (0..4).map(|_| docs.insert(())).collect()
+    }
+
+    fn request(doc: DocId, version: u64, priority: Priority) -> Box<HighlightRequest> {
+        Box::new(HighlightRequest {
+            doc,
+            version,
+            priority,
+            language: Language::PlainText,
+            path: None,
+            syntax_choice: None,
+            text: Rope::new(),
+            dirty_from: 0,
+            window: (0, 0),
+            prose_scopes: String::new(),
+            skip_scopes: String::new(),
+            color_scopes: String::new(),
+            segments: Vec::new(),
+        })
+    }
+
+    /// Ten files landing at once must not put the one being looked at tenth.
+    /// The queue is read whole, so the rank decides rather than the order they
+    /// arrived in.
+    #[test]
+    fn the_window_being_worked_in_goes_first() {
+        let id = ids();
+        let mut pending = vec![
+            request(id[0], 1, Priority::Behind),
+            request(id[1], 1, Priority::Behind),
+            request(id[2], 1, Priority::Front),
+            request(id[3], 1, Priority::Behind),
+        ];
+        assert_eq!(take_next(&mut pending).unwrap().doc, id[2]);
+        // And then the rest in the order they were asked for: nothing is
+        // reordered within a rank, and nothing passed over is dropped.
+        assert_eq!(take_next(&mut pending).unwrap().doc, id[0]);
+        assert_eq!(take_next(&mut pending).unwrap().doc, id[1]);
+        assert_eq!(take_next(&mut pending).unwrap().doc, id[3]);
+        assert!(take_next(&mut pending).is_none());
+    }
+
+    /// Nothing waiting is nothing to do — the loop blocks rather than
+    /// unwrapping an empty queue.
+    #[test]
+    fn an_empty_queue_has_nothing_to_run() {
+        assert!(take_next(&mut Vec::new()).is_none());
+    }
+
+    /// A second request for a document replaces the first: it describes a later
+    /// version of the same rope, and colouring the one it superseded would be a
+    /// pass whose answer is dropped on arrival.
+    #[test]
+    fn a_document_is_queued_once() {
+        let id = ids();
+        let mut pending = vec![request(id[0], 1, Priority::Behind)];
+        let newer = request(id[0], 2, Priority::Front);
+        pending.retain(|queued| queued.doc != newer.doc);
+        pending.push(newer);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].version, 2);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1113,6 +1239,7 @@ mod tests {
                 text: Rope::from_str(source),
                 dirty_from,
                 window,
+                priority: Priority::Front,
                 segments: Vec::new(),
                 prose_scopes: prose_scopes.to_string(),
                 skip_scopes: skip_scopes.to_string(),
