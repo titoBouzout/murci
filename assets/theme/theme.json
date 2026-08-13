@@ -90,7 +90,7 @@
   "statusbar_item_padding": 4.0,
 
   // Air between the editor's edge and the text: the top is the band above the first line, the left is the gap between the line numbers and the code.
-  "editor_padding": [3.0,0.0,0.0,5.0],
+  "editor_padding": [3.0,0.0,0.0,9.0],
 
   // Air between two columns of the gutter — the diagnostic marks, the line numbers, the fold arrows — and at each end of it. `left` is that gap; `right` is the last one, between the gutter and the rule down its edge.
   "gutter_padding": [0.0,4.0,0.0,4.0],
