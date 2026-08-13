@@ -2275,14 +2275,30 @@ Recorded so they are not re-investigated.
   `meta_scope` off a `pop: N + set:` trigger, and ST keeps them — probed, see
   change 7.
 - **The replay arbitration cluster** (#655 – #663, #666, #681 – #690) is not ours
-  to carry — except where one of them is the whole answer to a failure we have,
-  which #677 turned out to be (change 29). Read them for the file they name
-  before deciding they are not ours. #687 deletes #684's hack as no longer load-bearing and #690
-  discriminates on a context's name as a string, so it is still moving. Read #664
-  and #660 for the reasoning and stop. **Change 24 is the exception, and it was
-  made on our own evidence** — a trace of the replays on one file and ST's
-  columns for it — rather than by picking up their chain. It is ours to send;
-  see "What is ours to send upstream".
+  to carry, and that is now *measured* rather than assumed. Every one of them
+  exists to reduce upstream's remaining failures in files this fork is already at
+  **zero** on — including on their own `testdata` at v4050, where the port leaves
+  Java, TypeScript, Python, Markdown, Rails and the rest at zero. #690 says it
+  best: it takes their Java from 75 columns to 0 with a discriminator that fires
+  on a branch point *named* `class-members` with an alt index below 5. Ours is at
+  0 without it, because changes 26, 27 and 28 fixed what that cluster works
+  around.
+
+  The exceptions were found by reading them for the file they name, which is
+  still the rule: #677 turned out to be the whole answer to Markdown's last
+  failure (change 29), and #664 and #681 are the two arms of what changes 10 and
+  27 do. **Change 24 is ours and was made on our own evidence** — a trace of the
+  replays on one file and ST's columns for it — rather than by picking up their
+  chain.
+- **#702 — `as_latex_escaped` emits `(r, b, g)` and re-escapes its own
+  backslashes.** A real bug, in our copy too, in a function nothing here calls:
+  the editor has no LaTeX export and never will. It is already an open PR of
+  theirs, so carrying it early buys nobody anything. Left alone deliberately, not
+  missed.
+- **#694, #703** are dependencies (`serde-wincode` for RUSTSEC-2025-0141, a
+  `plist` bump), **#693** is a README line, and **#696 – #701** are the 6.0
+  rewrite. None is a colouring difference, and the rewrite is a refactor this
+  fork does not take.
 - **#679, #680** are upstream's own test data. #680 pins Packages at `v4202`,
   deliberately before the C# v2 migration and the regex embed grammar, which is the
   version every number in that stack is measured against.
