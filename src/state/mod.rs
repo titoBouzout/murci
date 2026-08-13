@@ -8513,7 +8513,7 @@ impl AppState {
         );
         composed.emphasis = rendered.emphasis;
         composed.links = rendered.links;
-        composed.bands = bands_for(&rendered.text, &rendered.rules, &severities);
+        composed.bands = bands_for(&rendered.text, complaint.lines().count(), &severities);
         composed.rules = rendered.rules;
         let doc = self.docs.insert(composed);
         let mut view = self.new_view(doc);
@@ -12226,19 +12226,26 @@ fn diagnostics_markdown(doc: &Document, at: usize) -> (String, Vec<Severity>) {
             }
             out.push_str(line);
         }
-        // The blank line keeps the next complaint from running into this one.
+        // The blank line keeps the next complaint from running into this one,
+        // and — after the last — is the whole of what separates the complaints
+        // from the answer. There used to be a `---` rule and a second blank
+        // line as well: three empty rows and a line drawn across the box,
+        // between a coloured block and the paragraph under it, both of which
+        // already say where one ends and the other begins. The block's own
+        // padding is what is left, and the wash carries it (see `ui` in
+        // `tabs::editor`).
         out.push_str("\n\n");
     }
-    out.push_str("---\n\n");
     (out, severities)
 }
 
-/// Pair the rendered blocks above the first horizontal rule back up with the
-/// severities that produced them: block *i* is complaint *i*, because that is
-/// the one thing put above the rule and nothing else there is separated by a
-/// blank line. Costs a walk of the complaint, which is a handful of lines.
-fn bands_for(text: &str, rules: &[usize], severities: &[Severity]) -> Vec<Band> {
-    let end = rules.first().copied().unwrap_or(usize::MAX);
+/// Pair the blocks the complaints became back up with the severities that
+/// produced them: block *i* is complaint *i*, because the complaints are the
+/// first `end` lines of the document and nothing in them is separated by a
+/// blank line except the boundary between two of them. `end` is how many lines
+/// they came to; the answer under them is not banded whatever it looks like.
+/// Costs a walk of the complaint, which is a handful of lines.
+fn bands_for(text: &str, end: usize, severities: &[Severity]) -> Vec<Band> {
     let mut bands = Vec::with_capacity(severities.len());
     let mut block: Option<usize> = None;
     for (line, content) in text.lines().enumerate().take_while(|(n, _)| *n < end) {
@@ -12254,7 +12261,7 @@ fn bands_for(text: &str, rules: &[usize], severities: &[Severity]) -> Vec<Band> 
             _ => {}
         }
     }
-    // A complaint that runs right up to the rule closes there.
+    // A complaint that runs right up to the end of the complaints closes there.
     if let (Some(from), Some(severity)) = (block, severities.get(bands.len()).copied()) {
         let to = end.min(text.lines().count());
         bands.push(Band { from, to, severity });
@@ -13441,7 +13448,9 @@ mod tests {
         assert_eq!(severities, vec![Severity::Warning]);
         assert!(markdown.contains("warning"), "{markdown:?}");
         assert!(markdown.contains("rustc"), "{markdown:?}");
-        assert!(markdown.ends_with("---\n\n"), "{markdown:?}");
+        // One blank line under it and nothing else: the coloured block the
+        // popup draws is what separates a complaint from the answer.
+        assert!(markdown.ends_with("read\n\n"), "{markdown:?}");
         // What the popup shows: the complaint first, then the answer, with the
         // markup gone and the emphasis recorded where it was.
         let rendered = crate::syntax::markdown::render(
@@ -17563,13 +17572,12 @@ mod tests {
 
         let (markdown, severities) = diagnostics_markdown(&doc, 1);
         assert_eq!(severities, vec![Severity::Error, Severity::Hint]);
-        // With an answer under it, as a real hover has: a rule with nothing
-        // below it separates nothing, and the renderer takes it away.
+        // With an answer under it, as a real hover has.
         let rendered = crate::syntax::markdown::render(
             &format!("{markdown}```rust\nlet x: i32\n```"),
             Language::Rust,
         );
-        let bands = bands_for(&rendered.text, &rendered.rules, &severities);
+        let bands = bands_for(&rendered.text, markdown.lines().count(), &severities);
 
         assert_eq!(bands.len(), 2, "{:?} for\n{}", bands, rendered.text);
         assert_eq!(bands[0].severity, Severity::Error);
@@ -17580,9 +17588,8 @@ mod tests {
         assert!(bands[0].to <= bands[1].from);
         assert_eq!(bands[0].to - bands[0].from, 2);
         assert_eq!(bands[1].to - bands[1].from, 1);
-        // And nothing is banded below the rule, where the answer lives.
-        let rule = rendered.rules[0];
-        assert!(bands.iter().all(|b| b.to <= rule));
+        // And nothing is banded below the complaints, where the answer lives.
+        assert!(bands.iter().all(|b| b.to <= markdown.lines().count()));
     }
 
     /// "Close others" tidies away the scratch tabs, which is what it is for.

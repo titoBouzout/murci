@@ -17,12 +17,14 @@ use crate::ui::Ctx;
 /// Lines measured to size the box. A constant, not the document: the width of
 /// a popup must not cost a walk of what is in it.
 const MEASURED: usize = 40;
-/// Air between two of the things a hover offers to ask next, and at the two
-/// ends of the row. Not in `theme.json`: the row is one strip of chrome with
-/// four words on it, and a gap inside a strip is not a thing anybody lays a
-/// window out with.
-const ASK_SPACING: f32 = 2.0;
-const ASK_EDGE: f32 = 4.0;
+/// Air inside one of the buttons a hover offers to ask next, around its word,
+/// and between two of them. The row's air *around* the buttons is the popup's
+/// own padding — the same number as the air at its sides, so the strip is laid
+/// out with the box rather than beside it. These two are not in `theme.json`
+/// for the reason a button's own padding never is: they are the shape of the
+/// button, not a gap in the window.
+const ASK_PADDING: Vec2 = Vec2::new(9.0, 3.0);
+const ASK_SPACING: f32 = 5.0;
 
 /// Draw one popup over the view that opened it, anchored at `anchor` — the
 /// bottom-left of the character it was asked about.
@@ -101,7 +103,13 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let bare = popup.content.chrome().is_bare();
     // What a hover offers to ask next, along the bottom.
     let asks = asks_for(state, popup);
-    let ask_h = if asks.is_empty() { 0.0 } else { state.ui_font_size() + 12.0 };
+    // A button is its word plus its own padding; the strip is that plus the
+    // popup's, top and bottom, so the row sits in the same air the text does.
+    let ask_button_h = state.ui_font_size() + 4.0 + ASK_PADDING.y * 2.0;
+    let ask_h = match asks.is_empty() {
+        true => 0.0,
+        false => ask_button_h + m.popup_padding.vertical(),
+    };
     let chrome_h = if titled { title_h } else { 0.0 } + ask_h;
     // Room for the gutter and a little air, then clamped both ways. A popup
     // dragged by its corner keeps what it was dragged to instead: measuring it
@@ -134,15 +142,16 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         true => 0.0,
         false => {
             let font = egui::FontId::proportional(state.ui_font_size());
-            let spacing = ui.spacing().button_padding.x * 2.0 + ASK_SPACING;
             asks.iter()
                 .map(|(label, _)| {
                     ui.ctx().fonts_mut(|f| {
                         f.layout_no_wrap((*label).into(), font.clone(), theme.text).size().x
-                    }) + spacing
+                    }) + ASK_PADDING.x * 2.0
+                        + ASK_SPACING
                 })
                 .sum::<f32>()
-                + ASK_EDGE * 2.0
+                - ASK_SPACING
+                + pad.horizontal()
         }
     };
     let floor = if titled { m.popup_min_width } else { m.popup_min_width_bare }.max(ask_w);
@@ -367,6 +376,7 @@ fn ask_bar(
     let mut actions = Vec::new();
     let state = cx.state;
     let theme = state.theme();
+    let metrics = &theme.metrics;
     let size = state.ui_font_size();
     ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
         let rect = ui.max_rect();
@@ -377,11 +387,24 @@ fn ask_bar(
         );
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = ASK_SPACING;
-            ui.add_space(ASK_EDGE);
+            ui.spacing_mut().button_padding = ASK_PADDING;
+            // They are buttons, and they look like buttons: a plate in the
+            // interface's own colour that lights under the pointer, with the
+            // row's corner radius. Four bare words in a strip read as a
+            // sentence somebody left there, and there is nothing to say which
+            // of them can be pressed.
+            let visuals = ui.visuals_mut();
+            visuals.widgets.inactive.weak_bg_fill = theme.chrome_active.gamma_multiply(0.7);
+            visuals.widgets.hovered.weak_bg_fill = theme.chrome_active;
+            visuals.widgets.active.weak_bg_fill = theme.chrome_active;
+            let radius = metrics.rounding(metrics.row_rounding);
+            visuals.widgets.inactive.corner_radius = radius;
+            visuals.widgets.hovered.corner_radius = radius;
+            visuals.widgets.active.corner_radius = radius;
+            ui.add_space(metrics.popup_padding.left);
             for (label, ask) in asks {
                 let button =
-                    egui::Button::new(egui::RichText::new(*label).size(size).color(theme.text_dim))
-                        .frame(false);
+                    egui::Button::new(egui::RichText::new(*label).size(size).color(theme.text));
                 if ui.add(button).clicked() {
                     // A popup that has been used is not one the pointer is
                     // still merely near: asking from it pins it, or the answer

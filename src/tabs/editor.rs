@@ -472,7 +472,14 @@ fn draw(
     // `Some(width)` when this view wants the diagram, `None` when it wants the
     // plain bar — the same shape `Rail::layout` reads.
     let minimap = (view.minimap && chrome.minimap).then_some(state.metrics().minimap_width);
-    let coarse = if state.settings().scroll_past_end {
+    // Room after the last line is for a window you are *writing* in — it puts
+    // the line you are working on up where you can see it. A popup is an answer
+    // being read, and a screenful of blank under a three-line hover is a box
+    // that scrolls away to nothing in the hand. `AppState` already refuses it
+    // when it clamps a scroll; this is the same answer where the bound is
+    // *worked out*, so the wheel, the rail and the clamp agree.
+    let past_end = state.settings().scroll_past_end && !state.is_popup(tab);
+    let coarse = if past_end {
         (visible_count as f32).max(1.0) - 1.0
     } else {
         (visible_count.saturating_sub(rows_fit) as f32).max(0.0)
@@ -519,11 +526,7 @@ fn draw(
     // scroll bound it also is when scrolling past the end is off.
     let content_max =
         tail_line(doc, folds, state.settings().tab_width, probe_wrap, rows_fit) as f32;
-    let max_scroll = if state.settings().scroll_past_end {
-        coarse
-    } else {
-        content_max
-    };
+    let max_scroll = if past_end { coarse } else { content_max };
     let (map, bar) = strips(max_scroll, content_max);
     let text_right = map
         .as_ref()
@@ -798,6 +801,16 @@ fn draw(
                 let mut corners = egui::CornerRadius::ZERO;
                 let r = metrics.rounding(metrics.popup_rounding).nw;
                 if bleed {
+                    // The block keeps the box's padding under its last line,
+                    // exactly as it keeps it above its first and at both sides:
+                    // a complaint is a thing written *in* a coloured block, and
+                    // a block whose colour stopped at the descenders read as a
+                    // highlighter pen drawn over the words. It grows into the
+                    // blank line that follows — which is one line and stays
+                    // one — so the answer under it is not pushed anywhere.
+                    if line.line + 1 == band.to && row_end >= n {
+                        y1 += inset.bottom;
+                    }
                     if (y - top).abs() < 0.5 {
                         y0 = rect.top();
                         // The box's own corners, or the wash would square off
