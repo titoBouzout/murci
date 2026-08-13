@@ -72,7 +72,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // range says nothing about what Cut is about to take.
         let (selected, selected_lines) = selection(doc, view);
         if selected > 0 {
-            fact(ui, pad, small(format!("{selected} chars selected")));
+            // Just the count and what it counts: the line already says
+            // everything on it is about where the caret is, and "selected" was
+            // a word that only ever appeared beside a selection.
+            fact(
+                ui,
+                pad,
+                small(format!("{selected} chars")),
+            );
         }
         if view.carets().len() > 1 {
             fact(ui, pad, small(format!("{} carets", view.carets().len())));
@@ -87,7 +94,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             ui,
             pad,
             small(match selected_lines {
-                0 => format!("{} lines", doc.len_lines()),
+                // Only past one. A selection inside a line is one line by
+                // arithmetic and says nothing — the characters beside the caret
+                // are what that selection is — and "(1 selected)" appearing the
+                // moment a word is picked is a number that moves without
+                // meaning anything.
+                0 | 1 => format!("{} lines", doc.len_lines()),
                 n => format!("{} lines ({n} selected)", doc.len_lines()),
             }),
         );
