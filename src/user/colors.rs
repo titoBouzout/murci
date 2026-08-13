@@ -32,7 +32,11 @@ pub const DEFAULT_COLORS: &str = include_str!("../../assets/theme/colors.json");
 /// four times otherwise — reading it, writing it, documenting it and deriving
 /// it — and three lists that must agree is two lists that will not.
 macro_rules! colors {
-    ($($field:ident = $name:literal, $doc:literal, $r:literal $g:literal $b:literal;)*) => {
+    // A colour is three bytes, or four when it is drawn over something and has
+    // to let it through — the band under the line you are on, the viewport over
+    // the minimap. The alpha is part of the default the same way it is part of
+    // a `#rrggbbaa` in the file, so there is one place a colour is said.
+    ($($field:ident = $name:literal, $doc:literal, $r:literal $g:literal $b:literal $($a:literal)?;)*) => {
         /// The colours of the interface. Cloned per window: a window wears its
         /// own, and the cheapest way to give it some is a copy.
         #[derive(Clone, Debug, PartialEq)]
@@ -73,7 +77,7 @@ macro_rules! colors {
             /// code is coloured with.
             fn default() -> Colors {
                 Colors {
-                    $($field: Color32::from_rgb($r, $g, $b),)*
+                    $($field: colors!(@color $r $g $b $($a)?),)*
                 }
             }
         }
@@ -88,6 +92,10 @@ macro_rules! colors {
                 map.end()
             }
         }
+    };
+    (@color $r:literal $g:literal $b:literal) => { Color32::from_rgb($r, $g, $b) };
+    (@color $r:literal $g:literal $b:literal $a:literal) => {
+        Color32::from_rgba_unmultiplied($r, $g, $b, $a)
     };
 }
 
@@ -119,6 +127,7 @@ colors! {
     spelling = "spelling", "The dotted mark under a word the prose checker cannot spell.", 0xb0 0x7c 0xd8;
     grammar = "grammar", "The same, for a matter of grammar, style or punctuation rather than spelling.", 0x5c 0xa8 0x9e;
     occurrence = "occurrence", "The line under the other places the name the caret is in is used.", 0xa6 0xe2 0x2e;
+    minimap_viewport = "minimap_viewport", "The pane over the minimap marking the part of the file on screen. Drawn over the diagram, so it is translucent — the fourth pair of digits is how much of it shows.", 0xa9 0xb1 0xbd 0x50;
     tag_match = "tag_match", "The line under the tag name the caret is in and under the name of the tag that answers it.", 0x6f 0xc3 0xdf;
 }
 
@@ -219,7 +228,11 @@ pub fn parse(text: &str) -> Option<Color32> {
 }
 
 pub fn to_hex(color: Color32) -> String {
-    let [r, g, b, a] = color.to_array();
+    // Un-premultiplied, which is what `parse` reads and what anybody writing a
+    // colour by hand means: `Color32` keeps its channels multiplied by the
+    // alpha, so a translucent colour written straight out would come back a
+    // darker one every time the file was rewritten.
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
     if a == 255 {
         format!("#{r:02x}{g:02x}{b:02x}")
     } else {

@@ -267,6 +267,24 @@ fn dress(ctx: &egui::Context, state: &AppState, applied: &mut u64) {
     state.theme().apply(ctx);
 }
 
+/// What the keyboard's modifiers are in the pass about to be drawn.
+///
+/// A few commands mean a second thing while one is held — Shift on "copy
+/// relative path" copies the whole path — and they are reached from a menu,
+/// from the palette and from a chord alike, so the answer cannot be read off
+/// the widget that was clicked. Set here, before anything is drawn, so a
+/// command resolved during the pass or in the actions it returns sees the
+/// input that pass was laid out from.
+///
+/// Only when it changed: an action a frame is one thing, an action a frame
+/// that assigns what is already there is another.
+fn modifiers(ctx: &egui::Context, state: &mut AppState, workers: &Workers) {
+    let now = ctx.input(|i| i.modifiers);
+    if state.modifiers() != now {
+        state.apply(Action::SetModifiers(now), workers);
+    }
+}
+
 /// Size egui's own text styles from this window's `ui_font_size`, so the parts
 /// egui lays out for us — a menu row, a button's caption, the text in a
 /// `TextEdit` — come out the same size as the parts the editor draws itself.
@@ -467,6 +485,7 @@ impl eframe::App for App {
         dress(&ctx, state, applied_scheme);
         text_sizes(&ctx, state, applied_ui_font);
         scrolling(&ctx, state);
+        modifiers(&ctx, state, workers);
         let actions = ui::render(state, ui);
         dirty |= !actions.is_empty();
         for action in actions {
@@ -501,6 +520,7 @@ impl eframe::App for App {
                 dress(ctx, state, applied_scheme);
                 text_sizes(ctx, state, applied_ui_font);
                 scrolling(ctx, state);
+                modifiers(ctx, state, workers);
                 let mut actions = Vec::new();
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(state.theme().bg))

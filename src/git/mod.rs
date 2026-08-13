@@ -1524,7 +1524,12 @@ mod tests {
             }
         }
 
-        for id in [MenuId::Tab, MenuId::Tree] {
+        // The two menus that carry it, both by including `menus/git.json`:
+        // the editor's and the tree's. The tab's had a copy of the same list
+        // spelled out inline, which is one more place for the order to drift
+        // and a submenu on a tab for something the editor under it already
+        // offers.
+        for id in [MenuId::Editor, MenuId::Tree] {
             let mut errors = Vec::new();
             let entries = parse(id.default_json(), "test", &mut errors);
             assert!(errors.is_empty(), "{id:?}: {errors:?}");

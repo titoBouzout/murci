@@ -146,6 +146,14 @@ pub const INFO: &str = "\u{e88e}"; // info
 /// nothing at all.
 pub const CHECK_BOX: &str = "\u{e9de}"; // check_box
 pub const CHECK_BOX_BLANK: &str = "\u{e835}"; // check_box_outline_blank
+/// The gutter's fold arrows: a chevron pointing down at the block it would
+/// swallow, and to the right — at the line it left behind — once it has. The
+/// same pair the tree's rows would wear, drawn from the icon font like every
+/// other mark in the chrome rather than from three points of a triangle: the
+/// gutter is a column of them down the screen, and a hand-drawn arrow is the
+/// one glyph in the window with its own weight and its own idea of centre.
+pub const CHEVRON_DOWN: &str = "\u{e313}"; // keyboard_arrow_down
+pub const CHEVRON_RIGHT: &str = "\u{e315}"; // keyboard_arrow_right
 /// The branch the file's repository is on: one line splitting into two, which
 /// is what a branch is.
 pub const BRANCH: &str = "\u{e0b6}"; // call_split

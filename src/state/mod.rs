@@ -199,6 +199,18 @@ pub struct AppState {
     window: WindowId,
     next_window_id: u64,
 
+    /// What the keyboard's modifiers were when this frame's input was read,
+    /// set once a pass before anything is drawn or applied. A handful of
+    /// commands mean a second thing while a modifier is down — copying a path
+    /// absolute rather than relative — and they are reached from a menu, from
+    /// the palette and from a chord alike, so the answer cannot come from the
+    /// widget that happened to be clicked.
+    ///
+    /// It is state, not input read at the point of use: nothing below the
+    /// frame loop has an `egui::Context`, and a command resolved in `apply` is
+    /// resolved after the pass that asked for it.
+    modifiers: egui::Modifiers,
+
     pub panels: Vec<Box<dyn Panel>>,
     /// What the disk said, shared by every window on purpose: the listings and
     /// the watches are one lazy view of the same disk, and a second copy would
@@ -581,6 +593,7 @@ impl Default for AppState {
             )],
             window: WindowId(1),
             next_window_id: 2,
+            modifiers: egui::Modifiers::NONE,
             panels: default_panels(),
             tree_cache: Default::default(),
             search: SearchState::default(),
@@ -1539,6 +1552,7 @@ impl AppState {
                     }
                 }
             }
+            Action::SetModifiers(modifiers) => self.modifiers = modifiers,
             Action::RunCommand(command) => {
                 self.win_mut().palette = None;
                 self.win_mut().last_command = Some(command.clone());
@@ -2998,6 +3012,7 @@ impl AppState {
                 ));
             }
             Action::DeletePathsPermanently(paths) => w.fs.remove(paths, true),
+            Action::PathsDeleted(paths) => self.close_deleted(&paths, w),
             Action::CreatePath { path, dir } => w.fs.create(path, dir),
             Action::MovePath { from, to } => w.fs.rename(from, to),
             Action::CopyPathTo { from, to } => w.fs.copy(from, to),
@@ -4572,17 +4587,28 @@ impl AppState {
         self.search.scope.clone().or_else(|| self.win().workspace.clone())
     }
 
+    /// What the keyboard's modifiers were when this pass's input was read.
+    pub fn modifiers(&self) -> egui::Modifiers {
+        self.modifiers
+    }
+
     /// A path as it is worth writing down: below the folder it is shown under,
     /// so it still names that file in someone else's copy of the project.
     ///
     /// The root taken is the *innermost* one that holds it — a folder promoted
     /// to a root of its own is the folder its files are under, which is what
-    /// promoting it said. Nothing holds it, or `copy_path_absolute` is set, and
-    /// it is the whole path, which always starts at the root of the disk.
-    /// Bounded by how many roots the sidebar shows, which is what a person put
-    /// there by hand.
+    /// promoting it said. Nothing holds it and it is the whole path, which
+    /// always starts at the root of the disk. Bounded by how many roots the
+    /// sidebar shows, which is what a person put there by hand.
+    ///
+    /// **Shift asks for the whole path** — from the tree's menu, from the
+    /// palette, or as part of the chord. There used to be a preference for
+    /// which of the two "copy relative path" meant, which is a question asked
+    /// in the settings file and answered days later at the moment you want the
+    /// other one; a modifier is asked and answered in the same gesture, and it
+    /// is the modifier every file manager already uses for it.
     pub fn relative_path(&self, path: &Path) -> PathBuf {
-        if self.settings().copy_path_absolute {
+        if self.modifiers.shift {
             return path.to_path_buf();
         }
         let root = self
@@ -6919,6 +6945,53 @@ impl AppState {
             .views
             .iter()
             .any(|(id, other)| *id != view && other.doc == this.doc)
+    }
+
+    /// Close what was showing a file that has just been deleted.
+    ///
+    /// A tab left on a file that is gone shows something that is no longer
+    /// there and can still be saved — and saving it writes the file back into
+    /// existence, which is the fifth rule's failure arriving by another road.
+    /// So those views go, without a question: the delete was already confirmed
+    /// twice, and asking again about the tab is asking about the same thing.
+    ///
+    /// The exception is a buffer with unsaved work in it, which stays exactly
+    /// where it is. The file is gone, so that buffer is the last copy of what
+    /// the user wrote, and closing it would let a delete take something nobody
+    /// asked it to take. The tab is left to be saved somewhere else.
+    ///
+    /// The window stays even when its last tab goes this way — unlike closing
+    /// a tab by hand, which is the user saying they are done with the window
+    /// too. Deleting a file in the sidebar is not that, and it must never be
+    /// the thing that closes the editor.
+    ///
+    /// Bounded by what is open: every document is in `docs` already, so a
+    /// folder that was deleted is never walked to find out what was under it.
+    /// Every view of each of them, in whichever window — a file open twice is
+    /// one file (the fourth rule) and both tabs are onto a name that has gone.
+    fn close_deleted(&mut self, paths: &[PathBuf], w: &Workers) {
+        let gone: Vec<TabId> = self
+            .views
+            .iter()
+            .filter(|(_, view)| {
+                let Some(doc) = self.docs.get(view.doc) else {
+                    return false;
+                };
+                let Some(path) = doc.path.as_deref() else {
+                    return false;
+                };
+                !doc.is_dirty()
+                    && paths.iter().any(|gone| path == gone || path.starts_with(gone))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for view in gone {
+            let Some((window, index)) = self.locate_view(view) else {
+                continue;
+            };
+            self.window = window;
+            self.close_tab(index, w);
+        }
     }
 
     /// Close a tab, asking first when that would throw work away.
@@ -14700,6 +14773,82 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&dir);
     }
 
+    /// Deleting a file closes what was showing it — unless there is unsaved
+    /// work in it, which is the last copy of what the user wrote.
+    ///
+    /// The tab that stays is not an oversight: the file is gone, so saving that
+    /// buffer is the only way what is in it survives, and a delete that closed
+    /// it would have thrown away work nobody asked it to touch. The tab that
+    /// goes is the fifth rule's other half — left open, it can still be saved,
+    /// and a save would write the deleted file back into existence.
+    ///
+    /// A folder counts for everything under it, and the answer comes out of
+    /// `docs` rather than off the disk: nothing walks what was deleted.
+    #[test]
+    fn deleting_a_file_closes_the_tabs_onto_it_and_keeps_the_dirty_one() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+
+        let clean = state.docs.insert(Document::new(
+            Some(PathBuf::from("/p/src/gone.rs")),
+            Rope::from_str("here\n"),
+        ));
+        let dirty = state.docs.insert(Document::new(
+            Some(PathBuf::from("/p/src/deep/edited.rs")),
+            Rope::from_str("here\n"),
+        ));
+        let other = state.docs.insert(Document::new(
+            Some(PathBuf::from("/p/kept.rs")),
+            Rope::from_str("here\n"),
+        ));
+        for doc in [clean, dirty, other] {
+            state.open_doc_tab(doc);
+        }
+        // A second view of the file that is about to go: both are onto a name
+        // that has gone, so both go.
+        let clean_tab = state.win().tabs[0].id;
+        state.apply(Action::CloneTab(0), &w);
+        let dirty_tab = state
+            .win()
+            .tabs
+            .iter()
+            .find(|tab| state.views[&tab.id].doc == dirty)
+            .map(|tab| tab.id)
+            .expect("the edited file has a tab");
+        state.apply(
+            Action::Edit {
+                tab: dirty_tab,
+                op: EditOp::Paste("mine".into()),
+            },
+            &w,
+        );
+        assert!(state.docs[dirty].is_dirty(), "the edited one counts as dirty");
+        assert_eq!(state.win().tabs.len(), 4);
+
+        // The folder, not the file: what is under it goes with it.
+        state.apply(Action::PathsDeleted(vec![PathBuf::from("/p/src")]), &w);
+
+        let open: Vec<PathBuf> = state
+            .win()
+            .tabs
+            .iter()
+            .filter_map(|tab| state.views.get(&tab.id))
+            .filter_map(|view| state.docs.get(view.doc))
+            .filter_map(|doc| doc.path.clone())
+            .collect();
+        assert_eq!(
+            open,
+            vec![
+                PathBuf::from("/p/src/deep/edited.rs"),
+                PathBuf::from("/p/kept.rs")
+            ],
+            "the clean tabs went and the dirty one stayed"
+        );
+        assert!(!state.views.contains_key(&clean_tab), "both views of it went");
+        assert!(!state.docs.contains_key(clean), "and the buffer with them");
+        assert!(state.docs.contains_key(dirty), "the edited buffer is still here");
+    }
+
     /// A read that was already on its way when the user saved does not land on
     /// top of the save.
     ///
@@ -17189,7 +17338,7 @@ mod tests {
 
     /// A path is copied relative to the folder it is shown under — the
     /// innermost one, so promoting a folder changes what its files are below —
-    /// and `copy_path_absolute` says to copy the whole thing instead.
+    /// and Shift asks for the whole thing instead.
     #[test]
     fn a_relative_path_is_relative_to_the_folder_it_is_shown_under() {
         let (w, _rx) = Workers::new();
@@ -17210,7 +17359,9 @@ mod tests {
             PathBuf::from("/elsewhere/x.rs")
         );
 
-        // The command copies it escaped, and the setting makes it absolute.
+        // The command copies it escaped, and Shift makes it absolute — from a
+        // menu, from the palette or as part of a chord, since what answers is
+        // the modifiers the frame was drawn with rather than the widget.
         let target = crate::keymap::command::Target::Paths(vec![file.clone()]);
         let copied = |state: &AppState| match crate::keymap::Command::CopyRelativePath
             .to_action_for(state, &target)
@@ -17219,9 +17370,11 @@ mod tests {
             _ => panic!("a path to copy resolves to copying text"),
         };
         assert_eq!(copied(&state), "a%20b.rs");
-        state.settings_mut().copy_path_absolute = true;
+        state.apply(Action::SetModifiers(egui::Modifiers::SHIFT), &w);
         assert_eq!(copied(&state), "/p/deep/nested/a%20b.rs");
-        let _ = w;
+        // And back to the relative one the moment it is let go.
+        state.apply(Action::SetModifiers(egui::Modifiers::NONE), &w);
+        assert_eq!(copied(&state), "a%20b.rs");
     }
 
     /// A drag down the line numbers takes whole lines, in either direction, and

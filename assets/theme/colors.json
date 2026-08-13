@@ -80,6 +80,9 @@
   // The line under the other places the name the caret is in is used.
   "occurrence": "#a6e22e",
 
+  // The pane over the minimap marking the part of the file on screen. Drawn over the diagram, so it is translucent — the fourth pair of digits is how much of it shows.
+  "minimap_viewport": "#a9b3bc50",
+
   // The line under the tag name the caret is in and under the name of the tag that answers it.
   "tag_match": "#6fc3df"
 }

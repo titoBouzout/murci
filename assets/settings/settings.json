@@ -26,9 +26,6 @@
   // What opening a file with no text in it does: "desktop" hands it to whatever the desktop opens it with, "open" shows the bytes here anyway, "refuse" says so and does nothing.
   "binary_files": "desktop",
 
-  // Make "Copy Relative Path" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way.
-  "copy_path_absolute": false,
-
   // Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made.
   "window_decorations": false,
 

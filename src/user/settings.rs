@@ -324,12 +324,6 @@ pub struct Settings {
     /// and deliberately: the spaces already in the file are the ones this was
     /// turned on to remove.
     pub trim_trailing_whitespace_on_save: bool,
-    /// Whether "Copy Relative Path" copies the whole path from the root of the
-    /// disk instead of the part below the folder it is in. Either way it is
-    /// percent-encoded a segment at a time, the way `encodeURIComponent` does,
-    /// so a name with a space or a `#` in it can be pasted into a URL or a
-    /// Markdown link and still mean that file.
-    pub copy_path_absolute: bool,
     /// Which syntax to colour a file extension with, whatever the definitions
     /// would otherwise have picked. `{"json": "JSON (with comments)"}` says
     /// every `.json` is JSONC; the key is a bare extension, or a whole file
@@ -410,7 +404,6 @@ impl Default for Settings {
             place_dwell_ms: 900,
             match_tags: true,
             trim_trailing_whitespace_on_save: false,
-            copy_path_absolute: false,
             syntax_by_extension: std::collections::BTreeMap::new(),
             syntax_source: crate::workers::syntaxes::DEFAULT_SOURCE.to_string(),
             window_decorations: false,
@@ -703,7 +696,6 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
     ("pointer_hide_ms", "How long the mouse pointer is hidden after a keystroke, in milliseconds. It goes as you start typing and comes back the moment the pointer is moved; this is only how long it stays away when nobody touches it. 0 leaves it visible always."),
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
-    ("copy_path_absolute", "Make \"Copy Relative Path\" copy the whole path from the root of the disk instead of the part below the folder it is in. Percent-encoded either way."),
     ("window_decorations", "Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made."),
     ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Say \"x11\" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Changing it restarts the editor."),
 ];

@@ -591,6 +591,12 @@ pub enum Action {
     /// more letter of the last, which is what makes pressing the same key again
     /// step to the next match instead of finding the same row.
     TreeSeek { prefix: String, restart: bool },
+    /// What the keyboard's modifiers are, as the frame loop read them. Applied
+    /// once a pass, before anything is drawn, and only when they changed: a
+    /// command that means a second thing while Shift is down — copy the whole
+    /// path rather than the part below the folder — has to be able to ask, and
+    /// `AppState` is mutated in one place, so it is asked as an action.
+    SetModifiers(egui::Modifiers),
     /// Give the keyboard to one half of the window. What arrows and Enter mean
     /// depends on which half has it, so it is a thing the user can say.
     FocusPane(crate::state::window::Pane),
@@ -611,6 +617,11 @@ pub enum Action {
     TrashUnavailable { paths: Vec<PathBuf>, reason: String },
     /// The answer to *that* question: off the disk, for good.
     DeletePathsPermanently(Vec<PathBuf>),
+    /// What the worker actually deleted, whichever of the two ways it went.
+    /// The tabs onto those files have nothing left to show: the ones with no
+    /// unsaved work in them close, and the ones holding work stay, because a
+    /// buffer is the last copy of it once the file is gone.
+    PathsDeleted(Vec<PathBuf>),
     /// The answers to the naming questions above, once the user has replied.
     CreatePath { path: PathBuf, dir: bool },
     MovePath { from: PathBuf, to: PathBuf },

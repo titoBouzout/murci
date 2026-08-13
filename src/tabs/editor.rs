@@ -1239,6 +1239,23 @@ fn draw(
                 marks[index] = Some(marks[index].map_or(item.severity, |s| s.min(item.severity)));
             }
         }
+        // How much of its colour a mark in the gutter keeps while the line it
+        // is on is not in play. The arrows have two colours to say that with —
+        // `gutter_text` and `gutter_text_active` — and a diagnostic has one of
+        // its own, which is the whole point of it, so it says the same thing by
+        // being drawn faint. Taken from the pair rather than picked here, so a
+        // theme that dims its numbers gently dims its marks gently too, and one
+        // that gives both the same colour dims nothing at all.
+        let mark_dim = {
+            let level = |c: Color32| {
+                (c.r() as f32 + c.g() as f32 + c.b() as f32) / (3.0 * 255.0)
+            };
+            let active = level(theme.gutter_text_active);
+            match active > 0.0 {
+                true => (level(theme.gutter_text) / active).clamp(0.2, 1.0),
+                false => 1.0,
+            }
+        };
         for (index, row) in layout.rows.iter().enumerate() {
             let entry = &layout.lines[row.line];
             let y = top + index as f32 * row_h - frac * row_h;
@@ -1285,7 +1302,16 @@ fn draw(
                     Align2::CENTER_CENTER,
                     glyph,
                     FontId::proportional(diag_w.min(row_h * 0.9)),
-                    theme.severity(severity),
+                    // Faint until the line is in play, exactly as the fold
+                    // arrow beside it is: a column of marks down the edge is
+                    // there to be read as a shape, and at full strength it
+                    // out-shouts the code it is about. A caret on the line is
+                    // what brings it up, which is the same answer the number
+                    // and the arrow give.
+                    match active {
+                        true => theme.severity(severity),
+                        false => theme.severity(severity).gamma_multiply(mark_dim),
+                    },
                 );
             }
             // The arrow that folds this line's block, if it has one. Always
@@ -1308,13 +1334,6 @@ fn draw(
                     );
                 if arrow {
                     let mid = Pos2::new(rect.left() + fold_x + fold_w * 0.5, y + row_h * 0.5);
-                    // The whole of its column, like the mark at the other end:
-                    // the column *is* the arrow, and what keeps it off the
-                    // numbers and off the rule is the gutter's gaps. It stays a
-                    // target wider than it is drawn all the same — the press
-                    // takes the gap after it too, which is the nearest thing to
-                    // it and belongs to nothing else.
-                    let r = (fold_w * 0.5).min(row_h * 0.34);
                     let on_it = fold_hover == Some(entry.line);
                     let color = if folded || on_it || active {
                         theme.gutter_text_active
@@ -1324,26 +1343,24 @@ fn draw(
                     // Pointing down at the block it would swallow, and to the
                     // right — at the line it left behind — once it has.
                     //
-                    // Each one straddles `mid` evenly on the axis it does not
-                    // point along: a triangle whose base is further from the
-                    // middle than its tip sits in a column that looks wrong by
-                    // the amount of the difference, and a whole column of them
-                    // reads as a crooked line down the gutter.
-                    const NOSE: f32 = 0.7;
-                    let points = if folded {
-                        vec![
-                            Pos2::new(mid.x - r * NOSE, mid.y - r),
-                            Pos2::new(mid.x + r * NOSE, mid.y),
-                            Pos2::new(mid.x - r * NOSE, mid.y + r),
-                        ]
-                    } else {
-                        vec![
-                            Pos2::new(mid.x - r, mid.y - r * NOSE),
-                            Pos2::new(mid.x + r, mid.y - r * NOSE),
-                            Pos2::new(mid.x, mid.y + r * NOSE),
-                        ]
-                    };
-                    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+                    // The whole of its column, like the mark at the other end:
+                    // the column *is* the arrow, and what keeps it off the
+                    // numbers and off the rule is the gutter's gaps. It stays a
+                    // target wider than it is drawn all the same — the press
+                    // takes the gap after it too, which is the nearest thing to
+                    // it and belongs to nothing else. Capped by the row, as the
+                    // diagnostic mark is, so a wide gutter does not stack them
+                    // into each other.
+                    painter.text(
+                        mid,
+                        Align2::CENTER_CENTER,
+                        match folded {
+                            true => crate::ui::icon::CHEVRON_RIGHT,
+                            false => crate::ui::icon::CHEVRON_DOWN,
+                        },
+                        FontId::proportional(fold_w.min(row_h * 0.9)),
+                        color,
+                    );
                 }
             }
             // A wrapped line is numbered once: continuation rows carry no
@@ -3796,8 +3813,12 @@ fn draw_minimap(
         flush(run.take(), col.min(cols));
     }
 
-    // The viewport, over the diagram.
-    painter.rect_filled(rail.thumb, 0.0, theme.text_dim.gamma_multiply(0.18));
+    // The viewport, over the diagram: a colour of its own rather than a shade
+    // of the text's, because how much of the map shows through it is the one
+    // thing about the strip a person is likely to want to change — the pane has
+    // to be findable at a glance without hiding the shape it sits on, and where
+    // that line falls depends on the scheme the code is coloured with.
+    painter.rect_filled(rail.thumb, 0.0, theme.minimap_viewport);
 }
 
 /// Where the wheel is taking this view, while it is still on its way there.

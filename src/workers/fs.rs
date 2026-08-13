@@ -889,6 +889,12 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                             }
                         }
                     }
+                    // The views onto what has just gone: sent before the
+                    // status line says so, so the tab is already away when the
+                    // message about it appears.
+                    if !removed.is_empty() {
+                        let _ = actions.send(Action::PathsDeleted(removed.clone()));
+                    }
                     match (removed.as_slice(), permanent) {
                         ([], _) => {}
                         ([one], false) => {

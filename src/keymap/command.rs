@@ -148,7 +148,7 @@ pub enum Command {
     Unpromote,
     CopyPath,
     /// The target's path from the folder it is shown under, percent-encoded —
-    /// or the whole path, when `copy_path_absolute` says so.
+    /// or the whole path, while Shift is held.
     CopyRelativePath,
     CopyName,
     /// Expand the tree down to the target, select it and scroll to it.
@@ -1495,7 +1495,9 @@ impl Command {
             // What a link in a document or a build file wants: the part below
             // the folder the file is shown under, so it still means that file
             // in someone else's checkout, and escaped so a name with a space
-            // or a `#` in it survives being pasted into a URL.
+            // or a `#` in it survives being pasted into a URL. Held with Shift
+            // it is the whole path instead — the other half of the same
+            // gesture, wherever the command was reached from.
             Command::CopyRelativePath => Action::CopyText(join(
                 some_paths()?
                     .iter()
