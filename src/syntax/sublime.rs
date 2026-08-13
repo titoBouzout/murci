@@ -3388,8 +3388,8 @@ contexts:
         );
     }
 
-    /// Pushing two contexts that both clear scopes clears once each, not twice
-    /// at the start — the fifth of the six.
+    /// Pushing two contexts that both clear scopes clears their sum at version
+    /// 1 and once each at version 2 — the fifth of the six.
     ///
     /// Sublime's example and its verdict: "The `clear_scopes` values of all
     /// target contexts are added up and applied before applying the
@@ -3397,24 +3397,23 @@ contexts:
     /// `abc` will be scoped `meta.ctx2 meta.ctx3 identifier`, instead of the
     /// correct scope `source.lang meta.ctx3 identifier`."
     ///
-    /// Read that carefully and the correct answer is just the obvious one done
-    /// in order: clear one, push `meta.ctx2`, clear one — which takes
-    /// `meta.ctx2` straight back off — push `meta.ctx3`.
+    /// **This test used to say the opposite, and was wrong.** It read that
+    /// paragraph as a bug worth not having, asserted that both readings give
+    /// version 2's answer, and argued that gating it would be "writing a bug
+    /// into the parser". But the version *is* the definition saying which
+    /// answer it was written against: 164 definitions in the set declare
+    /// version 1, and handing them version 2's scopes colours them by rules
+    /// their author never saw. `vendor/syntect` gates it now — `FORK.md`
+    /// change 31, `summed_push_clear` — and this says so.
     ///
-    /// **`syntect` never had this bug**, so there is nothing here to gate on
-    /// the version: it walks the pushed contexts in order and emits a `Clear`
-    /// and then the `meta_scope` for each, which is the version 2 answer. A
-    /// version 1 definition therefore gets the version 2 behaviour for this
-    /// one, and that is the right way round — the alternative is writing a bug
-    /// into the parser so that definitions which never noticed it can have it
-    /// back.
-    ///
-    /// What this test is for is that it stays that way. Nothing else in the
-    /// file would notice if a later change started summing the clears, and the
-    /// symptom would be a whole file losing the scope of the language it is
-    /// written in.
+    /// **Both phases, because they disagree and ST 4206 says so.** The trigger
+    /// token sees the sum; the column *after* it sees version 2's interleaving,
+    /// which is the half that a reading of the paragraph alone gets wrong
+    /// (`tools/sublime-oracle/probes/VerMultiClearV1.sublime-syntax`, the
+    /// `multiclear_v1` job). Getting only the first half right would leave
+    /// every line after the push inside a scope the file had cleared.
     #[test]
-    fn the_clears_of_several_pushed_contexts_are_never_added_up() {
+    fn a_version_1_push_of_several_contexts_clears_their_sum() {
         let (one, two) = both_readings(
             "name: Clearer
 scope: source.lang
@@ -3437,34 +3436,52 @@ contexts:
       pop: true
 ",
         );
-        let at = |set: &SyntaxSet| stack_at(set, "Clearer", "abc 1\n", "identifier");
+        let at = |set: &SyntaxSet| columns(set, "Clearer", "abc 1\n");
         assert_eq!(
-            at(&two),
+            at(&one)[0],
+            "meta.ctx2 meta.ctx3 identifier",
+            "the two clears were not added up and applied before either meta scope"
+        );
+        assert_eq!(
+            at(&one)[3],
+            "source.lang meta.ctx3",
+            "the summed clear outlived the token it belongs to"
+        );
+        assert_eq!(
+            at(&two)[0],
             "source.lang meta.ctx3 identifier",
             "version 2 has to come out the way Sublime says"
         );
-        assert_eq!(
-            at(&one),
-            "source.lang meta.ctx3 identifier",
-            "a version 1 definition gets the same answer here, because this \
-             parser never had the bug — Sublime's version 1 would say \
-             meta.ctx2 meta.ctx3 identifier"
-        );
+        assert_eq!(at(&two)[3], "source.lang meta.ctx3");
     }
 
-    /// A capture group is scoped wherever in the match it landed — the sixth
-    /// of the six, and another this parser never had.
+    /// A version 1 capture that goes backwards gets no scope — the sixth of
+    /// the six.
     ///
     /// The one the notes on this missed for months: the documentation lists
-    /// *six* corrections under version 2, not five. Sublime's example is `(?:(x)|(y))+` over
-    /// `yx`, where group 1 matches text that comes *after* group 2's, and in
-    /// version 1 "`x` will not get scoped `identifier.x`".
+    /// *six* corrections under version 2, not five. Sublime's example is
+    /// `(?:(x)|(y))+` over `yx`, where group 1 matches text that comes *after*
+    /// group 2's.
     ///
-    /// `syntect` sorts the capture ops by where they landed rather than by
-    /// group number, so both are scoped. Pinned rather than gated, for the
-    /// same reason as the clears above.
+    /// **The documentation states the result the wrong way round**, which is
+    /// why this is asked of the application and not read: the text says the `x`
+    /// loses its scope, and ST 4206 drops the `y` and keeps the `x`
+    /// (`tools/sublime-oracle/probes/VerCaptureOrderV1.sublime-syntax`, the
+    /// `captures_v1` job). So the rule is not about the group's number: the
+    /// groups are read in capture-index order and one that *begins* behind the
+    /// last applied group is skipped. Against that group's **end** instead,
+    /// `((a)b)` would lose its inner capture — most captures in most
+    /// definitions — and ST keeps it. `FORK.md` change 30 is the write-up and
+    /// `vendor/syntect`'s own
+    /// `version_1_capture_that_goes_backwards_gets_no_scope` is the wider test,
+    /// including the nesting case and the three-group one.
+    ///
+    /// This test used to assert that both readings scope both groups, on the
+    /// argument that `syntect` sorts the ops by where they landed and so never
+    /// had the bug. A version 1 definition is not asking for version 2's
+    /// answer, and there are 164 of them in the set.
     #[test]
-    fn a_capture_is_scoped_wherever_in_the_match_it_landed() {
+    fn a_version_1_capture_that_goes_backwards_gets_no_scope() {
         let (one, two) = both_readings(
             "name: Captures
 scope: source.lang
@@ -3477,35 +3494,51 @@ contexts:
         2: identifier.y
 ",
         );
-        for (reading, set) in [("version 1", &one), ("version 2", &two)] {
-            assert_eq!(
-                stack_at(set, "Captures", "yx\n", "identifier.x"),
-                "source.lang identifier.x",
-                "{reading}: the lower-numbered group matched later and lost its scope"
-            );
-            assert_eq!(
-                stack_at(set, "Captures", "yx\n", "identifier.y"),
-                "source.lang identifier.y",
-                "{reading}: and the other one has to still be there"
-            );
-        }
+        // Every stack the line passes through, so "nobody was given this" is an
+        // answer rather than a panic.
+        let scoped = |set: &SyntaxSet, wanted: &str| {
+            scopes(set, "Captures", "yx\n")
+                .iter()
+                .any(|stack| stack.split(' ').any(|scope| scope == wanted))
+        };
+        assert!(
+            scoped(&one, "identifier.x"),
+            "version 1: the group that moved forward lost its scope"
+        );
+        assert!(
+            !scoped(&one, "identifier.y"),
+            "version 1: the group that begins behind the cursor was still scoped"
+        );
+        assert!(
+            scoped(&two, "identifier.x") && scoped(&two, "identifier.y"),
+            "version 2 applies both of them"
+        );
     }
 
-    /// The text an embed's `escape` matches gets the meta scopes of the
-    /// context that contains it — the fourth of the six.
+    /// The text an embed's `escape` matches is outside the context that holds
+    /// it at version 1, and inside it at version 2 — the fourth of the six.
     ///
     /// Sublime's example and its verdict: the second `'` "should get the scope
-    /// `meta.group meta.content punctuation.end`. Instead it gets the
-    /// incorrect scope `punctuation.end`." The escape is the way *out* of the
-    /// embedded syntax, so it belongs to the context that set the embed up,
-    /// and in Sublime's version 1 it is scoped as if it belonged to nothing.
+    /// `meta.group meta.content punctuation.end`. Instead it gets the incorrect
+    /// scope `punctuation.end`." The escape is the way *out* of the embedded
+    /// syntax, so it belongs to the context that set the embed up, and version
+    /// 1 scopes it as if it belonged to nothing.
     ///
-    /// **`syntect` never had this bug either** — it builds the escape as a
-    /// `with_prototype` whose rule pops, and the scopes of the context that
-    /// set the embed up are still on the stack when it matches. So there is
-    /// nothing to gate, and this pins that it stays that way.
+    /// **And only the token.** ST 4206 agrees with the sentence at both
+    /// versions and adds the part it does not say: the column *after* the
+    /// escape is back inside both scopes
+    /// (`tools/sublime-oracle/probes/VerEscapeV1.sublime-syntax`, the
+    /// `escape_v1` and `escape_v2` jobs). That is what makes it a pop and a
+    /// re-push around the token rather than the context ending early — the
+    /// shape a `set:`'s meta scopes already have around their trigger.
+    /// `FORK.md` change 32.
+    ///
+    /// Like the two above, this used to assert that both readings keep the
+    /// scopes, on the argument that `syntect` builds the escape as a
+    /// `with_prototype` and never had the bug. What a version 1 definition
+    /// wants is version 1's answer.
     #[test]
-    fn an_embeds_escape_always_gets_the_meta_scopes_around_it() {
+    fn a_version_1_embeds_escape_is_outside_the_context_that_holds_it() {
         let (one, two) = both_readings(
             "name: Escaper
 scope: source.lang
@@ -3528,14 +3561,27 @@ contexts:
       scope: word
 ",
         );
-        for (reading, set) in [("version 1", &one), ("version 2", &two)] {
-            assert_eq!(
-                stack_at(set, "Escaper", "'abc'\n", "punctuation.end"),
-                "source.lang meta.group meta.content punctuation.end",
-                "{reading}: the escape did not get the scopes of the context \
-                 that set the embed up"
-            );
-        }
+        let at = |set: &SyntaxSet| columns(set, "Escaper", "'abc'\n");
+        assert_eq!(
+            at(&one)[4],
+            "source.lang punctuation.end",
+            "version 1: the escape kept the scopes of the context holding the embed"
+        );
+        assert_eq!(
+            at(&one)[5],
+            "source.lang meta.group meta.content",
+            "the context the embed fired from did not end at its escape"
+        );
+        assert_eq!(
+            at(&two)[4],
+            "source.lang meta.group meta.content punctuation.end",
+            "version 2: the escape belongs to the context that set the embed up"
+        );
+        assert_eq!(
+            at(&one)[0],
+            at(&two)[0],
+            "and the opening quote is the same at both"
+        );
     }
 
     /// An `embed_scope` replaces the embedded syntax's own scope rather than
