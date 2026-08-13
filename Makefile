@@ -273,6 +273,11 @@ oracle:
 	@# this parser is asked are the same bytes.
 	install -d $(ORACLE_DIR)/reference
 	install -m 644 tools/sublime-oracle/probes/reference/* $(ORACLE_DIR)/reference/
+	@# `probes/residue/` is upstream's own test files at the revision their
+	@# `testdata` is pinned to, copied byte for byte, so that ST can be asked
+	@# what *it* makes of the assertions this fork still fails there.
+	install -d $(ORACLE_DIR)/residue
+	install -m 644 tools/sublime-oracle/probes/residue/* $(ORACLE_DIR)/residue/
 	@# ST reloads a plugin when it sees the file change, and `install` replacing
 	@# it is not a change it notices — a touch afterwards is, and without this
 	@# the reports are the previous run's.

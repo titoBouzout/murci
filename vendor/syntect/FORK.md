@@ -1709,9 +1709,35 @@ with the recorded tables.
 left**, which is the first end-to-end number this fork has ever had against a
 tree that is not ours: ASP, Batch File, JSP, LaTeX, PHP, Python, Rails, Java,
 TypeScript and Markdown all reach zero, Haskell 50 → 6, Bash 285 → 62, Zsh
-604 → 15. What remains is C#11 (35), C# Generics (3), `git_config` (17), the
-Bash and Zsh residue and four one-assertion files — all of them measured against
-Packages **v4050**, where this fork measures against a newer set and is at zero.
+604 → 15.
+
+**The 141 that remain have been read, and none of them is a parser
+difference.** Two causes, and ST settled both:
+
+- **Five files are stale test data** — v4050's assertions against v4050's
+  definitions, four years behind the corpus this fork measures on. Asked of ST
+  with its own current definitions (the `residue` job, the files copied byte for
+  byte), it fails *more* of them than we do: Bash 543 against our 62, Zsh 381
+  against our 15, C#11 64 against our 35, Haskell 14 against our 6. C# Generics
+  is 3 either way, its test file no longer exists upstream at all, and its
+  definition has moved 4,549 lines.
+- **Four files are upstream's own harness**, and that is the part worth sending:
+  `git_config` (17), `syntax_test_clojure.clj` (1) and the two shebang files
+  (1 each). Their bytes are *identical* to the current corpus, their definitions
+  are identical too, **ST passes all 2,025 assertions in them**, and this parser
+  passes all 11,654 of them through `conformance.rs` — 3,775 in `git_config`,
+  7,762 in `clojure.clj`, 57 and 60 in the shebang files, zero failures. Only
+  `examples/syntest.rs` fails them.
+
+  Both causes are ones this fork's own harness fixed years ago: an assertion at
+  a column *past* the end of the line under test, which ST resolves into the
+  next row because `text_point` overflows — upstream's #654, and
+  `probes/past_eol.probe` is the record — and an assertion line indented before
+  its testtoken, where their harness and ST disagree about which column `<-`
+  names.
+
+So their table can go 141 → 121 with a harness fix that has nothing to do with
+the parser, and what is left after that is a `Packages` bump.
 
 Three things had to be fixed on their side for that to run at all, and each is
 a finding: `assets/*.packdump` cannot be read once `MatchOperation::Push` gains

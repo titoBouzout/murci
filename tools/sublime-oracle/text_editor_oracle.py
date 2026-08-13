@@ -779,6 +779,41 @@ def selectors():
     }
 
 
+def residue_files():
+    """The four files where upstream's own harness disagrees with everything else.
+
+    Porting this fork onto upstream's tree left 141 failing assertions in their
+    `syntest` run — against `testdata/Packages` pinned at v4050, four years
+    older than the corpus this fork measures on. The question was which of them
+    were parser differences.
+
+    Five of the nine files were stale test data, and ST says so louder than we
+    do: it fails 543 assertions of that Bash file and 381 of that Zsh one
+    against its own current definitions, where this parser fails 62 and 15. They
+    are not kept here; the numbers are in `FORK.md`, and re-asking them needs
+    the old `Packages`, which lives in the clone.
+
+    These four are the ones that mean something. Their bytes are **identical**
+    to the current corpus, their definitions are identical too, ST passes every
+    assertion in them, and this parser passes every assertion in them through
+    its own harness — 3,775 in `git_config`, 7,762 in `clojure.clj`, 57 and 60
+    in the two shebang files. Only upstream's `syntest` fails them, 20
+    assertions across the four, and that is what they are here to keep saying:
+
+    - `git_config` and `clojure.clj` — assertions at a column *past* the end of
+      the line under test. ST resolves such a column into the next row
+      (`text_point` overflows), which is upstream's #654 and what
+      `probes/past_eol.probe` recorded; their harness measures it against the
+      wrong text.
+    - the two shebang files — an assertion line indented before its testtoken.
+      ST reads it as an assertion at the token's own column; their harness does
+      not agree about which column that is.
+    """
+    return [
+        r for r in sorted(sublime.find_resources("syntax_test_*")) if "/residue/" in r
+    ]
+
+
 def reference_cases():
     """Every case of the reference audit, asked of ST rather than of the docs.
 
@@ -873,12 +908,14 @@ def run():
     guarded("probe-inputs", probes)
     guarded("version-gates-input", version_gates)
     guarded("selectors", selectors)
+
     guarded("reference-cases-input", reference_cases)
     # Last of the ones that answer in a tick, and before the sweeps: it is the
     # only probe here that can take the editor with it, and everything ahead of
     # it has written its report by the time it runs. See `push_pop_loop`.
     guarded("push-pop-loop-input", push_pop_loop)
     run_tests("probes", sorted(sublime.find_resources("*.probe")))
+    run_tests("residue", residue_files())
     run_tests("sweep", sorted(sublime.find_resources("syntax_test*")))
 
 
