@@ -1688,9 +1688,15 @@ to three hundred languages rather than to the keys this is about. And
 that a keystroke gets an exact answer now rather than the right one a frame
 late.
 
-**Upstream, not a fork, if they will have it.** The three names in a list is the
-whole patch, and the cost of not having it was never worse than a `#define FOO {`
-opening a block. The guard is
+**Upstream, not a fork.** The three names in a list is the whole patch, and the
+cost of not having it was never worse than a `#define FOO {` opening a block.
+*Ported* to the branch, with `the_indentation_flags_are_read` over
+`testdata/`'s own Go, JSON and Rust files as the repro — Go turns all three off,
+JSON turns one on, and Rust mentions none, so "not said" cannot pass as `false`.
+`assets/default_metadata.packdump` is regenerated with it: the dump is a
+`Metadata`, three new fields change its shape, and until `make packs` had run
+every `load_defaults` with the metadata feature on came back
+`InvalidTagEncoding(6)` — the same landmine the themedump had. The guard here is
 `the_vendored_parser_is_still_patched`, which now greps for
 `"indentSquareBrackets"` as well.
 
