@@ -15,8 +15,18 @@ use super::{Emphasis, Language, Link, Segment};
 
 /// Lines a hover document may hold. Past this it is cut, with a marker.
 pub const MAX_LINES: usize = 400;
-/// Characters a hover line may hold, before an ellipsis takes over.
+/// Characters a hover line may hold, before an ellipsis takes over. A line as
+/// it *arrives*: paragraphs are joined out of several of them (see `flows`), so
+/// what a line of the finished document may hold is [`MAX_PARAGRAPH`].
 pub const MAX_COLS: usize = 200;
+/// Characters a joined paragraph may reach before the next line starts a new
+/// one instead. It is one line to the reader either way — the box wraps it —
+/// and this is only what stops a server's novel from becoming a single line
+/// the layout has to walk end to end on every frame it is on screen.
+pub const MAX_PARAGRAPH: usize = 2_000;
+/// Characters the whole document may hold. `MAX_LINES` alone stopped bounding
+/// it once lines began joining, since joining never adds a line.
+pub const MAX_CHARS: usize = MAX_LINES * MAX_COLS;
 
 /// What a popup shows: the text, the segments that colour it, and the runs
 /// that are emphasised.
@@ -64,8 +74,13 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
     };
 
     let mut fence: Option<(String, Language)> = None;
+    // Whether the line last put down was prose a following line may flow into.
+    let mut flowing = false;
+    // What has been put down, in characters: the other half of the bound, and
+    // the half that survives a document of one enormous paragraph.
+    let mut written = 0usize;
     for raw in markdown.lines() {
-        if lines.len() >= MAX_LINES {
+        if lines.len() >= MAX_LINES || written >= MAX_CHARS {
             lines.push("…".into());
             break;
         }
@@ -83,9 +98,11 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
                     // nothing follows, the trailing trim takes it away again.
                     run = Some((lines.len(), Language::Markdown));
                     lines.push(String::new());
+                    flowing = false;
                     continue;
                 }
                 lines.push(clip(raw));
+                flowing = false;
             }
             None => {
                 if let Some((marker, tag)) = fence_start(trimmed) {
@@ -93,6 +110,7 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
                     let language = Language::from_id(&tag).unwrap_or(default);
                     run = Some((lines.len(), language));
                     fence = Some((marker, language));
+                    flowing = false;
                     continue;
                 }
                 // A horizontal rule is a mark, not text: the line is left empty
@@ -105,33 +123,83 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
                     }
                     rules.push(lines.len());
                     lines.push(String::new());
+                    flowing = false;
                     continue;
                 }
                 // A blank run of any length reads as one blank line.
                 let (text, strong, targets) = inline(raw);
                 if text.trim().is_empty() && lines.last().map(|l| l.trim().is_empty()) == Some(true)
                 {
+                    flowing = false;
                     continue;
                 }
                 if run.is_none() {
                     run = Some((lines.len(), Language::Markdown));
                 }
+                // A paragraph is one line.
+                //
+                // The newlines inside one are the author's terminal, not the
+                // reader's: a doc comment is written to eighty columns, and a
+                // popup that kept those breaks and then wrapped what was left
+                // over is text broken twice — once at a width nobody is
+                // looking at, once at the one they are — which is the ragged
+                // right-hand edge of a mail written for a terminal and read on
+                // a phone. Markdown says the same thing: a single newline
+                // inside a paragraph is a space, and every renderer but this
+                // one has always shown it that way.
+                //
+                // So consecutive flowing lines are joined and the box decides
+                // where they break. Only *flowing* ones: a heading, a bullet,
+                // a quote, a table row and an indented block are lines because
+                // of what they are, and a blank line, a rule and a fence end
+                // the paragraph they follow. Code is untouched — it is inside
+                // a fence, which never reaches here, and the wrapping it has
+                // is the wrapping its own formatter gave it.
+                let this_flows = flows(raw);
+                let joining = flowing
+                    && this_flows
+                    && !text.trim().is_empty()
+                    && lines
+                        .last()
+                        .is_some_and(|l| !l.trim().is_empty() && l.chars().count() < MAX_PARAGRAPH);
+                let (at, offset) = match joining {
+                    // What the marks in this line are measured from once it
+                    // has been appended: past what is already on the line and
+                    // the space joining them, less the indent the continuation
+                    // loses.
+                    true => {
+                        let last = lines.last().map(|l| l.chars().count()).unwrap_or(0);
+                        let dropped = text.chars().count() - text.trim_start().chars().count();
+                        (lines.len() - 1, last as isize + 1 - dropped as isize)
+                    }
+                    false => (lines.len(), 0),
+                };
+                let moved = |column: usize| (column as isize + offset).max(0) as u32;
                 for (start, end) in strong {
                     emphasis.push(Emphasis {
-                        line: lines.len(),
-                        start: start as u32,
-                        end: end as u32,
+                        line: at,
+                        start: moved(start),
+                        end: moved(end),
                     });
                 }
                 for (start, end, url) in targets {
                     links.push(Link {
-                        line: lines.len(),
-                        start: start as u32,
-                        end: end as u32,
+                        line: at,
+                        start: moved(start),
+                        end: moved(end),
                         url,
                     });
                 }
-                lines.push(clip(&text));
+                match joining {
+                    true => {
+                        let last = lines.last_mut().expect("joining onto a line that is there");
+                        last.push(' ');
+                        last.push_str(clip(text.trim_start()).as_str());
+                    }
+                    false => lines.push(clip(&text)),
+                }
+                written += lines.last().map(|l| l.chars().count()).unwrap_or(0);
+                flowing = this_flows;
             }
         }
     }
@@ -201,6 +269,42 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
         links,
         rules,
     }
+}
+
+/// Whether this line is prose that runs on — the kind a paragraph is made of,
+/// and the only kind that is joined to the line before it.
+///
+/// Everything with a block marker at the front is a line because of what it is:
+/// a heading, a bullet or a numbered item, a quote, a table row, a definition
+/// in a `<tag>`. So is anything indented four spaces, which is markdown's other
+/// way of writing code. And a line ending in two spaces is markdown's own hard
+/// break, which is the author saying this one ends here.
+fn flows(line: &str) -> bool {
+    if line.starts_with("    ") || line.starts_with('\t') || line.ends_with("  ") {
+        return false;
+    }
+    let line = line.trim_start();
+    if line.is_empty() || is_rule(line) {
+        return false;
+    }
+    let bullet = |mark: char| {
+        line.starts_with(mark)
+            && line[mark.len_utf8()..].starts_with([' ', '\t'])
+    };
+    let numbered = {
+        let digits = line.chars().take_while(char::is_ascii_digit).count();
+        digits > 0
+            && line[digits..].starts_with(['.', ')'])
+            && line[digits + 1..].starts_with(' ')
+    };
+    !(line.starts_with('#')
+        || line.starts_with('>')
+        || line.starts_with('|')
+        || line.starts_with('<')
+        || bullet('-')
+        || bullet('*')
+        || bullet('+')
+        || numbered)
 }
 
 /// `---`, `***`, `___`: a horizontal rule, which is a separator and not text.
@@ -480,6 +584,34 @@ mod tests {
         assert_eq!(segments.last().unwrap().end_line, 2);
     }
 
+    /// A paragraph is one line, whatever the author's terminal was. What is
+    /// *not* prose keeps its own lines, and the marks inside a joined line
+    /// still point at the words they were on.
+    #[test]
+    fn a_paragraph_is_joined_and_the_rest_is_left_alone() {
+        let rendered = render(
+            "the quick brown fox\njumps over the **lazy** dog\n\n- one\nstill one item\n# a heading\nunder it",
+            Language::PlainText,
+        );
+        let lines: Vec<&str> = rendered.text.lines().collect();
+        assert_eq!(lines[0], "the quick brown fox jumps over the lazy dog");
+        assert_eq!(lines[1], "");
+        // A bullet is a line because of what it is, and so is a heading; the
+        // line after a heading is prose again and starts a paragraph of its own.
+        assert_eq!(lines[2], "- one");
+        assert_eq!(lines[3], "still one item");
+        assert_eq!(lines[4], "# a heading");
+        assert_eq!(lines[5], "under it");
+        // The emphasis came in on the second line and is on the first, at the
+        // word it was written round.
+        let strong = &rendered.emphasis[0];
+        assert_eq!(strong.line, 0);
+        assert_eq!(
+            &lines[0][strong.start as usize..strong.end as usize],
+            "lazy"
+        );
+    }
+
     /// A server that answers with a novel must not cost a novel to lay out.
     #[test]
     fn the_document_is_bounded() {
@@ -488,6 +620,10 @@ mod tests {
             .join("\n");
         let text = render(&huge, Language::PlainText).text;
         assert!(text.lines().count() <= MAX_LINES + 1);
-        assert!(text.lines().all(|l| l.chars().count() <= MAX_COLS + 1));
+        // A line of the document is a paragraph now, so the bound that matters
+        // is what the whole of it comes to — one line joined out of five
+        // thousand would sail past a per-line cap without touching it.
+        assert!(text.lines().all(|l| l.chars().count() <= MAX_PARAGRAPH + MAX_COLS + 1));
+        assert!(text.chars().count() <= MAX_CHARS + MAX_PARAGRAPH + MAX_COLS + 2);
     }
 }

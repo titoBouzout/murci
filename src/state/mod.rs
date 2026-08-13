@@ -17582,11 +17582,12 @@ mod tests {
         assert_eq!(bands.len(), 2, "{:?} for\n{}", bands, rendered.text);
         assert_eq!(bands[0].severity, Severity::Error);
         assert_eq!(bands[1].severity, Severity::Hint);
-        // Disjoint, in order, and each one covering the lines it wrote — the
-        // first runs to two, because the blank line inside its message is
-        // collapsed rather than splitting it into a third complaint.
+        // Disjoint, in order, and one line each: a complaint written over two
+        // lines is one paragraph, joined by the renderer and wrapped by the
+        // box, and the blank line inside its message is collapsed rather than
+        // splitting it into a third complaint.
         assert!(bands[0].to <= bands[1].from);
-        assert_eq!(bands[0].to - bands[0].from, 2);
+        assert_eq!(bands[0].to - bands[0].from, 1);
         assert_eq!(bands[1].to - bands[1].from, 1);
         // And nothing is banded below the complaints, where the answer lives.
         assert!(bands.iter().all(|b| b.to <= markdown.lines().count()));

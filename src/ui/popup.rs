@@ -217,7 +217,16 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         .clamp(screen.top(), (screen.bottom() - size.y).max(screen.top()));
     pos.x = pos.x.min(screen.right() - size.x - m.popup_margin).max(screen.left());
 
-    let border = if focused { theme.accent } else { theme.border };
+    // A titled popup is one you do things in — open a location, run an
+    // install, keep a peek — so it says when it is the one the keyboard is in,
+    // by the colour of its border. A hover does not: it is an answer being
+    // read, it takes the keyboard for a moment because the pointer is over it,
+    // and ringing it in the accent for that puts a mark on the screen about
+    // nothing the reader is deciding.
+    let border = match focused && titled {
+        true => theme.accent,
+        false => theme.border,
+    };
     egui::Area::new(Id::new(("popup", popup.id)))
         .order(Order::Foreground)
         .fixed_pos(pos)
