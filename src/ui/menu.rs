@@ -1,7 +1,7 @@
 //! The pieces every menu in the editor is built out of.
 //!
 //! There are five places that put a list of captions on screen — the
-//! data-defined context menus, the three status-bar menus, the folder list —
+//! data-defined context menus, the status-bar menus, the folder list —
 //! and each of them used to draw its own rows. Which meant each of them had its
 //! own idea of what "this one is in force" looks like: a `✓` in one, a `•` in
 //! the next, a blank space of a width nobody measured in front of the ones that
@@ -71,30 +71,14 @@ impl Mark {
 /// none — so a caption is safe here even where the surrounding style was never
 /// told.
 pub fn item(state: &AppState, ui: &mut egui::Ui, mark: Mark, caption: &str) -> egui::Response {
-    ui.add(egui::Button::new(label(state, ui, mark, None, caption)))
-}
-
-/// The same row, with something in front of the caption that is *about* it
-/// rather than part of it — drawn in the dim so the eye lands on the caption.
-///
-/// One caller: the syntax list, where every row says which project the
-/// definition came from. Three hundred rows all beginning `ST: ` is a column
-/// of noise if it is drawn in the colour of the thing being read.
-pub fn item_prefixed(
-    state: &AppState,
-    ui: &mut egui::Ui,
-    mark: Mark,
-    prefix: &str,
-    caption: &str,
-) -> egui::Response {
-    ui.add(egui::Button::new(label(state, ui, mark, Some(prefix), caption)))
+    ui.add(egui::Button::new(label(state, ui, mark, caption)))
 }
 
 /// The same row, greyed: something the menu has to say rather than something to
 /// pick. "No folders yet" is a sentence in the shape of an entry, not an entry
 /// that happens to be unavailable.
 pub fn note(state: &AppState, ui: &mut egui::Ui, caption: &str) {
-    let label = label(state, ui, Mark::None, None, caption);
+    let label = label(state, ui, Mark::None, caption);
     ui.add_enabled(false, egui::Button::new(label));
 }
 
@@ -105,28 +89,11 @@ pub fn submenu<R>(
     caption: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) {
-    let label = label(state, ui, Mark::None, None, caption);
+    let label = label(state, ui, Mark::None, caption);
     ui.menu_button(label, |ui| {
         scrolled(state, ui, |ui| {
             add(ui);
         });
-    });
-}
-
-/// The same, for content that scrolls itself: the room and the no-wrap rule of
-/// [`scrolled`] without its scroll area, so a list that virtualises its own rows
-/// is not put inside a second scroller that can only scroll onto blank space.
-pub fn submenu_scrolling<R>(
-    state: &AppState,
-    ui: &mut egui::Ui,
-    caption: &str,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) {
-    let label = label(state, ui, Mark::None, None, caption);
-    ui.menu_button(label, |ui| {
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        ui.set_max_height(room(state, ui));
-        add(ui);
     });
 }
 
@@ -136,7 +103,6 @@ fn label(
     state: &AppState,
     ui: &egui::Ui,
     mark: Mark,
-    prefix: Option<&str>,
     caption: &str,
 ) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Button.resolve(ui.style());
@@ -159,9 +125,6 @@ fn label(
         // findable there without reading a single caption.
         run(glyph, if on { state.theme().accent } else { state.theme().text_dim });
         run(" ", text);
-    }
-    if let Some(prefix) = prefix {
-        run(prefix, state.theme().text_dim);
     }
     run(caption, text);
     job
@@ -202,14 +165,4 @@ pub fn scrolled(state: &AppState, ui: &mut egui::Ui, add: impl FnOnce(&mut egui:
     // from the ceiling here, from the floor under it.
     ui.set_max_height(room);
     egui::ScrollArea::vertical().max_height(room).show(ui, add);
-}
-
-/// How much room a menu's rows may take before they scroll — the same number
-/// [`scrolled`] works out, for the one list that virtualises its own rows and
-/// therefore builds its scroll area itself.
-pub fn room(state: &AppState, ui: &egui::Ui) -> f32 {
-    let frame = ui.style().spacing.menu_margin.sum().y + 8.0;
-    let window = ui.ctx().viewport_rect().height() - frame;
-    let cap = state.theme().metrics.menu_max_height;
-    if cap > 0.0 { window.min(cap) } else { window }.max(64.0)
 }

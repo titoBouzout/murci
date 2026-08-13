@@ -199,6 +199,15 @@ pub enum Command {
     /// The same, for every file with this one's extension, remembered in
     /// `settings.json`.
     PinSyntax(Option<String>),
+    /// Offer the definitions by name, for whichever of those two questions:
+    /// the palette, listing syntaxes instead of commands. What the status
+    /// bar's syntax button resolves to — the list is three hundred rows long
+    /// and wants a query, which is a palette rather than a menu.
+    SyntaxPalette,
+    /// The same list, for the answer that outlives this tab: the one you want
+    /// when you notice that *every* `.json` is being read wrong. Nothing to do
+    /// when what is focused has no extension to pin a syntax to.
+    PinSyntaxPalette,
     /// Rewrite this file's line terminators. What the status bar's line-ending
     /// menu resolves to, and one undoable change to the buffer like any other.
     SetLineEnding(crate::state::document::LineEnding),
@@ -798,6 +807,11 @@ impl Command {
             ("Open User Folder".into(), Command::OpenUserFolder),
             ("Acknowledgements".into(), Command::Acknowledgements),
             ("Syntax Colours…".into(), Command::SyntaxColors),
+            ("Syntax…".into(), Command::SyntaxPalette),
+            (
+                "Open This Extension As…".into(),
+                Command::PinSyntaxPalette,
+            ),
             ("Edit Settings…".into(), Command::OpenSettings),
             ("Edit Editor Settings…".into(), Command::OpenEditorSettings),
             ("Edit Theme…".into(), Command::OpenTheme),
@@ -1234,6 +1248,8 @@ impl Command {
             "close_palette" | "close_command_palette" => Command::ClosePalette,
 
             "syntax_colors" | "syntax_colours" => Command::SyntaxColors,
+            "syntax" | "syntax_palette" | "set_syntax_palette" => Command::SyntaxPalette,
+            "pin_syntax_palette" | "open_extension_as" => Command::PinSyntaxPalette,
             "acknowledgements" => Command::Acknowledgements,
             "open_settings" => Command::OpenSettings,
             "open_editor_settings" => Command::OpenEditorSettings,
@@ -1964,6 +1980,17 @@ impl Command {
             Command::SyntaxColors => {
                 Action::OpenPalette(crate::state::palette::Kind::SyntaxColors)
             }
+            Command::SyntaxPalette => {
+                Action::OpenPalette(crate::state::palette::Kind::Syntax)
+            }
+            // The extension is the question, so there is no question without
+            // one: an unsaved buffer has nothing every file like it could be
+            // opened as.
+            Command::PinSyntaxPalette => Action::OpenPalette(
+                crate::state::palette::Kind::SyntaxPin(crate::state::pin_key(
+                    state.active_doc().and_then(|doc| doc.path.as_deref()),
+                )?),
+            ),
             Command::ClosePalette => {
                 if state.win().palette.is_none() {
                     return None;

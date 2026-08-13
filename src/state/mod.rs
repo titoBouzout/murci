@@ -1490,6 +1490,18 @@ impl AppState {
                     palette::Kind::SyntaxColors => {
                         palette::Palette::syntax_colors(&self.settings().syntax_colors)
                     }
+                    // The definitions the highlight worker actually loaded,
+                    // the user's own included: the enum knows twenty names and
+                    // the set knows three hundred.
+                    palette::Kind::Syntax => palette::Palette::syntax(
+                        &self.syntax_names,
+                        self.active_doc().and_then(|doc| doc.syntax_choice.as_deref()),
+                    ),
+                    palette::Kind::SyntaxPin(ref key) => palette::Palette::syntax_pin(
+                        &self.syntax_names,
+                        key,
+                        self.settings().syntax_by_extension.get(key).map(String::as_str),
+                    ),
                     palette::Kind::Folder => palette::Palette::folders(&self.folders),
                     palette::Kind::Line => palette::Palette::line(),
                     // The symbols are a server's answer, so this palette is
@@ -1528,7 +1540,44 @@ impl AppState {
                 };
                 self.set_status(message);
             }
-            Action::ClosePalette => self.win_mut().palette = None,
+            Action::ClosePalette => {
+                // A palette that was showing you an answer rather than telling
+                // you about one puts back what was in force before it opened:
+                // dismissing it is saying no, and a no that left the window in
+                // the twentieth scheme you walked past would be the palette
+                // answering for you.
+                let put_back = self
+                    .win_mut()
+                    .palette
+                    .take()
+                    .and_then(|palette| palette.preview)
+                    .map(|preview| preview.original);
+                if let Some(name) = put_back {
+                    self.show_colors(&name);
+                }
+            }
+            Action::PreviewSyntaxColors(name) => {
+                // The window only: nothing is written, so `editor.json` never
+                // hears about the schemes looked at on the way to the one that
+                // is kept. What is showing is remembered on the palette, so a
+                // frame that lands on the row already on screen asks for
+                // nothing — a scheme is a file read and seventy selectors run
+                // over every window of highlights.
+                let showing = self
+                    .win()
+                    .palette
+                    .as_ref()
+                    .and_then(|p| p.preview.as_ref())
+                    .map(|preview| preview.showing.clone());
+                if showing.as_deref() != Some(name.as_str()) {
+                    if let Some(preview) =
+                        self.win_mut().palette.as_mut().and_then(|p| p.preview.as_mut())
+                    {
+                        preview.showing = name.clone();
+                    }
+                    self.show_colors(&name);
+                }
+            }
             Action::SetPaletteQuery(query) => {
                 if let Some(palette) = self.win_mut().palette.as_mut() {
                     // A different query is a different list, and the row that
@@ -4282,9 +4331,20 @@ impl AppState {
     /// touched: a scheme is a statement about code, and the window it is being
     /// read in is not part of the question.
     fn reload_window_colors(&mut self) {
+        let name = self.settings().syntax_colors.clone();
+        self.show_colors(&name);
+    }
+
+    /// Colour this window's code with a named scheme, saying nothing about
+    /// whether that is the answer.
+    ///
+    /// Split out from `reload_window_colors` for the preview: walking the
+    /// colour palette shows each scheme as you land on it, and a preview that
+    /// went through the settings would write `editor.json` once per arrow
+    /// press — and leave the file holding whichever one Escape was pressed on.
+    fn show_colors(&mut self, name: &str) {
         self.theme_rev += 1;
-        let (syntax, errors) =
-            SyntaxColors::load(&self.settings().syntax_colors, self.theme_rev);
+        let (syntax, errors) = SyntaxColors::load(name, self.theme_rev);
         self.win_mut().syntax = syntax;
         self.theme_errors = errors;
         self.repaint_highlights();
@@ -18511,6 +18571,40 @@ mod tests {
         state.apply(Action::IgnoreWord { view: tab, at: 4 }, &w);
         assert!(state.win().report.is_none());
         assert!(state.language_tool.ignores_word("main"));
+    }
+
+    /// Walking the colour palette shows you each scheme on the file you are
+    /// reading; dismissing it puts back the one you came in with. The whole
+    /// point of the list is that a scheme cannot be judged by its name, and the
+    /// half that makes previewing safe is that nothing is written until Enter.
+    #[test]
+    fn the_colour_palette_shows_a_scheme_before_it_is_chosen() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let original = state.settings().syntax_colors.clone();
+        state.apply(Action::OpenPalette(palette::Kind::SyntaxColors), &w);
+        let key = state.win().syntax.name.clone();
+
+        // Landing on a row is that scheme on screen — and nothing in the
+        // settings, so `editor.json` never hears about it.
+        state.apply(Action::PreviewSyntaxColors("Nord".to_string()), &w);
+        assert_ne!(state.win().syntax.name, key, "the window is showing Nord");
+        assert_eq!(state.settings().syntax_colors, original, "and nothing was kept");
+
+        // Escape, a click past it, anything that closes it unanswered: back to
+        // what was in force.
+        state.apply(Action::ClosePalette, &w);
+        assert_eq!(state.win().syntax.name, key, "the scheme it opened on is back");
+        assert_eq!(state.settings().syntax_colors, original);
+
+        // Answering it is the other half: the scheme previewed last is kept,
+        // and this time it is the settings' answer.
+        state.apply(Action::OpenPalette(palette::Kind::SyntaxColors), &w);
+        state.apply(Action::PreviewSyntaxColors("Nord".to_string()), &w);
+        state.apply(Action::SetSyntaxColors("Nord".to_string()), &w);
+        assert!(state.win().palette.is_none());
+        assert_eq!(state.settings().syntax_colors, "Nord");
+        assert_ne!(state.win().syntax.name, key);
     }
 
     /// Text the editor made is one tab, however many times it is asked for:

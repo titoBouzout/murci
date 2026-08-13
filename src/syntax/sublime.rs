@@ -185,7 +185,7 @@ pub struct SyntaxName {
 }
 
 impl SyntaxName {
-    fn new(name: &str, source: Source) -> SyntaxName {
+    pub fn new(name: &str, source: Source) -> SyntaxName {
         SyntaxName {
             name: std::sync::Arc::from(name),
             source,

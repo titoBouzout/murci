@@ -16,6 +16,7 @@ use egui::{Id, Key, Order, Pos2, Stroke, Vec2};
 
 use crate::state::AppState;
 use crate::state::action::Action;
+use crate::state::palette::Value;
 
 /// Draw the palette over this window, if it has one up.
 pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
@@ -75,15 +76,31 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         }
     }
 
-    let shown = matches.len().min(rows_shown);
+    // A palette that shows you the answer applies the row under the pick as
+    // soon as it is landed on: a colour scheme is judged on the file being
+    // read, never on its name. Only when it is not already what is on screen —
+    // otherwise this is a scheme loaded and every window of highlights
+    // recoloured, once a frame, for as long as the palette is up.
+    if let Some(preview) = palette.preview.as_ref()
+        && let Some((_, index)) = matches.get(selected)
+        && let Value::Scheme(name) = &palette.rows[*index].value
+        && preview.showing != *name
+    {
+        actions.push(Action::PreviewSyntaxColors(name.clone()));
+    }
 
+    // How tall it stands: the rows it can show, never the rows it has. Worked
+    // out here rather than left to the scroll area to shrink to its content,
+    // because that shrinks to the content of the frame *before* — so a palette
+    // that had been narrowed to two matches and was then repopulated (picking
+    // Syntax Colours from it, say) stayed two rows tall, and stayed that way
+    // until something else asked for a repaint. Deterministic beats a frame
+    // behind.
+    let shown = matches.len().min(rows_shown);
     let screen = ui.ctx().content_rect();
-    let size = Vec2::new(
-        metrics.palette_width.min(screen.width() - 16.0),
-        28.0 + shown as f32 * metrics.palette_row_height + metrics.palette_padding.vertical(),
-    );
+    let width = metrics.palette_width.min(screen.width() - 16.0);
     let pos = Pos2::new(
-        screen.center().x - size.x * 0.5,
+        screen.center().x - width * 0.5,
         screen.top() + (screen.height() * 0.12).min(120.0),
     );
 
@@ -94,7 +111,11 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         .show(ui.ctx(), |ui| {
             egui::Frame::NONE
                 .fill(theme.chrome)
-                .stroke(Stroke::new(metrics.border, theme.accent))
+                // The hairline every other piece of chrome is edged with. The
+                // accent belongs to the row in force, and a box drawn in it as
+                // well is the accent saying two things at once.
+                .stroke(Stroke::new(metrics.border, theme.border))
+                .corner_radius(metrics.rounding(metrics.palette_row_rounding))
                 .inner_margin(metrics.palette_padding)
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 4],
@@ -103,12 +124,14 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     color: egui::Color32::from_black_alpha(120),
                 })
                 .show(ui, |ui| {
-                    ui.set_min_width(size.x);
-                    ui.set_max_width(size.x);
+                    ui.set_min_width(width);
+                    ui.set_max_width(width);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     let mut query = palette.query.clone();
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut query)
                             .desired_width(f32::INFINITY)
+                            .font(egui::FontId::proportional(state.ui_font_size()))
                             .hint_text(palette.kind.hint()),
                     );
                     // While it is up it has the keyboard — there is nothing
@@ -121,7 +144,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                         actions.push(Action::SetPaletteQuery(query));
                     }
 
-                    ui.add_space(4.0);
+                    ui.add_space(metrics.palette_padding.top);
                     // "Nothing by that name" is an answer about a list. A field
                     // that has no list has nothing to say when it is empty.
                     if matches.is_empty() && !palette.kind.takes_the_query() {
@@ -145,12 +168,19 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                     // without being yanked back.
                     let row_h = metrics.palette_row_height;
                     let pitch = row_h + ui.spacing().item_spacing.y;
-                    let view_h = (rows_shown as f32 * pitch - ui.spacing().item_spacing.y).max(0.0);
+                    let view_h = (shown as f32 * pitch - ui.spacing().item_spacing.y).max(0.0);
+                    let content_h =
+                        (matches.len() as f32 * pitch - ui.spacing().item_spacing.y).max(0.0);
                     let (at, drawn_for) =
                         (ui.id().with("palette_scroll"), ui.id().with("palette_pick"));
+                    // Named rather than left to the running count of widgets
+                    // above it: that count changes the moment "nothing by that
+                    // name" is drawn, and a scroll area whose id moves is a
+                    // scroll area that has forgotten where it was.
                     let mut area = egui::ScrollArea::vertical()
+                        .id_salt("palette_rows")
                         .max_height(view_h)
-                        .auto_shrink([false, true]);
+                        .auto_shrink([false, false]);
                     if ui.data(|d| d.get_temp::<usize>(drawn_for)) != Some(selected) {
                         let mut offset = ui.data(|d| d.get_temp::<f32>(at)).unwrap_or(0.0);
                         let top = selected as f32 * pitch;
@@ -159,7 +189,11 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                         } else if top + row_h > offset + view_h {
                             offset = top + row_h - view_h;
                         }
-                        area = area.vertical_scroll_offset(offset.max(0.0));
+                        // The offset left behind belongs to whatever list was
+                        // in it last, which may have been ten times longer.
+                        area = area.vertical_scroll_offset(
+                            offset.clamp(0.0, (content_h - view_h).max(0.0)),
+                        );
                     }
                     let out = area.show_rows(ui, row_h, matches.len(), |ui, rows| {
                     for (row, (_, index)) in matches
@@ -169,7 +203,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                         .take(rows.len())
                     {
                         let (rect, response) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), metrics.palette_row_height),
+                            Vec2::new(ui.available_width(), row_h),
                             egui::Sense::click(),
                         );
                         let picked = row == selected;
@@ -203,12 +237,40 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                             );
                             left.x += metrics.palette_icon_width + 4.0;
                         }
-                        ui.painter().text(
-                            left,
-                            egui::Align2::LEFT_CENTER,
-                            &row.caption,
-                            egui::FontId::proportional(13.0),
-                            if picked { theme.text } else { theme.text_dim },
+                        // The caption, in the editor's own text size — and
+                        // whatever of it is a prefix in the dim, so three
+                        // hundred rows that all begin `ST: ` do not pull the
+                        // eye off the names. One laid-out run, like a menu row,
+                        // rather than two pieces of text with a gap of their
+                        // own between them.
+                        let font = egui::FontId::proportional(state.ui_font_size());
+                        let text = if picked { theme.text } else { theme.text_dim };
+                        let mut job = egui::text::LayoutJob::default();
+                        let mut run = |part: &str, color| {
+                            job.append(
+                                part,
+                                0.0,
+                                egui::TextFormat {
+                                    font_id: font.clone(),
+                                    color,
+                                    ..Default::default()
+                                },
+                            );
+                        };
+                        let split = row
+                            .caption
+                            .char_indices()
+                            .nth(row.prefix)
+                            .map_or(row.caption.len(), |(at, _)| at);
+                        if split > 0 {
+                            run(&row.caption[..split], theme.text_dim);
+                        }
+                        run(&row.caption[split..], text);
+                        let galley = ui.painter().layout_job(job);
+                        ui.painter().galley(
+                            egui::pos2(left.x, left.y - galley.size().y * 0.5),
+                            galley,
+                            text,
                         );
                         if response.clicked() {
                             actions.push(palette.rows[*index].action());

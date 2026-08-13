@@ -141,6 +141,11 @@ pub enum Action {
     /// Colour the code with this scheme from now on: it becomes the window's,
     /// and `editor.json` remembers it.
     SetSyntaxColors(String),
+    /// Colour the code with this scheme *for now*: the window shows it and
+    /// nothing is written. What walking the colour palette does — the only way
+    /// to know whether a scheme suits the file you are reading is to see the
+    /// file in it — and what dismissing that palette undoes.
+    PreviewSyntaxColors(String),
     // ---- the modal dialog -------------------------------------------------
     /// Press one of its buttons, by index — the dialog goes away and whatever
     /// that button carries is applied. An index past the end simply dismisses.

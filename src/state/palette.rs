@@ -31,6 +31,16 @@ use crate::state::action::Action;
 pub enum Kind {
     Command,
     SyntaxColors,
+    /// What to colour *this* file with, and — the other question with the same
+    /// list of answers — what to colour every file with its extension with.
+    /// Both were a menu hanging off the status bar's syntax button, which meant
+    /// three hundred definitions offered as a menu with a filter field of its
+    /// own bolted above them: a palette wearing a menu's clothes. So the button
+    /// opens the palette, and the pin is a row in the catalogue like everything
+    /// else. The extension rides along because the field says which one it is —
+    /// "open every .rs as…" is the whole question.
+    Syntax,
+    SyntaxPin(String),
     Folder,
     /// Go to a line. The one kind with nothing to list: the answer is the
     /// number the user types, so there is no row to pick and the query *is*
@@ -55,24 +65,26 @@ pub enum Kind {
 
 impl Kind {
     /// What the empty text field says it wants.
-    pub fn hint(&self) -> &str {
+    pub fn hint(&self) -> String {
         match self {
-            Kind::Command => "run a command",
-            Kind::SyntaxColors => "pick the colours of the code",
-            Kind::Folder => "open a folder you have worked in",
-            Kind::Line => "go to line",
-            Kind::Symbol => "go to a symbol in this file",
+            Kind::Command => "run a command".to_string(),
+            Kind::SyntaxColors => "pick the colours of the code".to_string(),
+            Kind::Syntax => "colour this file with…".to_string(),
+            Kind::SyntaxPin(key) => format!("open every {key} as…"),
+            Kind::Folder => "open a folder you have worked in".to_string(),
+            Kind::Line => "go to line".to_string(),
+            Kind::Symbol => "go to a symbol in this file".to_string(),
             // The operation says what it is waiting for, so a field asking for
             // a commit message and one asking for a URL are the same widget
             // with the operation's own words in it.
             Kind::GitText { op, .. } => match op.missing() {
-                Some(crate::git::Need::Text(prompt)) => prompt,
+                Some(crate::git::Need::Text(prompt)) => prompt.to_string(),
                 // A commit is written in a buffer rather than a field, so it
                 // never reaches here; anything else with nothing left to ask
                 // is a field that has already been answered.
-                _ => "git",
+                _ => "git".to_string(),
             },
-            Kind::GitBranch => "pick a branch",
+            Kind::GitBranch => "pick a branch".to_string(),
         }
     }
 
@@ -127,6 +139,12 @@ pub struct Row {
     /// How deeply nested the symbol was — a method inside a class is one in.
     /// Zero for everything else.
     pub depth: usize,
+    /// How many characters at the front of the caption are *about* the row
+    /// rather than part of its name — `ST: `, `bat: `, `user: ` in front of a
+    /// syntax. Drawn in the dim, so three hundred rows all beginning the same
+    /// way do not draw the eye off the names; still part of the caption, so
+    /// `bat` is a query like any other. Zero for every other kind of row.
+    pub prefix: usize,
 }
 
 impl Row {
@@ -137,8 +155,27 @@ impl Row {
             value,
             symbol: None,
             depth: 0,
+            prefix: 0,
         }
     }
+}
+
+/// A palette that answers the moment a row is *picked out* rather than when it
+/// is chosen: the colour schemes, where the only way to know whether one suits
+/// the file you are reading is to see the file in it.
+///
+/// So walking the list applies each scheme as you land on it, and what was in
+/// force when the palette opened is remembered here — Escape, or a click past
+/// it, puts that back. Nothing is written to `editor.json` until Enter or a
+/// click, which is what makes previewing free: the file on disk never hears
+/// about the twenty schemes you looked at on the way.
+pub struct Preview {
+    /// The answer in force when it opened, put back when it closes unanswered.
+    pub original: String,
+    /// What is on screen at this moment — so the drawing knows whether the row
+    /// under the pick is already showing, and asks for a load only when it is
+    /// not. Otherwise every frame would reload the scheme.
+    pub showing: String,
 }
 
 pub enum Value {
@@ -207,6 +244,8 @@ pub struct Palette {
     /// Which of the *matching* rows is picked, counted from the top of the
     /// matches rather than of the rows: what moves when you press Down.
     pub selected: usize,
+    /// Set only on the kinds that show you the answer before you commit to it.
+    pub preview: Option<Preview>,
 }
 
 impl Palette {
@@ -232,6 +271,7 @@ impl Palette {
             rows,
             query: String::new(),
             selected,
+            preview: None,
         }
     }
 
@@ -251,7 +291,90 @@ impl Palette {
             rows,
             query: String::new(),
             selected,
+            // The one palette that shows you the answer as you walk past it.
+            preview: Some(Preview {
+                original: current.to_string(),
+                showing: current.to_string(),
+            }),
         }
+    }
+
+    /// Every definition the highlight worker loaded, for whichever of the two
+    /// questions about them: what colours this one file, or what colours every
+    /// file with its extension from now on.
+    ///
+    /// One builder for both, because the answers are the same list and the only
+    /// thing that differs is the command a row resolves to. `Automatic` is the
+    /// way back — without it a file told once what it is could never be told to
+    /// work it out again — so it is the first row and never scored away.
+    ///
+    /// Opened on whatever is in force, so Escape leaves you where you were.
+    /// Built once, here: three hundred rows out of a list the worker already
+    /// sorted, never in a frame.
+    fn syntaxes(
+        kind: Kind,
+        names: &[crate::syntax::sublime::SyntaxName],
+        current: Option<&str>,
+        automatic: String,
+        command: impl Fn(Option<String>) -> Command,
+    ) -> Palette {
+        let mut rows = vec![Row::plain(automatic, Value::Command(command(None)))];
+        rows.extend(names.iter().map(|syntax| Row {
+            caption: syntax.caption.to_string(),
+            // The caption is what is read; the *name* is what is chosen. A pin
+            // carrying "ST: JavaScript" would answer to nothing in the set.
+            value: Value::Command(command(Some(syntax.name.to_string()))),
+            symbol: None,
+            depth: 0,
+            prefix: syntax.source.prefix().chars().count(),
+        }));
+        let selected = current
+            .and_then(|current| {
+                names.iter().position(|syntax| &*syntax.name == current).map(|at| at + 1)
+            })
+            .unwrap_or(0);
+        Palette {
+            kind,
+            rows,
+            query: String::new(),
+            selected,
+            preview: None,
+        }
+    }
+
+    /// What colours this file, until it is closed.
+    pub fn syntax(
+        names: &[crate::syntax::sublime::SyntaxName],
+        current: Option<&str>,
+    ) -> Palette {
+        Palette::syntaxes(
+            Kind::Syntax,
+            names,
+            current,
+            "Automatic".to_string(),
+            Command::SetSyntax,
+        )
+    }
+
+    /// What colours every file with this extension, from now on. `Automatic`
+    /// says what it currently comes to, because the answer this question is
+    /// asked about is one the user set weeks ago and has since forgotten.
+    pub fn syntax_pin(
+        names: &[crate::syntax::sublime::SyntaxName],
+        key: &str,
+        pinned: Option<&str>,
+    ) -> Palette {
+        let automatic = match pinned {
+            Some(name) => format!("Automatic (now {name})"),
+            None => "Automatic".to_string(),
+        };
+        Palette::syntaxes(
+            Kind::SyntaxPin(key.to_string()),
+            names,
+            pinned,
+            automatic,
+            Command::PinSyntax,
+        )
     }
 
     /// What a file declares, as the server listed it.
@@ -304,6 +427,7 @@ impl Palette {
                     },
                     symbol: Some(symbol.kind),
                     depth: symbol.depth,
+                    prefix: 0,
                 }
             })
             .collect();
@@ -312,6 +436,7 @@ impl Palette {
             rows,
             query: String::new(),
             selected,
+            preview: None,
         }
     }
 
@@ -326,6 +451,7 @@ impl Palette {
             rows: Vec::new(),
             query: String::new(),
             selected: 0,
+            preview: None,
         }
     }
 
@@ -342,6 +468,7 @@ impl Palette {
             rows: Vec::new(),
             query: seed,
             selected: 0,
+            preview: None,
         }
     }
 
@@ -371,6 +498,7 @@ impl Palette {
             rows,
             query: String::new(),
             selected: 0,
+            preview: None,
         }
     }
 
@@ -389,6 +517,7 @@ impl Palette {
             rows,
             query: String::new(),
             selected: 0,
+            preview: None,
         }
     }
 }
@@ -432,6 +561,53 @@ mod tests {
             Kind::Line.submit("-1"),
             Some(Action::RunCommand(Command::GotoLine(-1)))
         ));
+    }
+
+    /// The syntax list is `Automatic` and then every definition there is,
+    /// opened on the one in force — so Escape leaves the file coloured the way
+    /// it was, and a file that was never told what it is opens on the way back.
+    #[test]
+    fn the_syntax_list_opens_on_what_is_colouring_the_file() {
+        use crate::syntax::sublime::{Source, SyntaxName};
+        let names = [
+            SyntaxName::new("JavaScript", Source::Sublime),
+            SyntaxName::new("Zig", Source::Bat),
+        ];
+        let untold = Palette::syntax(&names, None);
+        assert_eq!(untold.rows[0].caption, "Automatic");
+        assert_eq!(untold.selected, 0);
+        assert!(matches!(
+            untold.rows[0].action(),
+            Action::RunCommand(Command::SetSyntax(None))
+        ));
+        // Every other row is the definition *and* where it came from, with the
+        // prefix marked off so it can be drawn dim — and still searched, since
+        // it is part of the caption.
+        assert_eq!(untold.rows[2].caption, "bat: Zig");
+        assert_eq!(untold.rows[2].prefix, "bat: ".chars().count());
+        assert!(untold.rows[2].caption.contains("bat"), "the source is searchable");
+
+        let told = Palette::syntax(&names, Some("Zig"));
+        assert_eq!(told.selected, 2, "the row it is being coloured with");
+        // The chosen answer is the definition's name, never the caption: a
+        // pin carrying "bat: Zig" would answer to nothing in the set.
+        assert!(matches!(
+            told.rows[2].action(),
+            Action::RunCommand(Command::SetSyntax(Some(name))) if name == "Zig"
+        ));
+
+        // The same list for the other question, and `Automatic` says what it
+        // currently comes to — the answer being changed here is one the user
+        // set weeks ago.
+        let pinned = Palette::syntax_pin(&names, ".js", Some("JavaScript"));
+        assert_eq!(pinned.kind, Kind::SyntaxPin(".js".to_string()));
+        assert_eq!(pinned.rows[0].caption, "Automatic (now JavaScript)");
+        assert_eq!(pinned.selected, 1);
+        assert!(matches!(
+            pinned.rows[1].action(),
+            Action::RunCommand(Command::PinSyntax(Some(name))) if name == "JavaScript"
+        ));
+        assert!(pinned.kind.hint().contains(".js"));
     }
 
     /// The symbol list opens on the symbol the caret is inside: the innermost

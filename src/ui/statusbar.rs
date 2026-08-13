@@ -400,12 +400,20 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
     actions
 }
 
-/// What is colouring this file, and the menu that changes it.
+/// What is colouring this file, and the way to change it.
 ///
 /// The name is the syntax's, not the `Language` enum's: the set is ten times
 /// wider than the menu ever was, so a Zig or a Nix file is coloured by a
 /// definition the enum has no name for. Saying "Plain Text" over a screenful of
 /// colour would be the line contradicting the window it is under.
+///
+/// Clicking it opens the palette rather than a menu. Three hundred definitions
+/// is a list you find your way through by typing, and a menu that had grown a
+/// filter field, a virtualised scroll area and a submenu for the second
+/// question was a palette that had been built twice — the second time badly,
+/// because nothing in a menu answers to the arrow keys the way the palette
+/// already does. Pinning the extension is the other row in the catalogue, and
+/// both are commands, so the button, a chord and the palette are one path.
 fn syntax_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
     let mut actions = Vec::new();
     let named = match (doc.language, doc.syntax.as_deref()) {
@@ -418,214 +426,15 @@ fn syntax_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
             .size(state.ui_font_size())
             .color(state.theme().text_dim),
     );
-    super::tooltip::on(state, &response, "what is colouring this file");
-    egui::Popup::menu(&response)
-        .align(egui::RectAlign::TOP_END)
-        .show(|ui| {
-            actions.extend(syntax_menu(state, ui, doc));
-        });
-    actions
-}
-
-/// The menu behind that name: what to colour this one file with, and what to
-/// colour every file like it with from now on.
-///
-/// Two questions with the same list of answers, so the same list is offered
-/// twice — the pin first, in a submenu of its own, because it is the answer
-/// that outlives this tab and the one you want when you notice that *every*
-/// `.json` is being read wrong rather than just this one.
-///
-/// The list is the definitions the highlight worker actually loaded, the user's
-/// own included, which is why it comes from state rather than from the
-/// `Language` enum: the enum knows twenty names and the set knows two hundred.
-fn syntax_menu(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Action> {
-    let mut actions = Vec::new();
-    // `prefix` is drawn in front of the caption, in the dim, and is only ever
-    // where a definition came from — see [`list`].
-    let mut run = |ui: &mut egui::Ui,
-                   mark: super::menu::Mark,
-                   prefix: Option<&str>,
-                   caption: &str,
-                   command: Command| {
-        let row = match prefix {
-            Some(prefix) => super::menu::item_prefixed(state, ui, mark, prefix, caption),
-            None => super::menu::item(state, ui, mark, caption),
-        };
-        if row.clicked() {
-            ui.close();
-            actions.extend(command.to_action_for(state, &Target::None));
-        }
-    };
-
-    let key = crate::state::pin_key(doc.path.as_deref());
-    // Not `menu::scrolled`: this menu *is* the long list, and `list` builds the
-    // scroll area itself so it can virtualise its rows. Wrapping it in a second
-    // one nests two scrollers, and the outer one — whose content is the inner
-    // one, already as tall as the room there is, plus the rows above it — scrolls
-    // by exactly the height of those rows onto nothing. That was the blank space
-    // under the list. So the room is given here and the only scroller is the
-    // list's, sized to whatever is left after the rows drawn above it.
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-    ui.set_max_height(super::menu::room(state, ui));
-    if let Some(key) = &key {
-        let pinned = state.settings().syntax_by_extension.get(key).map(String::as_str);
-        super::menu::submenu_scrolling(state, ui, &format!("Open every {key} as…"), |ui| {
-            let caption = match pinned {
-                Some(name) => format!("Automatic (now {name})"),
-                None => "Automatic".to_string(),
-            };
-            list(state, ui, pinned, &caption, Command::PinSyntax, &mut run);
-        });
-        ui.separator();
-    }
-    // This file only. `Automatic` is the way back: without it a file told
-    // once what it is could never be told to work it out again.
-    list(
+    super::tooltip::on(
         state,
-        ui,
-        doc.syntax_choice.as_deref(),
-        "Automatic",
-        Command::SetSyntax,
-        &mut run,
+        &response,
+        "what is colouring this file: click to pick a syntax",
     );
+    if response.clicked() {
+        actions.extend(Command::SyntaxPalette.to_action_for(state, &Target::None));
+    }
     actions
-}
-
-/// The same list of syntaxes, offered for whichever of the two questions.
-///
-/// Drawn a row at a time out of a virtualised scroll area: two hundred
-/// definitions is a bounded list, but it is by some way the longest one in the
-/// program, and laying out two hundred buttons to show fifteen of them is
-/// exactly the shape of work this editor does not do. `show_rows` asks for the
-/// rows the pointer can see and nothing else.
-///
-/// Every row says where its definition came from — `ST: JavaScript`,
-/// `bat: Zig`, `user: Foo` — because the name alone does not, and which
-/// project's idea of a language is colouring a file is the question this menu
-/// exists to answer. The filter above matches against that whole caption, so
-/// `bat` is a query like any other.
-fn list(
-    state: &AppState,
-    ui: &mut egui::Ui,
-    current: Option<&str>,
-    automatic: &str,
-    command: impl Fn(Option<String>) -> Command,
-    run: &mut impl FnMut(&mut egui::Ui, super::menu::Mark, Option<&str>, &str, Command),
-) {
-    use super::menu::Mark;
-    if state.syntax_names.is_empty() {
-        super::menu::note(state, ui, "still reading the definitions…");
-        return;
-    }
-    // Above `Automatic`, because it is about the list and `Automatic` is one of
-    // the answers in it.
-    let query = filter(ui);
-    // "Automatic" is one of the answers, so it wears the same radio button the
-    // named ones do, and is the one in force when nothing was chosen by hand.
-    // It is never filtered out: it is the way back, and a query that hid it
-    // would be a query you could not undo.
-    run(ui, Mark::Radio(current.is_none()), None, automatic, command(None));
-    ui.separator();
-    // This list builds its own scroll area rather than going through
-    // `menu::scrolled`, because it is the one menu long enough to need its rows
-    // virtualised — so the width rule it would have inherited is set here.
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-    // Which rows the query leaves, best match first. `None` while there is no
-    // query, which is the ordinary case: the whole list, in the order the
-    // worker sorted it, with nothing allocated to say so.
-    //
-    // Scoring is the one thing here proportional to the *set* rather than to
-    // the window, and it is three hundred short captions — a fixed bound that
-    // does not grow with the user's project, the document or anything else,
-    // and only while somebody is typing into the field.
-    let shown: Option<Vec<usize>> = (!query.trim().is_empty()).then(|| {
-        let mut hits: Vec<(i32, usize)> = state
-            .syntax_names
-            .iter()
-            .enumerate()
-            .filter_map(|(at, syntax)| {
-                super::palette::score(&query, &syntax.caption).map(|score| (score, at))
-            })
-            .collect();
-        // Best first, and ties in the order they already were — which is
-        // alphabetical, so a query that cannot choose does not shuffle.
-        hits.sort_by(|a, b| b.0.cmp(&a.0));
-        hits.into_iter().map(|(_, at)| at).collect()
-    });
-    let total = shown.as_ref().map_or(state.syntax_names.len(), Vec::len);
-    if total == 0 {
-        super::menu::note(state, ui, "nothing by that name");
-        return;
-    }
-    // One row, *without* the gap under it: `show_rows` reserves
-    // `rows × (row + item_spacing.y)` and adds that gap itself, so counting it
-    // here counts it twice and reserves a spacing's worth of nothing per
-    // row — two hundred of them, all of it under the last entry. And the row
-    // is measured the way a `Button` measures itself, caption plus the padding
-    // around it and never less than the height a click is given, because the
-    // rows are drawn at their real size inside the height reserved for them:
-    // too big leaves a gap, too small hides the last of them.
-    let row = (ui.text_style_height(&egui::TextStyle::Button)
-        + ui.spacing().button_padding.y * 2.0)
-        .max(ui.spacing().interact_size.y);
-    // Whatever room is left where this list sits: the caller has already capped
-    // the menu at the window, and the rows above this one have had their share.
-    let room = ui.available_height();
-    egui::ScrollArea::vertical()
-        .max_height(room)
-        .show_rows(ui, row, total, |ui, rows| {
-            for at in rows {
-                // The row the scroll area asked for is a position in what is
-                // *shown*; the query decides what that is a position in.
-                let at = shown.as_ref().map_or(at, |kept| kept[at]);
-                let syntax = &state.syntax_names[at];
-                run(
-                    ui,
-                    Mark::Radio(current == Some(&*syntax.name)),
-                    Some(syntax.source.prefix()),
-                    &syntax.name,
-                    // The caption is what is read; the *name* is what is
-                    // chosen. A pin carrying "ST: JavaScript" would answer to
-                    // nothing in the set.
-                    command(Some(syntax.name.to_string())),
-                );
-            }
-        });
-}
-
-/// The field above the list, and what is in it.
-///
-/// It lives in egui's own per-widget memory rather than in `AppState`: it is
-/// not a fact about the document, the window or the program — it is what
-/// somebody is halfway through typing into a menu that is on screen right now,
-/// and it stops existing when the menu does.
-///
-/// Which is the reason for the pass number. `insert_temp` outlives the popup,
-/// so a query left behind would still be filtering the list the next time the
-/// menu is opened, with nothing on screen saying why most of the definitions
-/// are missing. A list that was not drawn on the pass before this one is a menu
-/// that was closed and opened again, and it starts empty — with the keyboard,
-/// because a filter you have to click before you can type into is a filter that
-/// wasted the click that opened the menu.
-fn filter(ui: &mut egui::Ui) -> String {
-    let id = ui.id().with("syntax-filter");
-    let now = ui.ctx().cumulative_pass_nr();
-    // egui may run more than one pass for a frame, so "the pass before this
-    // one" is a small gap rather than exactly one.
-    let (mut query, open) = ui
-        .data(|d| d.get_temp::<(String, u64)>(id))
-        .filter(|(_, last)| now.saturating_sub(*last) <= 2)
-        .map_or((String::new(), false), |(query, _)| (query, true));
-    let edit = ui.add(
-        egui::TextEdit::singleline(&mut query)
-            .desired_width(f32::INFINITY)
-            .hint_text("filter…"),
-    );
-    if !open {
-        edit.request_focus();
-    }
-    ui.data_mut(|d| d.insert_temp(id, (query.clone(), now)));
-    query
 }
 
 /// Everything the language server has to say, in one run to the left of the
