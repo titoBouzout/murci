@@ -2287,7 +2287,7 @@ Recorded so they are not re-investigated.
   deliberately before the C# v2 migration and the regex embed grammar, which is the
   version every number in that stack is measured against.
 
-### The per-context multi-pattern automaton — a decision, and the case has got weaker
+### The per-context multi-pattern automaton — decided against
 
 Sixty-five Oniguruma searches per line remain and are most of the time spent
 colouring one. Plausibly 3–5×, and the highest-risk item anywhere in this work:
@@ -2309,19 +2309,28 @@ quantifiers and `\h`.
   already stopped being slow. There is no measured pathology left to point at,
   only a per-line cost.
 
-**Gated on a profiler**, which this machine does not have (`perf` is absent). The
-first question for one is what share of the engine calls per line is Oniguruma
-backtracking versus `find_best_match` overhead — an answer that could make this
-step unnecessary, or point somewhere else entirely. It is the user's decision,
-not work to start on the strength of a plausible 3–5×.
+**The user has decided against it**, and the reasoning above is kept for the
+next person who proposes it rather than as an open item: this fork takes
+correctness work, not performance work, and a plausible 3–5× with no measured
+pathology behind it is not a reason to write an Oniguruma literal extractor.
+Reopening it would need a profiler (`perf` is absent here) answering one
+question first — what share of the per-line cost is Oniguruma backtracking
+against `find_best_match` overhead — because that answer could make the whole
+step unnecessary.
 
-### Worth having, not urgent
+### Closed: not features, not performance
 
-- **#418 — read `.tmLanguage` natively.** `bat` curates several languages that only
-  exist as plists; `add_from_folder` reads `.sublime-syntax` and nothing else, so we
-  skip them, as `bat` does.
-- **#541, #481** — delaying `parse_regex`'s transformations, and comments in regexes
-  bloating the set. Both are size and load-time, which is 9.5 ms today.
+Recorded so they are not proposed again. None is a bug; each is something this
+fork could gain rather than something it gets wrong, and that is not what it is
+for.
+
+- **#418 — read `.tmLanguage` natively.** `bat` curates several languages that
+  only exist as plists; `add_from_folder` reads `.sublime-syntax` and nothing
+  else, so we skip them — as `bat` does. A language nobody has a
+  `.sublime-syntax` for is a file the user drops in, which already works.
+- **#541, #481** — delaying `parse_regex`'s transformations, and comments in
+  regexes bloating the set. Both are size and load-time, and load-time is 9.5 ms.
+- **The automaton above**, for the same reason and with its own measurements.
 
 ### What this fork cannot check about itself
 
