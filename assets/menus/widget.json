@@ -1,0 +1,4 @@
+[
+  { "caption": "Copy", "command": "copy" },
+  { "caption": "Search the Web", "command": "search_web" }
+]

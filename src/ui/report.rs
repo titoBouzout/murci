@@ -273,10 +273,28 @@ fn rows(
     // wraps, because it is a sentence and a sentence is what a menu could never
     // hold. It wraps at `report_width` and the box is only that wide when the
     // sentence is long enough to reach it.
-    ui.label(
-        egui::RichText::new(message(correction))
-            .size(size)
-            .color(theme.text_dim),
+    // Selectable, and with the widget's own menu on it: the server's sentence
+    // is the one thing in the box worth taking away — into a search, or into a
+    // message to whoever wrote the rule — and everything else here is a button
+    // that already says what it does.
+    let sentence = message(correction);
+    let said = ui.add(
+        egui::Label::new(
+            egui::RichText::new(&sentence)
+                .size(size)
+                .color(theme.text_dim),
+        )
+        .selectable(true)
+        // The drag is what takes part of it; clicks alone would trade the
+        // finer gesture for the coarser one, exactly as in a tooltip.
+        .sense(egui::Sense::click_and_drag()),
+    );
+    crate::ui::context_menu::attach(
+        state,
+        &said,
+        crate::user::menus::MenuId::Widget,
+        crate::keymap::command::Target::Text(sentence),
+        actions,
     );
 
     // And what to put there instead, with "Ignore" straight after the last of

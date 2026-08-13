@@ -122,6 +122,10 @@ const TEMPLATES: &[(&str, &str)] = &[
         menus::MenuId::Tree.file_name(),
         menus::MenuId::Tree.default_json(),
     ),
+    (
+        menus::MenuId::Widget.file_name(),
+        menus::MenuId::Widget.default_json(),
+    ),
     // Not a menu a right-click opens: the list two of them include, which is
     // why it is named here rather than by a `MenuId`.
     (menus::GIT, menus::DEFAULT_GIT),

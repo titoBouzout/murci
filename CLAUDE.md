@@ -454,7 +454,10 @@ assets/           laid out as the user folder is, so a template and the file it
   syntaxes-colors/  the README: where .tmTheme schemes are dropped in
   shortcuts/      keymap.json + mousemap.json: the default bindings, and
                   keymap-tree.json + mousemap-tree.json, the sidebar's own
-  menus/          tab.json, editor.json, tree.json: the context menus,
+  menus/          tab.json, editor.json, tree.json and widget.json: the
+                  context menus — the last for text the editor is *showing*
+                  rather than editing (a hover, the prose checker's report),
+                  where copying it and looking it up are all there is to do —
                   plus git.json, the submenu two of them include by `file`
   session/        folders.json and language-tool.json, the empty lists a fresh
                   folder starts with

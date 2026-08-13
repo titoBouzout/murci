@@ -254,6 +254,9 @@ pub struct Metrics {
     pub popup_rounding: f32,
     /// Air between a popup's frame and the text inside it.
     pub popup_padding: Edges,
+    /// How tall the fade over the text is where a popup's text runs on under
+    /// the row of things it offers to ask next.
+    pub popup_fade: f32,
     /// The widest a popup may open. `null` until one is dragged by its edge,
     /// and a ceiling rather than a width even then: a popup always measures
     /// itself around what it shows, and this only holds it back. A two-word
@@ -397,6 +400,7 @@ impl Default for Metrics {
 
             popup_rounding: 4.0,
             popup_padding: Edges::all(6.0),
+            popup_fade: 16.0,
             popup_width: None,
             popup_max_width: 760.0,
             popup_min_width: 260.0,
@@ -593,6 +597,7 @@ impl Metrics {
         self.popup_rounding = self.popup_rounding.clamp(0.0, 20.0);
         // Past this a popup is more margin than answer.
         self.popup_padding = edges(self.popup_padding);
+        self.popup_fade = self.popup_fade.clamp(0.0, 80.0);
         // A popup narrower than a few words, or bigger than any screen, is a
         // number that came from a file rather than from a drag.
         self.popup_width = self.popup_width.map(|w| w.clamp(120.0, 2400.0));
@@ -720,6 +725,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("minimap_column", "How wide one character of the minimap is, in points."),
     ("popup_rounding", "Corner radius of a popup's frame."),
     ("popup_padding", "Air between a popup's frame and the text inside it."),
+    ("popup_fade", "How tall the fade is where a popup's text runs on under the row of buttons along the bottom — the page's own colour, solid where it meets the row and gone by the top of the strip. Drawn only while there is text below to scroll to, so it never lies over the last line of an answer. 0 leaves the text cut off square."),
     ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
     ("popup_max_width", "The widest a popup opens when nothing has been dragged, in points. A popup is a glance at something, not a second window: past this it wraps, exactly as a tab does."),
     ("popup_min_width", "The narrowest a popup with a title bar may be, in points: a caption and a close button need room, or the chrome is unreadable around readable text."),

@@ -187,6 +187,8 @@ pub struct Settings {
     /// is only for the pointer nobody touches, so a pause for thought does not
     /// have to end with the arrow reappearing over the text.
     pub pointer_hide_ms: u64,
+    /// Where "Search the Web" goes, with `{query}` standing for the words.
+    pub web_search: String,
     /// Whether a popup bands the line its caret is on, the way `current_line`
     /// does for a tab. Off by default: a popup is read rather than edited.
     pub popup_current_line: bool,
@@ -386,6 +388,7 @@ impl Default for Settings {
             caret_blink_smooth: true,
             caret_style: CaretStyle::Thin,
             pointer_hide_ms: 1500,
+            web_search: "https://duckduckgo.com/?q={query}".into(),
             popup_current_line: false,
             binary_files: BinaryFiles::Desktop,
             auto_close_tags: true,
@@ -695,6 +698,7 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("tree_sticky_parents", "Whether the folders a row hangs under stay pinned to the top of the sidebar once they have scrolled off it. Off: a folder scrolls away like any other row, and what is on screen does not say what it is inside."),
     ("smooth_scrolling", "Whether a notch of the wheel slides into place instead of landing there — in the editor and in every list, menu and panel alike. Off is where the text is, immediately."),
     ("pointer_hide_ms", "How long the mouse pointer is hidden after a keystroke, in milliseconds. It goes as you start typing and comes back the moment the pointer is moved; this is only how long it stays away when nobody touches it. 0 leaves it visible always."),
+    ("web_search", "Where Search the Web goes. `{query}` is where the selected words are put, escaped as a URL component; anything else in the line is the address of whatever search you use. It is only ever handed to the desktop's own browser."),
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
     ("window_decorations", "Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made."),
     ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Say \"x11\" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Changing it restarts the editor."),

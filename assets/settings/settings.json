@@ -23,6 +23,9 @@
   // How long the mouse pointer is hidden after a keystroke, in milliseconds. It goes as you start typing and comes back the moment the pointer is moved; this is only how long it stays away when nobody touches it. 0 leaves it visible always.
   "pointer_hide_ms": 1500,
 
+  // Where Search the Web goes. `{query}` is where the selected words are put, escaped as a URL component; anything else in the line is the address of whatever search you use. It is only ever handed to the desktop's own browser.
+  "web_search": "https://duckduckgo.com/?q={query}",
+
   // What opening a file with no text in it does: "desktop" hands it to whatever the desktop opens it with, "open" shows the bytes here anyway, "refuse" says so and does nothing.
   "binary_files": "desktop",
 

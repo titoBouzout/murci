@@ -55,6 +55,11 @@ pub enum Target {
     /// doing it — and it carries the view because the thing clicked is not
     /// always the thing that had the keyboard a moment ago.
     Char { view: TabId, pos: usize },
+    /// Words a widget offered, which are not in any document: a tooltip's
+    /// whole caption, a complaint the prose checker made about a sentence.
+    /// What the widget menu resolves against — the text *is* the target, and
+    /// there is nothing behind it to look anything up in.
+    Text(String),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -408,6 +413,9 @@ pub enum Command {
     /// `peek`, the answer opens in a popup over the text instead of taking a
     /// tab; without it, one result is a jump and several are a list.
     Goto { kind: Ask, peek: bool },
+    /// Look up what is selected — or the word that was clicked — in whatever
+    /// `web_search` in `settings.json` names.
+    SearchWeb,
     /// Take down the popup on top, or all of them.
     ClosePopup { all: bool },
     /// Offer to install the language server for what is being edited: a popup
@@ -769,6 +777,7 @@ impl Command {
                 "Update Sublime Syntaxes…".into(),
                 Command::UpdateSyntaxes,
             ),
+            ("Search the Web".into(), Command::SearchWeb),
             ("Toggle Sidebar".into(), Command::ToggleSidebar),
             ("Toggle Minimap".into(), Command::ToggleMinimap),
             (
@@ -824,6 +833,7 @@ impl Command {
             ("Edit Tab Menu…".into(), Command::OpenMenu(MenuId::Tab)),
             ("Edit Editor Menu…".into(), Command::OpenMenu(MenuId::Editor)),
             ("Edit File Tree Menu…".into(), Command::OpenMenu(MenuId::Tree)),
+            ("Edit Widget Menu…".into(), Command::OpenMenu(MenuId::Widget)),
             ("Reload Settings".into(), Command::ReloadSettings),
             (
                 "Restore Default Config…".into(),
@@ -1219,6 +1229,7 @@ impl Command {
             },
             "install_language_server" | "install_lsp" => Command::InstallLanguageServer,
             "update_syntaxes" | "update_syntax_definitions" => Command::UpdateSyntaxes,
+            "search_web" | "search_the_web" | "web_search" => Command::SearchWeb,
             "close_popup" => Command::ClosePopup { all: false },
             "close_popups" | "close_all_popups" => Command::ClosePopup { all: true },
             "uppercase" | "upper_case" => Command::Recase(Case::Upper),
@@ -1264,6 +1275,7 @@ impl Command {
                 "tab" | "tabs" => MenuId::Tab,
                 "editor" | "file" => MenuId::Editor,
                 "tree" | "filetree" | "sidebar" => MenuId::Tree,
+                "widget" | "popup" | "tooltip" => MenuId::Widget,
                 other => return Err(format!("unknown menu `{other}`")),
             }),
             "open_user_folder" => Command::OpenUserFolder,
@@ -1670,7 +1682,26 @@ impl Command {
             Command::Indent => edit(EditOp::Indent)?,
             Command::Outdent => edit(EditOp::Outdent)?,
             Command::Cut => Action::Clipboard(ClipOp::Cut),
-            Command::Copy => Action::Clipboard(ClipOp::Copy),
+            // Words a widget offered are copied as they stand: there is no
+            // view to ask about a selection, and the whole of it is what a
+            // right-click on a caption that did not fit is asking for. Text in
+            // a *document* still goes the long way round, through egui, so one
+            // road serves the chord, the menu entry and every platform's idea
+            // of what a copy is.
+            Command::Copy => match target {
+                Target::Text(text) if !text.trim().is_empty() => {
+                    Action::CopyText(text.clone())
+                }
+                _ => Action::Clipboard(ClipOp::Copy),
+            },
+            // What is selected, else the word that was clicked — the same
+            // answer the hover gives, so "what is this" and "look this up" are
+            // asked of the same words. Words a widget offered are themselves
+            // the query.
+            Command::SearchWeb => Action::OsOpenUrl(state.web_search_url(&match target {
+                Target::Text(text) => text.clone(),
+                _ => state.words_at(view?, at())?,
+            })),
             // Through the fs worker rather than straight to egui: the
             // clipboard may hold *files* and no text at all — which is what a
             // file manager leaves on it — and egui asks it only for text. What

@@ -1,6 +1,7 @@
 //! Context menus as data.
 //!
-//! Three menus — the tab bar's, the editor's, and the file tree's — each a JSON
+//! Four menus — the tab bar's, the editor's, the file tree's, and the one for
+//! everything else that can be selected but is not a document — each a JSON
 //! list of entries in the user folder. An entry is a caption plus either a
 //! command (with optional args, exactly as in the keymap) or `children`, which
 //! makes it a submenu; `"-"` is a separator. Nesting is arbitrary.
@@ -43,16 +44,25 @@ pub enum MenuId {
     Tab,
     Editor,
     Tree,
+    /// Everything else you can select words in: a hover, a list of places, the
+    /// prose checker's report — text the editor is *showing* rather than a file
+    /// it is editing. Cut, Paste and Toggle Comment mean nothing there, and a
+    /// menu of twenty entries that all mean nothing is worse than no menu, so
+    /// what is left is what a piece of text can answer: take a copy of it, or
+    /// go and look it up.
+    Widget,
 }
 
 impl MenuId {
-    pub const ALL: &'static [MenuId] = &[MenuId::Tab, MenuId::Editor, MenuId::Tree];
+    pub const ALL: &'static [MenuId] =
+        &[MenuId::Tab, MenuId::Editor, MenuId::Tree, MenuId::Widget];
 
     pub const fn file_name(self) -> &'static str {
         match self {
             MenuId::Tab => "menus/tab.json",
             MenuId::Editor => "menus/editor.json",
             MenuId::Tree => "menus/tree.json",
+            MenuId::Widget => "menus/widget.json",
         }
     }
 
@@ -61,6 +71,7 @@ impl MenuId {
             MenuId::Tab => include_str!("../../assets/menus/tab.json"),
             MenuId::Editor => include_str!("../../assets/menus/editor.json"),
             MenuId::Tree => include_str!("../../assets/menus/tree.json"),
+            MenuId::Widget => include_str!("../../assets/menus/widget.json"),
         }
     }
 }
@@ -82,6 +93,7 @@ pub struct Menus {
     pub tab: Vec<Entry>,
     pub editor: Vec<Entry>,
     pub tree: Vec<Entry>,
+    pub widget: Vec<Entry>,
     /// Reported rather than silently dropped, like keymap errors.
     pub errors: Vec<String>,
 }
@@ -131,6 +143,7 @@ impl Menus {
             MenuId::Tab => &self.tab,
             MenuId::Editor => &self.editor,
             MenuId::Tree => &self.tree,
+            MenuId::Widget => &self.widget,
         }
     }
 
@@ -139,6 +152,7 @@ impl Menus {
             MenuId::Tab => &mut self.tab,
             MenuId::Editor => &mut self.editor,
             MenuId::Tree => &mut self.tree,
+            MenuId::Widget => &mut self.widget,
         }
     }
 }

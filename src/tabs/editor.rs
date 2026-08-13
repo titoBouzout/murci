@@ -2093,7 +2093,9 @@ fn draw(
             }
             // Clicking inside a popup the pointer opened means it is being
             // read: it stops being something that disappears on its own.
-            if (response.clicked() || response.drag_started()) && state.is_transient(tab) {
+            if (response.clicked() || response.secondary_clicked() || response.drag_started())
+                && state.is_transient(tab)
+            {
                 actions.push(Action::PinPopup { view: tab });
             }
 
@@ -2218,13 +2220,17 @@ fn draw(
         Some(pos) => crate::keymap::command::Target::Char { view: tab, pos },
         None => crate::keymap::command::Target::None,
     };
-    crate::ui::context_menu::attach(
-        state,
-        &response,
-        crate::user::menus::MenuId::Editor,
-        target,
-        &mut actions,
-    );
+    // A document you cannot edit gets the widget's menu instead of the
+    // editor's: a hover, a list of places, a scope name — text the editor is
+    // *showing*. Cut, Paste, Toggle Comment and the rest are twenty entries
+    // that would all mean nothing there, and a menu of things that do nothing
+    // is worse than the two that do: take a copy of these words, or go and look
+    // them up. A peek is a real file and keeps the editor's own.
+    let menu = match doc.read_only {
+        true => crate::user::menus::MenuId::Widget,
+        false => crate::user::menus::MenuId::Editor,
+    };
+    crate::ui::context_menu::attach(state, &response, menu, target, &mut actions);
 
     // And not while the *sidebar* has the keyboard: the tree's map claims the
     // chords it wants, but a letter is not a chord — held on to here it would
@@ -2915,7 +2921,7 @@ fn underline(
 }
 
 /// The run of identifier characters around a character index.
-fn word_bounds(doc: &Document, at: usize) -> (usize, usize) {
+pub fn word_bounds(doc: &Document, at: usize) -> (usize, usize) {
     let len = doc.len_chars();
     let at = at.min(len);
     let is_word = |c: char| c.is_alphanumeric() || c == '_';

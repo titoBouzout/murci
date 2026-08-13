@@ -925,6 +925,58 @@ impl AppState {
         self.win().focus()
     }
 
+    /// The words a command about "what is here" acts on, in one view: what is
+    /// selected, else the word at `at` — the character a right-click landed on
+    /// — else the word every caret is standing in.
+    ///
+    /// Every caret, not the primary one: a search is one query, but which words
+    /// go into it is the same question as which words are selected, and that is
+    /// all of them. The carets are sorted and disjoint, so what comes back is
+    /// in document order and costs the carets there are.
+    pub fn words_at(&self, view: TabId, at: Option<usize>) -> Option<String> {
+        let editor = self.views.get(&view)?;
+        let doc = self.docs.get(editor.doc)?;
+        let len = doc.len_chars();
+        let slice = |from: usize, to: usize| -> Option<String> {
+            let (from, to) = (from.min(len), to.min(len));
+            (to > from).then(|| doc.text.slice(from..to).to_string())
+        };
+        let selected: Vec<String> = editor
+            .carets()
+            .iter()
+            .filter(|caret| caret.has_selection())
+            .filter_map(|caret| {
+                let (from, to) = caret.range();
+                slice(from, to)
+            })
+            .collect();
+        if !selected.is_empty() {
+            return Some(selected.join(" "));
+        }
+        let at: Vec<usize> = match at {
+            Some(at) => vec![at],
+            None => editor.carets().iter().map(|caret| caret.cursor).collect(),
+        };
+        let words: Vec<String> = at
+            .into_iter()
+            .filter_map(|at| {
+                let (from, to) = crate::tabs::editor::word_bounds(doc, at);
+                slice(from, to)
+            })
+            .collect();
+        let joined = words.join(" ");
+        (!joined.trim().is_empty()).then_some(joined)
+    }
+
+    /// A query in the search engine `settings.json` names. `{query}` is where
+    /// the words go, escaped as a URL component — a search for `a & b` is one
+    /// search, not a URL with an argument in it.
+    pub fn web_search_url(&self, query: &str) -> String {
+        let escaped = crate::state::codec::transform(query, tab::Transform::UrlEncode)
+            .unwrap_or_else(|| query.to_string());
+        self.settings().web_search.replace("{query}", &escaped)
+    }
+
     /// Whether a view is a popup rather than a tab. What a popup shows is a
     /// glance at something, so some of what an editor draws for a file it does
     /// not draw for one.

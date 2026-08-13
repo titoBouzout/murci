@@ -432,6 +432,39 @@ fn ask_bar(
     let size = state.ui_font_size();
     ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
         let rect = ui.max_rect();
+        // Where the text goes under the row, it fades into the page rather
+        // than being cut off square: a line sliced in half by a strip of
+        // buttons reads as a box that is broken rather than as one with more
+        // in it.
+        //
+        // Only while there *is* more below, which is what makes it exact: at
+        // the end of the answer, and in an answer short enough not to scroll
+        // at all, the last line stands a padding clear of the row and nothing
+        // is drawn over it. A wash that dimmed the last line of a two-line
+        // hover to say something about scrolling that was not true would be
+        // worse than the square edge it replaced.
+        let more_below = state
+            .view(popup.id)
+            .is_some_and(|v| v.scroll_y + 0.5 < v.tail);
+        if more_below && metrics.popup_fade > 0.0 {
+            let fade = Rect::from_min_max(
+                Pos2::new(rect.left(), rect.top() - metrics.popup_fade),
+                rect.right_top(),
+            );
+            // The page's own colour, solid against the row and transparent at
+            // the top — a gradient, so four vertices and two triangles rather
+            // than a stack of rectangles pretending to be one.
+            let page = theme.bg;
+            let clear = egui::Color32::from_rgba_unmultiplied(page.r(), page.g(), page.b(), 0);
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(fade.left_top(), clear);
+            mesh.colored_vertex(fade.right_top(), clear);
+            mesh.colored_vertex(fade.left_bottom(), page);
+            mesh.colored_vertex(fade.right_bottom(), page);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(2, 1, 3);
+            ui.painter().add(egui::Shape::mesh(mesh));
+        }
         // No plate behind them and no rule above them: the page of the popup
         // runs on under the row, and the buttons are things sitting on it. A
         // strip in the chrome's colour along the bottom made the answer look
