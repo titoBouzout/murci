@@ -1610,34 +1610,56 @@ half is change 20.
 #631 asks for one cluster per PR with a minimal synthetic repro. All of these
 have one, and none is in their tracker.
 
-- [ ] **Change 8 — a correction that names its line.** The strongest of the four:
+**Ten of them are ported and committed**, on `text-editor-patches` in the
+upstream clone at `/mnt/Data/www/vendor/syntect` (branched from `4aa7803`, the
+version this fork is vendored from). One commit each, in upstream's own shape:
+their tests, their `testdata/Packages` — v4050, not the corpus here — their
+`known_syntest_failures*.txt` regenerated where a change moves them, and no
+`TEXT-EDITOR FORK` markers or paths of ours in the comments. `cargo test`
+passes whole (193 + 8 + 1 + 13), and `make syntest` and `make syntest-fancy`
+agree with the recorded tables.
+
+Two things came out of the port that nothing here could have found:
+
+- **The stray zero-width `fail` hang** — change 4's other half, now fixed in
+  both trees. Their `branch_fail_nonexistent_name` is the definition; see
+  change 4.
+- **Four of the six panics in upstream's own syntax-test harness are change
+  8**, in `ScopeRegionIterator::new(replayed_ops, &record.line_text)` — ops
+  from one line walked over another's text. Java, TypeScript, Python, Bash and
+  Zsh stop crashing it, and their `1`s in the known-failures table turn into
+  the numbers those files have always failed (33,243 / 230 / 66 / 285 / 604).
+  The table was recording the crash. The sixth panic is inside the parser and
+  is #657's.
+
+- [x] **Change 8 — a correction that names its line.** *Ported.* The strongest of the four:
       upstream's positional contract and its "in case multiple cross-line fails
       fire on the same parse_line call" append sit ten lines apart in one function,
       and pairing the i-th entry with the i-th buffered line is worth 1,800 failing
       assertions. A better shape than #655's fix, which keeps the contract and
       dedups the appends.
-- [ ] **Change 4** — a `fail` naming a branch point nobody opened is a rule, not a
+- [x] **Change 4** *(ported)* — a `fail` naming a branch point nobody opened is a rule, not a
       full stop. `a_fail_for_a_branch_point_nobody_opened_has_no_effect` is the
       repro; CSS's `- match: ';' fail: property-or-selector` is the real file. Note
       the relation to #660 and to #692's second change: three predicates, one class
       of bug — a `fail` that quietly stops meaning anything.
-- [ ] **Change 5** — `find_parent_index` takes the first matching path where
+- [x] **Change 5** *(ported)* — `find_parent_index` takes the first matching path where
       `find_id` and the `name_to_index` fallback both take the last.
       `a_real_update_lands_a_set_that_links` is the repro. Distinct from #673,
       which is in the same function's neighbourhood.
-- [ ] **Change 24 — a replay that does not nest.** The one with the clearest
+- [ ] **Change 24 — a replay that does not nest.** *Not ported*: it replaces their recursive replay with `replay_pending` / `run_replays`, which is a rewrite of `handle_fail` rather than a hunk, and it is the riskiest of the set. It is the one left to do on that branch. The one with the clearest
       repro of all of them: two loops over the same buffered lines, and the
       alternative the parser abandoned wins because it happens to finish last.
       It is the tail of their own replay-arbitration cluster (#655 – #663, #666,
       #681 – #690) and settles it from a different direction — one driver, no
       recursion, bounded by the alternatives that exist.
-- [ ] **Change 26 — a `pop: N + branch:` that unwinds only when it first fires.**
+- [ ] **Change 26 — a `pop: N + branch:` that unwinds only when it first fires.** *Not portable to master*: it sits on change 7, which is their own #667 + #687 and is not merged, so there is no `Push { pop_count }` to hang it on. It goes as a follow-up when those land.
       Worth 2,875 assertions on its own and the easiest of these to argue: the
       rewind re-emits the trigger by hand and the list of what it re-emits was
       simply missing an entry, which `lookahead_unwind_ops` makes one function
       both callers use. `a_pop_n_branch_unwinds_what_it_names_on_the_retry_as_well`
       is the repro. It sits on top of change 7, so it goes with it or after it.
-- [ ] **Change 27 — the cross-line half of #664.** Their own PR does the
+- [ ] **Change 27 — the cross-line half of #664.** *Not portable to master*: #664 is not merged, and this is the other arm of it — a follow-up to that PR by construction. Their own PR does the
       fall-through for a branch that runs out on the line it started on; the
       replay path still steps one character past the match, which is the same
       bug they are fixing, one arm over.
@@ -1648,22 +1670,22 @@ Change 29 is *not* in this list: it is upstream's #677, applied here. Nothing to
 send; what it wants is a comment on their PR saying it fixes the same file for a
 second implementation.
 
-- [ ] **Change 28 — an empty component of a scope name is not an atom.** Two
+- [x] **Change 28 — an empty component of a scope name is not an atom.** *Ported* (Haskell 50 → 49 in their table, both engines). Two
       lines, ST's answer on record, and it is not only about a test file: a
       `.tmTheme` selector with a doubled dot in it silently matches nothing
       today. `an_empty_component_of_a_scope_name_is_not_an_atom` is the repro.
-- [ ] **The `unIndentedLinePattern` spelling.** One line.
-- [ ] **Change 34 — a `pop: N + embed:`'s escape.** Two fields and a push/pop
+- [x] **The `unIndentedLinePattern` spelling.** One line. *Ported.*
+- [x] **Change 34 — a `pop: N + embed:`'s escape.** *Ported* (the test asserts every column but the trigger, which needs #687). Two fields and a push/pop
       pair, with ST's columns for the reference's own example as the argument.
       It is the kind upstream takes: a documented example that comes out
       differently, and a repro built from the documentation rather than from a
       language.
-- [ ] **Change 33 — a refused `extends` leaves an unparseable syntax.** The
+- [x] **Change 33 — a refused `extends` leaves an unparseable syntax.** *Ported.* The
       smallest of all of these and the only one that is a crash: two lines in
       `resolve_extends` and a pass that already exists for the missing-parent
       case. Upstream wrote that guard and its comment says exactly why; the two
       other refusals were simply not routed through it.
-- [ ] **Changes 30, 31 and 32 — the three ungated version 1 behaviours.** One
+- [x] **Changes 30, 31 and 32 — the three ungated version 1 behaviours.** *Ported*, one commit each; 31 changes the v1 half of their `v2_push_multiple_clear_scopes_each_applies`, which asserts the opposite of what the reference says, and the commit says so. One
       PR, or three; they are independent and each is a documented sentence with
       ST's answer beside it. Upstream gates the other three of Compatibility's
       six, so this is finishing a table it already has rather than proposing
