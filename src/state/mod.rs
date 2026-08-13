@@ -1994,6 +1994,11 @@ impl AppState {
                 }
             }
             Action::CloseWindow(id) => self.close_window(id, w),
+            Action::WindowGeometry(id, geometry) => {
+                if let Some(win) = self.windows.iter_mut().find(|win| win.id == id) {
+                    win.geometry = geometry;
+                }
+            }
             // Only the frame loop can talk to the window manager, so this is
             // left for it to pick up, exactly as `should_raise` is.
             Action::DragWindow(id) => self.should_drag = Some(id),
@@ -2705,13 +2710,31 @@ impl AppState {
             // caret ends up a line off from where the pointer is.
             Action::Scroll { tab, dx, dy } => {
                 let max = self.max_scroll_line(tab);
+                let max_row = self.max_scroll_row(tab, max);
                 let whole = self.whole_rows();
+                // Where `dy` rows from here lands. Wrapped, that is a walk of
+                // the lines it passes — the same walk the widget did to work
+                // out what to ask for — and unwrapped it is the addition it
+                // has always been.
+                let stepped = self.stepped(tab, whole(dy));
                 let mut moved = false;
                 if let Some(view) = self.views.get_mut(&tab) {
-                    let y = whole(view.scroll_y + dy).clamp(0.0, max);
+                    // Where it stops is a *pair*: past the last line is the
+                    // furthest row of the line it stops on, not the row the
+                    // walk had reached in the line after it. The two clamped
+                    // apart is a view showing rows a different line has.
+                    let (mut y, mut row) = stepped;
+                    if y > max {
+                        y = max;
+                        row = max_row;
+                    } else if y == max {
+                        row = row.min(max_row);
+                    }
+                    y = y.max(0.0);
                     let x = whole(view.scroll_x + dx).max(0.0);
-                    moved = y != view.scroll_y || x != view.scroll_x;
+                    moved = y != view.scroll_y || row != view.scroll_row || x != view.scroll_x;
                     view.scroll_y = y;
+                    view.scroll_row = row;
                     view.scroll_x = x;
                     view.follow_cursor = false;
                     view.center_cursor = false;
@@ -2725,8 +2748,12 @@ impl AppState {
                 if let Some(view) = self.views.get_mut(&tab) {
                     let y = whole(y).clamp(0.0, max);
                     let x = whole(x).max(0.0);
-                    moved = y != view.scroll_y || x != view.scroll_x;
+                    moved = y != view.scroll_y || x != view.scroll_x || view.scroll_row != 0;
                     view.scroll_y = y;
+                    // A scroll aimed at a *line* — the rail, a jump, the caret
+                    // being followed — starts at the top of it. Only a scroll
+                    // counted in rows can land inside one.
+                    view.scroll_row = 0;
                     view.scroll_x = x;
                     // A scroll the user asked for is the one thing allowed to
                     // leave the caret behind; the editor's own follow keeps
@@ -2758,8 +2785,17 @@ impl AppState {
                     view.cols = cols;
                 }
                 let max = self.max_scroll_line(tab);
+                let max_row = self.max_scroll_row(tab, max);
                 if let Some(view) = self.views.get_mut(&tab) {
                     view.scroll_y = view.scroll_y.min(max);
+                    // The window is a different shape, so a view parked inside
+                    // a wrapped line may now be past the end of the file: the
+                    // row is clamped with the line, or the last screenful
+                    // would come back short by however much it was scrolled
+                    // into that line.
+                    if view.scroll_y >= max {
+                        view.scroll_row = view.scroll_row.min(max_row);
+                    }
                 }
             }
             Action::HighlightWindow { doc, first, last } => {
@@ -4805,6 +4841,9 @@ impl AppState {
             picked: first.picked,
             tab_scroll: first.tab_scroll,
             places: first.places,
+            // The first window's, at the top level like the rest of its shape.
+            // `main` reads this one before there is a window to ask.
+            geometry: first.geometry,
         }
     }
 
@@ -4970,6 +5009,11 @@ impl AppState {
                 Some((doc.path.clone()?, doc.line_of(pos)))
             }),
             tab_scroll: win.tab_scroll,
+            // Where it was and how big — what the window is *built* with next
+            // start, which is why it is read every frame rather than asked for
+            // here: by the time the editor is exiting there is no window left
+            // to ask.
+            geometry: win.geometry,
         }
     }
 
@@ -5113,6 +5157,7 @@ impl AppState {
                 picked: session.picked,
                 tab_scroll: session.tab_scroll,
                 places: session.places,
+                geometry: session.geometry,
                 // The first window is `settings.json` and `theme.json`, which
                 // have already been read: it never carries any of its own.
                 settings: Default::default(),
@@ -5126,6 +5171,13 @@ impl AppState {
             // follows `settings.json` as it stands *now* — including whatever
             // was hand-edited since.
             let id = self.open_window();
+            // Where it goes and how big it comes back, given to it before it
+            // is ever drawn: the frame loop builds a second window's viewport
+            // from this, once, and the live rectangle is read back into
+            // `geometry` from the frame after that.
+            if let Some(win) = self.windows.iter_mut().find(|w| w.id == id) {
+                win.placed = Some(window.geometry);
+            }
             let settings =
                 crate::user::settings::with_overrides(&self.defaults, &window.settings);
             let metrics =
@@ -5146,6 +5198,11 @@ impl AppState {
         }
         for (id, window) in restoring {
             self.window = id;
+            // Where it was and how big, before the frame loop reads the live
+            // rectangle back over it: a window that comes back *maximized* is
+            // never asked what it un-maximizes to, so without this the shape
+            // the user made would be lost by the first exit after it.
+            self.win_mut().geometry = window.geometry;
             self.win_mut().pending_active = window.active;
             // What it had shut, so the first thing you do in the morning can
             // be undoing the last thing you did last night. Not checked
@@ -9566,6 +9623,89 @@ impl AppState {
                 redo: undo::tail(document.history.ahead(), undo::MAX_DOC_BYTES).to_vec(),
             },
         );
+    }
+
+    /// Where this view lands `dy` rows from where it is: the line, and the row
+    /// inside it. The walk is the widget's — the same function that draws the
+    /// wrapping does the counting — so a scroll the widget asked for and the
+    /// scroll applied here cannot disagree.
+    fn stepped(&self, tab: TabId, dy: f32) -> (f32, usize) {
+        let Some(view) = self.views.get(&tab) else {
+            return (0.0, 0);
+        };
+        let Some(doc) = self.docs.get(view.doc) else {
+            return (view.scroll_y + dy, 0);
+        };
+        crate::tabs::editor::step_rows(
+            doc,
+            &view.folds,
+            self.settings().tab_width,
+            // The width the widget last laid this view out at, and only while
+            // it wraps: with wrap off a line is a row and this is addition.
+            (view.word_wrap && view.cols > 0).then_some(view.cols),
+            (view.scroll_y, view.scroll_row),
+            dy,
+        )
+    }
+
+    /// And how far into that line, for a view that wraps: the row of it the
+    /// scroll stops on.
+    ///
+    /// Without wrapping there is nothing to answer — a line is one row — and
+    /// `max_scroll_line` is the whole of where scrolling stops. Wrapped, the
+    /// line it stops on may be worth a screenful on its own, and stopping at
+    /// the *top* of it would leave the end of the file below the bottom edge
+    /// with no scroll able to reach it.
+    ///
+    /// Costs the rows between that line and the end of the file, which is a
+    /// window's worth and the one line straddling the top of it — the walk
+    /// stops the moment it has counted past what fits, so it is never the
+    /// length of the document.
+    fn max_scroll_row(&self, tab: TabId, max_line: f32) -> usize {
+        let Some(view) = self.views.get(&tab) else {
+            return 0;
+        };
+        let Some(doc) = self.docs.get(view.doc) else {
+            return 0;
+        };
+        // The width the widget last wrapped at. A view that has never been
+        // drawn has no width and therefore no rows to be inside of.
+        if !view.word_wrap || view.cols == 0 {
+            return 0;
+        }
+        let tab_width = self.settings().tab_width;
+        let rows_of = |visible: usize| {
+            crate::tabs::editor::wrap_ranges(
+                doc,
+                tab_width,
+                view.cols,
+                view.folds.to_doc(visible),
+            )
+            .len()
+            .max(1)
+        };
+        let last = view.folds.visible_lines(doc.len_lines()).saturating_sub(1);
+        let here = (max_line.max(0.0) as usize).min(last);
+        // Scrolling past the end is the last *row* at the top, exactly as it
+        // is the last line at the top without wrapping.
+        let ceiling = rows_of(here).saturating_sub(1);
+        if self.settings().scroll_past_end && !self.is_popup(tab) {
+            return ceiling;
+        }
+        let fits = view.rows.max(1);
+        let mut rows = 0usize;
+        let mut line = here;
+        loop {
+            rows += rows_of(line);
+            // Everything past this point is rows the clamp below throws away
+            // anyway, so the walk stops rather than counting the rest of a
+            // very long line it already knows the answer for.
+            if line >= last || rows >= fits + ceiling {
+                break;
+            }
+            line += 1;
+        }
+        rows.saturating_sub(fits).min(ceiling)
     }
 
     /// The furthest first-line a view may scroll to.
@@ -19222,6 +19362,81 @@ mod tests {
         );
     }
 
+    /// A wheel notch is worth rows, and with wrap on a line is several of
+    /// them: scrolling a wrapped view walks into a line rather than jumping
+    /// over the whole of it.
+    #[test]
+    fn a_wrapped_view_scrolls_by_the_row() {
+        let (workers, _rx) = Workers::new();
+        let w = workers;
+        let mut state = AppState::default();
+        // Ten lines, each of them four rows wide at the width below.
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/tmp/does-not-need-to-exist.md")),
+            Rope::from_str(&"abcdefgh
+".repeat(10)),
+        ));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        {
+            let view = state.views.get_mut(&tab).unwrap();
+            view.word_wrap = true;
+            // What the widget reports once it has laid the view out: two
+            // columns of text and four rows of window, so every line is four
+            // rows and the view holds one of them.
+            view.cols = 2;
+            view.rows = 4;
+            view.tail = 9.0;
+        }
+        // Three rows down is still inside the first line — which is the whole
+        // of the complaint this answers: it used to be three lines down.
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 3.0 }, &w);
+        assert_eq!(
+            (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
+            (0.0, 3),
+            "three rows into the first line, not three lines down"
+        );
+        // One more crosses into the next line, at its first row.
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 1.0 }, &w);
+        assert_eq!(
+            (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
+            (1.0, 0)
+        );
+        // And back up by the same rows, to exactly where it started.
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: -4.0 }, &w);
+        assert_eq!(
+            (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
+            (0.0, 0)
+        );
+        // A scroll aimed at a line — the rail, a jump, the caret — starts at
+        // the top of it, whatever row the view was parked on.
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 2.0 }, &w);
+        assert_eq!(state.views[&tab].scroll_row, 2);
+        state.apply(Action::ScrollTo { tab, y: 5.0, x: 0.0, follow: false }, &w);
+        assert_eq!(
+            (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
+            (5.0, 0)
+        );
+        // Scrolling past the end is the last row at the *top*, exactly as it
+        // is the last line at the top without wrapping. The trailing newline
+        // makes an eleventh line, one row long, and that row is where it ends.
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 500.0 }, &w);
+        assert_eq!(
+            (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
+            (10.0, 0)
+        );
+        // With it off, the end of the file is the last row at the *bottom* —
+        // which is a row inside the last long line rather than the top of it,
+        // and reaching it is what a scroll counted in lines could not do.
+        state.settings_mut().scroll_past_end = false;
+        state.apply(Action::Scroll { tab, dx: 0.0, dy: 500.0 }, &w);
+        assert_eq!(
+            (state.views[&tab].scroll_y, state.views[&tab].scroll_row),
+            (9.0, 1),
+            "the last four rows are the last line's, from its second"
+        );
+    }
+
     /// A scroll that does not scroll leaves the report alone.
     ///
     /// Every click asks the view to follow the caret, and the view answers
@@ -21895,6 +22110,49 @@ mod tests {
         // The file is the first window's, not whichever one was last touched.
         assert_eq!(state.file_settings().sidebar_side, Side::Left);
         assert_eq!(state.file_settings().font_size, 14.0);
+    }
+
+    /// How big a window was and where it sat comes back with it — for the
+    /// first window, which is what `main` builds the viewport from, and for
+    /// every other one, which the frame loop builds as it draws them.
+    ///
+    /// The *restored* size, not the maximized one: a window remembered at the
+    /// size of the screen is a window that un-maximizes to the size of the
+    /// screen, which is a shape nobody chose.
+    #[test]
+    fn a_window_comes_back_the_size_it_was() {
+        use crate::user::session::Geometry;
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let first = state.windows[0].id;
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+
+        let one = Geometry { x: 20.0, y: 40.0, w: 900.0, h: 700.0, maximized: false };
+        // The second one was left filling the screen, and what it un-maximizes
+        // to is remembered beside that rather than instead of it.
+        let two = Geometry { x: -1200.0, y: 0.0, w: 640.0, h: 480.0, maximized: true };
+        state.apply(Action::WindowGeometry(first, one), &w);
+        state.apply(Action::WindowGeometry(second, two), &w);
+
+        let session = state.session();
+        assert_eq!(session.geometry, one);
+        assert_eq!(session.windows[0].geometry, two);
+
+        let mut back = AppState::default();
+        back.restore_session(session, &w);
+        assert_eq!(back.windows[0].geometry, one);
+        assert_eq!(back.windows[1].geometry, two);
+        // The second window is *built* with it — the first one was already
+        // built by `main`, from the same field, before there was a window to
+        // ask. A position on the monitor to the left is an ordinary position.
+        assert_eq!(back.windows[1].placed, Some(two));
+        assert_eq!(two.size(), Some([640.0, 480.0]));
+        assert_eq!(two.pos(), Some([-1200.0, 0.0]));
+        // A session that never had any — a first ever start, or a hand-edited
+        // file — says nothing rather than a window one point across.
+        assert_eq!(Geometry::default().size(), None);
+        assert_eq!(Geometry::default().pos(), None);
     }
 
     /// And it survives a restart: a window that moved its sidebar off the side

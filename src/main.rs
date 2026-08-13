@@ -38,11 +38,18 @@ fn main() -> eframe::Result<()> {
 
     let settings = user::settings::Settings::load();
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1400.0, 880.0])
+    // And the session, here rather than in `App::new`, for one field of it:
+    // how big the window was and where. A window is *built* with its size, so
+    // that answer is needed before there is a window to ask — read once and
+    // handed on, so the file is not read twice on the way up.
+    let session = user::session::Session::load();
+    let geometry = session.as_ref().map(|s| s.geometry).unwrap_or_default();
+
+    let mut viewport = egui::ViewportBuilder::default()
+            .with_inner_size(geometry.size().unwrap_or([1400.0, 880.0]))
+            .with_maximized(geometry.maximized)
             .with_min_inner_size([700.0, 420.0])
-            .with_title("text-editor")
+            .with_title(crate::state::window::NAME)
             // No title bar by default: the tab strip is one. It carries the
             // window's close button and the blank end of it drags the window,
             // which is the whole of what a title bar does — and a second bar
@@ -51,14 +58,22 @@ fn main() -> eframe::Result<()> {
             .with_decorations(settings.window_decorations)
             // The launcher's icon and the window's are one file, so the task
             // switcher shows what the desktop entry showed.
-            .with_icon(ui::icon::app_icon()),
+            .with_icon(ui::icon::app_icon());
+    // Where it was, when the platform is one that says. Left off entirely
+    // rather than passed a placeholder: an unset position is the window
+    // manager placing the window, which is what a first ever start wants.
+    if let Some(pos) = geometry.pos() {
+        viewport = viewport.with_position(pos);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
         event_loop_builder: display_server(settings.display_server.as_deref()),
         ..Default::default()
     };
     let result = eframe::run_native(
         "text-editor",
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, session)))),
     );
 
     // A preference changed that is answered when a window is *made* — the

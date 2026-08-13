@@ -50,7 +50,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    /// `session` is what `main` read on its way to building the window — it
+    /// needed the size out of it before there was a window at all, and reading
+    /// the file a second time here would be one read of the disk per start for
+    /// an answer already in hand.
+    pub fn new(cc: &eframe::CreationContext<'_>, session: Option<Session>) -> Self {
         let (workers, inbox) = Workers::new();
         // A worker reply is only seen by a frame, so a worker reply has to be
         // able to cause one.
@@ -105,12 +109,20 @@ impl App {
         let explicit_root = args.iter().find(|p| p.is_dir()).cloned();
 
         // Arguments beat the session: asking for something specific should not
-        // also drag along whatever happened to be open last time.
-        let session = if explicit_root.is_none() && files.is_empty() {
-            Session::load()
-        } else {
-            None
-        };
+        // also drag along whatever happened to be open last time. The window
+        // was still *built* with the size the session remembered — that is a
+        // fact about the window, not about what was open in it, and `main` has
+        // already used it.
+        // The size and place the window was built with, whether or not the
+        // rest of the session is wanted: it is already on the screen, and a
+        // window that starts maximized is never asked what it un-maximizes to,
+        // so the remembered shape has to be in hand before the first exit.
+        if let Some(geometry) = session.as_ref().map(|s| s.geometry) {
+            let first = app.state.windows()[0].id;
+            app.state
+                .apply(Action::WindowGeometry(first, geometry), &app.workers);
+        }
+        let session = session.filter(|_| explicit_root.is_none() && files.is_empty());
 
         if let Some(session) = session {
             // Nothing was open at all — not even an unsaved buffer, which is
@@ -206,7 +218,7 @@ fn unescape(text: &str) -> Option<String> {
 /// task switcher.
 fn window_title(state: &AppState, id: WindowId) -> String {
     let Some(win) = state.win_by(id) else {
-        return "text-editor".to_string();
+        return crate::state::window::NAME.to_string();
     };
     // What the tab calls itself, not what its document is called: an untitled
     // buffer has a name too, and a window showing one that said only the
@@ -438,6 +450,55 @@ fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: 
     }
 }
 
+/// Read where this window is and how big, and say so when it moved.
+///
+/// Every frame, because there is no event for "the user finished dragging the
+/// window" and the editor has to know the answer at exit — when there is no
+/// window left to ask. It costs one comparison on a still frame: the action is
+/// pushed only when the rectangle is not the one the state already holds, so
+/// nothing repaints because a window sat where it was.
+///
+/// The size recorded is the *restored* one. While the window is maximized or
+/// filling the screen its rectangle is the screen's, and writing that down
+/// would be a window that un-maximizes to the size of the screen next start —
+/// so those two only move the flag, and the shape the user made is left where
+/// it was.
+///
+/// Wayland reports neither rectangle (it tells no client where it is), so
+/// there this leaves the geometry at whatever the session brought back and the
+/// compositor places the window as it sees fit.
+fn geometry(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: WindowId) {
+    let (outer, inner, maximized, fullscreen) = ctx.input(|i| {
+        let vp = i.viewport();
+        (
+            vp.outer_rect,
+            vp.inner_rect,
+            vp.maximized.unwrap_or(false),
+            vp.fullscreen.unwrap_or(false),
+        )
+    });
+    let Some(win) = state.win_by(id) else { return };
+    let mut geometry = win.geometry;
+    geometry.maximized = maximized;
+    if !maximized && !fullscreen {
+        // The position is the *outer* rectangle's, which is where the window
+        // manager put the frame; the size is the *inner* one, which is what a
+        // builder is given. Asking for the outer size back would grow the
+        // window by its decorations on every restart.
+        if let Some(outer) = outer {
+            geometry.x = outer.min.x;
+            geometry.y = outer.min.y;
+        }
+        if let Some(inner) = inner {
+            geometry.w = inner.width();
+            geometry.h = inner.height();
+        }
+    }
+    if geometry != win.geometry {
+        state.apply(Action::WindowGeometry(id, geometry), workers);
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -497,6 +558,7 @@ impl eframe::App for App {
         claim_drop(&ctx, state, workers, windows[0]);
         pointer(&ctx, state);
         title(&ctx, egui::ViewportId::ROOT, state, windows[0]);
+        geometry(&ctx, state, workers, windows[0]);
 
         // The rest are viewports of this one — real OS windows that share every
         // document, which is the only arrangement in which a file can be open
@@ -505,8 +567,16 @@ impl eframe::App for App {
         // have to own its copy, and a copy is the thing we are avoiding.
         for &id in &windows[1..] {
             let viewport = egui::ViewportId::from_hash_of(id.0);
-            let builder = egui::ViewportBuilder::default()
-                .with_inner_size([1100.0, 760.0])
+            // Where a session says this window was, or the size a new one
+            // opens at. `placed` never changes once the window exists — this
+            // builder is rebuilt every frame, and a position in it that
+            // followed the window would shove it back the moment it was
+            // dragged, while one that changed to where it *is* would be a
+            // command sent every frame of the drag.
+            let placed = state.win_by(id).and_then(|win| win.placed);
+            let mut builder = egui::ViewportBuilder::default()
+                .with_inner_size(placed.and_then(|g| g.size()).unwrap_or([1100.0, 760.0]))
+                .with_maximized(placed.is_some_and(|g| g.maximized))
                 .with_min_inner_size([700.0, 420.0])
                 .with_title(window_title(state, id))
                 // Whatever the first window wears, so a second one is the same
@@ -515,6 +585,9 @@ impl eframe::App for App {
                 // window can change for itself anyway.
                 .with_decorations(state.file_settings().window_decorations)
                 .with_icon(ui::icon::app_icon());
+            if let Some(pos) = placed.and_then(|g| g.pos()) {
+                builder = builder.with_position(pos);
+            }
             ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
                 state.apply(Action::FocusWindow(id), workers);
                 dress(ctx, state, applied_scheme);
@@ -540,6 +613,7 @@ impl eframe::App for App {
                 claim_drop(ctx, state, workers, id);
                 pointer(ctx, state);
                 title(ctx, viewport, state, id);
+                geometry(ctx, state, workers, id);
             });
         }
 

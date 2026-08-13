@@ -404,6 +404,10 @@ fn draw(
     let first_row = view.scroll_y.floor().max(0.0) as usize;
     let first_line = folds.to_doc(first_row);
     let frac = view.scroll_y - first_row as f32;
+    // And how far into that line: rows of it above the top edge, which only a
+    // wrapped view can have. A view that stopped wrapping keeps the line and
+    // drops the rest, since without wrapping a line is one row.
+    let skip_rows = if view.word_wrap { view.scroll_row } else { 0 };
     // Wrapped text has nowhere to go sideways, so it always starts at the
     // gutter regardless of what `scroll_x` last was.
     let scroll_x = if view.word_wrap { 0.0 } else { view.scroll_x };
@@ -573,6 +577,7 @@ fn draw(
         folds,
         state.settings().tab_width,
         first_line,
+        skip_rows,
         visible_rows,
         wrap,
         state.settings().show_whitespace,
@@ -1629,7 +1634,17 @@ fn draw(
         let whole = |v: f32| if v > 0.0 { v.ceil() } else { v.floor() };
         if state.settings().smooth_scrolling {
             let max_x = hrail.as_ref().map(|h| h.max_scroll).unwrap_or(0.0);
-            actions.extend(glide(ui, tab, view, (dx, dy), (max_x, max_scroll)));
+            actions.extend(glide(
+                ui,
+                tab,
+                view,
+                doc,
+                folds,
+                state.settings().tab_width,
+                wrap,
+                (dx, dy),
+                (max_x, max_scroll),
+            ));
         } else if dx != 0.0 || dy != 0.0 {
             actions.push(Action::Scroll {
                 tab,
@@ -3214,11 +3229,17 @@ impl Layout {
     /// follows it is what the view is not hiding: a fold's head is laid out and
     /// the walk resumes past its last line, so the rows are the rows on screen
     /// and nothing below a collapsed block is read at all.
+    /// `skip` is how many rows of that first line are above the top edge —
+    /// what wrapping alone can have, and the only thing here that is about
+    /// where the view is rather than what is in it. The line is still laid out
+    /// whole (one line's work, which the row it is showing costs anyway); what
+    /// is dropped is the rows of it nobody can see.
     fn visible(
         doc: &Document,
         folds: &Folds,
         tab_width: usize,
         first_line: usize,
+        skip: usize,
         max_rows: usize,
         wrap: Option<usize>,
         whitespace: bool,
@@ -3239,6 +3260,13 @@ impl Layout {
                 None => vec![(0, n)],
             };
             let index = layout.lines.len();
+            // Only the first line has rows above the top edge, and a `skip`
+            // past its last row is a line that has been edited shorter since
+            // the scroll was taken — the last row of it, never nothing.
+            let skip = match index {
+                0 => skip.min(ranges.len().saturating_sub(1)),
+                _ => 0,
+            };
             layout.lines.push(LineLayout {
                 line,
                 start,
@@ -3248,7 +3276,7 @@ impl Layout {
                 marks,
                 folded: folds.fold_at(line),
             });
-            for range in ranges {
+            for range in ranges.into_iter().skip(skip) {
                 if layout.rows.len() >= max_rows {
                     break;
                 }
@@ -3480,6 +3508,79 @@ fn first_line_showing(
         visible -= 1;
     }
     visible
+}
+
+/// Move a view `dy` rows from where it is, as the line it lands on and the row
+/// inside that line.
+///
+/// The unit a scroll counts in is the *row*: what one notch of the wheel moves
+/// is one line of text as it is drawn, and a line wrapped to five rows is five
+/// of them. Without wrapping the two are the same thing and this is addition;
+/// with it, the rows have to be counted line by line, which is why it takes
+/// the document.
+///
+/// `from` is `(line, row)` — the line in the numbering the folds leave, its
+/// fraction being what the top row is scrolled up by, and how many rows of it
+/// are above the top edge. The answer is the same pair, and the fraction rides
+/// along untouched: a smooth scroll is a distance, not a place.
+///
+/// Costs the rows it travels and nothing else: a wheel notch is three, a page
+/// is a window, and the lines those rows fall in are laid out one at a time
+/// and dropped. It is the widget that steps the view and the state that
+/// applies the step, so both call this and they cannot disagree about where a
+/// scroll lands.
+///
+/// It stops at the first line and at the last: how far *down* a view may go is
+/// the caller's — the widget measures it, the state clamps with it — and is
+/// not a question about rows.
+pub fn step_rows(
+    doc: &Document,
+    folds: &Folds,
+    tab_width: usize,
+    wrap: Option<usize>,
+    from: (f32, usize),
+    dy: f32,
+) -> (f32, usize) {
+    let (scroll_y, scroll_row) = from;
+    let Some(width) = wrap.map(|w| w.max(1)) else {
+        return ((scroll_y + dy).max(0.0), 0);
+    };
+    let visible_last = folds
+        .visible_lines(doc.len_lines())
+        .saturating_sub(1);
+    let mut line = (scroll_y.max(0.0).floor() as usize).min(visible_last);
+    let frac = scroll_y.max(0.0).fract();
+    let rows_of = |visible: usize| {
+        line_rows(doc, tab_width, width, folds.to_doc(visible), None).max(1)
+    };
+    // Where the top of the view is, in rows below the top of the line it is
+    // in, plus where it is going. Walked a line at a time from there, because
+    // how many rows a line is worth is a question about that line.
+    let mut at = scroll_row as f32 + frac + dy;
+    loop {
+        let rows = rows_of(line) as f32;
+        if at >= rows {
+            if line >= visible_last {
+                // The last line of the file, and nothing below it: the view
+                // stops with its last row at the top. Whether it may go even
+                // that far is the caller's clamp, not this walk's.
+                at = at.min(rows - 1.0);
+                break;
+            }
+            at -= rows;
+            line += 1;
+        } else if at < 0.0 {
+            if line == 0 {
+                at = 0.0;
+                break;
+            }
+            line -= 1;
+            at += rows_of(line) as f32;
+        } else {
+            break;
+        }
+    }
+    (line as f32 + at.fract(), at.floor().max(0.0) as usize)
 }
 
 /// The character ranges of the visual rows one line wraps to at `width`,
@@ -3876,24 +3977,36 @@ fn draw_minimap(
     painter.rect_filled(rail.thumb, 0.0, theme.accent.gamma_multiply(MAP_VIEWPORT));
 }
 
-/// Where the wheel is taking this view, while it is still on its way there.
+/// How far the wheel still has to take this view, while it is on its way.
 ///
-/// Smooth scrolling is a *target* and a frame-by-frame walk toward it, and the
-/// target lives in egui's transient memory rather than in the view — like the
-/// rail's grab offset, it is a property of the gesture and not of the
+/// Smooth scrolling is a *distance left to travel* and a frame-by-frame walk
+/// through it, kept in egui's transient memory rather than in the view — like
+/// the rail's grab offset, it is a property of the gesture and not of the
 /// document. `scroll_y` stays exactly what is on screen at every frame, so
 /// nothing derived from it can be a frame out of date.
 ///
+/// A distance rather than a destination because of wrapping: what a wheel
+/// notch is worth is three *rows*, and where three rows from here lands is a
+/// question about the lines in between. So each frame asks for a step of that
+/// distance and works out where it will land — with `step_rows`, which is what
+/// the state will use to apply it — and the next frame checks the view is
+/// where this glide left it.
+///
 /// It ends by itself whenever anything else moves the view — a caret to
 /// follow, the rail, a jump — because the position it left behind is no longer
-/// the one on screen and a target that no longer describes this view is
-/// dropped rather than fought with.
+/// the one on screen, and a glide that no longer describes this view is
+/// dropped rather than fought with. Reaching either end of the document ends
+/// it too: the step lands where the view already is, and there is nothing left
+/// for another frame to draw.
 #[derive(Clone, Copy)]
 struct Glide {
-    to: Vec2,
-    /// What we asked for last frame: the view still being there is what says
-    /// this glide is still the thing moving it.
+    /// Columns and rows still to travel.
+    left: Vec2,
+    /// Where the last step put the view — its scroll, and the row inside the
+    /// line it is parked in. The view still being there is what says this
+    /// glide is still the thing moving it.
     at: Vec2,
+    row: usize,
 }
 
 /// How long the glide takes to cover most of the distance, in seconds. Short
@@ -3901,10 +4014,15 @@ struct Glide {
 /// deciding when to arrive.
 const GLIDE_TAU: f32 = 0.06;
 
+#[allow(clippy::too_many_arguments)]
 fn glide(
     ui: &egui::Ui,
     tab: TabId,
     view: &EditorView,
+    doc: &Document,
+    folds: &Folds,
+    tab_width: usize,
+    wrap: Option<usize>,
     (dx, dy): (f32, f32),
     (max_x, max_y): (f32, f32),
 ) -> Option<Action> {
@@ -3912,37 +4030,43 @@ fn glide(
     let here = Vec2::new(view.scroll_x, view.scroll_y);
     let mut glide = ui
         .data(|d| d.get_temp::<Glide>(id))
-        .filter(|g| (g.at - here).length() < 0.001);
+        .filter(|g| (g.at - here).length() < 0.001 && g.row == view.scroll_row);
     if dx != 0.0 || dy != 0.0 {
-        let from = glide.map(|g| g.to).unwrap_or(here);
-        glide = Some(Glide {
-            to: Vec2::new(
-                (from.x + dx).clamp(0.0, max_x.max(0.0)),
-                (from.y + dy).clamp(0.0, max_y.max(0.0)),
-            ),
-            at: here,
-        });
+        let mut left = glide.map(|g| g.left).unwrap_or(Vec2::ZERO) + Vec2::new(dx, dy);
+        // Never further than there is to go: sideways the widget knows where
+        // the text ends, and down the line count is the bound a wrapped view
+        // shares — how far into its last line it may go is the state's clamp,
+        // and reaching it ends the glide the way the top of the file does.
+        left.x = (here.x + left.x).clamp(0.0, max_x.max(0.0)) - here.x;
+        left.y = (here.y + left.y).clamp(0.0, max_y.max(0.0)) - here.y;
+        glide = Some(Glide { left, at: here, row: view.scroll_row });
     }
     let glide = glide?;
     // Exponential, so the step is proportional to what is left: it starts at
     // the speed of the notch and settles rather than stopping dead. Framerate
     // independent, because the wall clock is what the eye is watching.
     let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
-    let step = 1.0 - (-dt / GLIDE_TAU).exp();
-    let mut next = here + (glide.to - here) * step;
+    let ease = 1.0 - (-dt / GLIDE_TAU).exp();
+    let mut step = glide.left * ease;
     // Inside a hundredth of a row is arrived: the remainder would be frames
     // spent redrawing the same pixels.
-    if (glide.to - next).length() < 0.01 {
-        next = glide.to;
+    if (glide.left - step).length() < 0.01 {
+        step = glide.left;
     }
-    if next == here {
+    // Where that step lands — the same walk the state will do when it applies
+    // it, so the check at the top of the next frame is comparing against the
+    // place this glide actually asked for.
+    let (mut y, row) = step_rows(doc, folds, tab_width, wrap, (view.scroll_y, view.scroll_row), step.y);
+    y = y.clamp(0.0, max_y.max(0.0));
+    let next = Vec2::new((view.scroll_x + step.x).max(0.0), y);
+    if next == here && row == view.scroll_row {
         ui.data_mut(|d| d.remove::<Glide>(id));
         return None;
     }
-    ui.data_mut(|d| d.insert_temp(id, Glide { to: glide.to, at: next }));
+    ui.data_mut(|d| d.insert_temp(id, Glide { left: glide.left - step, at: next, row }));
     // The text is still on its way, so there is another frame to draw.
     ui.ctx().request_repaint();
-    Some(Action::ScrollTo { tab, y: next.y, x: next.x, follow: false })
+    Some(Action::Scroll { tab, dx: step.x, dy: step.y })
 }
 
 /// Dragging the rail. The grab offset — where inside the thumb the pointer
@@ -4400,7 +4524,7 @@ mod tests {
         let folds = folded_at(&doc, &[1]);
         assert_eq!(folds.visible_lines(doc.len_lines()), doc.len_lines() - 2);
 
-        let layout = Layout::visible(&doc, &folds, 4, 0, 6, None, false);
+        let layout = Layout::visible(&doc, &folds, 4, 0, 0, 6, None, false);
         let lines: Vec<usize> = layout
             .rows
             .iter()
@@ -4424,7 +4548,7 @@ mod tests {
         assert_eq!(folds.to_doc(5), 8);
         assert_eq!(folds.to_visible(3), 1, "hidden lines draw at their head");
 
-        let layout = Layout::visible(&doc, &folds, 4, folds.to_doc(2), 4, None, false);
+        let layout = Layout::visible(&doc, &folds, 4, folds.to_doc(2), 0, 4, None, false);
         let lines: Vec<usize> = layout
             .rows
             .iter()
@@ -4442,7 +4566,7 @@ mod tests {
         let doc = folded_doc();
         let folds = folded_at(&doc, &[1]);
         let m = metrics(0, 0.0);
-        let layout = Layout::visible(&doc, &folds, 4, 0, 8, None, false);
+        let layout = Layout::visible(&doc, &folds, 4, 0, 0, 8, None, false);
 
         // Third row down is line 4 — the `}` that closed the folded block.
         let y = m.rect.top() + m.row_h * 2.5;
@@ -4467,7 +4591,7 @@ mod tests {
         let doc = folded_doc();
         let folds = folded_at(&doc, &[1]);
         let m = metrics(0, 0.0);
-        let layout = Layout::visible(&doc, &folds, 4, 0, 8, None, false);
+        let layout = Layout::visible(&doc, &folds, 4, 0, 0, 8, None, false);
         let at = doc.line_range(5).0 + 1;
         let (row, x) = layout.caret(&m, at).expect("on screen");
         assert_eq!(row, 3, "two lines hidden above it");
@@ -4531,6 +4655,67 @@ mod tests {
         // And a single line taller than the window is still reachable.
         let long = crate::state::document::Document::new(None, ropey::Rope::from_str("x".repeat(200).as_str()));
         assert_eq!(tail_line(&long, &none, 4, Some(10), 3), 0);
+    }
+
+    /// A wrapped view scrolls by the row, not by the line: three rows into a
+    /// document of two-row lines is the second row of the second line, and the
+    /// walk back arrives where it started.
+    #[test]
+    fn a_wrapped_scroll_counts_rows_and_lands_inside_a_line() {
+        let doc = crate::state::document::Document::new(
+            None,
+            ropey::Rope::from_str("aaaa
+bbbb
+cccc
+dddd
+eeee"),
+        );
+        let none = Folds::default();
+        let wrap = Some(2);
+        // Every line is two rows at this width. Three rows down from the top
+        // is the line after next, one row into it.
+        assert_eq!(step_rows(&doc, &none, 4, wrap, (0.0, 0), 3.0), (1.0, 1));
+        // And back up again, to exactly where it started.
+        assert_eq!(step_rows(&doc, &none, 4, wrap, (1.0, 1), -3.0), (0.0, 0));
+        // The top of the file is as far up as it goes, whatever is asked for.
+        assert_eq!(step_rows(&doc, &none, 4, wrap, (1.0, 1), -30.0), (0.0, 0));
+        // And the last row of the last line is as far down: how much further
+        // it may go than that is the clamp's, not this walk's.
+        assert_eq!(step_rows(&doc, &none, 4, wrap, (0.0, 0), 30.0), (4.0, 1));
+        // Without wrapping a line is a row, and this is addition — a view that
+        // does not wrap is never inside a line.
+        assert_eq!(step_rows(&doc, &none, 4, None, (0.0, 0), 3.0), (3.0, 0));
+        // A fraction is a distance and rides along: two rows and a half is the
+        // second line's first row, half a row above the top edge — which is
+        // where the fraction lives, beside the line, exactly as it does
+        // without wrapping.
+        assert_eq!(step_rows(&doc, &none, 4, wrap, (0.0, 0), 2.5), (1.5, 0));
+        // And another half of a row from there is into the next row of that
+        // same line.
+        assert_eq!(step_rows(&doc, &none, 4, wrap, (1.5, 0), 0.5), (1.0, 1));
+    }
+
+    /// The rows above the top edge are the ones nobody can see: the layout
+    /// starts at the row the view is parked on, not at the top of its line.
+    #[test]
+    fn a_wrapped_layout_starts_at_the_row_the_view_is_on() {
+        let doc = crate::state::document::Document::new(
+            None,
+            ropey::Rope::from_str("aaaa
+bbbb
+cccc"),
+        );
+        let none = Folds::default();
+        let layout = Layout::visible(&doc, &none, 4, 0, 1, 3, Some(2), false);
+        // Two rows a line, one of them skipped: the first row on screen is the
+        // second half of the first line.
+        assert_eq!(layout.rows[0].range, (2, 4));
+        assert_eq!(layout.lines[layout.rows[0].line].line, 0);
+        assert_eq!(layout.rows.len(), 3, "the window is still filled");
+        // A skip past the end of the line — the line was edited shorter since
+        // the scroll was taken — shows its last row rather than nothing.
+        let layout = Layout::visible(&doc, &none, 4, 0, 9, 3, Some(2), false);
+        assert_eq!(layout.rows[0].range, (2, 4));
     }
 
     /// A layout of plain one-row lines, which is what an unwrapped document

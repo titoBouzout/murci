@@ -364,7 +364,7 @@ impl Default for Settings {
             zoom: 1.0,
             word_wrap: false,
             minimap: true,
-            minimap_scrollbar: true,
+            minimap_scrollbar: false,
             current_line: true,
             show_whitespace: false,
             indent_guides: true,

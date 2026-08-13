@@ -47,6 +47,13 @@ pub enum Pane {
     Sidebar,
 }
 
+/// What the editor calls itself: the title bar, the desktop entry, the icon.
+/// Short for *murciélago* — a bat, which is what the icon is. The crate, the
+/// binary and the folder beside it are still `text-editor`, which is what the
+/// user folder lives next to; this is the name the program wears, not the name
+/// it is installed under.
+pub const NAME: &str = "murci";
+
 pub struct Window {
     pub id: WindowId,
     pub tabs: Vec<Tab>,
@@ -166,6 +173,22 @@ pub struct Window {
     /// then, but the work is not, and "where was I on Friday" is the question
     /// this answers best.
     pub jumps: Trail,
+    /// Where this window is on the desktop and how big it is, as of the last
+    /// frame that could see — the frame loop reads it off the viewport and
+    /// says so only when it changed, so a still frame costs nothing and the
+    /// answer is never a frame stale on the way out.
+    ///
+    /// The size here is the *restored* one: while the window is maximized or
+    /// filling the screen only `maximized` moves, and what it un-maximizes to
+    /// is left alone. Written to `session.json`, and it is what the window is
+    /// built with next start.
+    pub geometry: crate::user::session::Geometry,
+    /// And what it was *built* with, for a window a session brought back: the
+    /// builder of a second window is rebuilt every frame, so this has to be
+    /// the same answer every time or the window would be shoved back where it
+    /// started the moment the user moved it. Set once, when the window is
+    /// restored, and never again — `geometry` above is the live one.
+    pub placed: Option<crate::user::session::Geometry>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -202,6 +225,8 @@ impl Window {
             closed: Vec::new(),
             last_command: None,
             jumps: Trail::default(),
+            geometry: Default::default(),
+            placed: None,
             tab_scroll: 0.0,
         }
     }
@@ -236,10 +261,10 @@ impl Window {
             .and_then(|r| r.file_name())
             .map(|n| n.to_string_lossy().into_owned());
         match (shown, root) {
-            (Some(file), Some(root)) => format!("{file} — {root} — text-editor"),
-            (Some(file), None) => format!("{file} — text-editor"),
-            (None, Some(root)) => format!("{root} — text-editor"),
-            (None, None) => "text-editor".to_string(),
+            (Some(file), Some(root)) => format!("{file} — {root} — {NAME}"),
+            (Some(file), None) => format!("{file} — {NAME}"),
+            (None, Some(root)) => format!("{root} — {NAME}"),
+            (None, None) => NAME.to_string(),
         }
     }
 }

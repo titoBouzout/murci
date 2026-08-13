@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=text-editor
+Name=murci
 GenericName=Code Editor
 Comment=Edit code with syntax highlighting and language servers
 Exec=@BIN@ %F

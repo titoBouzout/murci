@@ -15,7 +15,7 @@
   "minimap": true,
 
   // Whether the plain scrollbar is drawn beside the minimap as well, at the window's edge. A view with no minimap always has the scrollbar: there it is the only thing that says the document is longer than the window.
-  "minimap_scrollbar": true,
+  "minimap_scrollbar": false,
 
   // Band the line each caret is on, and every line a selection reaches into.
   "current_line": true,

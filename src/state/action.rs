@@ -218,6 +218,12 @@ pub enum Action {
     /// is focused, so a worker's reply lands where the user is looking.
     FocusWindow(crate::state::window::WindowId),
     CloseWindow(crate::state::window::WindowId),
+    /// Where a window is on the desktop and how big it is, as the frame loop
+    /// read it off the viewport. Sent only when it changed, since a window
+    /// that is not being moved reports the same rectangle every frame — and it
+    /// is the state, not the window manager, that `session.json` is written
+    /// from on the way out.
+    WindowGeometry(crate::state::window::WindowId, crate::user::session::Geometry),
     /// Hand the window to the window manager to be moved: what dragging blank
     /// tab bar means. There is no title bar to drag — the tab bar is it.
     DragWindow(crate::state::window::WindowId),

@@ -278,6 +278,12 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
         folds.push(r.u64()? as usize);
     }
     let view = ViewSession {
+        // Not the row inside a wrapped line: a place is where in the *file*
+        // you were, and the file is very likely to be wrapped at a different
+        // width the next time it is opened. `session.json` carries it for the
+        // views that were actually on screen, where the width is the one they
+        // were laid out at.
+        scroll_row: 0,
         scroll_y: finite(scroll_y),
         scroll_x: finite(scroll_x),
         carets,
@@ -325,6 +331,7 @@ mod tests {
     fn view(scroll: f32, carets: Vec<(usize, usize)>) -> ViewSession {
         ViewSession {
             scroll_y: scroll,
+            scroll_row: 0,
             scroll_x: 3.5,
             carets,
             word_wrap: Some(true),

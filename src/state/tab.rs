@@ -98,7 +98,22 @@ pub struct EditorView {
     /// primary. `set_carets` is what enforces all four — nothing writes this
     /// field directly, which is why it is private.
     carets: Vec<Caret>,
+    /// Which *line* the view starts at, counted in the lines the folds leave
+    /// visible. Its fraction is what the top row is scrolled up by, in rows,
+    /// which is how a smooth scroll lands between two of them.
     pub scroll_y: f32,
+    /// And how many rows of that line are above the top edge — the part of a
+    /// scroll that only wrapping can have. Zero unless this view wraps: with
+    /// wrap off a line *is* a row, and there is nothing inside one to be
+    /// scrolled past.
+    ///
+    /// Beside `scroll_y` rather than folded into it because they are two
+    /// different questions and only one of them is answerable without the
+    /// text: which line, which the folds settle, and how far into it, which
+    /// needs the width the widget wraps at. Clamped where it is painted, so a
+    /// line that has since been edited shorter cannot leave the view showing
+    /// rows the line no longer has.
+    pub scroll_row: usize,
     pub scroll_x: f32,
     /// Whole rows of text the view showed last frame. Zero until it has been
     /// drawn once — a view that has never been on screen has no height.
@@ -169,6 +184,7 @@ impl EditorView {
             doc,
             carets: vec![Caret::at(0)],
             scroll_y: 0.0,
+            scroll_row: 0,
             scroll_x: 0.0,
             rows: 0,
             tail: -1.0,
@@ -191,6 +207,7 @@ impl EditorView {
     pub fn session(&self) -> crate::user::session::ViewSession {
         crate::user::session::ViewSession {
             scroll_y: self.scroll_y,
+            scroll_row: self.scroll_row,
             scroll_x: self.scroll_x,
             carets: self
                 .carets
@@ -234,6 +251,7 @@ impl EditorView {
                 .set_heads(&doc.text, doc.version, tab_width, &heads);
         }
         self.scroll_y = session.scroll_y.max(0.0);
+        self.scroll_row = session.scroll_row;
         self.scroll_x = session.scroll_x.max(0.0);
         if let Some(wrap) = session.word_wrap {
             self.word_wrap = wrap;

@@ -1,16 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
   <rect width="64" height="64" rx="14" fill="#5460e6"/>
-  <rect x="9" y="11" width="46" height="48" rx="8" fill="#414ecb"/>
-  <rect x="6" y="7" width="52" height="50" rx="8" fill="#ffffff"/>
-  <rect x="6" y="7" width="52" height="11" rx="8" fill="#eef0f5"/>
-  <rect x="6" y="15" width="52" height="3" fill="#eef0f5"/>
-  <rect x="11" y="11" width="3" height="3" rx="1.5" fill="#a626a4"/>
-  <rect x="16" y="11" width="3" height="3" rx="1.5" fill="#4078f2"/>
-  <rect x="21" y="11" width="3" height="3" rx="1.5" fill="#50a14f"/>
-  <rect x="12" y="24" width="30" height="3" rx="1.5" fill="#a626a4"/>
-  <rect x="12" y="30" width="20" height="3" rx="1.5" fill="#4078f2"/>
-  <rect x="17" y="36" width="27" height="3" rx="1.5" fill="#50a14f"/>
-  <rect x="17" y="42" width="16" height="3" rx="1.5" fill="#c18401"/>
-  <rect x="12" y="48" width="23" height="3" rx="1.5" fill="#0184bc"/>
-  <rect x="48" y="23" width="2" height="29" rx="1" fill="#4078f2"/>
+  <g fill="#23264a">
+    <polygon points="26,11 7,8 11,15 13,12 17,18 19,14 23,20 26,18"/>
+    <polygon points="38,11 57,8 53,15 51,12 47,18 45,14 41,20 38,18"/>
+    <polygon points="27.5,8.5 26.5,1.5 32,7"/>
+    <polygon points="36.5,8.5 37.5,1.5 32,7"/>
+    <ellipse cx="32" cy="14" rx="7.5" ry="6.5"/>
+  </g>
+  <ellipse cx="29.4" cy="13.5" rx="1.7" ry="1.7" fill="#ffd166"/>
+  <ellipse cx="34.6" cy="13.5" rx="1.7" ry="1.7" fill="#ffd166"/>
+  <rect x="11" y="24" width="44" height="36" rx="7" fill="#414ecb"/>
+  <rect x="8" y="21" width="48" height="36" rx="7" fill="#ffffff"/>
+  <rect x="13" y="28" width="26" height="3" rx="1.5" fill="#a626a4"/>
+  <rect x="13" y="34" width="17" height="3" rx="1.5" fill="#4078f2"/>
+  <rect x="18" y="40" width="23" height="3" rx="1.5" fill="#50a14f"/>
+  <rect x="18" y="46" width="14" height="3" rx="1.5" fill="#c18401"/>
+  <rect x="26" y="18" width="4" height="4" rx="1.4" fill="#23264a"/>
+  <rect x="34" y="18" width="4" height="4" rx="1.4" fill="#23264a"/>
 </svg>

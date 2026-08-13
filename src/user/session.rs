@@ -31,6 +31,51 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// Where a window was and how big it was, so it comes back the shape the user
+/// made it rather than the shape the program was compiled with.
+///
+/// The size is always the *restored* one — what the window is when it is not
+/// filling the screen — and `maximized` is kept beside it rather than instead
+/// of it. A window remembered at the size of the screen is a window that
+/// un-maximizes to the size of the screen, which is a shape nobody chose.
+///
+/// In the same logical pixels a `ViewportBuilder` is given, which is what the
+/// window manager deals in: not the editor's zoom, or a restart at a different
+/// zoom would come back a different size.
+///
+/// Wayland answers neither question — it tells nobody where their windows are
+/// and honours no request to be put back — so there this is written as
+/// whatever was last known and simply has no effect. X11 and the rest place
+/// the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Geometry {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub maximized: bool,
+}
+
+impl Geometry {
+    /// The size, when there is one worth using. A window is never zero points
+    /// across, so anything that is not a positive, finite pair is a field that
+    /// was never written or was hand-edited into nonsense.
+    pub fn size(&self) -> Option<[f32; 2]> {
+        (self.w.is_finite() && self.h.is_finite() && self.w >= 1.0 && self.h >= 1.0)
+            .then_some([self.w, self.h])
+    }
+
+    /// And the position, on the same terms. Negative is ordinary — a window
+    /// on the monitor to the left of the primary one — so only the finite
+    /// test applies, and a position past the last monitor is the window
+    /// manager's to clamp, which is what every one of them does.
+    pub fn pos(&self) -> Option<[f32; 2]> {
+        (self.x.is_finite() && self.y.is_finite() && self.size().is_some())
+            .then_some([self.x, self.y])
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
@@ -68,6 +113,11 @@ pub struct Session {
     pub tab_scroll: f32,
     /// The first window's trail; see `WindowSession::places`.
     pub places: Vec<(PathBuf, usize, bool)>,
+    /// Where the first window was and how big; see `WindowSession::geometry`.
+    /// Read before there is a window at all — it is what the first one is
+    /// *built* with — which is why `main` reads the session rather than
+    /// leaving all of it to `App::new`.
+    pub geometry: Geometry,
 }
 
 /// What one window had said for itself: the preferences where it disagreed
@@ -138,6 +188,10 @@ pub struct WindowSession {
     /// non-zero once the tabs no longer fit, and clamped to what fits on the
     /// first frame back — a strip that fits comes back at zero either way.
     pub tab_scroll: f32,
+    /// Where this window was on the desktop and how big it was. Per window
+    /// for the reason everything here is: two windows are two places you are
+    /// working, and one of them is the tall one on the second screen.
+    pub geometry: Geometry,
 }
 
 /// One tab, and what it takes to bring it back.
@@ -213,6 +267,11 @@ pub struct ClosedSession {
 #[serde(default)]
 pub struct ViewSession {
     pub scroll_y: f32,
+    /// How many rows of the top line were above the top edge — only ever
+    /// something with word wrap on, where a line is several rows and a view
+    /// can be parked inside one of them. Without it a wrapped file comes back
+    /// scrolled to the top of whatever line you were halfway down.
+    pub scroll_row: usize,
     pub scroll_x: f32,
     pub carets: Vec<(usize, usize)>,
     /// How this view draws. `None` means "whatever `settings.json` says a new
