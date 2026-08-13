@@ -72,8 +72,8 @@ impl<T> Derived<T> {
     /// drawn.
     ///
     /// It is still *stale*, and everything that guards against staleness still
-    /// applies: `is_stale` is true against any real version, the status line
-    /// says so, and the reply for the current version replaces it.
+    /// applies: `is_stale` is true against any real version, and the reply for
+    /// the current version replaces it.
     pub fn stale(&mut self) {
         self.version = 0;
     }

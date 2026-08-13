@@ -451,15 +451,12 @@ fn lsp(
 
     // Right to left, so these are written in the order they are read: the
     // diagnostics are furthest from the syntax, the server's state nearest it.
-    // Honest signal first: colours on screen predate the newest keystroke.
     //
-    // A divider under it and not between the ones below: what the highlighter
-    // is doing is not the server's business, while the server's state and what
-    // it has complained about are one thing said in two parts.
-    if doc.highlights.is_stale(doc.version) {
-        fact(ui, pad, small("syntax…".into()));
-        divider(ui, pad);
-    }
+    // Nothing here says the highlighter is behind. It is behind for the frame
+    // or two after every keystroke, which is a word that flashes on and off as
+    // fast as somebody types and says nothing they can act on — and the text
+    // it is about is on screen, coloured, the whole time. A signal nobody can
+    // read is not an honest one.
 
     if let Some(items) = doc.diagnostics.get() {
         let errors = items
