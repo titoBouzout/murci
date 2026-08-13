@@ -1789,8 +1789,9 @@ Two things came out of the port that nothing here could have found:
   from one line walked over another's text. Java, TypeScript, Python, Bash and
   Zsh stop crashing it, and their `1`s in the known-failures table turn into
   the numbers those files have always failed (33,243 / 230 / 66 / 285 / 604).
-  The table was recording the crash. The sixth panic is inside the parser and
-  is #657's.
+  The table was recording the crash. The sixth was inside the parser and is
+  #657's — **and it is gone too, with the rest of the fork**: Markdown passes
+  that corpus whole, and a full run has no panic left in it at all.
 
 - [x] **Change 8 — a correction that names its line.** *Ported.* The strongest of the four:
       upstream's positional contract and its "in case multiple cross-line fails
