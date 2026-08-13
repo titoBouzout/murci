@@ -613,6 +613,53 @@ pub struct SyntaxRules {
     /// `#[serde(rename)]` in `vendor/syntect/src/parsing/metadata.rs`, and it is
     /// on the branch of patches this fork owes upstream.
     pub unindented_line: Option<String>,
+    /// Whether an unclosed `(` on a line indents the line after it —
+    /// `indentParens`, a flag rather than a pattern, because no pattern can
+    /// count brackets.
+    ///
+    /// **True for every `source.*` language that does not say otherwise**, and
+    /// false for `text.*`, which is Sublime's answer and not a choice made
+    /// here: its own `Default` package ships a `.tmPreferences` scoped to bare
+    /// `source` carrying `indentParens: true`, and that package is closed —
+    /// it is not in `sublimehq/Packages`, so it is not in `.syntaxes/` and
+    /// cannot be. `rules_for` supplies it, and the probe that measured it is
+    /// `indentation` in `tools/sublime-oracle/`: Rust's `.tmPreferences` is two
+    /// brace patterns and nothing else, and ST indents after `foo(a,` in it
+    /// and not after `x = [1,`. Plain text, which has no metadata at all,
+    /// indents after neither.
+    ///
+    /// Five files turn it off — Go, Perl, Gomod, Shell and Zsh — and every one
+    /// of them has an `increaseIndentPattern` that already says when a paren
+    /// matters, more carefully than counting can: Go's excludes a nested
+    /// `f(g(a),`, and ST leaves that line's successor where it was.
+    pub indent_parens: bool,
+    /// The same for `[` — `indentSquareBrackets`, which Sublime's fallback does
+    /// *not* turn on. C, JSON and Racket ask for it; nine files mention it and
+    /// the other six are turning off something that was already off.
+    pub indent_square_brackets: bool,
+    /// Whether text arriving in a block keeps the indentation it came with
+    /// rather than being reindented line by line — `preserveIndent`.
+    ///
+    /// False unless the language says, which is Sublime's answer again: its
+    /// `Default` package scopes `preserveIndent: true` to `comment`, and the
+    /// twelve files that carry it are block comments and heredocs — places
+    /// where the indentation is content and reindenting it would be a change to
+    /// the file, not to its layout. Read by
+    /// [`SyntaxRules::reindent`], which is what Paste And Indent runs over what
+    /// it pasted; an ordinary paste never reindents anything.
+    ///
+    /// **A scope's answer, given per document.** Ours is resolved from the
+    /// file's own scope alone (see [`sublime::Syntaxes::rules_for`]), so the
+    /// entry a language writes for its heredocs cannot answer for the caret
+    /// being in one. The whole-language answer is the one we can have.
+    pub preserve_indent: bool,
+    /// What a paste into this language does about indentation, when the
+    /// language says at all — `indentOnPaste`, whose only value in Sublime's
+    /// packages is `simple`, and whose only user is Slim, alongside
+    /// `disableIndentCorrections`. A language that asks for `simple` gets the
+    /// block shifted to where the caret is and nothing else recomputed, which
+    /// is what a language whose indentation is its syntax wants.
+    pub indent_on_paste: Option<String>,
 }
 
 /// The two lines the indent of a new line is worked out from.
@@ -723,10 +770,42 @@ impl SyntaxRules {
         if self.is_unindented(line) {
             return false;
         }
+        if self.leaves_bracket_open(line) {
+            return true;
+        }
         [self.increase_indent.as_deref(), self.bracket_indent.as_deref()]
             .into_iter()
             .flatten()
             .any(|pattern| matches_line(pattern, line))
+    }
+
+    /// Does this line leave a bracket open that the language indents for?
+    ///
+    /// The half of Sublime's indentation that is not a pattern: a pattern
+    /// cannot count, so `(` and `[` are flags — [`SyntaxRules::indent_parens`]
+    /// and [`SyntaxRules::indent_square_brackets`] — and the counting is here.
+    /// Net over the whole line, so `f(g(a),` leaves one open and `foo(a);`
+    /// leaves none.
+    ///
+    /// **Nothing here knows what is a string or a comment**, and that is
+    /// Sublime's behaviour rather than a corner cut: measured, ST indents after
+    /// `foo( // why` in Java and in Go. Knowing would mean the caret's scope
+    /// stack, which is the parser's answer and arrives a frame later than the
+    /// keystroke that needs it.
+    fn leaves_bracket_open(&self, line: &str) -> bool {
+        let unclosed = |open: char, close: char| {
+            let mut depth = 0i32;
+            for c in line.chars() {
+                match c {
+                    c if c == open => depth += 1,
+                    c if c == close => depth -= 1,
+                    _ => {}
+                }
+            }
+            depth > 0
+        };
+        (self.indent_parens && unclosed('(', ')'))
+            || (self.indent_square_brackets && unclosed('[', ']'))
     }
 
     /// Is this line outside the language's indentation altogether?
@@ -741,6 +820,128 @@ impl SyntaxRules {
             .is_some_and(|p| matches_line(p, line))
     }
 
+    /// The indentation a block of text takes when it lands in this language —
+    /// what Paste And Indent runs over what it pasted.
+    ///
+    /// Two answers, and the language picks which: with
+    /// [`SyntaxRules::preserve_indent`] — or an `indentOnPaste` of `simple` —
+    /// the block keeps the shape it arrived with and is only *moved*, its own
+    /// outermost line landing at `base`; otherwise every line is worked out
+    /// from the patterns, which is what Sublime's `reindent` does and what its
+    /// own probe measured: a flat Go block comes back as 0, 4, 4, 8, 4, 0.
+    ///
+    /// The first line is left alone either way. It lands where the caret is,
+    /// which is a place the user picked and this has no business moving.
+    ///
+    /// Bounded by the paste, not by the document: nothing here reads a line the
+    /// user did not just hand over.
+    pub fn reindent(&self, block: &str, base: &str, step: &str) -> String {
+        // A line's own indentation, and what it says without it. A blank line
+        // stays blank — trailing whitespace on an empty line is not indentation
+        // and following it down the block would leave it everywhere.
+        let split = |line: &str| -> (String, String) {
+            let content = line.trim_start_matches([' ', '\t']);
+            (
+                line[..line.len() - content.len()].to_string(),
+                content.to_string(),
+            )
+        };
+        // CRLF is the file's business and the caller's: a `\r` at the end of a
+        // line is carried across untouched, so a block copied out of a CRLF
+        // file does not come back with its terminators rewritten.
+        let lines: Vec<&str> = block.split('\n').collect();
+        let preserve = self.preserve_indent || self.indent_on_paste.as_deref() == Some("simple");
+
+        // What every line of the block shares, which is the part that means
+        // "where this text used to live" rather than "how it is laid out".
+        // The first line is excluded: it was copied from after somebody's
+        // caret as often as from the start of a line.
+        let common: Option<String> = preserve
+            .then(|| {
+                lines
+                    .iter()
+                    .skip(1)
+                    .filter(|line| !line.trim().is_empty())
+                    .map(|line| split(line).0)
+                    .reduce(|a, b| {
+                        let keep = a
+                            .chars()
+                            .zip(b.chars())
+                            .take_while(|(x, y)| x == y)
+                            .count();
+                        a[..a
+                            .char_indices()
+                            .nth(keep)
+                            .map(|(at, _)| at)
+                            .unwrap_or(a.len())]
+                            .to_string()
+                    })
+            })
+            .flatten();
+
+        let mut out = String::new();
+        let mut indent = base.to_string();
+        for (n, line) in lines.iter().enumerate() {
+            let (own, content) = split(line);
+            let (content, ending) = match content.strip_suffix('\r') {
+                Some(rest) => (rest.to_string(), "\r"),
+                None => (content, ""),
+            };
+            if n > 0 {
+                out.push('\n');
+            }
+            if content.is_empty() {
+                out.push_str(ending);
+                continue;
+            }
+            // A line the language keeps out of its indentation — a `#define`,
+            // a `template<…>` — is left exactly as it was, and does not move
+            // the indent the lines after it take. That is what "excluded from
+            // the indentation engine" has to mean here as well.
+            if self.is_unindented(&content) {
+                out.push_str(&own);
+                out.push_str(&content);
+                out.push_str(ending);
+                continue;
+            }
+            let here = match (n, preserve) {
+                // Where the caret already is.
+                (0, _) => String::new(),
+                // Moved, not reindented: what this line had beyond what the
+                // whole block had, hung off the caret's indent.
+                (_, true) => {
+                    let extra = common
+                        .as_deref()
+                        .and_then(|common| own.strip_prefix(common))
+                        .unwrap_or(&own);
+                    format!("{base}{extra}")
+                }
+                (_, false) => match self.closes_block(&content) {
+                    true => outdent(&indent, step),
+                    false => indent.clone(),
+                },
+            };
+            out.push_str(&here);
+            out.push_str(&content);
+            out.push_str(ending);
+            // The line after this one, for the arm that works them out. The
+            // first line counts here even though its own indent was left
+            // alone: an opening brace on it opens a block whatever column it
+            // is in.
+            if !preserve {
+                let from = match n {
+                    0 => base.to_string(),
+                    _ => here,
+                };
+                indent = match self.opens_block(&content) {
+                    true => format!("{from}{step}"),
+                    false => from,
+                };
+            }
+        }
+        out
+    }
+
     /// Does `line` close a block — a `}` or an `end` that belongs one step out
     /// of the line above it?
     pub fn closes_block(&self, line: &str) -> bool {
@@ -750,6 +951,19 @@ impl SyntaxRules {
         self.decrease_indent
             .as_deref()
             .is_some_and(|p| matches_line(p, line))
+    }
+}
+
+/// One step back out of `indent`, or nothing when there is nowhere to go.
+///
+/// By what the step *is* rather than by width: a file indented with tabs takes
+/// a tab off, and one indented with four spaces takes four. Anything else at
+/// the end of the indent — the odd space in a block somebody aligned by hand —
+/// is left, because guessing at it is how a reindent eats a column.
+fn outdent(indent: &str, step: &str) -> String {
+    match indent.strip_suffix(step) {
+        Some(shorter) => shorter.to_string(),
+        None => indent.to_string(),
     }
 }
 

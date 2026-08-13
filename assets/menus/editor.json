@@ -2,6 +2,7 @@
   { "caption": "Cut", "command": "cut" },
   { "caption": "Copy", "command": "copy" },
   { "caption": "Paste", "command": "paste" },
+  { "caption": "Paste And Indent", "command": "paste_and_indent" },
   { "caption": "-" },
   { "caption": "Undo", "command": "undo" },
   { "caption": "-" },

@@ -893,6 +893,190 @@ def reference_cases():
     return {"cases": len(cases)}
 
 
+def indentation():
+    """What the *indentation* metadata does, which no other probe here asks.
+
+    Four keys of Sublime's are involved and only one of them is a pattern:
+    `indentParens` and `indentSquareBrackets` are flags about an unclosed
+    bracket at the end of a line, and `preserveIndent` and `indentOnPaste` are
+    about text arriving in a block rather than being typed. The documentation
+    gives each a sentence and never says what the default is, which is the whole
+    question: five files set `indentParens` and nine set `indentSquareBrackets`,
+    always to turn something *off*, so what a language that mentions neither
+    does is the answer that decides what our own default has to be.
+
+    Asked of a real edit rather than of the metadata: an unlisted output panel,
+    the syntax assigned, and the `insert` command with a newline — which is the
+    command a keystroke runs, so the indentation engine answers exactly as it
+    would for somebody typing. `reindent` is the other half, and is what
+    `paste_and_indent` runs over what it pasted; it is asked here directly
+    because the clipboard is the user's and a probe has no business taking it.
+
+    Every panel is destroyed when the report is written, and none is ever shown.
+    """
+    window = sublime.active_window()
+    by_path = {s.path: s for s in sublime.list_syntaxes()}
+    by_name = {}
+    for s in sublime.list_syntaxes():
+        by_name.setdefault(s.name, s)
+
+    def find(want):
+        if want in by_path:
+            return by_path[want]
+        for path, syntax in by_path.items():
+            if path.endswith("/" + want + ".sublime-syntax"):
+                return syntax
+        if want in by_name:
+            return by_name[want]
+        raise KeyError("no syntax for %r" % want)
+
+    # A language per answer we need: Go and Perl turn both flags off, JSON and
+    # C turn square brackets on, Java, Rust and Python mention neither, and
+    # plain text has no metadata at all — which is the floor.
+    langs = {
+        "plain": "Packages/Text/Plain text.tmLanguage",
+        "go": "Go",
+        "json": "JSON",
+        "c": "C",
+        "java": "Java",
+        "rust": "Rust",
+        "python": "Python",
+        "perl": "Perl",
+        "javascript": "JavaScript",
+        "css": "CSS",
+        # Two that ship `.tmPreferences` with comment markers and no
+        # indentation rules at all, against plain text, which ships none: what
+        # the flags default to has to be told apart from whether the engine
+        # runs for this language in the first place.
+        "clojure": "Clojure",
+        "toml": "TOML",
+    }
+    # The line the caret is at the end of when Return is pressed.
+    lines = {
+        "paren": "foo(",
+        "paren_args": "foo(a,",
+        "paren_closed": "foo(a);",
+        "square": "foo[",
+        "square_args": "x = [1,",
+        "square_closed": "x = [1];",
+        "brace": "if (x) {",
+        "nested_paren": "f(g(a),",
+        "paren_trailing_comment": "foo( // why",
+        "plain_word": "hello",
+    }
+    # A flat block, for `reindent`: with the indentation preserved it stays
+    # flat, and without it every line is computed from the patterns. The
+    # difference is the whole meaning of `preserveIndent`.
+    blocks = {
+        "go": "func f() {\nx := 1\nif x > 0 {\ny()\n}\n}\n",
+        "java": "class K {\nvoid f() {\nint x = 1;\n}\n}\n",
+        "rust": "fn f() {\nlet x = 1;\nif x > 0 {\ng();\n}\n}\n",
+        "python": "def f():\nx = 1\nif x:\ng()\n",
+        "c": "void f() {\nint x = 1;\nif (x) {\ng();\n}\n}\n",
+        "plain": "one\ntwo\nthree\n",
+    }
+    # An already-indented block pasted where it does not belong: what a
+    # `paste_and_indent` of somebody else's code looks like.
+    shifted = {
+        "go": "\t\t\tfunc f() {\n\t\t\t\tx := 1\n\t\t\t}\n",
+        "rust": "\t\t\tfn f() {\n\t\t\t\tlet x = 1;\n\t\t\t}\n",
+    }
+    # Lines the patterns say nothing about, one of them indented by hand:
+    # nothing opens a block and nothing closes one, so `preserveIndent` is the
+    # only thing left that can decide whether a reindent leaves it where it is.
+    handmade = {
+        "go": "a := 1\n      b := 2\nc := 3\n",
+        "rust": "let a = 1;\n      let b = 2;\nlet c = 3;\n",
+        "java": "int a = 1;\n      int b = 2;\nint c = 3;\n",
+        "python": "a = 1\n      b = 2\nc = 3\n",
+        "css": "a { color: red; }\n      b { color: blue; }\nc { color: green; }\n",
+    }
+
+    panels = {}
+    made = []
+
+    def panel_for(key, syntax, text):
+        panel = window.create_output_panel("teo_ind_" + key, unlisted=True)
+        made.append("teo_ind_" + key)
+        settings = panel.settings()
+        # Stated rather than inherited: this asks what the *metadata* says, and
+        # a user preference that turns auto indent off or aligns to the bracket
+        # would answer a different question. Spaces and a tab of four so the
+        # answer is a number of columns rather than a mix.
+        settings.set("auto_indent", True)
+        settings.set("smart_indent", True)
+        settings.set("indent_to_bracket", False)
+        settings.set("translate_tabs_to_spaces", True)
+        settings.set("tab_size", 4)
+        settings.set("use_tab_stops", True)
+        panel.set_read_only(False)
+        panel.run_command("append", {"characters": text, "force": True})
+        panel.assign_syntax(syntax)
+        panels[key] = panel
+        return panel
+
+    try:
+        for lang, want in langs.items():
+            syntax = find(want)
+            for case, line in lines.items():
+                panel_for("nl_%s_%s" % (lang, case), syntax, line)
+            if lang in blocks:
+                panel_for("ri_%s" % lang, syntax, blocks[lang])
+            if lang in shifted:
+                panel_for("sh_%s" % lang, syntax, shifted[lang])
+            if lang in handmade:
+                panel_for("hm_%s" % lang, syntax, handmade[lang])
+            if lang in handmade:
+                panel_for("hm_%s" % lang, syntax, handmade[lang])
+    except Exception:
+        for name in made:
+            window.destroy_output_panel(name)
+        raise
+
+    def act():
+        # The syntax is assigned in one tick and has not coloured the buffer by
+        # the end of it — `scoped` learned this the hard way, and the
+        # indentation engine reads the same scopes.
+        for key, panel in panels.items():
+            panel.sel().clear()
+            if key.startswith("nl_"):
+                panel.sel().add(sublime.Region(panel.size()))
+                panel.run_command("insert", {"characters": "\n"})
+            else:
+                panel.sel().add(sublime.Region(0, panel.size()))
+                panel.run_command("reindent")
+
+    def read():
+        out = {}
+        try:
+            for key, panel in panels.items():
+                text = panel.substr(sublime.Region(0, panel.size()))
+                entry = {
+                    "syntax": panel.syntax().path if panel.syntax() else None,
+                    "text": text,
+                }
+                if key.startswith("nl_"):
+                    last = text.split("\n")[-1]
+                    entry["indent"] = len(last) - len(last.lstrip())
+                else:
+                    entry["indents"] = [
+                        len(line) - len(line.lstrip())
+                        for line in text.split("\n")
+                        if line.strip()
+                    ]
+                out[key] = entry
+            write("indentation", {"ok": True, "result": out})
+        except Exception:
+            write("indentation", {"ok": False, "traceback": traceback.format_exc()})
+        finally:
+            for name in made:
+                window.destroy_output_panel(name)
+
+    sublime.set_timeout(act, 1500)
+    sublime.set_timeout(read, 2500)
+    return {"panels": sorted(panels)}
+
+
 def run():
     """Environment, then every syntax test this installation can actually run.
 
@@ -916,6 +1100,7 @@ def run():
     guarded("probe-inputs", probes)
     guarded("version-gates-input", version_gates)
     guarded("selectors", selectors)
+    guarded("indentation-input", indentation)
 
     guarded("reference-cases-input", reference_cases)
     # Last of the ones that answer in a tick, and before the sweeps: it is the

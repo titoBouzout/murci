@@ -445,6 +445,17 @@ pub enum EditOp {
     /// the one insertion that may be *split* across the carets: text with one
     /// line per caret goes back the way a multi-caret copy took it.
     Paste(String),
+    /// The same text, laid out for where it landed rather than kept as it was
+    /// copied — Paste And Indent, which is a command of its own because an
+    /// ordinary paste has to put back exactly what was taken (Sublime draws the
+    /// same line, and puts them on Ctrl+V and Ctrl+Shift+V).
+    ///
+    /// What "laid out" means is the language's to say: `preserveIndent` and
+    /// `indentOnPaste` in its `.tmPreferences`, read by
+    /// [`crate::syntax::SyntaxRules::reindent`]. Never split across the carets
+    /// the way `Paste` is: text going back to the carets it came from is text
+    /// that already fits them.
+    PasteIndented(String),
     Backspace,
     Delete,
     DeleteWordBack,

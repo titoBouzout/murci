@@ -424,6 +424,18 @@ pub struct AppState {
     /// when the files it names move — a path that has gone somewhere else is
     /// not still on its way there.
     cut: Vec<PathBuf>,
+    /// The view whose *next* paste lays the text out for where it lands rather
+    /// than putting back what was copied — Paste And Indent, waiting for the
+    /// clipboard to answer.
+    ///
+    /// A note left behind rather than an argument carried along, because the
+    /// text takes a road the command cannot travel: the clipboard is read by
+    /// egui, at least a frame later, and what comes back is a paste event like
+    /// any other. Spent by the next edit into that view *whatever it is* — the
+    /// paste it was left for, or a keystroke that arrived instead because the
+    /// clipboard turned out to be empty — so it cannot sit here and quietly
+    /// reindent a paste somebody makes later.
+    paste_indent: Option<TabId>,
     /// What each watch scope last asked the fs worker for, so a resync that
     /// changes nothing costs one comparison instead of a message and a diff.
     watching: HashMap<WatchScope, (Vec<PathBuf>, Vec<PathBuf>)>,
@@ -614,6 +626,7 @@ impl Default for AppState {
             metrics_touched: None,
             conflicts: HashSet::new(),
             cut: Vec::new(),
+            paste_indent: None,
             watching: HashMap::new(),
             undo_store: crate::user::undo::Store::default(),
             undo_read: false,
@@ -1674,6 +1687,10 @@ impl AppState {
             // paths; with no files on it the request goes back to egui, which
             // is still the one that knows how to read text on every platform.
             Action::PasteInto(view) => crate::workers::os::paste_into(&w.actions, view),
+            Action::PasteAndIndentInto(view) => {
+                self.paste_indent = Some(view);
+                crate::workers::os::paste_into(&w.actions, view)
+            }
             Action::CopyText(text) => {
                 self.set_status(format!("copied {text}"));
                 self.clipboard.push(ClipboardJob::Text(text));
@@ -9871,6 +9888,16 @@ impl AppState {
     }
 
     fn edit(&mut self, tab: TabId, op: EditOp, w: &Workers) {
+        // The paste Paste And Indent asked for, arriving as an ordinary one:
+        // the note is read here because this is where every edit passes,
+        // whichever road it came by — egui's text or the fs worker's file
+        // paths — and taking it is what stops it outliving the command.
+        let op = match (self.paste_indent.take(), &op) {
+            (Some(asked), EditOp::Paste(text)) if asked == tab => {
+                EditOp::PasteIndented(text.clone())
+            }
+            _ => op,
+        };
         let Some(view) = self.views.get(&tab) else {
             return;
         };
@@ -12009,6 +12036,33 @@ fn build_edits(
             }
         }
 
+        EditOp::PasteIndented(block) => {
+            // Where the block is landing: this line's own indentation, which
+            // is what the caret is sitting in front of, and one step of the
+            // file's — the same two the Return key works from.
+            let line = line_indent(doc, doc.text.char_to_line(sel_start));
+            let step = match doc.indent_tabs {
+                true => "\t".to_string(),
+                false => " ".repeat(tab_width),
+            };
+            // No rules, no opinion: the text goes in exactly as it was copied,
+            // which is what a plain paste does and what a language with no
+            // `.tmPreferences` gets in Sublime too.
+            let inserted = match doc.syntax_rules.as_deref() {
+                Some(rules) => rules.reindent(block, &line, &step),
+                None => block.clone(),
+            };
+            let after = sel_start + inserted.chars().count();
+            (
+                vec![Edit {
+                    start: sel_start,
+                    removed: slice(sel_start, sel_end),
+                    inserted,
+                }],
+                after,
+            )
+        }
+
         EditOp::DeleteSelection => {
             if !has_sel {
                 return None;
@@ -12963,6 +13017,12 @@ mod tests {
             // standalone comment delimiters; the `#` is the half these tests
             // reach.
             unindented_line: Some(r"^\s*#".into()),
+            // C's package sets `indentSquareBrackets`, and `indentParens` is
+            // the answer Sublime's `Default` package gives every `source.*`.
+            indent_parens: true,
+            indent_square_brackets: true,
+            preserve_indent: false,
+            indent_on_paste: None,
         }
     }
 
@@ -13404,6 +13464,61 @@ mod tests {
         // One caret always takes the whole thing.
         let (text, _) = at_carets("..\n", &[(0, 0)], EditOp::Paste("a\nb".into()));
         assert_eq!(text, "a\nb..\n");
+    }
+
+    /// Paste And Indent lays the block out for where it lands; an ordinary
+    /// paste puts back exactly what was copied.
+    ///
+    /// The language decides which — `preserveIndent` and `indentOnPaste` in its
+    /// own `.tmPreferences` — and C says nothing, which means lay it out. The
+    /// numbers are ST's: its `reindent` over a flat block of C gives
+    /// 0, 4, 4, 8, 4, 0, and the probe in `tools/sublime-oracle/` is what
+    /// measured that rather than a reading of the documentation.
+    #[test]
+    fn a_paste_is_laid_out_only_when_it_was_asked_to_be() {
+        let block = "void f() {\nint x = 1;\nif (x) {\ng();\n}\n}";
+        let (text, _) = at_carets_of(
+            "\n",
+            &[(0, 0)],
+            EditOp::PasteIndented(block.into()),
+            Some(c_rules()),
+        );
+        assert_eq!(
+            text,
+            "void f() {\n    int x = 1;\n    if (x) {\n        g();\n    }\n}\n"
+        );
+        // The same text through an ordinary paste is the same text.
+        let (plain, _) = at_carets_of("\n", &[(0, 0)], EditOp::Paste(block.into()), Some(c_rules()));
+        assert_eq!(plain, format!("{block}\n"));
+        // Landing inside something already indented: the block is laid out from
+        // where the caret is, and the line the caret sits on is left alone —
+        // it is where the user put it.
+        let (nested, _) = at_carets_of(
+            "if (y) {\n    \n}\n",
+            &[(13, 13)],
+            EditOp::PasteIndented("a();\nif (z) {\nb();\n}".into()),
+            Some(c_rules()),
+        );
+        assert_eq!(nested, "if (y) {\n    a();\n    if (z) {\n        b();\n    }\n}\n");
+        // A language that keeps what it is given — a heredoc, a block comment —
+        // gets the block moved and not rewritten: the shape it arrived with is
+        // the content.
+        let mut keeps = c_rules();
+        keeps.preserve_indent = true;
+        let (kept, _) = at_carets_of(
+            "if (y) {\n    \n}\n",
+            &[(13, 13)],
+            EditOp::PasteIndented("\tvoid f() {\n\t\t\tdeep();\n\t}".into()),
+            Some(keeps),
+        );
+        assert_eq!(
+            kept,
+            "if (y) {\n    void f() {\n    \t\tdeep();\n    }\n}\n",
+            "the block moved to the caret and kept its own shape"
+        );
+        // And a document with no rules at all pastes what it was handed.
+        let (bare, _) = at_carets(" \n", &[(0, 0)], EditOp::PasteIndented(block.into()));
+        assert_eq!(bare, format!("{block} \n"));
     }
 
     /// Tab means two different things at once when the carets disagree: a
@@ -14751,6 +14866,52 @@ mod tests {
         assert!(state.win().dialog.is_none());
 
         let _ = crate::workers::delete::dir_all(&dir);
+    }
+
+    /// The note Paste And Indent leaves is spent by the next edit, whatever it
+    /// turns out to be.
+    ///
+    /// The command cannot carry anything to the paste it asks for: the
+    /// clipboard is egui's, answers a frame or more later, and what comes back
+    /// is an ordinary paste event. So the view is marked and the mark is read
+    /// where every edit passes — and taken there too, or an empty clipboard
+    /// would leave it sitting and lay out a paste made minutes later.
+    #[test]
+    fn the_note_paste_and_indent_leaves_outlives_nothing() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let doc = state
+            .docs
+            .insert(Document::new(None, Rope::from_str("\n")));
+        state.docs[doc].syntax_rules = Some(std::sync::Arc::new(c_rules()));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+
+        state.paste_indent = Some(tab);
+        state.apply(
+            Action::Edit { tab, op: EditOp::Paste("void f() {\ng();\n}".into()) },
+            &w,
+        );
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "void f() {\n    g();\n}\n",
+            "the paste the note was left for was not laid out"
+        );
+        assert_eq!(state.paste_indent, None, "the note outlived the paste");
+
+        // An edit that is not the paste spends it just the same: the clipboard
+        // may have had nothing on it, and the next Ctrl+V is not this command.
+        state.paste_indent = Some(tab);
+        state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
+        assert_eq!(state.paste_indent, None);
+        state.apply(
+            Action::Edit { tab, op: EditOp::Paste("void f() {\ng();\n}".into()) },
+            &w,
+        );
+        assert!(
+            state.docs[doc].text.to_string().contains("void f() {\ng();\n}"),
+            "an ordinary paste was laid out by a note left for an earlier one"
+        );
     }
 
     /// A write of ours is recognised by what is in the file, not by a clock.

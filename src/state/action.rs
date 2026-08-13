@@ -563,6 +563,11 @@ pub enum Action {
     /// to egui — it reads text and a file manager offers none — and pasting
     /// files into a document means typing out their paths.
     PasteInto(TabId),
+    /// The same, and the text is laid out for where it lands rather than kept
+    /// as it was copied. Marks the view rather than carrying the text: the
+    /// clipboard is read by egui, a frame or more later, and what comes back
+    /// is an ordinary paste event with nothing on it to say what asked for it.
+    PasteAndIndentInto(TabId),
     /// The panel has done what the tree asked of it — scrolled to the row, or
     /// finished pointing at it — or there is no such row to do it to. Either
     /// way the request is no longer standing.

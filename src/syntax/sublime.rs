@@ -463,6 +463,38 @@ impl Syntaxes {
                 .unwrap_or(false)
         };
 
+        // The same walk as `first`, for the keys that are flags rather than
+        // patterns: an entry that does not mention one does not answer for it,
+        // so the first entry that does is the answer and `None` means nobody
+        // said.
+        let flag = |what: &dyn Fn(&MetadataItems) -> Option<bool>| -> Option<bool> {
+            scoped
+                .items
+                .iter()
+                .filter(|(_, set)| !set.selector_string.trim().is_empty())
+                .find_map(|(_, set)| what(&set.items))
+        };
+        // **What Sublime's own fallback says, which we cannot ship.** ST's
+        // `Default` package carries a `.tmPreferences` scoped to bare `source`
+        // — `indentParens: true`, a brace `increaseIndentPattern`, and a
+        // `preserveIndent: true` scoped to `comment` — and that package is not
+        // in `sublimehq/Packages`, so it is not in `.syntaxes/` and no fetch
+        // will ever bring it. The flag half of it is here, at the one place
+        // that decides what a language that never mentions the key does.
+        //
+        // Measured before it was written: `tools/sublime-oracle/`'s
+        // `indentation` probe pressed Return in ST at the end of `foo(a,` and
+        // `x = [1,` in nine languages, and Rust — whose whole file is two brace
+        // patterns — indents after the first and not the second, while plain
+        // text, which has no `.tmPreferences` at all, indents after neither.
+        //
+        // Only the flags. The brace pattern that comes with them would give an
+        // `increaseIndentPattern` to every `source.*` language that ships none
+        // — Clojure, TOML, Lisp, R — which is what ST does and is a change to
+        // three hundred languages rather than to the two keys this is about.
+        let under_source = syntect::parsing::Scope::new("source")
+            .is_ok_and(|source| source.is_prefix_of(syntax.scope));
+
         crate::syntax::SyntaxRules {
             line_comment: first(&|items| items.line_comment.as_ref().and_then(usable)),
             line_comment_at_margin: at_margin(),
@@ -504,6 +536,10 @@ impl Syntaxes {
                     .as_ref()
                     .and_then(|r| usable(&r.regex_str().to_string()))
             }),
+            indent_parens: flag(&|items| items.indent_parens).unwrap_or(under_source),
+            indent_square_brackets: flag(&|items| items.indent_square_brackets).unwrap_or(false),
+            preserve_indent: flag(&|items| items.preserve_indent).unwrap_or(false),
+            indent_on_paste: first(&|items| items.indent_on_paste.as_ref().and_then(usable)),
         }
     }
 
@@ -1473,6 +1509,98 @@ mod tests {
         );
     }
 
+    /// The two flags, against what Sublime Text itself does — every number
+    /// here was measured by the `indentation` probe in `tools/sublime-oracle/`
+    /// and not reasoned out of the documentation, which does not say what a
+    /// language that never mentions a key gets.
+    ///
+    /// The answer turned out to live in a file we cannot ship: ST's `Default`
+    /// package carries a `.tmPreferences` scoped to bare `source` with
+    /// `indentParens: true` in it, and that package is closed — it is not in
+    /// `sublimehq/Packages`, so `.syntaxes/` will never have it. `rules_for`
+    /// supplies the flag half of it, and this is what says so.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn an_unclosed_bracket_indents_where_sublime_says_it_does() {
+        let syntaxes = syntaxes();
+        let rules_of = |name: &str, language: Language| {
+            let path = std::path::PathBuf::from(name);
+            let found = syntaxes.resolve(None, language, Some(&path), "");
+            syntaxes.rules_for(found.syntax)
+        };
+        // Rust's whole `.tmPreferences` is two brace patterns: everything the
+        // parens do here is the fallback, and everything the square brackets
+        // do not do is its absence.
+        let rust = rules_of("main.rs", Language::Rust);
+        assert!(rust.indent_parens, "a `source.*` language indents after `(`");
+        assert!(!rust.indent_square_brackets, "and does not after `[`");
+        // Go and Perl turn both off, and both have an `increaseIndentPattern`
+        // that already says when a paren matters — more carefully than counting
+        // can, which is the reason they turn it off.
+        let go = rules_of("main.go", Language::Go);
+        assert!(!go.indent_parens && !go.indent_square_brackets);
+        // C and JSON ask for the square brackets.
+        let json = rules_of("x.json", Language::Json);
+        assert!(json.indent_square_brackets, "JSON indents inside an array");
+        let c = rules_of("main.c", Language::C);
+        assert!(c.indent_square_brackets);
+
+        // What the flags come to at the keystroke, in the language whose
+        // patterns say nothing about either bracket. `x = [1,` is the case that
+        // separates the two flags, and `f(g(a),` the one that says the count is
+        // a net over the line rather than a search for a bracket at the end of
+        // it.
+        let step = "    ";
+        let at = |line: &'static str| crate::syntax::Indenting {
+            line,
+            indent: "",
+            above: None,
+            step,
+        };
+        assert_eq!(rust.indent_after(&at("foo(a,")).as_deref(), Some(step));
+        assert_eq!(rust.indent_after(&at("f(g(a),")).as_deref(), Some(step));
+        assert_eq!(rust.indent_after(&at("foo(a);")), None, "nothing is open");
+        assert_eq!(rust.indent_after(&at("x = [1,")), None, "`[` is not ours");
+        assert_eq!(json.indent_after(&at("x = [1,")).as_deref(), Some(step));
+        // Go's pattern indents after `foo(a,` and not after `f(g(a),`, which is
+        // exactly what ST does with the flag off — the pattern is the whole
+        // answer there.
+        assert_eq!(go.indent_after(&at("foo(a,")).as_deref(), Some(step));
+        assert_eq!(go.indent_after(&at("f(g(a),")), None);
+
+        // Plain text has no `.tmPreferences` at all, so the fallback never
+        // reaches it: ST indents after neither bracket in one, and neither do
+        // we. The floor of the whole feature.
+        let text = rules_of("notes.txt", Language::PlainText);
+        assert!(!text.indent_parens && !text.indent_square_brackets);
+        assert_eq!(text.indent_after(&at("foo(")), None);
+    }
+
+    /// `preserveIndent` and `indentOnPaste`, which `syntect` dropped before
+    /// anything here could read them — the keys were not in `KEYS_WE_USE`.
+    ///
+    /// Sublime scopes `preserveIndent: true` to `comment` in that same
+    /// `Default` package, and the twelve files that carry it are heredocs and
+    /// block comments: the default outside them is to lay the lines out again,
+    /// which is what ST's own `reindent` was measured doing to a flat block of
+    /// Go — 0, 4, 4, 8, 4, 0.
+    #[test]
+    #[ignore = "loads the syntax set; run with `make syntax-tests`"]
+    fn a_pasted_block_is_laid_out_the_way_the_language_asks() {
+        let syntaxes = syntaxes();
+        let path = std::path::PathBuf::from("main.rs");
+        let found = syntaxes.resolve(None, Language::Rust, Some(&path), "");
+        let rules = syntaxes.rules_for(found.syntax);
+        assert!(!rules.preserve_indent, "outside a comment, lines are laid out");
+        assert_eq!(rules.indent_on_paste, None);
+        let block = "fn f() {\nlet x = 1;\nif x > 0 {\ng();\n}\n}";
+        assert_eq!(
+            rules.reindent(block, "", "    "),
+            "fn f() {\n    let x = 1;\n    if x > 0 {\n        g();\n    }\n}",
+            "a flat block comes back the way ST reindents it"
+        );
+    }
+
     /// How many of the dump's scopes carry an `unIndentedLinePattern`, and how
     /// many carry an increase pattern — the second number being there so that
     /// "none of them" cannot pass by the metadata being empty.
@@ -1764,6 +1892,11 @@ mod tests {
                 "the `unIndentedLinePattern` spelling, which is not camelCase",
                 include_str!("../../vendor/syntect/src/parsing/metadata.rs"),
                 "rename = \"unIndentedLinePattern\"",
+            ),
+            (
+                "the indentation keys `KEYS_WE_USE` dropped before they could be read",
+                include_str!("../../vendor/syntect/src/parsing/metadata.rs"),
+                "\"indentSquareBrackets\"",
             ),
             (
                 "the uncompressed dump writer",

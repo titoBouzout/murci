@@ -1644,6 +1644,56 @@ same landmine the packdumps had, found the same way.
 `Syntaxes::rules_for` needs no `&` guard any more, and the comment saying why it
 briefly had one is at the site.
 
+## 37. Four indentation keys are dropped before anything can read them — `metadata.rs`
+
+`KEYS_WE_USE` is the filter every `.tmPreferences` setting passes through, and
+three of the indentation keys Sublime writes were not in it:
+`indentSquareBrackets` (9 files), `preserveIndent` (12) and `indentOnPaste` (1).
+A key not in that list is dropped while the entry is being merged, so no field
+could have read them and adding one to `MetadataItems` would have changed
+nothing. `indentParens` (5 files) was the odd one out: in the list, on the
+struct, and simply never asked for by anything.
+
+They are the half of the indentation rules that is not a pattern. A pattern
+cannot count brackets, so "an unclosed `(` at the end of a line indents the next
+one" has to be a flag, and `preserveIndent` is the same shape for text arriving
+in a block: whether a reindent may touch the indentation it came with.
+
+Three lines in `KEYS_WE_USE`, three `Option` fields, and four accessors on
+`ScopedMetadata` beside the ones that were already there. No parser code is
+touched, and the bench is unchanged by construction — this is load-time
+metadata, read once per document.
+
+**What the keys mean was measured, not read.** The reference gives each of them
+a sentence and never says what a language that does not mention one gets, which
+is the only question that matters when every file that carries them is turning
+something *off*. `tools/sublime-oracle/`'s `indentation` probe presses Return in
+ST at the end of `foo(a,` and `x = [1,` in nine languages and reindents a flat
+block in five, and the answer turned out to be a file: ST's **`Default` package
+ships a `.tmPreferences` scoped to bare `source`** carrying
+`indentParens: true`, a brace `increaseIndentPattern`, and — in
+`Indentation Rules - Comments`, scoped to `comment` — `preserveIndent: true`.
+That package is closed. It is not in `sublimehq/Packages`, so it is not in
+`.syntaxes/` and no fetch will ever bring it, which is why the editor supplies
+the flag half of it in `Syntaxes::rules_for` with the measurement written at the
+site. So: parens on for `source.*`, square brackets off, preserve off outside a
+comment, and plain text — which has no metadata at all — gets none of it.
+
+Two things the probe settled that are deliberately *not* implemented here. The
+fallback's brace pattern would hand an `increaseIndentPattern` to every
+`source.*` language that ships none — Clojure, TOML, Lisp, R — which is a change
+to three hundred languages rather than to the keys this is about. And
+`preserveIndent`'s real home is a *scope* (a heredoc, a block comment), which
+`rules_for` cannot reach: it answers for the file's own scope, deliberately, so
+that a keystroke gets an exact answer now rather than the right one a frame
+late.
+
+**Upstream, not a fork, if they will have it.** The three names in a list is the
+whole patch, and the cost of not having it was never worse than a `#define FOO {`
+opening a block. The guard is
+`the_vendored_parser_is_still_patched`, which now greps for
+`"indentSquareBrackets"` as well.
+
 ## The plan of work
 
 Only what is outstanding. Items are cut as they land — six were cut in the pass

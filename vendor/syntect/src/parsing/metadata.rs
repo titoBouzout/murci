@@ -65,6 +65,28 @@ pub struct MetadataItems {
     #[serde(rename = "unIndentedLinePattern")]
     pub unindented_line_pattern: Option<Regex>,
     pub indent_parens: Option<bool>,
+    // Four keys Sublime writes and `KEYS_WE_USE` used to drop before anything
+    // here could read them. `indentParens` was the odd one out: readable all
+    // along and simply never asked for.
+    //
+    // The two flags are the other half of the indent patterns. A pattern says
+    // "a line that looks like this opens a block"; these say "an unclosed
+    // bracket at the end of a line does", which no pattern can express without
+    // counting. Nine files carry `indentSquareBrackets` and five
+    // `indentParens`, and every one of them is turning the behaviour *off* for
+    // a language whose own patterns already say when a bracket matters — which
+    // only means something once the default is readable too.
+    //
+    // `preserveIndent` and `indentOnPaste` are about text that arrives in a
+    // block rather than being typed: whether a reindent may touch the
+    // indentation the text came with. Sublime's own `Default` package scopes
+    // `preserveIndent: true` to `comment`, and the twelve files that set it
+    // are heredocs and block comments saying the same thing — leave what is
+    // inside me alone.
+    pub indent_square_brackets: Option<bool>,
+    pub preserve_indent: Option<bool>,
+    /// `simple` is the only value Sublime's own packages use.
+    pub indent_on_paste: Option<String>,
     #[serde(default)]
     pub shell_variables: BTreeMap<String, String>,
     /// For convenience; this is the first value in `shell_variables`
@@ -100,6 +122,9 @@ const KEYS_WE_USE: &[&str] = &[
     "disableIndentNextLinePattern",
     "unIndentedLinePattern",
     "indentParens",
+    "indentSquareBrackets",
+    "preserveIndent",
+    "indentOnPaste",
     "shellVariables",
 ];
 
@@ -383,6 +408,36 @@ impl<'a> ScopedMetadata<'a> {
                 .map(|p| p.is_match(line))
         })
         .unwrap_or(false)
+    }
+
+    /// Whether an unclosed `(` at the end of a line indents the next one.
+    ///
+    /// A flag rather than a pattern, and `None` when the language does not say
+    /// — which is not the same as `false`: Sublime's `Default` package sets it
+    /// `true` for bare `source`, so the answer for a language that never
+    /// mentions it comes from there and not from a default written into an
+    /// editor.
+    pub fn indent_parens(&self) -> Option<bool> {
+        self.best_match(|ind| ind.indent_parens)
+    }
+
+    /// The same question for `[`, which Sublime's fallback does *not* turn on.
+    pub fn indent_square_brackets(&self) -> Option<bool> {
+        self.best_match(|ind| ind.indent_square_brackets)
+    }
+
+    /// Whether a reindent leaves the indentation this text arrived with alone.
+    pub fn preserve_indent(&self) -> Option<bool> {
+        self.best_match(|ind| ind.preserve_indent)
+    }
+
+    /// What a paste into this scope does about indentation, if it says.
+    pub fn indent_on_paste(&self) -> Option<&str> {
+        let idx = self
+            .items
+            .iter()
+            .position(|m| m.1.items.indent_on_paste.is_some())?;
+        self.items[idx].1.items.indent_on_paste.as_deref()
     }
 
     pub fn disable_indent_next_line(&self, line: &str) -> bool {

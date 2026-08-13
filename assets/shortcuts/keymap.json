@@ -101,6 +101,14 @@
   // already answers. Nothing about the clipboard needs a chord of its own —
   // see `vendor/PATCH.md`, which is what makes the ordinary three enough.
   { "keys": "ctrl+v", "command": "paste" },
+  // `paste_and_indent` has no chord here, and cannot have one with a V in it:
+  // the backend reads *any* Ctrl+V as the paste command — shift and alt make
+  // no difference to `is_paste_command` — and turns it into a paste event
+  // before a key ever reaches this map. So Ctrl+Shift+V, which is what
+  // Sublime puts it on, would arrive as an ordinary paste and quietly do the
+  // ordinary thing. It is in the command palette and in the editor's context
+  // menu instead; a chord for it means widening `vendor/egui-winit`'s patch,
+  // which is nine lines for a reason.
 
   { "keys": "ctrl+b", "command": "toggle_sidebar" },
   // Ctrl+B shows the sidebar; Alt+B goes to it. From there the file tree has

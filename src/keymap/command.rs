@@ -258,6 +258,11 @@ pub enum Command {
     Cut,
     Copy,
     Paste,
+    /// Paste, and lay the text out for where it lands: what the language's
+    /// `preserveIndent` and `indentOnPaste` ask for. Separate from `Paste`
+    /// because a paste that rewrote what it was given could not be undone by
+    /// copying the text back out again.
+    PasteAndIndent,
     /// Recase the selection, or the word under the caret.
     Recase(Case),
     /// Encode, decode or digest the selection — the word under the caret when
@@ -525,6 +530,7 @@ impl Command {
             ("Cut".into(), Command::Cut),
             ("Copy".into(), Command::Copy),
             ("Paste".into(), Command::Paste),
+            ("Paste And Indent".into(), Command::PasteAndIndent),
             ("Fold".into(), Command::Fold),
             ("Unfold".into(), Command::Unfold),
             ("Toggle Fold".into(), Command::ToggleFold),
@@ -1063,6 +1069,7 @@ impl Command {
             "cut" => Command::Cut,
             "copy" => Command::Copy,
             "paste" => Command::Paste,
+            "paste_and_indent" => Command::PasteAndIndent,
             "duplicate_line" | "duplicate_lines" => Command::DuplicateLine,
             "delete_line" | "delete_lines" => Command::DeleteLine,
             "sort_lines" => Command::SortLines,
@@ -1647,6 +1654,10 @@ impl Command {
             // comes back is the paths, typed out at the carets; a clipboard
             // with text on it takes egui's road as before.
             Command::Paste => Action::PasteInto(view?),
+            // The same road, with a note left for the text when it arrives:
+            // the clipboard answers a frame or two later and through egui,
+            // so what the paste is *for* cannot travel with it.
+            Command::PasteAndIndent => Action::PasteAndIndentInto(view?),
             Command::Recase(case) => edit(EditOp::Case(*case))?,
             Command::Transform(what) => edit(EditOp::Transform(*what))?,
             Command::DuplicateLine => edit(EditOp::DuplicateLines)?,
