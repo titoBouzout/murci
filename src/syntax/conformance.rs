@@ -676,13 +676,15 @@ mod tests {
     use syntect::parsing::{SyntaxDefinition, SyntaxSetBuilder};
 
     /// A definition that scopes `a` and `b` differently, so an assertion can
-    /// be right about one column and wrong about the next.
+    /// be right about one column and wrong about the next — and gives `//` a
+    /// comment scope, so that a column past the end of a line, which lands on
+    /// the assertion line below, has something of its own to be right about.
     fn set() -> SyntaxSet {
         let mut builder = SyntaxSetBuilder::new();
         builder.add_plain_text_syntax();
         builder.add(
             SyntaxDefinition::load_from_str(
-                "%YAML 1.2\n---\nname: Tiny\nscope: source.tiny\nfile_extensions: [tiny]\ncontexts:\n  main:\n    - match: 'a+'\n      scope: keyword.a\n    - match: 'b+'\n      scope: keyword.b\n",
+                "%YAML 1.2\n---\nname: Tiny\nscope: source.tiny\nfile_extensions: [tiny]\ncontexts:\n  main:\n    - match: 'a+'\n      scope: keyword.a\n    - match: 'b+'\n      scope: keyword.b\n    - match: '//'\n      scope: punctuation.definition.comment\n      push:\n        - meta_scope: comment.line\n        - match: $\n          pop: true\n",
                 true,
                 None,
             )
@@ -693,6 +695,53 @@ mod tests {
 
     fn outcome(text: &str) -> FileOutcome {
         check(text, &set(), "test", true).expect("the header is read")
+    }
+
+    /// A column past the end of the line under test is the corresponding column
+    /// of the **next row**, not the target's last scope.
+    ///
+    /// `text_point(row, col)` overflows a column beyond its row into the row
+    /// below, and Sublime's syntax tests inherit that. Asked of ST rather than
+    /// argued, three ways, and the probes are kept:
+    /// `probes/past_eol_next_row.probe` passes for the comment scope of the
+    /// assertion line below, `…_first_column.probe` fails for the
+    /// `punctuation.definition.comment` that only that line's *first* column
+    /// has, and `…_empty_line.probe` shows an empty target line has all of its
+    /// assertion's columns compared rather than none.
+    ///
+    /// It is pinned here because it is the rule that is easy to get subtly
+    /// wrong: porting it into upstream's own harness fixed the four files it
+    /// was aimed at and broke seven others, and only a whole-corpus run said
+    /// so.
+    #[test]
+    fn a_column_past_the_end_of_a_line_is_the_next_row() {
+        // `bb` is two characters; the assertion's carets are at columns 3, 4
+        // and 5, so all three land past its newline — on columns 0, 1 and 2 of
+        // the line below, which is the assertion line itself: `/`, `/`, ` `.
+        let next_row = outcome("// SYNTAX TEST \"Tiny.sublime-syntax\"\nbb\n//  ^^^ comment.line\n");
+        assert_eq!(next_row.assertions, 3);
+        assert_eq!(next_row.failures, 0, "the overflow was not read on the next row");
+
+        // The same three columns, asked for what only column 0 of that line
+        // has. One of the three holds, two do not.
+        let first_column = outcome(
+            "// SYNTAX TEST \"Tiny.sublime-syntax\"\nbb\n//  ^^^ punctuation.definition.comment\n",
+        );
+        assert_eq!(first_column.failures, 2, "the mapping is not column-for-column");
+
+        // And the target's own last scope is not what answers: `keyword.b` is
+        // true of the line under test and of none of the overflow columns.
+        let not_the_target = outcome("// SYNTAX TEST \"Tiny.sublime-syntax\"\nbb\n//  ^^^ keyword.b\n");
+        assert_eq!(
+            not_the_target.failures, 3,
+            "a column past the end reused the line it was written under"
+        );
+
+        // An empty line has nothing but overflow, and every column of the
+        // assertion is still asked.
+        let empty = outcome("// SYNTAX TEST \"Tiny.sublime-syntax\"\n\n//  ^^^ keyword.a\n");
+        assert_eq!(empty.assertions, 3);
+        assert_eq!(empty.failures, 3, "an empty target line skipped its assertion");
     }
 
     /// The header says which definition and which comment token, and a
