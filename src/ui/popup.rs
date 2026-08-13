@@ -17,14 +17,14 @@ use crate::ui::Ctx;
 /// Lines measured to size the box. A constant, not the document: the width of
 /// a popup must not cost a walk of what is in it.
 const MEASURED: usize = 40;
-/// Air inside one of the buttons a hover offers to ask next, around its word,
-/// and between two of them. The row's air *around* the buttons is the popup's
-/// own padding — the same number as the air at its sides, so the strip is laid
-/// out with the box rather than beside it. These two are not in `theme.json`
-/// for the reason a button's own padding never is: they are the shape of the
-/// button, not a gap in the window.
+/// Air inside one of the buttons a hover offers to ask next, around its word.
+/// Not in `theme.json` for the reason a button's own padding never is: it is
+/// the shape of the button, not a gap in the window.
+///
+/// The air *between* them, and between the row and the three edges of the box
+/// it sits in, is the popup's own padding — one number for every gap in the
+/// strip, and the same one the text beside it keeps from the border.
 const ASK_PADDING: Vec2 = Vec2::new(9.0, 3.0);
-const ASK_SPACING: f32 = 5.0;
 
 /// Draw one popup over the view that opened it, anchored at `anchor` — the
 /// bottom-left of the character it was asked about.
@@ -60,31 +60,19 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     let doc = state
         .view(popup.id)
         .and_then(|v| state.docs.get(v.doc));
-    let (lines, cols) = match doc {
-        Some(doc) => {
-            let cols = doc
-                .text
+    // The longest line there is, and how many there are: what the box would
+    // like to be wide enough for, and what it has to number. Bounded by
+    // `MEASURED` — the width of a popup must not cost a walk of what is in it.
+    let (line_count, longest) = match doc {
+        Some(doc) => (
+            doc.len_lines(),
+            doc.text
                 .lines()
                 .take(MEASURED)
                 .map(|l| l.len_chars())
                 .max()
-                .unwrap_or(0);
-            // How many *rows* those lines come to once they have wrapped —
-            // which is what the height has to be measured in. Bounded by
-            // `MEASURED` either way, and everything past it is worth one row,
-            // because the height is capped long before that many rows fit.
-            let rows = if wraps && cols > 0 {
-                doc.text
-                    .lines()
-                    .take(MEASURED)
-                    .map(|l| l.len_chars().max(1).div_ceil(cols))
-                    .sum::<usize>()
-                    + doc.len_lines().saturating_sub(MEASURED)
-            } else {
-                doc.len_lines()
-            };
-            (rows, cols)
-        }
+                .unwrap_or(0),
+        ),
         None => (1, 0),
     };
     let m = state.metrics().clone();
@@ -128,7 +116,10 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // The same two numbers the editor lays itself out with: the gutter's own
     // width, plus the air between it and the first character.
     let gutter_w = if chrome.gutter {
-        m.editor_padding.left + digits(lines) as f32 * char_w + m.gutter_padding.horizontal() + 2.0
+        m.editor_padding.left
+            + digits(line_count) as f32 * char_w
+            + m.gutter_padding.horizontal()
+            + 2.0
     } else {
         // Nothing there at all: a bare view starts its text at `popup_padding`,
         // which the box is already measured with below.
@@ -147,18 +138,55 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                     ui.ctx().fonts_mut(|f| {
                         f.layout_no_wrap((*label).into(), font.clone(), theme.text).size().x
                     }) + ASK_PADDING.x * 2.0
-                        + ASK_SPACING
+                        + pad.left
                 })
                 .sum::<f32>()
-                - ASK_SPACING
+                - pad.left
                 + pad.horizontal()
         }
     };
     let floor = if titled { m.popup_min_width } else { m.popup_min_width_bare }.max(ask_w);
-    let wanted_h = lines as f32 * row_h
-        + chrome_h
-        + pad.vertical()
-        + if bare { 0.0 } else { m.editor_padding.top };
+
+    // How wide the box is, and how tall — in that order, because how tall it is
+    // is a question about how wide it is.
+    //
+    // The rows the text comes to are the rows it comes to *in this box*: the
+    // width is capped by `popup_max_width`, so a paragraph measured at its own
+    // length is two or three rows once it is in there, and a height worked out
+    // from the line count was the height of a box nobody was going to get. A
+    // complaint at the top of a hover is the line this was worst for — the
+    // longest prose in the document and always the first thing in it.
+    //
+    // Measured twice, for the rail: whether there is one depends on the height,
+    // and the height depends on where the text wraps, which the rail moves. The
+    // second pass moves nothing unless the rail appeared or vanished between
+    // them, which is the same two-step the editor's own layout does.
+    let width_for = |rail_w: f32| match popup.width {
+        // The width is the one thing a drag decides, because it is the one
+        // thing the content cannot: how wide prose wants to be is a matter of
+        // taste.
+        Some(w) => w.clamp(floor, screen.width()),
+        None => (longest as f32 * char_w + gutter_w + rail_w + pad.horizontal() + 2.0)
+            .min(m.popup_width.unwrap_or(m.popup_max_width))
+            .clamp(floor, screen.width()),
+    };
+    let rows_in = |w: f32, rail_w: f32| -> usize {
+        let Some(doc) = doc else { return 1 };
+        if !wraps {
+            return doc.len_lines();
+        }
+        let cols = ((w - gutter_w - rail_w - pad.horizontal() - 2.0) / char_w)
+            .floor()
+            .max(1.0) as usize;
+        // Everything past `MEASURED` is worth one row, because the height is
+        // capped long before that many rows fit.
+        doc.text
+            .lines()
+            .take(MEASURED)
+            .map(|l| l.len_chars().max(1).div_ceil(cols))
+            .sum::<usize>()
+            + doc.len_lines().saturating_sub(MEASURED)
+    };
 
     // How tall it gets is not a choice and never was: below the character it
     // points at, or above when there is more room there, and as much of that
@@ -167,18 +195,22 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // window, and the popup scrolls.
     let below = (screen.bottom() - anchor.y - m.popup_margin).max(0.0);
     let above = (anchor.y - row_h - screen.top() - m.popup_margin).max(0.0);
-    let flip = wanted_h > below && above > below;
-    let room = if flip { above } else { below };
-    let h = wanted_h.min(room).max((row_h + chrome_h).min(room.max(row_h)));
-    let rail_w = if wanted_h > h { m.scrollbar_width } else { 0.0 };
-    // The width is the one thing a drag decides, because it is the one thing
-    // the content cannot: how wide prose wants to be is a matter of taste.
-    let w = match popup.width {
-        Some(w) => w.clamp(floor, screen.width()),
-        None => (cols as f32 * char_w + gutter_w + rail_w + pad.horizontal() + 2.0)
-            .min(m.popup_width.unwrap_or(m.popup_max_width))
-            .clamp(floor, screen.width()),
-    };
+    let (mut rail_w, mut w, mut h, mut flip) = (0.0, 0.0, 0.0, false);
+    for _ in 0..2 {
+        w = width_for(rail_w);
+        let wanted_h = rows_in(w, rail_w) as f32 * row_h
+            + chrome_h
+            + pad.vertical()
+            + if bare { 0.0 } else { m.editor_padding.top };
+        flip = wanted_h > below && above > below;
+        let room = if flip { above } else { below };
+        h = wanted_h.min(room).max((row_h + chrome_h).min(room.max(row_h)));
+        let rail = if wanted_h > h { m.scrollbar_width } else { 0.0 };
+        if rail == rail_w {
+            break;
+        }
+        rail_w = rail;
+    }
     let size = Vec2::new(w, h);
 
     // Never off any edge of the screen.
@@ -379,14 +411,13 @@ fn ask_bar(
     let metrics = &theme.metrics;
     let size = state.ui_font_size();
     ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
-        let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, theme.chrome);
-        ui.painter().line_segment(
-            [rect.left_top(), rect.right_top()],
-            Stroke::new(1.0, theme.border),
-        );
+        // No plate behind them and no rule above them: the page of the popup
+        // runs on under the row, and the buttons are things sitting on it. A
+        // strip in the chrome's colour along the bottom made the answer look
+        // like a dialog with a button bar, which is a box you have to answer;
+        // this one you can simply read and walk away from.
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = ASK_SPACING;
+            ui.spacing_mut().item_spacing.x = metrics.popup_padding.left;
             ui.spacing_mut().button_padding = ASK_PADDING;
             // They are buttons, and they look like buttons: a plate in the
             // interface's own colour that lights under the pointer, with the
@@ -401,7 +432,13 @@ fn ask_bar(
             visuals.widgets.inactive.corner_radius = radius;
             visuals.widgets.hovered.corner_radius = radius;
             visuals.widgets.active.corner_radius = radius;
-            ui.add_space(metrics.popup_padding.left);
+            // The gap before the first button, which egui states as the
+            // difference: it puts the row's spacing after anything allocated,
+            // so asking for nothing here leaves exactly one of them. What the
+            // row is worth is one number — a padding from the border, a padding
+            // between two buttons, and a padding above and below, which is the
+            // height it was allocated.
+            ui.add_space((metrics.popup_padding.left - ui.spacing().item_spacing.x).max(0.0));
             for (label, ask) in asks {
                 let button =
                     egui::Button::new(egui::RichText::new(*label).size(size).color(theme.text));
