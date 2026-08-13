@@ -4101,6 +4101,45 @@ contexts:
         );
     }
 
+    /// The other half of change 4: a stray `fail` that matches *empty* must not
+    /// hang the parser.
+    ///
+    /// Letting an unresolvable `fail` through to `perform_op` makes it an
+    /// ordinary rule, and `perform_op` does nothing with a `Fail` — so at a
+    /// zero-width match nothing changes, the cursor does not move, and the same
+    /// rule is chosen again forever. `search_with_end`'s `does_something`
+    /// already says this for `MatchOperation::None`; an unresolvable `fail` is
+    /// in exactly that position.
+    ///
+    /// **It is upstream's own test that found it** —
+    /// `branch_fail_nonexistent_name`, whose definition is this one — and this
+    /// fork cannot run their suite (`cargo test -p syntect` does not compile
+    /// here, "What this fork cannot check about itself"). It surfaced when the
+    /// changes were ported onto an upstream checkout to be sent, and it is the
+    /// first thing that porting caught. A `.sublime-syntax` in the user's own
+    /// folder reaches it with two lines, and the editor hangs on the first line
+    /// of the first file that uses it.
+    #[test]
+    fn a_stray_fail_at_a_zero_width_match_does_not_hang() {
+        let set = set_of(&[r#"%YAML 1.2
+---
+name: NoNameTest
+scope: source.noname-test
+file_extensions: [nonametest]
+contexts:
+  main:
+    - match: '\w+'
+      scope: word.noname-test
+    - match: '(?=;)'
+      fail: nonexistent
+"#]);
+        let seen = scopes(&set, "NoNameTest", "hello;\n");
+        assert!(
+            seen.iter().any(|s| s.contains("word.noname-test")),
+            "the line was never parsed: {seen:?}"
+        );
+    }
+
     /// `embed_scope` replaces the embedded syntax's *scope*, and nothing else
     /// the context it enters happens to carry.
     ///

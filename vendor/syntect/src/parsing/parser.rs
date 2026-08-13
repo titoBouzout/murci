@@ -1402,6 +1402,23 @@ impl ParseState {
                 MatchOperation::Push { .. }
                 | MatchOperation::Branch { .. }
                 | MatchOperation::Embed { .. } => self.stack.len() < 100,
+                // TEXT-EDITOR FORK: change 4's other half. An unresolvable
+                // `fail` is let through to `perform_op` as an ordinary rule
+                // rather than stopping the line — and a rule that changes
+                // nothing must not match empty, or the parser sits at the same
+                // position forever. `MatchOperation::None` says exactly that
+                // one line above; this is the same rule for the same reason.
+                //
+                // `- match: '(?=;)' fail: nobody` is the shape, and it hangs
+                // without this: upstream's own `branch_fail_nonexistent_name`
+                // is that definition, and it is one of the tests this fork
+                // cannot run (`cargo test -p syntect` does not compile here),
+                // so it went unnoticed until the changes were ported back onto
+                // an upstream checkout. A user's own `syntaxes/` folder reaches
+                // it with two lines.
+                MatchOperation::Fail(ref name) => {
+                    match_start != match_end || self.can_rewind_to(name)
+                }
                 _ => true,
             };
             if can_cache && does_something && !cut {

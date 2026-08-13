@@ -220,6 +220,24 @@ the rule is routed there at all — in `parse_next_token` and again in
 now falls through to the ordinary path, where `MatchOperation::Fail` is already
 a no-op. `a_fail_for_a_branch_point_nobody_opened_has_no_effect` is the test.
 
+**And it has a second half, which was missing here for months: a stray `fail`
+that matches *empty* hung the parser.** A rule let through to `perform_op` that
+changes nothing must not match empty, or the cursor never moves and the same
+rule is chosen forever. `search_with_end`'s `does_something` says exactly that
+one line above, for `MatchOperation::None`; an unresolvable `fail` is in the
+same position and now says it too.
+`a_stray_fail_at_a_zero_width_match_does_not_hang` is the test, and
+`- match: '(?=;)' fail: nonexistent` is the whole definition — two lines in a
+user's own `syntaxes/` folder, and the editor hangs on the first line of the
+first file that uses it.
+
+**It was upstream's own test that found it** — `branch_fail_nonexistent_name`,
+whose definition is exactly that — when this change was ported onto an upstream
+checkout to be sent. Their suite does not run here ("What this fork cannot check
+about itself"), so nothing in this repository could have. That is the strongest
+argument yet for sending these rather than carrying them: the port is what
+tests the fork.
+
 Worth reporting upstream; it is not in their tracker — still not, as of the
 reading below, where the place to send it is named.
 
@@ -2034,6 +2052,7 @@ least once.
 | An empty component of a scope name is not an atom | `ScopeRepository::build` | Interning it. `meta.annotation..identifier.java` becomes three atoms with one named `""` in the middle and matches nothing — in a syntax test, and in any `.tmTheme` selector, where nothing reports it at all. It looked exactly like somebody else's typo until ST was asked — change 28 |
 | A pop can land past the end of a line, and that is a place | `handle_fail`'s same-line retry | Clamping the rewind to a column that exists. Past the end is the *next line's baseline*, which is neither "before this line" nor "at column 0 of it" — and not knowing that is what made change 29 look like it needed a new replay contract for four months | 
 | A rewind re-emits everything the trigger emitted | `handle_fail`, `lookahead_unwind_ops` | Adding an op to the trigger's initial phase in `push_meta_ops` and not to the two places `handle_fail` re-emits it by hand. `ops_snapshot_len` is taken *before* that phase runs, so anything it emits is truncated away and has to be put back; the `pop: N` unwinding was missing from both lists and the parser's own stack and its ops disagreed for the rest of the file — change 26 |
+| A rule that changes nothing does not match empty | `search_with_end`'s `does_something` | Adding an operation to the list that reaches `perform_op` without moving the cursor and not listing it here. `MatchOperation::None` was listed; the unresolvable `fail` change 4 lets through was not, and `- match: '(?=;)' fail: nobody` hung the parser on the first line it met. Upstream's `branch_fail_nonexistent_name` is that definition, and their suite does not run here |
 | A branch that ran out gives the position back, on any line | `skipped_branches`, `ReplayRequest::skip` | Advancing one character past the lookahead. It is upstream's step and it lands inside the token the parent context was about to match; change 19 stopped doing it on the line the branch started on and change 27 stopped doing it inside the replay. Two arms, one rule |
 | A replay does not nest | `replay_pending`, `run_replays` | Letting a `fail` inside a replay start a replay of its own. Two loops over the same buffered lines, last-write-wins, and the abandoned alternative is the one that survives — change 24 |
 | The parser answers as ST does on the reference's own rules | `tools/sublime-oracle/probes/reference/`, `answers.json` | Editing `answers.json` to make a case pass, which is the corpus rule (`EXPECTED`) applied to the only other record of what ST does. Retake it with `make oracle` and say in the commit what moved |
