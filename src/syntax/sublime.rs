@@ -416,31 +416,21 @@ impl Syntaxes {
         // `source.c` can carry the comment token while the one written for
         // `source.c++` carries only the indent patterns.
         //
-        // And never from a selector this reader cannot honour. `syntect`'s
-        // `ScopeSelectors` splits on `,` and `|` and has no conjunction at all,
-        // so `(source.c | source.c++) & comment.block` parses into four
-        // selectors of which one is a bare `source.c++` — and matches a file
-        // that is not in a comment at all. C++'s `Indentation Rules -
-        // Comments` is exactly that, and its `unIndentedLinePattern` is `.`:
-        // taken at face value, every line of every C++ file is outside the
-        // indentation. Nothing in this repository noticed until the spelling
-        // fix made that key readable, because it was the only field those files
-        // carry.
-        //
-        // A `&` means the entry is about a scope *inside* the file, and this is
-        // a summary of the language — there is no caret here to ask about. Every
-        // one in the corpus is a symbol-list or comment-block rule, so skipping
-        // them loses nothing and keeps the rest exact. The real fix is a
-        // selector grammar with conjunction in it, which is upstream's; see
-        // `vendor/syntect/FORK.md`.
-        let honourable =
-            |set: &syntect::parsing::MetadataSet| !set.selector_string.contains('&');
+        // Nothing filters the entries beyond that, and it is worth saying why,
+        // because this did for a while: a `.tmPreferences` scoped
+        // `(source.c | source.c++) & comment.block` — C++'s
+        // `Indentation Rules - Comments`, whose whole content is
+        // `unIndentedLinePattern: .` — used to answer here, because
+        // `ScopeSelectors` had no conjunction and one of the selectors it split
+        // that into was a bare `source.c++`. Every line of every C++ file came
+        // out excluded from the indentation. `metadata_for_scope` is asked with
+        // the file's scope alone, and now that `&` means what Sublime says it
+        // means, an entry about a comment does not answer for the file.
         let first = |what: &dyn Fn(&MetadataItems) -> Option<String>| -> Option<String> {
             scoped
                 .items
                 .iter()
                 .filter(|(_, set)| !set.selector_string.trim().is_empty())
-                .filter(|(_, set)| honourable(set))
                 .find_map(|(_, set)| what(&set.items))
         };
         // Which of `TM_COMMENT_START`, `_2` and `_3` the *line* comment came out
@@ -1428,6 +1418,17 @@ mod tests {
         let found = syntaxes.resolve(None, Language::Cpp, Some(&path), "");
         let cpp = syntaxes.rules_for(found.syntax);
         assert!(cpp.unindented_line.is_some(), "C++ excludes lines from the engine");
+        // And it is C++'s own pattern, not the one from its
+        // `Indentation Rules - Comments`, whose selector is
+        // `(source.c | source.c++ | …) & comment.block` and whose whole content
+        // is `unIndentedLinePattern: .`. That entry answered for the file until
+        // `ScopeSelectors` learned what `&` means, and every line of every C++
+        // file came out excluded from the indentation.
+        assert_ne!(
+            cpp.unindented_line.as_deref(),
+            Some("."),
+            "a comment-scoped rule is answering for the whole language"
+        );
         assert!(
             !cpp.opens_block("#define FOO {"),
             "a macro is not a block"
@@ -1753,6 +1754,11 @@ mod tests {
                 "the unfiltered regex a backreference pattern gets",
                 include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
                 "Regex::new_unfiltered",
+            ),
+            (
+                "the scope-selector grammar: `&`, and grouping",
+                include_str!("../../vendor/syntect/src/highlighting/selector.rs"),
+                "enum SelectorExpr",
             ),
             (
                 "the `unIndentedLinePattern` spelling, which is not camelCase",

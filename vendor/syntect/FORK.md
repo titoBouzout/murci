@@ -1,8 +1,9 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **thirty-five changes**, all in `src/parsing/` and one of
-them a five-line addition to `src/dumps.rs`. Everything else is upstream byte for
+last one is 5.3.0 — with **thirty-six changes** — all in `src/parsing/` bar two: a
+five-line addition to `src/dumps.rs`, and the selector grammar in
+`src/highlighting/selector.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
 `Cargo.toml` sections, which reference test data this copy does not carry.
 
@@ -23,7 +24,7 @@ files simply come out coloured worse or a line costs twice what it should.
 
 **What the fork is, in one sentence, because the copy of this list in
 `CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
-with the changes below — thirty-five of them at the last count, of which three
+with the changes below — thirty-six of them at the last count, of which three
 are the difference between an editor and an editor that hangs or falls over, one
 is what a line of colouring costs, and the rest are what a definition is supposed
 to produce.
@@ -1592,7 +1593,7 @@ run of directives answers from the last of them.
 
 **And it found a selector bug the moment it could read anything** — change 36.
 
-## 36. `syntect` has no scope-selector conjunction, and a comment rule leaked into every C++ file — `selector.rs`, unfixed
+## 36. A scope selector is a grammar, not a `split` — `selector.rs`
 
 `ScopeSelectors::from_str` splits on `,` and `|` and stops there. There is no
 `&`, no grouping and no error: `(source.c | source.c++ | source.objc |
@@ -1609,14 +1610,39 @@ the indentation, which is exactly what change 35 produced on its first run:
 Nothing here noticed before because that key was the one thing the spelling bug
 hid, and it is the only field those comment files carry.
 
-**The workaround is in `Syntaxes::rules_for`**, which skips any entry whose
-selector contains a `&`: this is a summary of a *language*, there is no caret to
-ask about, and every `&` selector in the corpus is a symbol-list or
-comment-block rule. The real fix is a selector grammar with conjunction and
-grouping in it. It is not written: it is upstream's `selector.rs`, it affects
-`.tmTheme` matching as much as metadata, and it is what "Build 4173 improved
-accuracy of scope selectors" — recorded below as unspent — finally has
-something concrete under it.
+**So the grammar is implemented.** `,` and `|` are union and the loosest, `&`
+is conjunction and binds tighter, ` -` is exclusion and tighter still — written
+with a space in front, because a scope name may contain a dash
+(`entity.name.function.post-blit`) and always could — and `( … )` groups. A
+parsed expression is flattened to a union of simple selectors, which is what
+`ScopeSelector` can hold and what `does_match` is written against; distributing
+is also what makes `a - (b & c)` expressible, since it is `(a - b) | (a - c)`.
+
+**The precedence and the scoring are ST's, asked and not assumed.**
+`sublime.score_selector` takes a scope string and a selector and answers with a
+number, which settles both halves at once — the `selectors` job in
+`tools/sublime-oracle/` is the twenty-four cases and
+`conjunction_and_grouping_answer_as_sublime_text_does` is the test that pins
+them:
+
+- `(source.c | source.c++) & comment.block` scores **0** on `source.c++` and 32
+  with the comment on the stack. A conjunction is not a descendant path.
+- `source.c | source.c++ & comment.block` scores 4 on a bare `source.c`, so `|`
+  binds *looser* than `&` — the reading that would have been guessed the other
+  way round.
+- On `source.c++ comment.block`: `source.c++` scores 4, `comment.block` 32, the
+  path `source.c++ comment.block` 36 — the two added — and the conjunction 32,
+  the larger of the two, in either order. So a conjunction scores as the
+  strongest of its operands, and `MatchPower` follows that rather than summing.
+
+`ScopeSelector` gains one field, `conjuncts`, which is what a `&` puts there.
+That is a change to a serialised type: `assets/default.themedump` is `bincode`
+and had to be regenerated (`make themes` on the branch), and until it was,
+`ThemeSet::load_defaults` aborted the process on a nonsense allocation — the
+same landmine the packdumps had, found the same way.
+
+`Syntaxes::rules_for` needs no `&` guard any more, and the comment saying why it
+briefly had one is at the site.
 
 ## The plan of work
 
@@ -1729,12 +1755,10 @@ Two things came out of the port that nothing here could have found:
       `find_id` and the `name_to_index` fallback both take the last.
       `a_real_update_lands_a_set_that_links` is the repro. Distinct from #673,
       which is in the same function's neighbourhood.
-- [ ] **Change 36 — scope selectors have no conjunction.** Not written, and the
-      largest thing left: `(A | B) & C` parses as four selectors and one of them
-      matches on its own. The repro is three lines — `ScopeSelectors::from_str`
-      and one `does_match` — and it is a correctness bug in `.tmTheme` matching
-      as much as in metadata. `rules_for`'s `&` guard here is a workaround for
-      it, not a fix.
+- [x] **Change 36 — a scope selector is a grammar.** Written, in both trees:
+      `&`, `( … )` and the precedence between them, with ST's own scores behind
+      every rule. One field on `ScopeSelector`, which means
+      `assets/default.themedump` is regenerated.
 - [x] **Change 24 — a replay that does not nest.** *Ported* with the wholesale commit rather than on its own — it replaces their recursive replay with `replay_pending` / `run_replays`, which is a rewrite of `handle_fail` and not a hunk. Splitting it out for a PR of its own is work that is still to do. The one with the clearest
       repro of all of them: two loops over the same buffered lines, and the
       alternative the parser abandoned wins because it happens to finish last.
@@ -2102,10 +2126,12 @@ it is the only source left at all.
   It was the candidate fix for the Java and Markdown budget overruns; neither
   overruns any more, so it is now a bound on how much a replay can buffer rather
   than a fix for anything, and nothing needs it.
-- **Build 4173 "improved accuracy of scope selectors".** Our selector matching is
-  syntect's `ScopeSelectors`, and a difference there looks exactly like a colouring
-  failure while being neither the parser nor the definition. It is the one part of
-  the comparison the probes have not controlled for.
+- **Build 4173 "improved accuracy of scope selectors".** Partly spent: change 36
+  is one difference of exactly that kind — `&` and grouping, which
+  `ScopeSelectors` did not implement at all — found because it made a
+  comment-scoped `.tmPreferences` answer for a whole language. What is left
+  unasked is the rest of the matching: `score_selector` is the way to ask, and
+  the `selectors` job in `tools/sublime-oracle/` is where more cases go.
 
 ### The editor has the same gap the harness had
 
@@ -2269,7 +2295,7 @@ above carries a corpus number and a probe rather than a passing suite.
    vendor/syntect` swept several hundred fingerprint files into a commit.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the thirty-five changes **by hand**, reading them out of this file. By
+3. Re-apply the thirty-six changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because

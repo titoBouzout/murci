@@ -702,6 +702,83 @@ def version_gates():
     return jobs
 
 
+def selectors():
+    """What a scope *selector* means, asked with `sublime.score_selector`.
+
+    The one question the probe rig could not ask until now, and the one that
+    turned out to matter: `syntect`'s `ScopeSelectors::from_str` splits on `,`
+    and `|` and stops. There is no `&`, no grouping and no error, so
+    `(source.c | source.c++) & comment.block` parses into separate selectors of
+    which one is a bare `source.c++` — and matches a file that is not in a
+    comment. C++'s `Indentation Rules - Comments` is exactly that selector.
+
+    `score_selector` takes a **scope string** and a selector and answers with an
+    integer: 0 for no match, higher for a better one. So it answers both halves
+    at once — whether a selector matches a stack at all, and which of two
+    selectors matches it better, which is what `MatchPower` is for.
+
+    No view, no syntax, no file: this is the cheapest job here and the only one
+    that asks about the selector grammar rather than about a parse.
+
+    The cases are the operators and their combinations — union by comma and by
+    pipe, conjunction, exclusion, grouping, and the precedence between them —
+    plus the real selector this started from.
+    """
+    cases = [
+        # (scope string, selector)
+        # The bug, in one line: the conjunct is not satisfied.
+        ("source.c++", "(source.c | source.c++) & comment.block"),
+        ("source.c++ comment.block", "(source.c | source.c++) & comment.block"),
+        ("source.c++ comment.line", "(source.c | source.c++) & comment.block"),
+        # Conjunction without grouping, both orders.
+        ("source.c++", "source.c++ & comment.block"),
+        ("source.c++ comment.block", "source.c++ & comment.block"),
+        ("source.c++ comment.block", "comment.block & source.c++"),
+        # Union, both spellings, and a union that matches nothing.
+        ("source.c++", "source.c | source.c++"),
+        ("source.c++", "source.c, source.c++"),
+        ("source.c++", "source.d | source.e"),
+        # Exclusion, and exclusion of something not there.
+        ("source.c++ comment.block", "source.c++ - comment.block"),
+        ("source.c++ string.quoted", "source.c++ - comment.block"),
+        # A descendant path is not a conjunction: order matters for one and
+        # not for the other.
+        ("source.c++ comment.block", "source.c++ comment.block"),
+        ("source.c++ comment.block", "comment.block source.c++"),
+        # Precedence: is `a & b - c` (a AND b) MINUS c, or a AND (b MINUS c)?
+        # They differ on the second line, where `c` is present.
+        ("source.c++ comment.block", "source.c++ & comment.block - string.quoted"),
+        ("source.c++ comment.block string.quoted",
+         "source.c++ & comment.block - string.quoted"),
+        # Precedence: is `a | b & c` a OR (b AND c), or (a OR b) AND c?
+        # `a` alone answers it.
+        ("source.c", "source.c | source.c++ & comment.block"),
+        ("source.c++ comment.block", "source.c | source.c++ & comment.block"),
+        # Grouping changes the answer, which is the other half of "there is a
+        # grammar here at all".
+        ("source.c", "(source.c | source.c++) & comment.block"),
+        # Three conjuncts, and a group on the right.
+        ("source.c++ meta.class meta.block entity.name",
+         "(source.c++ | source.objc++) & (meta.class | meta.struct) & meta.block entity.name"),
+        ("source.c++ meta.enum meta.block entity.name",
+         "(source.c++ | source.objc++) & (meta.class | meta.struct) & meta.block entity.name"),
+        # Which of two matching selectors scores higher — `MatchPower`'s
+        # question, asked where a conjunction is involved.
+        ("source.c++ comment.block", "source.c++"),
+        ("source.c++ comment.block", "comment.block"),
+        # The empty selector, and a selector that is only an exclusion.
+        ("source.c++", ""),
+        ("source.c++", "- comment.block"),
+    ]
+    return {
+        "scores": [
+            {"scope": scope, "selector": selector,
+             "score": sublime.score_selector(scope, selector)}
+            for scope, selector in cases
+        ]
+    }
+
+
 def reference_cases():
     """Every case of the reference audit, asked of ST rather than of the docs.
 
@@ -795,6 +872,7 @@ def run():
     guarded("csharp-tuple-type-input", csharp_tuple_type)
     guarded("probe-inputs", probes)
     guarded("version-gates-input", version_gates)
+    guarded("selectors", selectors)
     guarded("reference-cases-input", reference_cases)
     # Last of the ones that answer in a tick, and before the sweeps: it is the
     # only probe here that can take the editor with it, and everything ahead of
