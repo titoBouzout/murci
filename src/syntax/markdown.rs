@@ -52,7 +52,16 @@ pub struct Rendered {
 ///
 /// `default` is the language of the file the hover came from: an untagged code
 /// fence in a Rust hover is Rust, which is exactly what most servers emit.
-pub fn render(markdown: &str, default: Language) -> Rendered {
+///
+/// `code_width` is how wide a line of *code* may be. Prose is left as long as
+/// it is — a paragraph is one line and the box it lands in decides where it
+/// breaks — and code is the other way round: it is mostly types, it is read by
+/// its shape, and it is worth more lines to be narrow enough to take in. The
+/// language's own formatter has usually done this already (see
+/// `workers::format`); this is the same width applied to the lines it did not
+/// reach, and to every hover in a language nobody has a formatter for. `None`
+/// leaves code exactly as it arrived.
+pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> Rendered {
     let mut lines: Vec<String> = Vec::new();
     let mut segments: Vec<Segment> = Vec::new();
     let mut emphasis: Vec<Emphasis> = Vec::new();
@@ -101,7 +110,17 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
                     flowing = false;
                     continue;
                 }
-                lines.push(clip(raw));
+                // Code is wrapped here and nowhere else: what the popup shows
+                // *is* these lines, so the box never has to be narrow for the
+                // sake of the code in it, and the prose beside it is free to
+                // take the whole width.
+                for piece in wrap_code(&clip(raw), code_width) {
+                    if lines.len() >= MAX_LINES {
+                        break;
+                    }
+                    written += piece.chars().count();
+                    lines.push(piece);
+                }
                 flowing = false;
             }
             None => {
@@ -269,6 +288,58 @@ pub fn render(markdown: &str, default: Language) -> Rendered {
         links,
         rules,
     }
+}
+
+/// Break one line of code so it stays inside `width` columns.
+///
+/// The formatter the language has is the one that knows how to do this; what
+/// reaches here is what it did not — a language with no formatter installed, a
+/// fragment it refused, a line it left long. So the break is the crude one that
+/// is still right about code: after a space or a comma, whichever is nearest
+/// the edge, and never inside a word. What comes back is the same text, on more
+/// lines, which is what a type wants: it is read by its shape.
+///
+/// Continuations are indented past the line's own indent, so a break reads as
+/// one line continued rather than as a second declaration under the first.
+fn wrap_code(line: &str, width: Option<usize>) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let Some(width) = width.map(|w| w.max(16)).filter(|w| chars.len() > *w) else {
+        return vec![line.to_string()];
+    };
+    let hang = chars.iter().take_while(|c| **c == ' ').count() + 4;
+    let mut out: Vec<String> = Vec::new();
+    let mut rest: &[char] = &chars;
+    while !rest.is_empty() {
+        let lead = if out.is_empty() { 0 } else { hang };
+        // At least a few characters on a line, whatever the indent has eaten.
+        let room = width.saturating_sub(lead).max(8);
+        if rest.len() <= room {
+            out.push(piece(lead, rest));
+            break;
+        }
+        // The last place a break is allowed at or before the edge; the edge
+        // itself when there is none, because a row wider than the box is worse
+        // than a word cut in half.
+        let cut = (1..=room)
+            .rev()
+            .find(|k| matches!(rest[k - 1], ' ' | ','))
+            .unwrap_or(room);
+        out.push(piece(lead, &rest[..cut]));
+        rest = &rest[cut..];
+        while rest.first() == Some(&' ') {
+            rest = &rest[1..];
+        }
+    }
+    out
+}
+
+/// One of those lines: the hanging indent, then the characters, with nothing
+/// left dangling at the end of it.
+fn piece(lead: usize, chars: &[char]) -> String {
+    let mut out = " ".repeat(lead);
+    out.extend(chars);
+    out.truncate(out.trim_end().len());
+    out
 }
 
 /// Whether this line is prose that runs on — the kind a paragraph is made of,
@@ -465,6 +536,7 @@ mod tests {
         let Rendered { text, segments, .. } = render(
             "```rust\npub fn open(path: &Path) -> Result<File>\n```\n\n---\n\nOpens a file.",
             Language::PlainText,
+            None,
         );
         assert!(text.starts_with("pub fn open"), "{text:?}");
         assert!(!text.contains("```"));
@@ -483,20 +555,20 @@ mod tests {
     /// every fence, whether or not the server left one there.
     #[test]
     fn a_code_block_is_followed_by_a_blank_line() {
-        let text = render("```rust\nfn f()\n```\nOpens a file.", Language::Rust).text;
+        let text = render("```rust\nfn f()\n```\nOpens a file.", Language::Rust, None).text;
         assert_eq!(text, "fn f()\n\nOpens a file.");
         // One blank line, not two, when the server sent one of its own.
-        let text = render("```rust\nfn f()\n```\n\nOpens a file.", Language::Rust).text;
+        let text = render("```rust\nfn f()\n```\n\nOpens a file.", Language::Rust, None).text;
         assert_eq!(text, "fn f()\n\nOpens a file.");
         // And none dangling when the block is the whole answer.
-        assert_eq!(render("```rust\nfn f()\n```\n", Language::Rust).text, "fn f()");
+        assert_eq!(render("```rust\nfn f()\n```\n", Language::Rust, None).text, "fn f()");
     }
 
     /// An untagged fence is the language of the file that was hovered — which
     /// is what pyright, gopls and half the others emit.
     #[test]
     fn an_untagged_fence_falls_back_to_the_file() {
-        let segments = render("```\ndef f(x): ...\n```", Language::Python).segments;
+        let segments = render("```\ndef f(x): ...\n```", Language::Python, None).segments;
         assert_eq!(segments[0].language, Language::Python);
     }
 
@@ -516,7 +588,7 @@ mod tests {
     /// what is left — that is what the painter draws heavier.
     #[test]
     fn emphasis_is_where_the_markers_were() {
-        let rendered = render("a **bold** word and *one* more", Language::PlainText);
+        let rendered = render("a **bold** word and *one* more", Language::PlainText, None);
         assert_eq!(rendered.text, "a bold word and one more");
         let runs: Vec<(usize, u32, u32)> = rendered
             .emphasis
@@ -540,7 +612,7 @@ mod tests {
     /// a hover's "see the docs" is prose that points at nothing.
     #[test]
     fn a_link_keeps_its_target_under_the_words_that_replaced_it() {
-        let rendered = render("see [the docs](https://x/y \"t\") now", Language::PlainText);
+        let rendered = render("see [the docs](https://x/y \"t\") now", Language::PlainText, None);
         assert_eq!(rendered.text, "see the docs now");
         assert_eq!(rendered.links.len(), 1);
         let link = &rendered.links[0];
@@ -549,7 +621,7 @@ mod tests {
         // A reference link points at a definition nothing here collected, and a
         // relative target is not a URL: neither becomes a link that goes
         // nowhere.
-        assert!(render("[a][b] and [c](./d.md)", Language::PlainText)
+        assert!(render("[a][b] and [c](./d.md)", Language::PlainText, None)
             .links
             .is_empty());
     }
@@ -559,7 +631,7 @@ mod tests {
     /// as a divider.
     #[test]
     fn a_rule_becomes_a_line_rather_than_three_hyphens() {
-        let rendered = render("above\n\n---\n\nbelow", Language::PlainText);
+        let rendered = render("above\n\n---\n\nbelow", Language::PlainText, None);
         assert!(!rendered.text.contains('-'), "{:?}", rendered.text);
         let lines: Vec<&str> = rendered.text.lines().collect();
         assert_eq!(lines.first(), Some(&"above"));
@@ -578,6 +650,7 @@ mod tests {
         let Rendered { text, segments, .. } = render(
             "\n\n---\n\n    fn f()\n        deeper\n\n---\n\n",
             Language::Rust,
+            None,
         );
         assert_eq!(text, "fn f()\n    deeper");
         assert_eq!(segments[0].start_line, 0);
@@ -592,6 +665,7 @@ mod tests {
         let rendered = render(
             "the quick brown fox\njumps over the **lazy** dog\n\n- one\nstill one item\n# a heading\nunder it",
             Language::PlainText,
+            None,
         );
         let lines: Vec<&str> = rendered.text.lines().collect();
         assert_eq!(lines[0], "the quick brown fox jumps over the lazy dog");
@@ -612,13 +686,49 @@ mod tests {
         );
     }
 
+    /// Code is broken to the width it is given and prose is not: a signature is
+    /// read by its shape and is worth the extra lines, and a paragraph is one
+    /// line for the box to break where it likes.
+    #[test]
+    fn code_is_wrapped_tight_and_prose_is_left_long() {
+        let rendered = render(
+            "```rust\npub fn insert(&mut self, at: usize, text: &str) -> Result<usize, Error>\n```\n\nInserts the text at a character offset and shifts every caret after it.",
+            Language::Rust,
+            Some(40),
+        );
+        let lines: Vec<&str> = rendered.text.lines().collect();
+        // Broken after a comma inside the width, and the continuation is
+        // indented past the declaration it belongs to.
+        assert!(lines[0].chars().count() <= 40, "{:?}", lines[0]);
+        assert!(lines[1].starts_with("    "), "{:?}", lines[1]);
+        assert!(
+            lines.iter().take_while(|l| !l.is_empty()).count() > 1,
+            "{:?}",
+            rendered.text
+        );
+        // Put back together it is the line the server sent.
+        let code: String = lines
+            .iter()
+            .take_while(|l| !l.is_empty())
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            code,
+            "pub fn insert(&mut self, at: usize, text: &str) -> Result<usize, Error>"
+        );
+        // The prose is one line, however long it is.
+        let prose = lines.last().unwrap();
+        assert!(prose.chars().count() > 40, "{prose:?}");
+    }
+
     /// A server that answers with a novel must not cost a novel to lay out.
     #[test]
     fn the_document_is_bounded() {
         let huge: String = std::iter::repeat_n("x".repeat(500), 5_000)
             .collect::<Vec<_>>()
             .join("\n");
-        let text = render(&huge, Language::PlainText).text;
+        let text = render(&huge, Language::PlainText, None).text;
         assert!(text.lines().count() <= MAX_LINES + 1);
         // A line of the document is a paragraph now, so the bound that matters
         // is what the whole of it comes to — one line joined out of five

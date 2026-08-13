@@ -8,7 +8,7 @@
   // Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped.
   "format_code": true,
 
-  // How many columns that formatter is told to fit into.
+  // How many columns code in an answer is broken to. It is what that formatter is told to fit into, and what the popup itself breaks the lines it did not reach to — a language with no formatter installed, or a fragment it refused. Prose is never broken here: a paragraph is one line and the popup wraps it at whatever width the box came to, so the two are read the way each wants to be.
   "popup_code_width": 60,
 
   // How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever.

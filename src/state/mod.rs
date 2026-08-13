@@ -8499,7 +8499,15 @@ impl AppState {
             .get(ask.doc)
             .map(|d| d.language)
             .unwrap_or_default();
-        let rendered = crate::syntax::markdown::render(&markdown, language);
+        // Code is wrapped as it is composed, at the same width the formatter
+        // was told to aim for: a hover in a language nobody has a formatter
+        // installed for still gets a signature narrow enough to read, and the
+        // prose beside it is left alone to take the width of the box.
+        let rendered = crate::syntax::markdown::render(
+            &markdown,
+            language,
+            Some(self.lsp_settings.popup_code_width),
+        );
         if rendered.text.trim().is_empty() {
             self.nothing_to_say(&ask);
             return;
@@ -13456,6 +13464,7 @@ mod tests {
         let rendered = crate::syntax::markdown::render(
             &format!("{markdown}```rust\nlet unused: i32\n```"),
             Language::Rust,
+            None,
         );
         let first = rendered.text.lines().next().unwrap();
         assert!(first.starts_with("warning (rustc):"), "{first:?}");
@@ -17576,6 +17585,7 @@ mod tests {
         let rendered = crate::syntax::markdown::render(
             &format!("{markdown}```rust\nlet x: i32\n```"),
             Language::Rust,
+            None,
         );
         let bands = bands_for(&rendered.text, markdown.lines().count(), &severities);
 

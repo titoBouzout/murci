@@ -52,7 +52,8 @@ pub struct Lsp {
     /// Nothing is installed; a language with no formatter on this machine is
     /// left alone.
     pub format_code: bool,
-    /// Columns that formatter is told to fit into.
+    /// Columns code in an answer is broken to — what the formatter is told to
+    /// fit into, and what the popup breaks the lines it did not reach to.
     pub popup_code_width: usize,
     /// How long a question may go unanswered before the editor says so, in
     /// milliseconds. `0` waits forever.
@@ -158,7 +159,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("hover_delay_ms", "How long the pointer rests on a word before the language server is asked what it is. 0 turns the hover off; the chord still asks."),
     ("occurrence_delay_ms", "How long the caret sits in a name before the server is asked where else in the file that name is used, and those places are underlined. 0 turns the underlines off."),
     ("format_code", "Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped."),
-    ("popup_code_width", "How many columns that formatter is told to fit into."),
+    ("popup_code_width", "How many columns code in an answer is broken to. It is what that formatter is told to fit into, and what the popup itself breaks the lines it did not reach to — a language with no formatter installed, or a fragment it refused. Prose is never broken here: a paragraph is one line and the popup wraps it at whatever width the box came to, so the two are read the way each wants to be."),
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
     ("memory_mb", "Megabytes a language server that takes an opinion about its own memory is allowed, told to it at startup. Only tsserver asks so far — left to itself it runs out of node's heap on a big project and aborts — and any other server with the same knob is told the same number. 0 says nothing and lets each decide."),
 ];
