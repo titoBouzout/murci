@@ -158,6 +158,16 @@ pub enum FsRequest {
         end: usize,
         version: u64,
     },
+    /// Splice a file nobody has open, at the runs a language server named.
+    ///
+    /// LSP-native coordinates, because that is what the answer is written in
+    /// and there is no document here to turn them into offsets — which is the
+    /// whole point: this is the road for the files a rename touches that are
+    /// not open in the editor.
+    Splice {
+        path: PathBuf,
+        edits: Vec<(crate::workers::lsp::Span, String)>,
+    },
     Replace {
         root: PathBuf,
         query: String,
@@ -303,6 +313,15 @@ impl FsHandle {
     }
     pub fn git_head(&self, dir: PathBuf) {
         let _ = self.tree.send(FsRequest::GitHead(dir));
+    }
+    /// Apply a server's edits to a file that is not open.
+    ///
+    /// A buffer is where the user's undo lives, so a file that *is* open is
+    /// edited in the editor and never here. A file nobody has open has no
+    /// undo to go into and no view to follow it — and opening thirty tabs to
+    /// rename a symbol is not a rename.
+    pub fn splice(&self, path: PathBuf, edits: Vec<(crate::workers::lsp::Span, String)>) {
+        let _ = self.io.send(FsRequest::Splice { path, edits });
     }
     pub fn replace(
         &self,
@@ -940,6 +959,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 // Never sent down this channel: it rides the tree thread, which
                 // is the one that answers while the user is waiting.
                 FsRequest::Resolve { .. } | FsRequest::Probe { .. } => {}
+                FsRequest::Splice { path, edits } => splice(&path, &edits, &actions),
                 FsRequest::Replace {
                     root,
                     query,
@@ -1310,6 +1330,74 @@ fn search(
 
 /// Rewrite every match under `root`. Only files that actually change are
 /// written, and each one is reported so an open tab showing it reloads.
+/// Apply edits to a file on disk, in the coordinates a language server writes
+/// them in.
+///
+/// Bottom-up, so each edit's line and column are still true when it lands. The
+/// edits arrive sorted by where they start (`parse_edits`), so walking them
+/// backwards is that order — and two that overlap are a server contradicting
+/// itself, which is refused rather than half applied.
+///
+/// The whole file is read and written, which is what editing a file that is
+/// not open means: there is nothing in memory to splice. It is bounded by the
+/// files a rename actually touches, and each of them once.
+fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &Sender<Action>) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        let _ = actions.send(Action::Error(format!("{}: cannot be read", path.display())));
+        return;
+    };
+    // Where each line starts, in bytes. One pass, and it is what turns a line
+    // and a UTF-16 column into a place in the string.
+    let mut starts = vec![0usize];
+    starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
+    let offset = |line: usize, character: usize| -> Option<usize> {
+        let start = *starts.get(line)?;
+        let rest = &text[start..];
+        let mut units = 0usize;
+        for (at, c) in rest.char_indices() {
+            if units >= character {
+                return Some(start + at);
+            }
+            // A newline ends the line: a column past the end of one is the end
+            // of it, which is what servers write for "to the end of the line".
+            if c == '\n' {
+                return Some(start + at);
+            }
+            units += c.len_utf16();
+        }
+        Some(text.len())
+    };
+    let mut out = text.clone();
+    let mut last = usize::MAX;
+    for (span, replacement) in edits.iter().rev() {
+        let (Some(from), Some(to)) = (
+            offset(span.line, span.character),
+            offset(span.end_line, span.end_character),
+        ) else {
+            let _ = actions.send(Action::Error(format!(
+                "{}: the server named a line that is not there",
+                path.display()
+            )));
+            return;
+        };
+        if from > to || to > last {
+            let _ = actions.send(Action::Error(format!(
+                "{}: the server's edits overlap",
+                path.display()
+            )));
+            return;
+        }
+        last = from;
+        out.replace_range(from..to, replacement);
+    }
+    match std::fs::write(path, out) {
+        Ok(()) => notify_parent(actions, path),
+        Err(e) => {
+            let _ = actions.send(Action::Error(format!("{}: {e}", path.display())));
+        }
+    }
+}
+
 fn replace_all(
     root: &Path,
     query: &str,

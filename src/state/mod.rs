@@ -41,7 +41,7 @@ pub enum ClipboardJob {
     Text(String),
 }
 use crate::workers::highlight::HighlightRequest;
-use crate::workers::lsp::{Ask, Loc, LspReply, LspStatus};
+use crate::workers::lsp::{Ask, Detail, Fix, Loc, LspReply, LspStatus};
 use crate::user::settings::BinaryFiles;
 use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
@@ -90,6 +90,47 @@ struct PendingAsk {
     /// answer that comes back is built into a popup instead of being sent
     /// round again.
     formatted: bool,
+    /// The file is to be saved once this has been answered: what
+    /// `format_on_save` comes to, and only ever set on a formatting question.
+    ///
+    /// A save that waits on a round trip is a save that can be lost, so every
+    /// road out of one of these checks it — the answer arriving, the answer
+    /// being about text that has moved on, the question being superseded or
+    /// let go of. Ctrl+S means the file is written, whatever the server does.
+    save: bool,
+}
+
+/// One question, as the state puts it: which of them, where, and whatever else
+/// that kind needs.
+///
+/// A struct rather than six arguments, and it exists because the questions
+/// stopped being uniform: most are a position, a rename carries a name, a code
+/// action carries the run it is about, and a formatting question carries how
+/// the file is indented and may have a save waiting behind it.
+struct Question {
+    kind: Ask,
+    /// The character it is about; the caret when nothing was pointed at.
+    at: Option<usize>,
+    /// Whether a location comes back as a popup rather than as a jump.
+    peek: bool,
+    /// Nobody asked out loud — the pointer paused, or a letter was typed.
+    auto: bool,
+    detail: Detail,
+    save: bool,
+}
+
+impl Question {
+    /// The plain form: about a position, asked for by name, nothing else.
+    fn about(kind: Ask) -> Question {
+        Question {
+            kind,
+            at: None,
+            peek: false,
+            auto: false,
+            detail: Detail::None,
+            save: false,
+        }
+    }
 }
 
 /// A tab that has been let go of outside the window it was in, waiting to hear
@@ -1586,6 +1627,18 @@ impl AppState {
                         Vec::new(),
                         &[],
                     ),
+                    // A server's answer as well, both of them: the list of
+                    // what can be done here is one, and the rename field opens
+                    // on what the server said the name is. The command asks
+                    // the question; nothing opens these from nothing.
+                    palette::Kind::Actions => palette::Palette::actions(
+                        self.active_tab_id().unwrap_or(crate::state::tab::TabId(0)),
+                        0,
+                        &[],
+                    ),
+                    palette::Kind::Rename { view, at } => {
+                        palette::Palette::rename(view, at, String::new())
+                    }
                 };
                 self.win_mut().palette = Some(palette);
             }
@@ -2724,7 +2777,16 @@ impl AppState {
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
             Action::LspQuery { view, kind, at, peek, auto } => {
-                self.lsp_query(view, kind, at, peek, auto, w)
+                // What this kind of question needs beyond the position, worked
+                // out from the view it is about: what is selected, and how the
+                // file is indented. The command that resolved to this knows
+                // none of that, and should not have to.
+                let detail = self.ask_detail(view, kind, at);
+                self.lsp_query(
+                    view,
+                    Question { kind, at, peek, auto, detail, save: false },
+                    w,
+                )
             }
             // The formatter has had its say; the popup that was waiting for it
             // can be built now, out of one document instead of two.
@@ -4303,6 +4365,19 @@ impl AppState {
                 }
             }
             Action::LspReply { request, reply } => self.lsp_reply(request, reply, w),
+            Action::LspRenameTo { view, at, name } => self.lsp_query(
+                view,
+                Question {
+                    at: Some(at),
+                    detail: Detail::Name(name),
+                    ..Question::about(Ask::Rename)
+                },
+                w,
+            ),
+            Action::LspInvoke { view, answer, index } => self.lsp_invoke(view, answer, index, w),
+            // Changes a server asked for without being asked: what a code
+            // action that runs a command sends back once it has run.
+            Action::LspApplyEdit { fixes } => self.apply_fixes(fixes, w),
         }
     }
 }
@@ -7413,26 +7488,40 @@ impl AppState {
             return;
         }
 
-        let path = path.expect("checked above");
-        if self.settings().trim_trailing_whitespace_on_save {
-            self.trim_trailing(tab, doc_id, w);
+        // The formatter first, when the user asked for that: the file is laid
+        // out and *then* written, so what is on disk is what was formatted
+        // rather than the text a moment before it. A round trip stands between
+        // the two, and `save` on the question is what carries the save across
+        // it — every way that question can end writes the file.
+        //
+        // The whole file, never the selection: laying out only the lines that
+        // happen to be selected is a thing to ask for by name, and it would be
+        // a surprising thing for Ctrl+S to do.
+        if self.lsp_settings.format_on_save && !self.formatting_to_save(tab) {
+            let detail = match self.ask_detail(tab, Ask::Format, None) {
+                Detail::Layout { width, spaces, .. } => Detail::Layout { width, spaces, run: None },
+                other => other,
+            };
+            self.lsp_query(
+                tab,
+                Question { auto: true, detail, save: true, ..Question::about(Ask::Format) },
+                w,
+            );
+            return;
         }
-        let Some(doc) = self.docs.get(doc_id) else { return };
-        // `saving` is what says the write is in flight; the reply says what
-        // the file holds when it lands. Between the two, a notification about
-        // this path is about a file we are in the middle of writing.
-        let state = doc.history.state();
-        self.saving.insert(path.clone(), state);
-        w.fs.write_file(path, doc.text.clone());
-        // And the run of typing ends here, whatever the clock says. A save
-        // names a state — this one — and the next character would otherwise
-        // join the transaction that state is the end of, mint it a new name,
-        // and leave the text that was written unreachable: undo would step
-        // straight past it to before the run began. Saving is as deliberate as
-        // a pause, and it is the state the user is most likely to want back.
-        if let Some(doc) = self.docs.get_mut(doc_id) {
-            doc.history.end_run();
-        }
+        self.write_now(tab, w);
+    }
+
+    /// Whether this view already has a save waiting on the formatter.
+    ///
+    /// Two Ctrl+S in the time one round trip takes is one save, not two: the
+    /// second would ask again, and `lsp_query` would let the first question go
+    /// — which writes the file at once, from the text as it stands, which is
+    /// the thing the first Ctrl+S was waiting to have formatted.
+    fn formatting_to_save(&self, view: TabId) -> bool {
+        self.asks
+            .values()
+            .any(|ask| ask.save && ask.view == view)
     }
 
     /// Take the trailing whitespace off the lines that have been edited, as one
@@ -7524,7 +7613,7 @@ impl AppState {
         if let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(after.clone());
         }
-        self.follow_edits(tab, doc_id, &edits);
+        self.follow_edits(Some(tab), doc_id, &edits);
         self.record(
             doc_id,
             Transaction::new(Carets::Of(tab, before, after), edits),
@@ -8113,21 +8202,24 @@ impl AppState {
     /// The document queried about is not always the one under the pointer:
     /// see [`linked_place`], which is what makes a word inside an answer
     /// something that can be asked about in its turn.
-    fn lsp_query(
-        &mut self,
-        view: TabId,
-        kind: Ask,
-        at: Option<usize>,
-        peek: bool,
-        auto: bool,
-        w: &Workers,
-    ) {
+    fn lsp_query(&mut self, view: TabId, ask: Question, w: &Workers) {
+        let Question { kind, at, peek, auto, detail, save } = ask;
+        // A save waiting on this question has to happen whatever becomes of
+        // the question: there is no server, the file is not one, the answer
+        // never comes. So every way out of here goes through this.
+        let give_up = |state: &mut AppState, w: &Workers| {
+            if save {
+                state.write_now(view, w);
+            }
+        };
         let Some(editor) = self.views.get(&view) else {
+            give_up(self, w);
             return;
         };
         let doc_id = editor.doc;
         let cursor = at.unwrap_or_else(|| editor.cursor());
         let Some(doc) = self.docs.get(doc_id) else {
+            give_up(self, w);
             return;
         };
         let pos = cursor.min(doc.len_chars());
@@ -8148,7 +8240,7 @@ impl AppState {
             }
             None => linked_place(doc, pos),
         };
-        // One question here is not asked *by* anybody: the underlines under
+        // Some of these are not asked *by* anybody: the underlines under
         // the name the caret is in are drawn or they are not, and every way
         // this can come to nothing is a way it comes to nothing quietly. A
         // complaint popped up over the code because the caret came to rest on
@@ -8162,20 +8254,30 @@ impl AppState {
         // status line — that would be the editor answering back on every
         // keystroke. Asked for by name it is a question like any other, and
         // answered like one.
-        let quiet = kind == Ask::Occurrences || (kind == Ask::Complete && auto);
+        // The same goes for the call you are typing inside, which a bracket
+        // asks about, and for a save that was to be formatted first: a file
+        // whose language has no server must not answer Ctrl+S with a sentence
+        // about language servers. It is written, and nothing is said.
+        let quiet = kind == Ask::Occurrences
+            || (auto && matches!(kind, Ask::Complete | Ask::Signature))
+            || save;
         // And a quiet question that cannot be asked still answers, with
         // nothing: the caret is in a word this file has no server to ask
         // about, and saying so is what stops the clock coming round and asking
-        // again about the same word for as long as it rests there.
+        // again about the same word for as long as it rests there. Only those
+        // two have anything to answer with — a signature and a formatting
+        // question leave nothing on the screen to take back.
         let nothing_here = |state: &mut AppState| match kind {
             Ask::Complete => state.close_completions_of(view),
-            _ => state.mark_occurrences(view, doc_id, pos, Vec::new()),
+            Ask::Occurrences => state.mark_occurrences(view, doc_id, pos, Vec::new()),
+            _ => {}
         };
         // Every way out of here from now on is a way a squiggle would be left
         // unexplained, so each of them offers the complaint first: what the
         // pointer is on says what it says whether or not a server exists to
         // add to it, and it says it in the popup.
         let Some((path, language, line, character)) = place else {
+            give_up(self, w);
             if quiet {
                 return nothing_here(self);
             }
@@ -8190,6 +8292,7 @@ impl AppState {
             return;
         };
         if crate::workers::lsp::spec_for(language).is_none() {
+            give_up(self, w);
             if quiet {
                 return nothing_here(self);
             }
@@ -8204,6 +8307,7 @@ impl AppState {
         // it was actually asked for: a pointer passing over a word must not
         // put an install offer on screen.
         if matches!(self.lsp_status(language), LspStatus::NotInstalled(_)) {
+            give_up(self, w);
             if quiet {
                 return nothing_here(self);
             }
@@ -8236,7 +8340,13 @@ impl AppState {
             .map(|(id, _)| *id)
             .collect();
         for id in superseded {
-            self.asks.remove(&id);
+            // A question let go of may have had a save waiting on it. The
+            // second one is answered and its own save happens then; this one
+            // has to be written now, or a Ctrl+S has quietly done nothing.
+            let dropped = self.asks.remove(&id);
+            if dropped.is_some_and(|ask| ask.save) {
+                self.write_now(view, w);
+            }
             w.lsp.cancel(id);
         }
 
@@ -8253,6 +8363,7 @@ impl AppState {
                 peek,
                 auto,
                 formatted: false,
+                save,
             },
         );
         // A server that never answers must not leave a growing map behind.
@@ -8265,11 +8376,14 @@ impl AppState {
             .filter(|id| id + 32 <= request)
             .collect();
         for id in stale {
-            self.asks.remove(&id);
+            let dropped = self.asks.remove(&id);
+            if let Some(dropped) = dropped.filter(|ask| ask.save) {
+                self.write_now(dropped.view, w);
+            }
             w.lsp.cancel(id);
         }
         let root = self.query_root(doc_id, &path);
-        w.lsp.query(request, kind, path, language, root, line, character);
+        w.lsp.query(request, kind, path, language, root, line, character, detail);
         if !auto {
             self.set_status(format!("{}…", kind.label()));
         }
@@ -8282,7 +8396,12 @@ impl AppState {
         };
         // Lazy, never stale: an answer describing text that has since been
         // edited is dropped rather than shown against the text that is there.
+        // A save waiting behind it still happens — the point of the save is
+        // the text, and the formatting was the part that could be missed.
         if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
+            if ask.save {
+                self.write_now(ask.view, w);
+            }
             return;
         }
         if !self.views.contains_key(&ask.view) {
@@ -8359,6 +8478,29 @@ impl AppState {
             LspReply::Completions { items, incomplete } => {
                 self.open_completions(&ask, items, incomplete)
             }
+            // What the server says is the name here: the field opens on it,
+            // over the run the server named rather than over this editor's
+            // idea of a word.
+            LspReply::Naming { span, placeholder } => self.open_rename(&ask, span, placeholder),
+            LspReply::Actions(offers) => {
+                let palette = palette::Palette::actions(ask.view, request, &offers);
+                if let Some(window) = self.window_of_view(ask.view) {
+                    self.window = window;
+                }
+                self.win_mut().palette = Some(palette);
+            }
+            LspReply::Signature(signature) => self.open_signature(&ask, signature, w),
+            // A rename's answer, a formatter's, or a fix's: all three are a
+            // list of changes to make, and there is one place that makes them.
+            LspReply::Edits(fixes) => {
+                self.apply_fixes(fixes, w);
+                if ask.save {
+                    self.write_now(ask.view, w);
+                }
+            }
+            // The server did it on its own side. What it changed, if anything,
+            // arrives separately as an edit to apply.
+            LspReply::Done => self.set_status("done"),
             // Nothing to type: the list simply does not open, and the
             // keystroke that asked for it stays what it was. Never the status
             // line — a message every time a word has no completions is the
@@ -8377,6 +8519,25 @@ impl AppState {
             LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Occurrences => {
                 self.mark_occurrences(ask.view, ask.doc, ask.anchor, Vec::new())
             }
+            // A server that will not say what the name here is — because it
+            // does not answer that question at all, or because it thinks this
+            // is not a name — is not the end of the rename: the field opens on
+            // this editor's own idea of the word under the caret, which is
+            // what a client without the question would always have done.
+            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Naming => {
+                self.open_rename_on_word(&ask)
+            }
+            // A file with nothing to lay out differently is a file already
+            // laid out, and saying so on every save would be the status line
+            // reporting on Ctrl+S.
+            LspReply::Empty if ask.kind == Ask::Format => match ask.save {
+                true => self.write_now(ask.view, w),
+                false => self.set_status("already laid out that way"),
+            },
+            // The one question nobody asked out loud that opens a box: there
+            // is nothing to say about the call the caret is in, so nothing is
+            // said — never the status line, which would report on typing.
+            LspReply::Empty | LspReply::Failed(_) if ask.kind == Ask::Signature && ask.auto => {}
             // A server with nothing to say about a word is not the end of it:
             // the word may be under a squiggle, and that complaint is the
             // answer. `open_hover` falls back to the status line when there is
@@ -8387,21 +8548,410 @@ impl AppState {
                 if ask.kind == Ask::Hover && self.complain_at(ask.view, ask.anchor, ask.auto, w) {
                     return;
                 }
+                if ask.save {
+                    self.write_now(ask.view, w);
+                }
                 self.set_status(format!("{}: {err}", ask.kind.label()))
             }
         }
     }
 
+    /// Run one of the offers a server made.
+    ///
+    /// Not a question about a position, so it does not go through
+    /// [`AppState::lsp_query`] — but it comes back as a reply like any other,
+    /// so it is written in the book the same way: the answer is a set of
+    /// changes, and a set of changes computed against text that has moved on
+    /// is dropped rather than applied, which is what the version in there is
+    /// for.
+    fn lsp_invoke(&mut self, view: TabId, answer: u64, index: usize, w: &Workers) {
+        let Some(editor) = self.views.get(&view) else {
+            return;
+        };
+        let doc_id = editor.doc;
+        let anchor = editor.cursor();
+        let Some(doc) = self.docs.get(doc_id) else {
+            return;
+        };
+        let (Some(path), version, language) = (doc.path.clone(), doc.version, doc.language) else {
+            return;
+        };
+        let request = self.next_ask;
+        self.next_ask += 1;
+        self.asks.insert(
+            request,
+            PendingAsk {
+                kind: Ask::Actions,
+                view,
+                anchor: anchor.min(doc.len_chars()),
+                doc: doc_id,
+                version,
+                peek: false,
+                auto: false,
+                formatted: false,
+                save: false,
+            },
+        );
+        let root = self.query_root(doc_id, &path);
+        w.lsp.invoke(request, answer, index, path, language, root);
+    }
+
+    /// Ask what call the caret is in, if the typing is the kind that changes
+    /// the answer.
+    ///
+    /// The bracket that opens a call and the comma that moves to the next
+    /// argument, and nothing else: those are the two characters after which
+    /// the answer is different from the one before, and asking on every letter
+    /// would be a round trip per keystroke for a box that says the same thing.
+    /// The closing bracket is the call being finished, and takes the box down.
+    ///
+    /// While one is up, a letter typed inside it keeps it: the popup follows
+    /// the caret's line, and it is the arguments being typed that it is about.
+    fn refresh_signature(&mut self, view: TabId, op: &EditOp, w: &Workers) {
+        if !self.lsp_settings.signature_while_typing {
+            return;
+        }
+        let typed = match op {
+            EditOp::Insert(text) => {
+                let mut chars = text.chars();
+                chars.next().filter(|_| chars.next().is_none())
+            }
+            _ => None,
+        };
+        let Some(typed) = typed else { return };
+        // A signature box that is up is one this typing opened: it is
+        // transient, so it belongs to the pointer or to the typing and is
+        // nobody's to keep.
+        let showing = self
+            .win()
+            .popups
+            .last()
+            .is_some_and(|popup| popup.origin == view && popup.transient);
+        match typed {
+            '(' | ',' => self.lsp_query(
+                view,
+                Question { auto: true, ..Question::about(Ask::Signature) },
+                w,
+            ),
+            ')' if showing => self.close_popup(w),
+            _ => {}
+        }
+    }
+
+    /// What a question needs beyond the position, worked out from the view.
+    ///
+    /// Two of them need something: a code action is about a *run* of text —
+    /// what is selected, or the character the caret is on when nothing is —
+    /// and a formatter has to be told what this file indents with or it will
+    /// lay it out with whatever it prefers. Everything else is the position
+    /// and nothing more.
+    fn ask_detail(&self, view: TabId, kind: Ask, at: Option<usize>) -> Detail {
+        if !matches!(kind, Ask::Actions | Ask::Format) {
+            return Detail::None;
+        }
+        let Some(editor) = self.views.get(&view) else {
+            return Detail::None;
+        };
+        let Some(doc) = self.docs.get(editor.doc) else {
+            return Detail::None;
+        };
+        // The primary caret's, which is the third rule's one exception said
+        // out loud: a question is about one run and its answer is one list or
+        // one layout, and asking it at every caret would be one popup per
+        // caret over the top of each other.
+        let caret = editor.primary();
+        let (start, end) = match at {
+            Some(at) => (at.min(doc.len_chars()), at.min(doc.len_chars())),
+            None => caret.range(),
+        };
+        let run = || {
+            let (line, character) = doc.lsp_position(start);
+            let (end_line, end_character) = doc.lsp_position(end);
+            crate::workers::lsp::Span { line, character, end_line, end_character }
+        };
+        match kind {
+            Ask::Actions => Detail::Run(run()),
+            _ => Detail::Layout {
+                width: self.settings().tab_width,
+                spaces: !doc.indent_tabs,
+                // A selection is "lay these lines out"; no selection is the
+                // whole file. A save never has one — see `save_tab`.
+                run: (start != end).then(run),
+            },
+        }
+    }
+
+    /// Write the file behind a view, with no formatter in front of it.
+    ///
+    /// The second half of [`AppState::save_tab`], split out because a save can
+    /// now be waiting on a round trip: every way that round trip can end —
+    /// answered, superseded, dropped, refused, about text that has moved on —
+    /// comes here, so a Ctrl+S is a file written whatever the server does.
+    fn write_now(&mut self, tab: TabId, w: &Workers) {
+        let Some(doc_id) = self.views.get(&tab).map(|v| v.doc) else {
+            return;
+        };
+        let Some(path) = self.docs.get(doc_id).and_then(|d| d.path.clone()) else {
+            return;
+        };
+        if self.settings().trim_trailing_whitespace_on_save {
+            self.trim_trailing(tab, doc_id, w);
+        }
+        let Some(doc) = self.docs.get(doc_id) else { return };
+        // `saving` is what says the write is in flight; the reply says what
+        // the file holds when it lands. Between the two, a notification about
+        // this path is about a file we are in the middle of writing.
+        let state = doc.history.state();
+        self.saving.insert(path.clone(), state);
+        w.fs.write_file(path, doc.text.clone());
+        // And the run of typing ends here, whatever the clock says. A save
+        // names a state — this one — and the next character would otherwise
+        // join the transaction that state is the end of, mint it a new name,
+        // and leave the text that was written unreachable: undo would step
+        // straight past it to before the run began. Saving is as deliberate as
+        // a pause, and it is the state the user is most likely to want back.
+        if let Some(doc) = self.docs.get_mut(doc_id) {
+            doc.history.end_run();
+        }
+    }
+
+    /// Open the field a new name is typed into, over the run the server named.
+    fn open_rename(&mut self, ask: &PendingAsk, span: crate::workers::lsp::Span, placeholder: String) {
+        let Some(doc) = self.docs.get(ask.doc) else { return };
+        let start = doc.char_of_lsp(span.line, span.character);
+        let end = doc.char_of_lsp(span.end_line, span.end_character).max(start);
+        // What it opens on: what the server said it reads, else the text of
+        // the run it pointed at. The two agree for every server that answers
+        // both, and the second is the answer for the ones that send a range
+        // and no placeholder.
+        let name = match placeholder.trim().is_empty() {
+            true => doc.text.slice(start..end.min(doc.len_chars())).to_string(),
+            false => placeholder,
+        };
+        // Asked about the start of the run, not about wherever the caret was:
+        // a caret at the end of `foo` is inside the name, and a caret one
+        // character further on is not.
+        self.open_rename_field(ask.view, start, name);
+    }
+
+    /// The same field, opened on this editor's own idea of the word — for a
+    /// server that does not answer what a name is here, which is most of the
+    /// older ones.
+    fn open_rename_on_word(&mut self, ask: &PendingAsk) {
+        let separators = self.settings().word_separators.clone();
+        let Some(doc) = self.docs.get(ask.doc) else { return };
+        let at = ask.anchor.min(doc.len_chars());
+        let (start, end) = word_at(&doc.text, at, &separators);
+        let name = doc.text.slice(start..end).to_string();
+        if name.trim().is_empty() {
+            self.set_status("nothing to rename here");
+            return;
+        }
+        self.open_rename_field(ask.view, start, name);
+    }
+
+    fn open_rename_field(&mut self, view: TabId, at: usize, name: String) {
+        if let Some(window) = self.window_of_view(view) {
+            self.window = window;
+        }
+        self.win_mut().palette = Some(palette::Palette::rename(view, at, name));
+    }
+
+    /// Show the call the caret is inside, and which argument it is at.
+    ///
+    /// The same popup a hover is — composed markdown, wrapped, no gutter —
+    /// because it is the same kind of thing: something the server said about
+    /// where you are standing. The signature goes in a fenced block so it is
+    /// coloured by its own grammar, the active argument on the line under it
+    /// so that it can be marked at all (nothing inside a fence can be), and
+    /// whatever is said about that argument below that.
+    fn open_signature(&mut self, ask: &PendingAsk, signature: crate::workers::lsp::Signature, w: &Workers) {
+        let language = self.docs.get(ask.doc).map(|d| d.language).unwrap_or_default();
+        let mut markdown = String::new();
+        if signature.count > 1 {
+            markdown.push_str(&format!("{} of {}\n\n", signature.index + 1, signature.count));
+        }
+        markdown.push_str(&format!("```{}\n{}\n```\n", language.lsp_id(), signature.label));
+        if let Some((from, to)) = signature.active {
+            let argument: String = signature.label.chars().take(to).skip(from).collect();
+            if !argument.trim().is_empty() {
+                markdown.push_str(&format!("\n**{}**\n", argument.trim()));
+            }
+        }
+        if !signature.doc.trim().is_empty() {
+            markdown.push_str(&format!("\n{}\n", signature.doc.trim()));
+        }
+        let rendered = crate::syntax::markdown::render(
+            &markdown,
+            language,
+            Some(self.lsp_settings.popup_code_width),
+        );
+        if rendered.text.trim().is_empty() {
+            return;
+        }
+        let title = ask.kind.label().to_string();
+        let mut composed = Document::composed(
+            title.clone(),
+            Rope::from_str(&rendered.text),
+            language,
+            rendered.segments,
+        );
+        composed.emphasis = rendered.emphasis;
+        composed.links = rendered.links;
+        composed.rules = rendered.rules;
+        let doc = self.docs.insert(composed);
+        let mut view = self.new_view(doc);
+        view.word_wrap = true;
+        view.minimap = false;
+        // Transient whenever the typing asked for it: it must not take the
+        // keyboard from the arguments being typed into, and it goes when the
+        // caret leaves the call.
+        self.open_popup(ask.view, ask.anchor, title, PopupKind::Hover, view, ask.auto, w);
+    }
+
+    /// Make the changes a server asked for.
+    ///
+    /// The split is the point: a file that is *open* is edited in its buffer,
+    /// so the change is one Ctrl+Z and every view of it follows; a file nobody
+    /// has open is rewritten on disk by the fs worker, because there is no
+    /// buffer to undo into and opening thirty tabs to rename a symbol is not a
+    /// rename. One undo step per buffer, which is what a history per document
+    /// means — a rename across four open files is four presses to take back,
+    /// and saying so on the status line is the honest thing to do.
+    ///
+    /// Creating and deleting files is refused. A server may ask for both, and
+    /// this editor does not create or delete the user's files because
+    /// something it talked to said so — but the refusal is *said*, because an
+    /// answer that quietly lost half of itself is worse than one that names
+    /// the half it lost.
+    fn apply_fixes(&mut self, fixes: Vec<Fix>, w: &Workers) {
+        let (mut buffers, mut files, mut moved, mut refused) = (0usize, 0usize, 0usize, 0usize);
+        for fix in fixes {
+            match fix {
+                Fix::Edit { path, edits } => match self.doc_by_path(&path) {
+                    Some(doc) => {
+                        if self.apply_lsp_edits(doc, &edits, w) {
+                            buffers += 1;
+                        }
+                    }
+                    None => {
+                        w.fs.splice(path, edits);
+                        files += 1;
+                    }
+                },
+                // Through the fs worker, whose reply is a `PathMoved` — the
+                // one thing allowed to retarget a buffer (the fifth rule).
+                Fix::Moved { from, to } => {
+                    w.fs.rename(from, to);
+                    moved += 1;
+                }
+                Fix::Create(_) | Fix::Delete(_) => refused += 1,
+            }
+        }
+        let mut said = Vec::new();
+        if buffers > 0 {
+            said.push(format!("{buffers} buffer(s)"));
+        }
+        if files > 0 {
+            said.push(format!("{files} file(s) on disk"));
+        }
+        if moved > 0 {
+            said.push(format!("{moved} file(s) moved"));
+        }
+        match (said.is_empty(), refused) {
+            (true, 0) => {}
+            (true, _) => self.set_status("that would create or delete files, which is not done here"),
+            (false, 0) => self.set_status(format!("changed {}", said.join(", "))),
+            (false, _) => self.set_status(format!(
+                "changed {}; {refused} file(s) it asked to create or delete were left alone",
+                said.join(", ")
+            )),
+        }
+    }
+
+    /// Splice a server's edits into one open document, as one undo step.
+    ///
+    /// Nobody's carets: this is not something the user typed, and the text may
+    /// have moved under a view in another window that is not looking at it. So
+    /// every view of the document follows the text, which is what
+    /// [`Carets::Nobodys`] means and what a reload already does.
+    ///
+    /// Bottom-up, which is the order they are applied in and the order
+    /// `map_position` wants. Two edits over the same run is a server
+    /// contradicting itself and the later one is dropped rather than mangling
+    /// the buffer.
+    fn apply_lsp_edits(
+        &mut self,
+        doc_id: DocId,
+        edits: &[(crate::workers::lsp::Span, String)],
+        w: &Workers,
+    ) -> bool {
+        let Some(document) = self.docs.get(doc_id) else {
+            return false;
+        };
+        // Composed text — a hover, a list of places — has no file behind it.
+        if document.read_only {
+            return false;
+        }
+        let mut ranges: Vec<(usize, usize, String)> = Vec::new();
+        for (span, text) in edits {
+            let start = document.char_of_lsp(span.line, span.character);
+            let end = document.char_of_lsp(span.end_line, span.end_character).max(start);
+            if ranges.iter().any(|(a, b, _)| start < *b && *a < end) {
+                continue;
+            }
+            ranges.push((start, end, text.clone()));
+        }
+        ranges.sort_by_key(|(start, _, _)| *start);
+        let mut edits: Vec<Edit> = ranges
+            .iter()
+            .map(|(start, end, text)| Edit {
+                start: *start,
+                removed: document.text.slice(*start..*end).to_string(),
+                inserted: text.clone(),
+            })
+            .filter(|edit| edit.removed != edit.inserted)
+            .collect();
+        edits.reverse();
+        if edits.is_empty() {
+            return false;
+        }
+        let Some(document) = self.docs.get_mut(doc_id) else {
+            return false;
+        };
+        for edit in &edits {
+            document.apply_edit(edit);
+        }
+        self.follow_edits(None, doc_id, &edits);
+        self.record(
+            doc_id,
+            Transaction::new(Carets::Nobodys, edits),
+            history::Grouping::Alone,
+        );
+        self.request_highlight(doc_id, w);
+        self.notify_lsp_change(doc_id, w);
+        true
+    }
+
     /// `lsp.json`, kept here and passed on to the worker.
     ///
     /// Two of the things in it are not questions about a popup or a pointer:
-    /// how long to wait for an answer, and how much memory tsserver may have.
-    /// Those are the worker's, and it is told rather than made to ask — it has
-    /// no `AppState` to read, which is what keeps it a worker.
+    /// how long to wait for an answer, and everything the file says about the
+    /// servers themselves. Those are the worker's, and it is told rather than
+    /// made to ask — it has no `AppState` to read, which is what keeps it a
+    /// worker.
+    ///
+    /// The servers go over as an `Arc` of the map the file was read into: it
+    /// is handed to every server that starts and answered to every one that
+    /// asks, and copying it per question would be copying the user's JSON
+    /// around for the life of the process.
     fn set_lsp_settings(&mut self, config: crate::user::lsp::Lsp, w: &Workers) {
-        w.lsp
-            .settings(config.answer_timeout_ms, config.memory_mb);
-        self.lsp_settings = std::sync::Arc::new(config);
+        let config = std::sync::Arc::new(config);
+        w.lsp.settings(
+            config.answer_timeout_ms,
+            std::sync::Arc::new(config.servers.clone()),
+        );
+        self.lsp_settings = config;
     }
 
     /// Which server a question about `path` goes to.
@@ -8673,7 +9223,11 @@ impl AppState {
             // The server said its list was partial, so a longer prefix is a
             // different list and only it knows what is in it.
             if self.win().completion.as_ref().is_some_and(|c| c.incomplete) {
-                return self.lsp_query(view, Ask::Complete, None, false, true, w);
+                return self.lsp_query(
+                    view,
+                    Question { auto: true, ..Question::about(Ask::Complete) },
+                    w,
+                );
             }
             if let Some(session) = self.win_mut().completion.as_mut() {
                 session.refilter(&prefix);
@@ -8700,7 +9254,11 @@ impl AppState {
             false => 0,
         };
         if trigger || letters >= self.lsp_settings.complete_after_chars.max(1) {
-            self.lsp_query(view, Ask::Complete, None, false, true, w);
+            self.lsp_query(
+                view,
+                Question { auto: true, ..Question::about(Ask::Complete) },
+                w,
+            );
         }
     }
 
@@ -8832,7 +9390,7 @@ impl AppState {
         if let Some(editor) = self.views.get_mut(&view) {
             editor.set_carets(after.clone());
         }
-        self.follow_edits(view, doc_id, &edits);
+        self.follow_edits(Some(view), doc_id, &edits);
         self.record(
             doc_id,
             Transaction::new(Carets::Of(view, before, after), edits),
@@ -8876,6 +9434,7 @@ impl AppState {
             peek: false,
             auto,
             formatted: true,
+            save: false,
         };
         self.open_hover(ask, String::new(), w);
         true
@@ -9044,7 +9603,7 @@ impl AppState {
         if let Some(v) = self.views.get_mut(&view) {
             v.set_carets(after.clone());
         }
-        self.follow_edits(view, doc_id, &edits);
+        self.follow_edits(Some(view), doc_id, &edits);
         self.record(
             doc_id,
             Transaction::new(Carets::Of(view, before, after), edits),
@@ -10487,7 +11046,7 @@ impl AppState {
                 }
             }
         }
-        self.follow_edits(tab, doc_id, &edits);
+        self.follow_edits(Some(tab), doc_id, &edits);
         self.request_highlight(doc_id, w);
         self.notify_lsp_change(doc_id, w);
     }
@@ -10817,7 +11376,7 @@ impl AppState {
                 doc.indent_tabs = tabs;
             }
         }
-        self.follow_edits(tab, doc_id, &edits);
+        self.follow_edits(Some(tab), doc_id, &edits);
         self.record(
             doc_id,
             Transaction::new(Carets::Of(tab, before, after), edits),
@@ -10830,6 +11389,9 @@ impl AppState {
         // list that is already up, or the `.` that opens one. Last, because it
         // asks about the text as it stands after the edit.
         self.refresh_completions(tab, &op, w);
+        // And it may be the bracket that opened a call, or the comma that
+        // moved along it.
+        self.refresh_signature(tab, &op, w);
     }
 
     /// Open the wheel on the colour at a character.
@@ -10940,7 +11502,7 @@ impl AppState {
         if let Some(view) = self.views.get_mut(&tab) {
             view.set_carets(after.clone());
         }
-        self.follow_edits(tab, doc_id, &edits);
+        self.follow_edits(Some(tab), doc_id, &edits);
         self.record(
             doc_id,
             Transaction::new(Carets::Of(tab, before, after), edits),
@@ -10957,13 +11519,18 @@ impl AppState {
 
     /// Carry every *other* view of this document along with an edit.
     ///
+    /// `edited` is the view that made it, whose carets are its own to place;
+    /// `None` is nobody's edit — a server's answer applied to a file the user
+    /// may not even be looking at — and then every view of it follows the text,
+    /// including the one that asked.
+    ///
     /// Two tabs can show one file, and the one that was not typed in still has
     /// carets pointing at absolute positions that just moved. They are mapped
     /// through the edits rather than left where they were — a caret that is
     /// silently a hundred characters off is exactly the "lazy became stale"
     /// failure. Bounded by carets times edits in the other views of this one
     /// document; nothing here walks the document.
-    fn follow_edits(&mut self, edited: TabId, doc: DocId, edits: &[Edit]) {
+    fn follow_edits(&mut self, edited: Option<TabId>, doc: DocId, edits: &[Edit]) {
         let len = self.docs.get(doc).map(|d| d.len_chars()).unwrap_or(0);
         // The prose report points at a character in this text, and the text
         // just moved: the word it is about has been typed over, or has slid
@@ -11010,7 +11577,7 @@ impl AppState {
             });
         }
         for (id, view) in self.views.iter_mut() {
-            if *id == edited || view.doc != doc {
+            if Some(*id) == edited || view.doc != doc {
                 continue;
             }
             let carets = view
@@ -19002,6 +19569,7 @@ mod tests {
                 peek: false,
                 auto: true,
                 formatted: true,
+                save: false,
             },
         );
         state.apply(
@@ -20799,9 +21367,172 @@ fn main() { pri
                 peek: false,
                 auto: true,
                 formatted: true,
+                save: false,
             },
         );
         request
+    }
+
+    /// A rename is two questions with a field between them, and this is the
+    /// whole road: the server says what the name is, the field opens on it,
+    /// what is typed goes back, and the answer changes the buffer.
+    #[test]
+    fn a_rename_is_asked_typed_and_applied() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+
+        // What `prepareRename` said: the run `main` on the first line.
+        let request = ask(&mut state, tab, Ask::Naming, false);
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Naming {
+                    span: crate::workers::lsp::Span {
+                        line: 0,
+                        character: 3,
+                        end_line: 0,
+                        end_character: 7,
+                    },
+                    placeholder: String::new(),
+                },
+            },
+            &w,
+        );
+        let palette = state.win().palette.as_ref().expect("a field to type into");
+        assert!(
+            matches!(palette.kind, palette::Kind::Rename { .. }),
+            "the field, not a list"
+        );
+        assert_eq!(palette.query, "main", "opened on the name that is there");
+
+        // Typed into and submitted, which is the field's own road: what is
+        // typed *is* the answer.
+        let submit = palette.kind.submit("start").expect("a name is an answer");
+        assert!(matches!(submit, Action::LspRenameTo { .. }));
+
+        // And what the server answers is applied to the buffer, as one step.
+        let request = ask(&mut state, tab, Ask::Rename, false);
+        let edit = |line, from, to, text: &str| {
+            (
+                crate::workers::lsp::Span {
+                    line,
+                    character: from,
+                    end_line: line,
+                    end_character: to,
+                },
+                text.to_string(),
+            )
+        };
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Edits(vec![crate::workers::lsp::Fix::Edit {
+                    path: PathBuf::from("/tmp/does-not-need-to-exist.rs"),
+                    edits: vec![edit(0, 3, 7, "start")],
+                }]),
+            },
+            &w,
+        );
+        assert_eq!(state.docs[doc].text.to_string(), "fn start() {}\n");
+        state.apply(Action::Undo { tab }, &w);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "fn main() {}\n",
+            "one press takes the whole rename back"
+        );
+    }
+
+    /// A server that will not say what a name is here is not the end of the
+    /// rename: the field opens on the word under the caret, which is what a
+    /// client without the question would always have done.
+    #[test]
+    fn a_server_with_no_prepare_rename_still_opens_the_field() {
+        let (mut state, w, tab) = with_a_file();
+        let request = ask(&mut state, tab, Ask::Naming, false);
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Failed("rust-analyzer does not answer rename".into()),
+            },
+            &w,
+        );
+        let palette = state.win().palette.as_ref().expect("the field opened anyway");
+        // `ask` anchors at character 3, which is inside `main`.
+        assert_eq!(palette.query, "main");
+        assert!(
+            !state.win().status.contains("does not answer"),
+            "and the question nobody asked out loud stays quiet"
+        );
+    }
+
+    /// What can be done here is a list to pick from, so it is the palette —
+    /// and a row is the offer's *number*, because what an offer is stays with
+    /// the worker that was given it.
+    #[test]
+    fn code_actions_are_a_list_whose_rows_are_the_offers_numbers() {
+        let (mut state, w, tab) = with_a_file();
+        let request = ask(&mut state, tab, Ask::Actions, false);
+        let offer = |title: &str, kind: &str, preferred| crate::workers::lsp::CodeAction {
+            title: title.to_string(),
+            kind: kind.to_string(),
+            preferred,
+            disabled: None,
+        };
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Actions(vec![
+                    offer("extract into function", "refactor.extract", false),
+                    offer("import HashMap", "quickfix", true),
+                ]),
+            },
+            &w,
+        );
+        let palette = state.win().palette.as_ref().expect("a list of offers");
+        assert_eq!(palette.rows.len(), 2);
+        assert_eq!(palette.rows[1].caption, "quickfix: import HashMap");
+        assert_eq!(palette.selected, 1, "the server's own pick is where it opens");
+        match palette.rows[1].action() {
+            Action::LspInvoke { answer, index, .. } => {
+                assert_eq!((answer, index), (request, 1), "the offer it came in, by number");
+            }
+            _ => panic!("a row runs the offer"),
+        }
+    }
+
+    /// Ctrl+S is a file written, whatever the server does about laying it out
+    /// first. The formatter stands between the key and the write, and every
+    /// way that round trip can end has to end in the file being written.
+    #[test]
+    fn format_on_save_never_loses_the_save() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        let mut settings = crate::user::lsp::Lsp::default();
+        settings.format_on_save = true;
+        state.lsp_settings = std::sync::Arc::new(settings);
+
+        // The question goes out and nothing is written yet: what is written is
+        // to be the formatted text.
+        state.apply(Action::Save, &w);
+        assert!(!state.saving.contains_key(&path), "waiting on the formatter");
+        let waiting = *state
+            .asks
+            .iter()
+            .find(|(_, ask)| ask.save)
+            .map(|(id, _)| id)
+            .expect("a formatting question with a save behind it");
+
+        // The server refuses, or is not there, or answers about text that has
+        // moved on. The file is written all the same.
+        state.apply(
+            Action::LspReply {
+                request: waiting,
+                reply: LspReply::Failed("no server for Rust".into()),
+            },
+            &w,
+        );
+        assert!(state.saving.contains_key(&path), "the save happened anyway");
     }
 
     fn ask(state: &mut AppState, view: TabId, kind: Ask, peek: bool) -> u64 {
@@ -20822,6 +21553,7 @@ fn main() { pri
                 // The tests hand a reply straight in; the formatter round trip
                 // is a worker, and not what any of them are about.
                 formatted: true,
+                save: false,
             },
         );
         request
@@ -21605,6 +22337,7 @@ fn main() { pri
                 peek: false,
                 auto: true,
                 formatted: true,
+                save: false,
             },
         );
         state.apply(
@@ -21729,6 +22462,7 @@ fn main() { pri
                 peek: false,
                 auto: true,
                 formatted: true,
+                save: false,
             },
         );
         state.apply(
@@ -21809,6 +22543,7 @@ fn main() { pri
                     peek: false,
                     auto: true,
                     formatted: true,
+                    save: false,
                 },
             );
             state.apply(

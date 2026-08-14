@@ -69,6 +69,19 @@ pub enum Kind {
     /// The same, for the operations answered by picking a branch out of the
     /// repository's own list rather than by typing.
     GitBranch,
+    /// A name being typed over the one the caret is on. The same field as the
+    /// line number — what is typed *is* the answer — with the place being
+    /// renamed riding along, because the answer has to go back to the exact
+    /// character the server was asked about and the caret may have moved by
+    /// the time it is typed.
+    ///
+    /// It opens on the name that is there, so the common rename — a word with
+    /// a letter changed — is a keystroke and Enter rather than a word typed
+    /// out again.
+    Rename { view: crate::state::tab::TabId, at: usize },
+    /// What can be done about the text here, as the server offered it: a list
+    /// to pick from, and therefore this widget.
+    Actions,
 }
 
 impl Kind {
@@ -94,6 +107,8 @@ impl Kind {
                 _ => "git".to_string(),
             },
             Kind::GitBranch => "pick a branch".to_string(),
+            Kind::Rename { .. } => "rename it to…".to_string(),
+            Kind::Actions => "what to do here".to_string(),
         }
     }
 
@@ -102,7 +117,7 @@ impl Kind {
     /// so does an empty list — one is "nothing by that name", the other is a
     /// field waiting to be filled in.
     pub fn takes_the_query(&self) -> bool {
-        matches!(self, Kind::Line | Kind::GitText { .. })
+        matches!(self, Kind::Line | Kind::GitText { .. } | Kind::Rename { .. })
     }
 
     /// What Enter does with the query, for the kinds where the query is the
@@ -126,6 +141,17 @@ impl Kind {
                     op: op.with_text(query),
                     paths: paths.clone(),
                     confirmed: true,
+                }),
+            },
+            // Back to the character the server was asked about, which is not
+            // wherever the caret is now: the palette took the keyboard, and a
+            // click behind it may have moved the caret since.
+            Kind::Rename { view, at } => match query.trim().is_empty() {
+                true => None,
+                false => Some(Action::LspRenameTo {
+                    view: *view,
+                    at: *at,
+                    name: query.trim().to_string(),
                 }),
             },
             _ => None,
@@ -188,6 +214,15 @@ pub enum Value {
         paths: Vec<std::path::PathBuf>,
         branch: String,
     },
+    /// One of the things a server offered to do about the text here. What it
+    /// *is* stays with the worker — an offer is given back rather than
+    /// understood — so a row is the request its list came on and its number in
+    /// that list, and nothing else.
+    Offer {
+        view: crate::state::tab::TabId,
+        answer: u64,
+        index: usize,
+    },
     /// A place in a file, as a language server named it. Picking one goes
     /// there and marks the name it landed on.
     Place {
@@ -209,6 +244,11 @@ impl Row {
                 op: op.with_text(branch),
                 paths: paths.clone(),
                 confirmed: true,
+            },
+            Value::Offer { view, answer, index } => Action::LspInvoke {
+                view: *view,
+                answer: *answer,
+                index: *index,
             },
             Value::Place {
                 path,
@@ -476,6 +516,70 @@ impl Palette {
             kind: Kind::Locations,
             rows,
             query: String::new(),
+            selected: 0,
+            preview: None,
+        }
+    }
+
+    /// What can be done about the text here, in the order the server offered
+    /// it — which is the order it thinks best, and is not re-sorted.
+    ///
+    /// A kind is drawn in front of the title and dimmed, the way a syntax's
+    /// source is: `quickfix: add missing import`. It is part of the caption so
+    /// that typing `refactor` narrows to the refactors, and dim so that six
+    /// rows beginning the same way do not read as six identical rows.
+    pub fn actions(
+        view: crate::state::tab::TabId,
+        answer: u64,
+        offers: &[crate::workers::lsp::CodeAction],
+    ) -> Palette {
+        let rows: Vec<Row> = offers
+            .iter()
+            .enumerate()
+            .map(|(index, offer)| {
+                let prefix = match offer.kind.is_empty() {
+                    true => String::new(),
+                    false => format!("{}: ", offer.kind),
+                };
+                // A server that has already said why it cannot do this one
+                // says so on the row, rather than the row doing nothing when
+                // it is picked.
+                let why = match &offer.disabled {
+                    Some(reason) => format!(" — {reason}"),
+                    None => String::new(),
+                };
+                Row {
+                    caption: format!("{prefix}{}{why}", offer.title),
+                    value: Value::Offer { view, answer, index },
+                    symbol: None,
+                    depth: 0,
+                    prefix: prefix.chars().count(),
+                }
+            })
+            .collect();
+        // The server's own pick is where the list opens, so Enter on it is the
+        // fix it would have chosen. Nothing preferred opens at the top.
+        let selected = offers.iter().position(|offer| offer.preferred).unwrap_or(0);
+        Palette {
+            kind: Kind::Actions,
+            rows,
+            query: String::new(),
+            selected,
+            preview: None,
+        }
+    }
+
+    /// The field a rename is typed into, opened on the name that is there.
+    ///
+    /// Nothing to list: what is typed is the answer, exactly as with the line
+    /// number. `at` is the character the server was asked about and the one it
+    /// will be told to rename — not wherever the caret ends up while the field
+    /// is up.
+    pub fn rename(view: crate::state::tab::TabId, at: usize, name: String) -> Palette {
+        Palette {
+            kind: Kind::Rename { view, at },
+            rows: Vec::new(),
+            query: name,
             selected: 0,
             preview: None,
         }

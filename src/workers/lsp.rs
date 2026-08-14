@@ -5,7 +5,7 @@
 //! channel push; everything that comes back is an `Action`. A server that is
 //! missing, slow, or wedged degrades the diagnostics layer and nothing else.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -380,11 +380,16 @@ pub enum LspStatus {
 // single string for all five is how "rust-analyzer" ended up on the line as if
 // the user had asked which server answered.
 
-/// A position query: one request/response round trip about one character.
+/// A question put to a server: one request/response round trip.
 ///
-/// The vocabulary is deliberately small and closed — every one of these takes a
-/// `TextDocumentPositionParams` and answers with either markup or locations, so
-/// the client needs exactly two response shapes.
+/// Most of these are about one character and answer with markup or with
+/// locations, which is why the vocabulary started out closed around a
+/// `TextDocumentPositionParams`. The ones that came later need something more
+/// than the position — a new name, a run of text, how the file is indented —
+/// and they carry it in a [`Detail`] beside the kind rather than inside it:
+/// this enum is `Copy`, is the key of every map a question passes through, and
+/// is compared to decide which question supersedes which, none of which
+/// survives a `String` in one of the variants.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Ask {
     Hover,
@@ -410,10 +415,68 @@ pub enum Ask {
     /// user is still typing, and the only one that may be asked again before
     /// the last answer has been looked at.
     Complete,
+    /// The call the caret is standing inside and which of its arguments it is
+    /// at (`textDocument/signatureHelp`). Asked while typing like `Complete`,
+    /// and for the same reason: what is worth knowing is what goes in the gap
+    /// you are typing into, and after the closing bracket it is too late.
+    Signature,
+    /// What there is to rename at this position (`textDocument/prepareRename`)
+    /// — the run of text that *is* the name, and what it reads now. Asked
+    /// before the field opens so that the field opens on the right word: the
+    /// caret inside `foo.bar` is renaming one of the two, and only the server
+    /// knows which.
+    Naming,
+    /// Rename it (`textDocument/rename`). The one question whose answer is not
+    /// something to read: it is a set of edits, across as many files as the
+    /// name is used in, which is why it is the only one that can change a file
+    /// nobody has open.
+    Rename,
+    /// What can be done about the text here (`textDocument/codeAction`): the
+    /// fix for the squiggle under the caret, the import that is missing, the
+    /// refactor for what is selected. Answered with a list of offers, each of
+    /// which is *run* rather than read — see [`LspMessage::Invoke`].
+    Actions,
+    /// Lay this file out again, as the language's own formatter would
+    /// (`textDocument/formatting`, or `rangeFormatting` when the question is
+    /// about a selection — the [`Detail`] says which).
+    Format,
+    /// A command the server offered, run (`workspace/executeCommand`). Never
+    /// asked for by name: it is the second half of a code action that carries
+    /// a command instead of an edit, and it is here because the round trip has
+    /// to be waited on like any other or a command that failed would fail
+    /// silently.
+    Execute,
+}
+
+/// What a question needs beyond the character it is asked at.
+///
+/// Three of the questions need something more, and it lives here rather than
+/// in [`Ask`] for the reason that type's comment gives. Everything else
+/// answers `None`, which is most of them: a position is the whole question.
+///
+/// A command the server offered is not here, and deliberately: running one
+/// means handing the offer back exactly as it arrived, which is a thing the
+/// worker keeps rather than a thing that travels — see [`LspMessage::Invoke`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Detail {
+    #[default]
+    None,
+    /// What a rename renames to.
+    Name(String),
+    /// The run a code action is offered for: what is selected, or the line the
+    /// caret is on when nothing is.
+    Run(Span),
+    /// How this file is indented, for the formatter being told to lay it out
+    /// again — and the run to lay out, when it is not the whole file.
+    Layout {
+        width: usize,
+        spaces: bool,
+        run: Option<Span>,
+    },
 }
 
 impl Ask {
-    pub fn method(self) -> &'static str {
+    pub fn method(self, detail: &Detail) -> &'static str {
         match self {
             Ask::Hover => "textDocument/hover",
             Ask::Definition => "textDocument/definition",
@@ -424,6 +487,19 @@ impl Ask {
             Ask::Symbols => "textDocument/documentSymbol",
             Ask::Occurrences => "textDocument/documentHighlight",
             Ask::Complete => "textDocument/completion",
+            Ask::Signature => "textDocument/signatureHelp",
+            Ask::Naming => "textDocument/prepareRename",
+            Ask::Rename => "textDocument/rename",
+            Ask::Actions => "textDocument/codeAction",
+            // The one question with two methods, and the run is what picks:
+            // the whole file, or the lines that are selected. A server may
+            // answer one and not the other, which is why the capability check
+            // reads the detail too.
+            Ask::Format => match detail {
+                Detail::Layout { run: Some(_), .. } => "textDocument/rangeFormatting",
+                _ => "textDocument/formatting",
+            },
+            Ask::Execute => "workspace/executeCommand",
         }
     }
 
@@ -439,6 +515,14 @@ impl Ask {
             Ask::Symbols => "symbols",
             Ask::Occurrences => "occurrences",
             Ask::Complete => "completions",
+            Ask::Signature => "signature",
+            // Both halves of a rename say "rename": the first is the question
+            // nobody asked out loud, and a failure in it is a rename that did
+            // not happen as far as the user is concerned.
+            Ask::Naming | Ask::Rename => "rename",
+            Ask::Actions => "code actions",
+            Ask::Format => "formatting",
+            Ask::Execute => "command",
         }
     }
 }
@@ -549,6 +633,74 @@ pub struct Completion {
     pub preselect: bool,
 }
 
+/// One thing a `WorkspaceEdit` asks for.
+///
+/// A rename is the reason this exists: what comes back from one is not text
+/// for the file that was asked about, it is a list of changes to every file the
+/// name appears in — and, for a language where a module *is* a file, the file
+/// itself moving. Both shapes of the protocol's answer (`changes`, keyed by
+/// uri, and `documentChanges`, which is ordered and can move files) collapse
+/// to this list, in the order the server gave them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fix {
+    /// Runs of text in one file, and what goes in each. LSP-native
+    /// coordinates, like everything else here: the document is what turns a
+    /// line and a UTF-16 column into an offset, and the document is not here —
+    /// and for a file nobody has open there is no document at all.
+    Edit { path: PathBuf, edits: Vec<(Span, String)> },
+    /// A file to move. `rust-analyzer` answers a rename of a module with one
+    /// of these, and a rename that changed every mention of the name but left
+    /// the file called what it was is a rename that half happened.
+    Moved { from: PathBuf, to: PathBuf },
+    /// A file to create, or one to delete. Carried rather than dropped so the
+    /// editor can *say* what it is not doing: it never creates or deletes the
+    /// user's files because a server asked it to, and an answer that quietly
+    /// lost half of itself is worse than one that says which half.
+    Create(PathBuf),
+    Delete(PathBuf),
+}
+
+/// One thing that could be done about the text here, as `textDocument/
+/// codeAction` offers it.
+///
+/// What it *does* is not here: it is an edit, or a command, or both, and all
+/// three are the server's own JSON, which the client hands back untouched
+/// rather than understanding. The worker keeps the answer it sent and the row
+/// is picked by its number — see [`LspMessage::Invoke`] — so nothing about the
+/// protocol has to travel through the state to be given back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeAction {
+    pub title: String,
+    /// `quickfix`, `refactor.extract`, `source.organizeImports`… empty when
+    /// the server did not say. Drawn dim beside the title, because a list of
+    /// six fixes and one import reads by its kinds.
+    pub kind: String,
+    /// The server's own pick: the fix it would apply if it had to choose one.
+    pub preferred: bool,
+    /// The row is an offer the server has already said it cannot honour here,
+    /// and this is its reason. Shown and not run.
+    pub disabled: Option<String>,
+}
+
+/// The call the caret is inside, as `textDocument/signatureHelp` reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    /// The whole signature as the server wrote it, in one line.
+    pub label: String,
+    /// The argument the caret is at, as a run of `label` counted in chars.
+    /// `None` when the server named none, or named one that is not in the
+    /// label — in which case the signature is still worth showing.
+    pub active: Option<(usize, usize)>,
+    /// What the server says about that argument, or about the signature when
+    /// it says nothing about the argument. Markdown, like a hover.
+    pub doc: String,
+    /// Which of the overloads this is, and how many there are: `2 of 5` is the
+    /// difference between a signature that looks wrong and one that is the
+    /// second of five.
+    pub index: usize,
+    pub count: usize,
+}
+
 /// What came back. Versioned by the request id, not by content: the state that
 /// asked knows which document and which buffer version the answer belongs to,
 /// and drops it when that has moved on.
@@ -568,6 +720,23 @@ pub enum LspReply {
     /// server saying "ask me again when they type more", and the only thing
     /// that makes a keystroke cost a round trip once a list is up.
     Completions { items: Vec<Completion>, incomplete: bool },
+    /// A `WorkspaceEdit`: what to change, where, in the order the server said
+    /// it. What a rename answers, and what a code action carrying an edit
+    /// comes to.
+    Edits(Vec<Fix>),
+    /// What could be done about the text here, in the order the server offered
+    /// it. A row is run by its number in this list — see
+    /// [`LspMessage::Invoke`].
+    Actions(Vec<CodeAction>),
+    /// The call the caret is inside and which argument it is at.
+    Signature(Signature),
+    /// The run `prepareRename` says is the name here, and what it reads now:
+    /// where the field goes and what it opens on.
+    Naming { span: Span, placeholder: String },
+    /// It was done, and there is nothing to show for it — a command the server
+    /// ran on its own side. Not `Empty`, which is "asked and answered with
+    /// nothing" and reads as a failure.
+    Done,
     /// The server answered, and the answer was nothing.
     Empty,
     Failed(String),
@@ -601,6 +770,28 @@ pub enum LspMessage {
         root: Root,
         line: usize,
         character: usize,
+        /// What this kind of question needs beyond the position. `None` for
+        /// most of them.
+        detail: Detail,
+    },
+    /// Run one of the code actions a server offered, by its number in the
+    /// answer it came in.
+    ///
+    /// By number, and not by handing the offer back, because what an offer
+    /// *is* is the server's own JSON — an edit, a command, a blob of `data`
+    /// only it understands — and the way to run it right is to give it back
+    /// exactly as it arrived. So the worker keeps the answer it sent, the
+    /// state keeps a list of titles, and this says which one. `answer` is the
+    /// request the list came from: a list picked from after a newer one has
+    /// arrived is a list whose numbers mean something else, and it is dropped
+    /// rather than run.
+    Invoke {
+        request: u64,
+        answer: u64,
+        index: usize,
+        path: PathBuf,
+        language: Language,
+        root: Root,
     },
     DidOpen {
         path: PathBuf,
@@ -632,11 +823,18 @@ pub enum LspMessage {
     /// work is the memory.
     Cancel(u64),
     /// What the user said about the asking, for the parts of it that are the
-    /// worker's: how long to wait for an answer, and how much memory a server
-    /// that takes an opinion about it may have.
+    /// worker's: how long to wait for an answer, and everything `lsp.json`
+    /// says about the servers themselves — the arguments they are started
+    /// with, what they are told at startup, and the settings they ask for
+    /// while running.
+    ///
+    /// A server already running is not restarted for a change here: what it
+    /// was started with, it was started with. What it *pulls*
+    /// (`workspace/configuration`) is answered from whatever is current, so
+    /// that half reaches it at once.
     Settings {
         answer_timeout_ms: u64,
-        memory_mb: usize,
+        servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
     },
     DidSave {
         path: PathBuf,
@@ -667,6 +865,25 @@ pub enum Internal {
     /// that has stopped answering, and gets killed for saying so.
     Working(Key, Option<String>),
     Exited(Key, String),
+    /// The code actions a server just offered, exactly as it wrote them, on
+    /// their way to being kept until one of them is picked. See
+    /// [`Server::offered`].
+    Offered(Key, u64, Vec<Value>),
+    /// The complaints a server published about one file, exactly as it wrote
+    /// them, on their way to being kept for the next code action. The parsed
+    /// ones go straight to the state from the reader; these are the copy a
+    /// `codeAction` request has to be able to hand back — see
+    /// [`Server::diagnostics`].
+    Published(Key, PathBuf, Vec<Value>),
+    /// The server is asking what it has been configured with
+    /// (`workspace/configuration`), and which sections it wants.
+    ///
+    /// Forwarded from the reader rather than answered there so that there is
+    /// one copy of what the user said: the settings live with the supervisor
+    /// and change while a server is running, and a reader answering from a
+    /// snapshot taken when it started would tell a server something that
+    /// stopped being true. `id` is the protocol's, handed back untouched.
+    Configure(Key, Value, Vec<Option<String>>),
 }
 
 #[derive(Clone)]
@@ -717,10 +934,14 @@ impl LspHandle {
     pub fn cancel(&self, request: u64) {
         let _ = self.tx.send(LspMessage::Cancel(request));
     }
-    pub fn settings(&self, answer_timeout_ms: u64, memory_mb: usize) {
+    pub fn settings(
+        &self,
+        answer_timeout_ms: u64,
+        servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
+    ) {
         let _ = self.tx.send(LspMessage::Settings {
             answer_timeout_ms,
-            memory_mb,
+            servers,
         });
     }
     pub fn did_save(&self, path: PathBuf, language: Language, root: Root) {
@@ -729,6 +950,7 @@ impl LspHandle {
     pub fn did_close(&self, path: PathBuf, language: Language, root: Root) {
         let _ = self.tx.send(LspMessage::DidClose { path, language, root });
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn query(
         &self,
         request: u64,
@@ -738,6 +960,7 @@ impl LspHandle {
         root: Root,
         line: usize,
         character: usize,
+        detail: Detail,
     ) {
         let _ = self.tx.send(LspMessage::Query {
             request,
@@ -747,6 +970,26 @@ impl LspHandle {
             root,
             line,
             character,
+            detail,
+        });
+    }
+    /// Run the code action at `index` of the answer to `answer`.
+    pub fn invoke(
+        &self,
+        request: u64,
+        answer: u64,
+        index: usize,
+        path: PathBuf,
+        language: Language,
+        root: Root,
+    ) {
+        let _ = self.tx.send(LspMessage::Invoke {
+            request,
+            answer,
+            index,
+            path,
+            language,
+            root,
         });
     }
     pub fn shutdown(&self) {
@@ -768,7 +1011,13 @@ pub fn spawn(actions: Sender<Action>) -> LspHandle {
 /// the two sides both touch. Written by the supervisor when a query goes out,
 /// read and removed by the reader when the answer comes back; a lock held for
 /// one map operation, on neither the UI thread nor any hot path.
-type Pending = Arc<Mutex<HashMap<i64, (u64, Ask)>>>;
+///
+/// Ours, the kind, and the file it was about. The file is only read by one
+/// answer — a formatter's, which is a list of edits with nothing in it saying
+/// what they are edits *to* — but it is put here for all of them rather than
+/// carried alongside, because a second map keyed by the same id is a second
+/// map to keep in step.
+type Pending = Arc<Mutex<HashMap<i64, (u64, Ask, PathBuf)>>>;
 
 struct Server {
     child: Child,
@@ -788,7 +1037,7 @@ struct Server {
     /// thing that can only be decided once the server has answered
     /// `initialize` — whether it answers this kind of question at all — is
     /// decided when they go rather than assumed when they were asked.
-    queued_queries: Vec<(i64, Ask, Value)>,
+    queued_queries: Vec<(i64, Ask, Detail, Value)>,
     open: HashMap<PathBuf, u64>,
     pending: Pending,
     /// What the server said it can do, from its `initialize` reply. Empty
@@ -797,6 +1046,24 @@ struct Server {
     /// Whether it takes a `didChange` as the splices or only as the whole
     /// file, which is the `textDocumentSync` it declared.
     incremental: bool,
+    /// The last complaints it published about each open file, exactly as it
+    /// wrote them.
+    ///
+    /// Kept as the server's own JSON because that is what a code action wants
+    /// to be asked about: the protocol says the `context.diagnostics` of a
+    /// `codeAction` request are the diagnostics the server itself published,
+    /// and several servers carry a `data` blob in one that only they can read
+    /// — parse it into our own shape and hand back a reconstruction and the
+    /// fix it offers is a fix for something else. Bounded by the files that
+    /// are open, and dropped with each of them.
+    diagnostics: HashMap<PathBuf, Vec<Value>>,
+    /// The last list of code actions this server offered, and the request it
+    /// answered. Kept for the same reason the diagnostics are: what runs an
+    /// offer is the offer itself, given back exactly as it arrived.
+    ///
+    /// One list, not a list per request: a person is looking at one list of
+    /// offers, and the numbers in an older one mean something else.
+    offered: Option<(u64, Vec<Value>)>,
     /// Questions sent and not yet answered, with when they stop being worth
     /// waiting for. Pushed in order, so it is sorted by deadline and the next
     /// one to expire is the front.
@@ -842,21 +1109,38 @@ struct Batch {
 
 /// What the worker's half of `lsp.json` comes to. Not the whole of it: the
 /// hover delay is the widget's and the popup width is the formatter's.
-#[derive(Copy, Clone)]
+#[derive(Clone)]
 struct Tuning {
     /// How long a question may go unanswered. `None` when the user turned the
     /// waiting off, and then nothing is ever given up on.
     timeout: Option<Duration>,
-    /// Megabytes tsserver is allowed. `None` leaves it to decide.
-    memory_mb: Option<usize>,
+    /// What the user said about each server, by the name it is started under.
+    /// Empty until the settings arrive, which is before any server does: the
+    /// first thing the state does with `lsp.json` is send it here.
+    servers: Arc<BTreeMap<String, crate::user::lsp::Server>>,
 }
 
 impl Default for Tuning {
+    /// What holds between the worker starting and the settings arriving,
+    /// which is a moment: nothing said about any server, and the same wait
+    /// `lsp.json` ships with, so a question asked in that moment cannot hang
+    /// forever.
     fn default() -> Tuning {
         Tuning {
             timeout: Some(Duration::from_secs(30)),
-            memory_mb: Some(8192),
+            servers: Arc::new(BTreeMap::new()),
         }
+    }
+}
+
+impl Tuning {
+    /// What was said about the server started as `command`, if anything.
+    ///
+    /// By the name in the registry — `rust-analyzer`, `pylsp` — which is what
+    /// a person writing the file knows it as, and not the absolute path it may
+    /// have resolved to on this machine.
+    fn of(&self, command: &str) -> Option<&crate::user::lsp::Server> {
+        self.servers.get(command)
     }
 }
 
@@ -986,7 +1270,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                     LspMessage::Cancel(request) => {
                         for server in servers.values_mut() {
                             let found = server.pending.lock().ok().and_then(|mut map| {
-                                let id = map.iter().find(|(_, (r, _))| *r == request).map(|(id, _)| *id)?;
+                                let id = map.iter().find(|(_, (r, ..))| *r == request).map(|(id, _)| *id)?;
                                 map.remove(&id);
                                 Some(id)
                             });
@@ -1002,16 +1286,36 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         }
                     }
 
-                    LspMessage::Settings { answer_timeout_ms, memory_mb } => {
+                    LspMessage::Settings { answer_timeout_ms, servers: configured } => {
                         tuning = Tuning {
                             timeout: (answer_timeout_ms > 0)
                                 .then(|| Duration::from_millis(answer_timeout_ms)),
-                            memory_mb: (memory_mb > 0)
-                                .then_some(memory_mb),
+                            servers: configured,
                         };
+                        // The servers already running hear the half of it that
+                        // can reach them: what they were *started* with is
+                        // what they were started with, but what they were told
+                        // about their settings is a notification they take at
+                        // any time. Told rather than made to ask — a server
+                        // that pulls instead will pull, and gets the same
+                        // answer from the same place.
+                        for server in servers.values_mut() {
+                            let settings = tuning
+                                .of(&server.command)
+                                .map(|s| s.settings.clone())
+                                .unwrap_or(Value::Null);
+                            if settings.is_null() {
+                                continue;
+                            }
+                            send_notification(
+                                server,
+                                "workspace/didChangeConfiguration",
+                                json!({ "settings": settings }),
+                            );
+                        }
                     }
 
-                    LspMessage::Query { request, kind, path, language, root, line, character } => {
+                    LspMessage::Query { request, kind, path, language, root, line, character, detail } => {
                         // Whatever is queued for this file goes first: an
                         // answer about text the server has not been told about
                         // yet is an answer about the wrong file.
@@ -1026,7 +1330,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // A question it said it does not answer is a round trip
                         // to be told so. Only once it has said — before that
                         // the question waits with the rest.
-                        if server.initialized && !provides(&server.caps, kind) {
+                        if server.initialized && !provides(&server.caps, kind, &detail) {
                             let _ = actions.send(Action::LspReply {
                                 request,
                                 reply: LspReply::Failed(format!(
@@ -1040,27 +1344,14 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         let id = server.next_id;
                         server.next_id += 1;
                         if let Ok(mut map) = server.pending.lock() {
-                            map.insert(id, (request, kind));
+                            map.insert(id, (request, kind, path.clone()));
                         }
-                        // Every query but one is about a position. The one
-                        // that is not is about the file, and a `position` in it
-                        // would be a field the protocol does not define there.
-                        let mut params = match kind {
-                            Ask::Symbols => json!({
-                                "textDocument": { "uri": file_uri(&path) },
-                            }),
-                            _ => json!({
-                                "textDocument": { "uri": file_uri(&path) },
-                                "position": { "line": line, "character": character },
-                            }),
-                        };
-                        if kind == Ask::References {
-                            params["context"] = json!({ "includeDeclaration": true });
-                        }
+                        let complaints = server.diagnostics.get(&path).cloned().unwrap_or_default();
+                        let params = query_params(&path, kind, line, character, &detail, complaints);
                         let msg = json!({
                             "jsonrpc": "2.0",
                             "id": id,
-                            "method": kind.method(),
+                            "method": kind.method(&detail),
                             "params": params,
                         });
                         if server.initialized {
@@ -1069,7 +1360,84 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             }
                             let _ = server.writer.send(msg);
                         } else {
-                            server.queued_queries.push((id, kind, msg));
+                            server.queued_queries.push((id, kind, detail, msg));
+                        }
+                    }
+
+                    // One of the offers this server made, given back to it.
+                    //
+                    // An offer carries an edit, or a command, or both — and
+                    // when it carries both the protocol is explicit about the
+                    // order: the edit first, then the command. So the edit
+                    // goes back as this question's answer and the command
+                    // becomes a question of its own, which is the only reason
+                    // one message can turn into two.
+                    LspMessage::Invoke { request, answer, index, path, language, root } => {
+                        let reply = |reply| {
+                            let _ = actions.send(Action::LspReply { request, reply });
+                        };
+                        // Whatever is queued for this file goes first, for the
+                        // reason a query does it: a command run against text
+                        // the server has not been told about is a command run
+                        // against the wrong file.
+                        flush_one(&mut servers, &mut pending, &path);
+                        let Some(server) = servers.get_mut(&(language, root)) else {
+                            reply(LspReply::Failed(format!("no server for {}", language.name())));
+                            continue;
+                        };
+                        // The list this number counts into is the one that is
+                        // still on screen, or the number means something else.
+                        let item = match &server.offered {
+                            Some((from, items)) if *from == answer => items.get(index).cloned(),
+                            _ => None,
+                        };
+                        let Some(item) = item else {
+                            reply(LspReply::Failed("that offer is no longer on the table".into()));
+                            continue;
+                        };
+                        let edit = item.get("edit").map(parse_workspace_edit).unwrap_or_default();
+                        if !edit.is_empty() {
+                            reply(LspReply::Edits(edit));
+                        }
+                        // A command is the server doing it on its own side,
+                        // and what comes back from one is nothing: the changes
+                        // it makes arrive as a `workspace/applyEdit` of its
+                        // own, which is a request to us and is answered where
+                        // the rest of them are.
+                        let Some(command) = item.get("command") else {
+                            if item.get("edit").is_none() {
+                                reply(LspReply::Failed("that offer does nothing".into()));
+                            }
+                            continue;
+                        };
+                        // A `Command` may itself be the whole item — some
+                        // servers answer `codeAction` with bare commands — in
+                        // which case its `command` field is the name.
+                        let command = match command.get("command") {
+                            Some(_) => command.clone(),
+                            None => item.clone(),
+                        };
+                        let id = server.next_id;
+                        server.next_id += 1;
+                        if let Ok(mut map) = server.pending.lock() {
+                            map.insert(id, (request, Ask::Execute, path.clone()));
+                        }
+                        let msg = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "method": "workspace/executeCommand",
+                            "params": {
+                                "command": command.get("command").cloned().unwrap_or(Value::Null),
+                                "arguments": command.get("arguments").cloned().unwrap_or(json!([])),
+                            },
+                        });
+                        if server.initialized {
+                            if let Some(timeout) = tuning.timeout {
+                                server.waiting.push_back((Instant::now() + timeout, id));
+                            }
+                            let _ = server.writer.send(msg);
+                        } else {
+                            server.queued_queries.push((id, Ask::Execute, Detail::None, msg));
                         }
                     }
 
@@ -1087,6 +1455,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         if let Some(server) = servers.get_mut(&(language, root)) {
                             server.open.remove(&path);
                             server.held.remove(&path);
+                            server.diagnostics.remove(&path);
                             send_notification(server, "textDocument/didClose", json!({
                                 "textDocument": { "uri": file_uri(&path) }
                             }));
@@ -1130,6 +1499,24 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                                 "method": "initialized",
                                 "params": {},
                             }));
+                            // What `lsp.json` says this one is to be
+                            // configured with, pushed at it now that it is
+                            // listening. Servers are split about half and half
+                            // on whether they take this or pull it, and the
+                            // ones that pull get the same answer from the same
+                            // place — so saying it is never wrong, and not
+                            // saying it leaves the pushers on their defaults.
+                            let settings = tuning
+                                .of(&server.command)
+                                .map(|s| s.settings.clone())
+                                .unwrap_or(Value::Null);
+                            if !settings.is_null() {
+                                let _ = server.writer.send(json!({
+                                    "jsonrpc": "2.0",
+                                    "method": "workspace/didChangeConfiguration",
+                                    "params": { "settings": settings },
+                                }));
+                            }
                             for msg in std::mem::take(&mut server.queued) {
                                 let _ = server.writer.send(msg);
                             }
@@ -1142,8 +1529,8 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             }
                             // The questions asked while it was starting, now
                             // that there is an answer to whether it takes them.
-                            for (id, kind, msg) in std::mem::take(&mut server.queued_queries) {
-                                if provides(&server.caps, kind) {
+                            for (id, kind, detail, msg) in std::mem::take(&mut server.queued_queries) {
+                                if provides(&server.caps, kind, &detail) {
                                     if let Some(timeout) = tuning.timeout {
                                         server.waiting.push_back((Instant::now() + timeout, id));
                                     }
@@ -1151,7 +1538,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                                     continue;
                                 }
                                 let asked = server.pending.lock().ok().and_then(|mut m| m.remove(&id));
-                                if let Some((request, kind)) = asked {
+                                if let Some((request, kind, _)) = asked {
                                     let _ = actions.send(Action::LspReply {
                                         request,
                                         reply: LspReply::Failed(format!(
@@ -1226,6 +1613,47 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         }
                     }
 
+                    // The complaints as the server wrote them, kept for the
+                    // code action that will be asked about them. Only for a
+                    // file it still has open: a publish that crosses a close
+                    // would otherwise leave a file's worth of JSON behind
+                    // nothing ever asks about again.
+                    LspMessage::Internal(Internal::Offered(key, request, items)) => {
+                        if let Some(server) = servers.get_mut(&key) {
+                            server.offered = Some((request, items));
+                        }
+                    }
+
+                    LspMessage::Internal(Internal::Published(key, path, items)) => {
+                        if let Some(server) =
+                            servers.get_mut(&key).filter(|s| s.open.contains_key(&path))
+                        {
+                            server.diagnostics.insert(path, items);
+                        }
+                    }
+
+                    LspMessage::Internal(Internal::Configure(key, id, sections)) => {
+                        let Some(server) = servers.get(&key) else { continue };
+                        let settings = tuning.of(&server.command).map(|s| &s.settings);
+                        let answer: Vec<Value> = sections
+                            .iter()
+                            .map(|section| match (settings, section) {
+                                (Some(settings), Some(section)) => section_of(settings, section),
+                                // No section asked for is the whole of what we
+                                // were told; nothing configured is the honest
+                                // null, which every server reads as "use your
+                                // own defaults".
+                                (Some(settings), None) => settings.clone(),
+                                (None, _) => Value::Null,
+                            })
+                            .collect();
+                        let _ = server.writer.send(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": Value::Array(answer),
+                        }));
+                    }
+
                     LspMessage::Internal(Internal::Exited(key, why)) => {
                         let had_files = servers
                             .remove(&key)
@@ -1280,7 +1708,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // Answered, and this is only the deadline outliving the
                         // reply: the reader takes it out of the map as it lands,
                         // which is the one place the two threads meet.
-                        let Some((request, kind)) = server.pending.lock().ok().and_then(|mut m| m.remove(&id))
+                        let Some((request, kind, _)) = server.pending.lock().ok().and_then(|mut m| m.remove(&id))
                         else {
                             server.silent = 0;
                             continue;
@@ -1404,7 +1832,127 @@ fn sync_kind(caps: &Value) -> u64 {
 /// and the question goes anyway. The round trip that costs is the one to a
 /// server that has said it does not do this, and that is the one this skips;
 /// anything else comes back empty or as an error, which is answered already.
-fn provides(caps: &Value, kind: Ask) -> bool {
+/// The `params` of one question.
+///
+/// Every one of them names the file; most add the position, and the four that
+/// need more read it out of the [`Detail`] they were given. `complaints` are
+/// the server's own last words about this file, which only a code action asks
+/// for — the protocol says the context of one is the diagnostics *it*
+/// published, and this is where they are handed back.
+fn query_params(
+    path: &Path,
+    kind: Ask,
+    line: usize,
+    character: usize,
+    detail: &Detail,
+    complaints: Vec<Value>,
+) -> Value {
+    let uri = json!({ "uri": file_uri(path) });
+    let at = json!({ "line": line, "character": character });
+    let span = |span: &Span| {
+        json!({
+            "start": { "line": span.line, "character": span.character },
+            "end": { "line": span.end_line, "character": span.end_character },
+        })
+    };
+    match (kind, detail) {
+        // About the file rather than a position: a `position` here would be a
+        // field the protocol does not define.
+        (Ask::Symbols, _) => json!({ "textDocument": uri }),
+        (Ask::References, _) => json!({
+            "textDocument": uri,
+            "position": at,
+            "context": { "includeDeclaration": true },
+        }),
+        (Ask::Rename, Detail::Name(name)) => json!({
+            "textDocument": uri,
+            "position": at,
+            "newName": name,
+        }),
+        // The run, and what the server already said about it. `only` is left
+        // out on purpose: a list of every kind of thing that can be done here
+        // is the question, and narrowing it to quick fixes would hide the
+        // refactor that is the reason somebody selected three lines.
+        (Ask::Actions, Detail::Run(run)) => {
+            // Only the complaints that overlap what was asked about. A file
+            // with two hundred squiggles would otherwise send all of them to
+            // ask about one line.
+            let touching: Vec<Value> = complaints
+                .into_iter()
+                .filter(|item| item.get("range").is_some_and(|r| overlaps(r, run)))
+                .collect();
+            json!({
+                "textDocument": uri,
+                "range": span(run),
+                "context": { "diagnostics": touching },
+            })
+        }
+        (Ask::Format, Detail::Layout { width, spaces, run }) => {
+            let options = json!({
+                "tabSize": width,
+                "insertSpaces": spaces,
+                // What every formatter does anyway, said out loud so the ones
+                // that ask do not have to guess: a file this editor wrote ends
+                // its last line, and neither trailing spaces nor blank lines
+                // at the end are anybody's intent.
+                "trimTrailingWhitespace": true,
+                "insertFinalNewline": true,
+                "trimFinalNewlines": true,
+            });
+            match run {
+                Some(run) => json!({ "textDocument": uri, "range": span(run), "options": options }),
+                None => json!({ "textDocument": uri, "options": options }),
+            }
+        }
+        _ => json!({ "textDocument": uri, "position": at }),
+    }
+}
+
+/// Whether a protocol range overlaps a span of ours. Line and column, in the
+/// coordinates both are already written in.
+fn overlaps(range: &Value, span: &Span) -> bool {
+    let point = |field: &str| -> Option<(usize, usize)> {
+        let at = range.get(field)?;
+        Some((
+            at.get("line")?.as_u64()? as usize,
+            at.get("character")?.as_u64()? as usize,
+        ))
+    };
+    let (Some(start), Some(end)) = (point("start"), point("end")) else {
+        return false;
+    };
+    let asked = ((span.line, span.character), (span.end_line, span.end_character));
+    // Touching at a point counts: the caret sitting at the first character of
+    // a squiggle is the caret on the squiggle.
+    start <= asked.1 && asked.0 <= end
+}
+
+/// What a server asking for a section of its settings is given.
+///
+/// The dotted path into what `lsp.json` says about it — `rust-analyzer.cargo`
+/// is `settings["rust-analyzer"]["cargo"]` — with the server's own name at the
+/// front of it optional, because a person writing the file writes what is
+/// under the server, not the server's name again. A path that leads nowhere is
+/// `null`, which every server reads as "you were told nothing, use your own
+/// default".
+pub fn section_of(settings: &Value, section: &str) -> Value {
+    let walk = |from: &Value, parts: &[&str]| -> Option<Value> {
+        let mut at = from;
+        for part in parts {
+            at = at.get(part)?;
+        }
+        Some(at.clone())
+    };
+    let parts: Vec<&str> = section.split('.').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return settings.clone();
+    }
+    walk(settings, &parts)
+        .or_else(|| walk(settings, &parts[1..]))
+        .unwrap_or(Value::Null)
+}
+
+fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
     let field = match kind {
         Ask::Hover => "hoverProvider",
         Ask::Definition => "definitionProvider",
@@ -1415,6 +1963,24 @@ fn provides(caps: &Value, kind: Ask) -> bool {
         Ask::Symbols => "documentSymbolProvider",
         Ask::Occurrences => "documentHighlightProvider",
         Ask::Complete => "completionProvider",
+        Ask::Signature => "signatureHelpProvider",
+        // `prepareRename` is not a provider of its own: it is a flag on the
+        // rename one, and a server that does not set it is a server that
+        // answers `rename` and not the question before it.
+        Ask::Naming => {
+            return caps
+                .get("renameProvider")
+                .and_then(|r| r.get("prepareProvider"))
+                .and_then(|p| p.as_bool())
+                .unwrap_or(false)
+        }
+        Ask::Rename => "renameProvider",
+        Ask::Actions => "codeActionProvider",
+        Ask::Format => match detail {
+            Detail::Layout { run: Some(_), .. } => "documentRangeFormattingProvider",
+            _ => "documentFormattingProvider",
+        },
+        Ask::Execute => "executeCommandProvider",
     };
     !matches!(caps.get(field), Some(Value::Bool(false)))
 }
@@ -1461,11 +2027,22 @@ fn ensure<'a>(
     let mut spec_command = specs[0].command.clone();
     let mut last_error: Option<LspStatus> = None;
     for spec in &specs {
+        // What `lsp.json` says about this one, if anything: the arguments it
+        // is to be started with instead of ours, and the environment it wants
+        // on top of the environment it needs. Both are read here rather than
+        // in `specs_for`, which answers about the registry and knows nothing
+        // about the user's file.
+        let said = tuning.of(&spec.command);
+        let args: Vec<String> = match said.map(|s| &s.args) {
+            Some(args) if !args.is_empty() => args.clone(),
+            _ => spec.args.clone(),
+        };
         // What we installed for ourselves, else what `PATH` has.
         let mut command = Command::new(resolve(&spec.command));
         command
-            .args(&spec.args)
+            .args(&args)
             .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .envs(said.into_iter().flat_map(|s| s.env.iter()).map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1567,15 +2144,16 @@ fn ensure<'a>(
         .ok()?;
 
     let root_uri = workspace.map(dir_uri);
-    // What a server wants said at startup, when it is not the same for all of
-    // them. Only one so far: tsserver decides how much memory it may use from
-    // what it is told here, and left to itself on a big enough project it
-    // decides to use all of it and node aborts — which is the crash this
-    // editor has actually seen.
-    let options = match (spec_command.contains("typescript-language-server"), tuning.memory_mb) {
-        (true, Some(mb)) => json!({ "maxTsServerMemory": mb }),
-        _ => Value::Null,
-    };
+    // What this server wants said at startup, which is different for every one
+    // of them and is therefore not the editor's to know: it is what
+    // `lsp.json` says under this server's name. The template ships the one
+    // this editor has actually been bitten by — tsserver decides how much
+    // memory it may use from what it is told here, and left to itself on a big
+    // enough project it decides to use all of it and node aborts.
+    let options = tuning
+        .of(&spec_command)
+        .map(|s| s.initialization_options.clone())
+        .unwrap_or(Value::Null);
     let _ = writer.send(json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -1633,10 +2211,74 @@ fn ensure<'a>(
                             "insertReplaceSupport": true,
                         },
                     },
+                    // The call you are typing inside. Markdown for the same
+                    // reason the hover asks for it: what is said about an
+                    // argument arrives fenced as often as not.
+                    "signatureHelp": {
+                        "dynamicRegistration": false,
+                        "signatureInformation": {
+                            "documentationFormat": ["markdown", "plaintext"],
+                            // Which argument is active is a property of the
+                            // signature, not of the reply, whenever an
+                            // overloaded call is involved — and only a client
+                            // that says this gets told.
+                            "parameterInformation": { "labelOffsetSupport": true },
+                            "activeParameterSupport": true,
+                        },
+                    },
+                    // `prepareSupport` is the question asked before the field
+                    // opens: what, exactly, is the name here. Without it the
+                    // field would open on this editor's idea of a word, which
+                    // is right for `foo` and wrong for every language where a
+                    // name is not one.
+                    "rename": { "dynamicRegistration": false, "prepareSupport": true },
+                    // What can be done here. The literal support is what turns
+                    // the answer from a list of opaque commands into a list of
+                    // titles with kinds — which is what makes it a list worth
+                    // reading. No `resolveSupport`: a client that does not ask
+                    // for lazy resolution is one every server answers
+                    // completely the first time, and the alternative is a
+                    // round trip between picking a fix and it happening.
+                    "codeAction": {
+                        "dynamicRegistration": false,
+                        "isPreferredSupport": true,
+                        "disabledSupport": true,
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": {
+                                "valueSet": [
+                                    "", "quickfix", "refactor", "refactor.extract",
+                                    "refactor.inline", "refactor.rewrite", "source",
+                                    "source.organizeImports", "source.fixAll",
+                                ],
+                            },
+                        },
+                    },
+                    "formatting": { "dynamicRegistration": false },
+                    "rangeFormatting": { "dynamicRegistration": false },
                 },
                 "workspace": {
                     "workspaceFolders": true,
                     "configuration": true,
+                    // The server changing the user's files: what a code action
+                    // that runs a command comes back as. Saying so is what
+                    // makes those actions work at all — a server told the
+                    // client cannot apply edits will offer the fix and then
+                    // have nowhere to put it.
+                    "applyEdit": true,
+                    "workspaceEdit": {
+                        // The ordered shape, which is the only one that can
+                        // move a file — and renaming a Rust module moves one.
+                        "documentChanges": true,
+                        "resourceOperations": ["create", "rename", "delete"],
+                        // What to do when part of an edit cannot be applied.
+                        // `abort` is the honest answer here: this client
+                        // applies what it can to the buffers it holds and says
+                        // what it did not do, and claiming transactional
+                        // undo it does not have would be worse.
+                        "failureHandling": "abort",
+                    },
+                    "executeCommand": { "dynamicRegistration": false },
+                    "didChangeConfiguration": { "dynamicRegistration": false },
                     // We tell servers what the watcher already saw. Not
                     // dynamic: what is watched is what is on screen (the
                     // sidebar's open folders), which is not a thing a server
@@ -1668,6 +2310,8 @@ fn ensure<'a>(
             pending,
             caps: Value::Null,
             incremental: false,
+            diagnostics: HashMap::new(),
+            offered: None,
             waiting: std::collections::VecDeque::new(),
             silent: 0,
             next_id: 100,
@@ -1784,7 +2428,7 @@ fn read_loop(
             // not ours to answer, and the map is what tells the two apart.
             (None, Some(id)) => {
                 let Some(id) = id.as_i64() else { continue };
-                let Some((request, kind)) = pending.lock().ok().and_then(|mut m| m.remove(&id))
+                let Some((request, kind, about)) = pending.lock().ok().and_then(|mut m| m.remove(&id))
                 else {
                     continue;
                 };
@@ -1824,6 +2468,53 @@ fn read_loop(
                                     false => LspReply::Completions { items, incomplete },
                                 }
                             }
+                            Ask::Signature => match parse_signature(result) {
+                                Some(signature) => LspReply::Signature(signature),
+                                None => LspReply::Empty,
+                            },
+                            Ask::Naming => match parse_naming(result) {
+                                Some((span, placeholder)) => {
+                                    LspReply::Naming { span, placeholder }
+                                }
+                                None => LspReply::Empty,
+                            },
+                            // A rename and a code action carrying an edit are
+                            // the same answer: a `WorkspaceEdit`.
+                            Ask::Rename => {
+                                let fixes = parse_workspace_edit(result);
+                                match fixes.is_empty() {
+                                    true => LspReply::Empty,
+                                    false => LspReply::Edits(fixes),
+                                }
+                            }
+                            Ask::Actions => {
+                                let (rows, raw) = parse_code_actions(result);
+                                // The offers themselves stay with the worker:
+                                // running one is handing it back untouched.
+                                let _ = supervisor.send(LspMessage::Internal(Internal::Offered(
+                                    key.clone(),
+                                    request,
+                                    raw,
+                                )));
+                                match rows.is_empty() {
+                                    true => LspReply::Empty,
+                                    false => LspReply::Actions(rows),
+                                }
+                            }
+                            Ask::Format => {
+                                let edits = parse_edits(result);
+                                match edits.is_empty() {
+                                    true => LspReply::Empty,
+                                    false => LspReply::Edits(vec![Fix::Edit {
+                                        path: about.clone(),
+                                        edits,
+                                    }]),
+                                }
+                            }
+                            // A command run on the server's side answers with
+                            // nothing worth showing; what it *changed* arrives
+                            // separately, as a request to apply an edit.
+                            Ask::Execute => LspReply::Done,
                             _ => {
                                 let locations = parse_locations(result);
                                 if locations.is_empty() {
@@ -1839,6 +2530,26 @@ fn read_loop(
             }
             (Some("textDocument/publishDiagnostics"), _) => {
                 if let Some(params) = msg.get("params") {
+                    // The server's own words, kept for the code action that
+                    // will be asked about them, before ours are made out of
+                    // them. Both from the one message: a second copy asked for
+                    // later would be a copy of something else.
+                    if let Some(path) = params
+                        .get("uri")
+                        .and_then(|u| u.as_str())
+                        .and_then(uri_to_path)
+                    {
+                        let raw = params
+                            .get("diagnostics")
+                            .and_then(|d| d.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        let _ = supervisor.send(LspMessage::Internal(Internal::Published(
+                            key.clone(),
+                            path,
+                            raw,
+                        )));
+                    }
                     if let Some((path, version, items)) = parse_diagnostics(params) {
                         let _ = actions.send(Action::Diagnostics { path, version, items });
                     }
@@ -1885,18 +2596,58 @@ fn read_loop(
                     let _ = actions.send(Action::Error(format!("{}: {text}", key.0.name())));
                 }
             }
+            // The server changing the user's files, which is what a code
+            // action that runs a command comes to: it does the work on its
+            // side and sends back the edits it wants made.
+            //
+            // Answered `applied` before it has been: what applies it is the UI
+            // thread, several channel hops away, and the alternative is
+            // holding a language server's request open across a frame. What
+            // the answer is *for* is a server deciding whether to try
+            // something else, and there is nothing else for it to try — the
+            // edits are on their way to the one place that can apply them.
+            (Some("workspace/applyEdit"), Some(id)) => {
+                let fixes = msg
+                    .get("params")
+                    .and_then(|p| p.get("edit"))
+                    .map(parse_workspace_edit)
+                    .unwrap_or_default();
+                let _ = writer.send(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "applied": !fixes.is_empty() },
+                }));
+                if !fixes.is_empty() {
+                    let _ = actions.send(Action::LspApplyEdit { fixes });
+                }
+            }
+            // What it was configured with. Answered by the supervisor, which
+            // is where what the user said lives — see [`Internal::Configure`].
+            (Some("workspace/configuration"), Some(id)) => {
+                let sections: Vec<Option<String>> = msg
+                    .get("params")
+                    .and_then(|p| p.get("items"))
+                    .and_then(|i| i.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .map(|item| {
+                                item.get("section")
+                                    .and_then(|s| s.as_str())
+                                    .map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_else(|| vec![None]);
+                let _ = supervisor.send(LspMessage::Internal(Internal::Configure(
+                    key.clone(),
+                    id.clone(),
+                    sections,
+                )));
+            }
             // Server-to-client request: it will wait forever if we stay silent.
             (Some(m), Some(id)) => {
                 let result = match m {
-                    "workspace/configuration" => {
-                        let n = msg
-                            .get("params")
-                            .and_then(|p| p.get("items"))
-                            .and_then(|i| i.as_array())
-                            .map(|a| a.len())
-                            .unwrap_or(1);
-                        Value::Array(vec![Value::Null; n])
-                    }
                     // The folder this server was started for. Null here is
                     // "the client has no folders", which is a thing we told it
                     // otherwise in `initialize`: a server asking again should
@@ -2152,6 +2903,257 @@ fn parse_ranges(result: &Value) -> Vec<Span> {
     out
 }
 
+/// One protocol range, in the coordinates everything here is written in.
+fn parse_span(range: &Value) -> Option<Span> {
+    let number = |at: &Value, field: &str| at.get(field).and_then(Value::as_u64).unwrap_or(0) as usize;
+    let (start, end) = (range.get("start")?, range.get("end")?);
+    Some(Span {
+        line: number(start, "line"),
+        character: number(start, "character"),
+        end_line: number(end, "line"),
+        end_character: number(end, "character"),
+    })
+}
+
+/// A list of `TextEdit`s for one file, newest-first order preserved.
+///
+/// Sorted by where they start, which is not how servers send them — several
+/// answer a rename bottom-up because that is the order the edits apply in on a
+/// naive client. This one applies them itself and needs to know they do not
+/// overlap, and both of those are questions about a sorted list.
+fn parse_edits(value: &Value) -> Vec<(Span, String)> {
+    let Some(items) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut out: Vec<(Span, String)> = items
+        .iter()
+        .filter_map(|item| {
+            let span = parse_span(item.get("range")?)?;
+            let text = item.get("newText").and_then(|t| t.as_str()).unwrap_or_default();
+            Some((span, text.to_string()))
+        })
+        .collect();
+    out.sort_by_key(|(span, _)| (span.line, span.character));
+    out
+}
+
+/// A `WorkspaceEdit`, in either of the two shapes the protocol has for one.
+///
+/// `changes` is a map of uri to edits and says nothing about order;
+/// `documentChanges` is a list, may carry the version each file was computed
+/// against, and is the only one that can move a file. Both come out as the
+/// same list — the state applies it the same way either way, and a client that
+/// understood only the older shape would silently drop the file move that
+/// makes renaming a Rust module work.
+fn parse_workspace_edit(edit: &Value) -> Vec<Fix> {
+    let mut out = Vec::new();
+    if let Some(changes) = edit.get("documentChanges").and_then(|c| c.as_array()) {
+        for change in changes {
+            match change.get("kind").and_then(|k| k.as_str()) {
+                Some("rename") => {
+                    let from = change.get("oldUri").and_then(|u| u.as_str()).and_then(uri_to_path);
+                    let to = change.get("newUri").and_then(|u| u.as_str()).and_then(uri_to_path);
+                    if let (Some(from), Some(to)) = (from, to) {
+                        out.push(Fix::Moved { from, to });
+                    }
+                }
+                Some("create") => {
+                    if let Some(path) = change.get("uri").and_then(|u| u.as_str()).and_then(uri_to_path) {
+                        out.push(Fix::Create(path));
+                    }
+                }
+                Some("delete") => {
+                    if let Some(path) = change.get("uri").and_then(|u| u.as_str()).and_then(uri_to_path) {
+                        out.push(Fix::Delete(path));
+                    }
+                }
+                // No `kind` is a `TextDocumentEdit`: the file it is about is
+                // inside, and its version is the server saying which text it
+                // computed against. The version is not read here — the state
+                // knows what its own buffer is at, and that is the copy the
+                // answer has to still be true of.
+                _ => {
+                    let uri = change
+                        .get("textDocument")
+                        .and_then(|d| d.get("uri"))
+                        .and_then(|u| u.as_str())
+                        .and_then(uri_to_path);
+                    let edits = change.get("edits").map(parse_edits).unwrap_or_default();
+                    if let (Some(path), false) = (uri, edits.is_empty()) {
+                        out.push(Fix::Edit { path, edits });
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    if let Some(changes) = edit.get("changes").and_then(|c| c.as_object()) {
+        for (uri, edits) in changes {
+            let Some(path) = uri_to_path(uri) else { continue };
+            let edits = parse_edits(edits);
+            if !edits.is_empty() {
+                out.push(Fix::Edit { path, edits });
+            }
+        }
+    }
+    out
+}
+
+/// What `prepareRename` said there is to rename here.
+///
+/// Three shapes: a bare range, a range with the text to open the field on, and
+/// `{ defaultBehavior: true }` — which is the server saying "whatever word
+/// your own idea of a word is". The last answers `None`, and the caller falls
+/// back to exactly that.
+fn parse_naming(result: &Value) -> Option<(Span, String)> {
+    if let Some(range) = result.get("range") {
+        let span = parse_span(range)?;
+        let text = result
+            .get("placeholder")
+            .and_then(|p| p.as_str())
+            .unwrap_or_default();
+        return Some((span, text.to_string()));
+    }
+    let span = parse_span(result)?;
+    Some((span, String::new()))
+}
+
+/// What can be done here, as the server listed it.
+///
+/// The raw items go back to the supervisor to be kept: what *runs* one of
+/// these is the item itself, given back untouched. This is only what the list
+/// says on the screen.
+fn parse_code_actions(result: &Value) -> (Vec<CodeAction>, Vec<Value>) {
+    let Some(items) = result.as_array() else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut rows = Vec::new();
+    let mut raw = Vec::new();
+    for item in items {
+        // A bare `Command` is still a row: servers that predate code action
+        // literals answer with them, and one of them is "organize imports".
+        let title = item
+            .get("title")
+            .and_then(|t| t.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if title.is_empty() {
+            continue;
+        }
+        rows.push(CodeAction {
+            title,
+            kind: item
+                .get("kind")
+                .and_then(|k| k.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            preferred: item
+                .get("isPreferred")
+                .and_then(|p| p.as_bool())
+                .unwrap_or(false),
+            disabled: item
+                .get("disabled")
+                .and_then(|d| d.get("reason"))
+                .and_then(|r| r.as_str())
+                .map(str::to_string),
+        });
+        raw.push(item.clone());
+    }
+    (rows, raw)
+}
+
+/// The call the caret is inside, and which argument it is at.
+///
+/// The active parameter is a run of the signature's own label, which the
+/// protocol says in either of two ways: a pair of UTF-16 offsets into the
+/// label, or the parameter's text to be found in it. Both come out as a run of
+/// *chars*, because what reads it next is a string this side owns.
+fn parse_signature(result: &Value) -> Option<Signature> {
+    let signatures = result.get("signatures")?.as_array()?;
+    if signatures.is_empty() {
+        return None;
+    }
+    let index = result
+        .get("activeSignature")
+        .and_then(|i| i.as_u64())
+        .unwrap_or(0) as usize;
+    let index = index.min(signatures.len() - 1);
+    let signature = &signatures[index];
+    let label = signature.get("label")?.as_str()?.to_string();
+    let parameters = signature
+        .get("parameters")
+        .and_then(|p| p.as_array())
+        .cloned()
+        .unwrap_or_default();
+    // The signature's own idea of which argument is active beats the reply's,
+    // which is what the protocol says and what an overloaded call needs.
+    let active = signature
+        .get("activeParameter")
+        .or_else(|| result.get("activeParameter"))
+        .and_then(|i| i.as_u64())
+        .map(|i| i as usize);
+    let parameter = active.and_then(|i| parameters.get(i));
+    let run = parameter.and_then(|p| p.get("label")).and_then(|label_value| {
+        match label_value {
+            // A pair of UTF-16 offsets into the label. Turned into chars by
+            // counting through the label once, which is a line.
+            Value::Array(pair) => {
+                let (from, to) = (pair.first()?.as_u64()? as usize, pair.get(1)?.as_u64()? as usize);
+                let mut chars = (0usize, 0usize);
+                let mut units = 0usize;
+                for (n, c) in label.chars().enumerate() {
+                    if units == from {
+                        chars.0 = n;
+                    }
+                    if units == to {
+                        chars.1 = n;
+                        break;
+                    }
+                    units += c.len_utf16();
+                    chars.1 = n + 1;
+                }
+                (chars.0 < chars.1).then_some(chars)
+            }
+            // Or the text itself, to be found in the label.
+            Value::String(text) => {
+                let at = label.find(text.as_str())?;
+                let from = label[..at].chars().count();
+                Some((from, from + text.chars().count()))
+            }
+            _ => None,
+        }
+    });
+    // What is said about the argument, or about the signature when nothing is
+    // said about the argument: a call with no per-parameter documentation
+    // still has a sentence above it worth reading.
+    let doc = parameter
+        .and_then(|p| p.get("documentation"))
+        .or_else(|| signature.get("documentation"))
+        .map(markup_text)
+        .unwrap_or_default();
+    Some(Signature {
+        label,
+        active: run,
+        doc,
+        index,
+        count: signatures.len(),
+    })
+}
+
+/// A `string | MarkupContent`, as the string in it.
+fn markup_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Object(_) => value
+            .get("value")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        _ => String::new(),
+    }
+}
+
 fn parse_locations(result: &Value) -> Vec<Loc> {
     fn one(value: &Value, out: &mut Vec<Loc>) {
         // A LocationLink spells its target differently; prefer the selection
@@ -2274,11 +3276,98 @@ mod tests {
             "referencesProvider": false,
             "documentSymbolProvider": { "label": "things" },
         });
-        assert!(provides(&caps, Ask::Hover));
-        assert!(provides(&caps, Ask::Symbols), "options are a yes");
-        assert!(!provides(&caps, Ask::References), "and false is the only no");
-        assert!(provides(&caps, Ask::Definition), "absent is not refused");
-        assert!(provides(&Value::Null, Ask::Hover), "nor is a server that said nothing");
+        assert!(provides(&caps, Ask::Hover, &Detail::None));
+        assert!(provides(&caps, Ask::Symbols, &Detail::None), "options are a yes");
+        assert!(!provides(&caps, Ask::References, &Detail::None), "and false is the only no");
+        assert!(provides(&caps, Ask::Definition, &Detail::None), "absent is not refused");
+        assert!(provides(&Value::Null, Ask::Hover, &Detail::None), "nor is a server that said nothing");
+    }
+
+    /// A `WorkspaceEdit` has two shapes and only one of them can move a file.
+    /// Both come out as the same list, or renaming a Rust module would change
+    /// every mention of the name and leave the file called what it was.
+    #[test]
+    fn a_workspace_edit_arrives_in_two_shapes_and_leaves_in_one() {
+        let range = json!({
+            "start": { "line": 2, "character": 4 },
+            "end": { "line": 2, "character": 7 },
+        });
+        let older = json!({
+            "changes": { "file:///tmp/one.rs": [{ "range": range, "newText": "new" }] },
+        });
+        let newer = json!({
+            "documentChanges": [
+                {
+                    "textDocument": { "uri": "file:///tmp/one.rs", "version": 3 },
+                    "edits": [{ "range": range, "newText": "new" }],
+                },
+                { "kind": "rename", "oldUri": "file:///tmp/one.rs", "newUri": "file:///tmp/two.rs" },
+                { "kind": "delete", "uri": "file:///tmp/gone.rs" },
+            ],
+        });
+        let edit = Fix::Edit {
+            path: PathBuf::from("/tmp/one.rs"),
+            edits: vec![(
+                Span { line: 2, character: 4, end_line: 2, end_character: 7 },
+                "new".to_string(),
+            )],
+        };
+        assert_eq!(parse_workspace_edit(&older), vec![edit.clone()]);
+        assert_eq!(
+            parse_workspace_edit(&newer),
+            vec![
+                edit,
+                Fix::Moved {
+                    from: PathBuf::from("/tmp/one.rs"),
+                    to: PathBuf::from("/tmp/two.rs"),
+                },
+                // Carried rather than dropped: what is not done is said, and
+                // an answer that quietly lost half of itself is worse.
+                Fix::Delete(PathBuf::from("/tmp/gone.rs")),
+            ]
+        );
+    }
+
+    /// Which argument you are at is a run of the signature's own label, and
+    /// the protocol says it two ways: a pair of UTF-16 offsets, or the text to
+    /// find. Both have to come out as the same run of chars, and the offsets
+    /// are not char offsets the moment there is a character above the BMP in
+    /// the line.
+    #[test]
+    fn the_active_argument_is_found_by_offsets_or_by_text() {
+        let label = "fn plot(🌍: World, scale: f32)";
+        // Where the argument is, in the two ways of counting. The globe is one
+        // char and two UTF-16 units, so from there on the two disagree — which
+        // is the whole of what this is about.
+        let at = label.find("scale").expect("it is in there");
+        let chars = label[..at].chars().count();
+        let units: usize = label[..at].chars().map(char::len_utf16).sum();
+        assert_ne!(chars, units, "or the test is not testing anything");
+        let by_text = json!({
+            "signatures": [{
+                "label": label,
+                "parameters": [{ "label": "scale: f32" }],
+                "activeParameter": 0,
+            }],
+        });
+        let found = parse_signature(&by_text).expect("a signature");
+        let (from, to) = found.active.expect("an argument");
+        assert_eq!(&label.chars().skip(from).take(to - from).collect::<String>(), "scale: f32");
+
+        // The same argument, named by where it starts and ends in UTF-16.
+        let by_offsets = json!({
+            "signatures": [{
+                "label": label,
+                "parameters": [{ "label": [units, units + 10] }],
+            }],
+            "activeParameter": 0,
+        });
+        let found = parse_signature(&by_offsets).expect("a signature");
+        assert_eq!(
+            found.active,
+            Some((chars, chars + 10)),
+            "chars, not code units"
+        );
     }
 
     /// Two shapes of the same answer, one flat list out.
@@ -2607,7 +3696,7 @@ while True:
 
         // The hover is answered with the file as the server has it, and the
         // query flushes the changes ahead of itself.
-        handle.query(7, Ask::Hover, path, Language::Toml, None, 0, 0);
+        handle.query(7, Ask::Hover, path, Language::Toml, None, 0, 0, Detail::None);
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let reply = loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -2689,7 +3778,7 @@ while True:
             1,
             Rope::from_str("function f() end\n"),
         );
-        handle.query(42, Ask::Hover, path, Language::Lua, None, 0, 9);
+        handle.query(42, Ask::Hover, path, Language::Lua, None, 0, 9, Detail::None);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let hover = loop {

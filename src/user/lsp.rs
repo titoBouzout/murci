@@ -20,7 +20,10 @@
 //! writes this one — nothing in it is changed by a chord or a menu — so what
 //! is on disk is only ever what the user typed there.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const LSP: &str = "settings/lsp.json";
 pub const DEFAULT_LSP: &str = include_str!("../../assets/settings/lsp.json");
@@ -85,19 +88,71 @@ pub struct Lsp {
     /// Generous by default: a cold rust-analyzer indexing a large project
     /// really does take that long to say anything.
     pub answer_timeout_ms: u64,
-    /// Megabytes a server that takes an opinion about its own memory may use,
-    /// told to it at startup. `0` leaves every one of them to decide for
-    /// itself.
+    /// Whether the call you are typing inside shows itself as you type the
+    /// arguments, rather than only when it is asked for by name.
     ///
-    /// One number for all of them rather than one per language: it is the
-    /// answer to "how much of this machine may a language server have", which
-    /// is a fact about the machine and not about TypeScript. Only tsserver
-    /// asks so far — left to itself on a big enough project it decides to use
-    /// everything and node aborts, a crash this editor has actually seen, and
-    /// the reason the files are now put back on the replacement — but a server
-    /// added later that has the same knob is told the same number, with no new
-    /// setting for the user to find.
-    pub memory_mb: usize,
+    /// Off does not take anything away, exactly as with the completions: the
+    /// chord still opens it. What it turns off is the round trip on the
+    /// opening bracket and on every comma after it.
+    pub signature_while_typing: bool,
+    /// Whether saving a file lays it out again first, with the language's own
+    /// formatter, as the server runs it.
+    ///
+    /// Off by default, and it is the one setting here that changes what ends
+    /// up in a file rather than what is shown about it: a formatter reaching a
+    /// file that the project does not format the same way rewrites lines
+    /// nobody touched, and that is a diff the user did not ask for. Somebody
+    /// whose project *is* formatted that way turns it on once and never thinks
+    /// about it again.
+    pub format_on_save: bool,
+    /// What to say to each language server, by the name it is started under —
+    /// `rust-analyzer`, `pylsp`, `typescript-language-server`.
+    ///
+    /// Everything above this line is about the *asking* and is the same
+    /// whoever answers. This is the other half: the arguments a server is
+    /// started with, what it is told at startup, and the settings it reads
+    /// while it runs — none of which the editor can know, because each of them
+    /// is a vocabulary invented by one server. So there is nothing here that
+    /// names a server or a language: a person adds a key with the server's
+    /// name on it and writes what that server's own documentation says.
+    ///
+    /// Keyed by the command rather than by the language because that is what
+    /// the settings belong to — two languages sharing a server share its
+    /// settings, and a language with three possible servers has three
+    /// different vocabularies to write in.
+    pub servers: BTreeMap<String, Server>,
+}
+
+/// What `lsp.json` says about one language server.
+///
+/// Every field is empty by default and an empty one changes nothing: a server
+/// nobody has written a line about is started exactly as it was before this
+/// existed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Server {
+    /// The arguments to start it with instead of the ones the editor knows —
+    /// for a server whose defaults do not suit this machine. Empty leaves the
+    /// editor's own, which for most of them is `--stdio` and nothing else.
+    ///
+    /// Not the command: which server runs for a language is worked out from
+    /// what is installed, and `TEXTEDITOR_LSP_<LANG>` is what replaces that
+    /// outright.
+    pub args: Vec<String>,
+    /// Environment for it, on top of what it already needs.
+    pub env: BTreeMap<String, String>,
+    /// What it is told at startup (`initializationOptions`), in whatever shape
+    /// that server documents. Read once, when it starts: a change here reaches
+    /// it the next time it does.
+    pub initialization_options: Value,
+    /// What it is configured with while it runs. Pushed at it once it is
+    /// listening and answered whenever it asks — a server asking for a section
+    /// of it (`rust-analyzer.cargo`) is given the dotted path into this, with
+    /// its own name at the front optional.
+    ///
+    /// Unlike the options above, a change here reaches a server that is
+    /// already running.
+    pub settings: Value,
 }
 
 impl Default for Lsp {
@@ -110,9 +165,28 @@ impl Default for Lsp {
             format_code: true,
             popup_code_width: 60,
             answer_timeout_ms: 30_000,
-            memory_mb: 8192,
+            signature_while_typing: true,
+            format_on_save: false,
+            servers: default_servers(),
         }
     }
+}
+
+/// The servers the template ships something to say about.
+///
+/// One, and it is here because the editor has been bitten by it: left to
+/// itself on a big enough project tsserver decides it may use all the memory
+/// there is and node aborts, which looks from out here like a server that
+/// crashes whenever the project gets interesting. Everything else starts with
+/// nothing said about it, which is what "the server's defaults" means.
+fn default_servers() -> BTreeMap<String, Server> {
+    BTreeMap::from([(
+        "typescript-language-server".to_string(),
+        Server {
+            initialization_options: serde_json::json!({ "maxTsServerMemory": 8192 }),
+            ..Server::default()
+        },
+    )])
 }
 
 impl Lsp {
@@ -164,11 +238,6 @@ impl Lsp {
         if self.answer_timeout_ms > 0 {
             self.answer_timeout_ms = self.answer_timeout_ms.clamp(1_000, 300_000);
         }
-        // Below half a gigabyte tsserver cannot hold a project of any size; a
-        // ceiling nobody's machine has is not a limit. `0` is "say nothing".
-        if self.memory_mb > 0 {
-            self.memory_mb = self.memory_mb.clamp(512, 32_768);
-        }
         self
     }
 }
@@ -186,7 +255,9 @@ pub const DOCS: &[(&str, &str)] = &[
     ("format_code", "Run code in an answer through that language's own formatter, so a signature written as one huge line arrives wrapped."),
     ("popup_code_width", "How many columns code in an answer is broken to. It is what that formatter is told to fit into, and what the popup itself breaks the lines it did not reach to — a language with no formatter installed, or a fragment it refused. Prose is never broken here: a paragraph is one line and the popup wraps it at whatever width the box came to, so the two are read the way each wants to be."),
     ("answer_timeout_ms", "How long a question may go unanswered before the editor gives up on it. Three in a row and the server is treated as wedged, killed, and started again. 0 waits forever."),
-    ("memory_mb", "Megabytes a language server that takes an opinion about its own memory is allowed, told to it at startup. Only tsserver asks so far — left to itself it runs out of node's heap on a big project and aborts — and any other server with the same knob is told the same number. 0 says nothing and lets each decide."),
+    ("signature_while_typing", "Show the call you are typing inside, and which argument you are at, as you type it — rather than only when it is asked for. Off leaves the chord working and only stops the asking."),
+    ("format_on_save", "Lay a file out with its own language's formatter, as the language server runs it, every time it is saved. Off by default: a formatter let loose on a project that is not kept formatted rewrites lines nobody touched."),
+    ("servers", "What to say to each language server, by the name it is started under. `args` replaces the arguments the editor would use, `env` is added to its environment, `initialization_options` is what it is told at startup, and `settings` is what it is configured with while it runs — each in whatever shape that server's own documentation describes, since none of it is the editor's vocabulary. A server nobody writes a line about is started exactly as before."),
 ];
 
 #[cfg(test)]
@@ -206,6 +277,24 @@ mod tests {
             "assets/settings/lsp.json",
             DEFAULT_LSP,
             &Lsp::default().to_jsonc().unwrap(),
+        );
+    }
+
+    /// What a server asking for a section of its settings is given, which is
+    /// the one piece of this file the editor interprets rather than passes on.
+    #[test]
+    fn a_section_is_the_dotted_path_with_the_name_optional() {
+        let settings = serde_json::json!({ "cargo": { "features": "all" } });
+        let named = serde_json::json!({ "rust-analyzer": { "cargo": { "features": "all" } } });
+        let wanted = serde_json::json!({ "features": "all" });
+        // Written under the server's name, and written without it: a server
+        // asking for `rust-analyzer.cargo` gets the same answer either way.
+        assert_eq!(crate::workers::lsp::section_of(&named, "rust-analyzer.cargo"), wanted);
+        assert_eq!(crate::workers::lsp::section_of(&settings, "rust-analyzer.cargo"), wanted);
+        // And nothing there is nothing said, never a guess.
+        assert_eq!(
+            crate::workers::lsp::section_of(&settings, "gopls.buildFlags"),
+            serde_json::Value::Null
         );
     }
 

@@ -432,6 +432,31 @@ pub enum Command {
     AcceptCompletion,
     /// Take the list down and type nothing.
     CancelCompletion,
+    /// Show the call the caret is inside and which argument it is at. The same
+    /// box typing opens on its own after a bracket or a comma; this is how it
+    /// is opened in the middle of an argument, or at all when
+    /// `signature_while_typing` is off.
+    SignatureHelp,
+    /// Rename what the caret is on, everywhere it is used.
+    ///
+    /// Two round trips behind one name: the server is asked what the name here
+    /// *is*, a field opens on it, and what is typed goes back as the rename.
+    /// The command is the first of those, because a command is a thing the
+    /// user asks for and the second is a thing the field answers.
+    ///
+    /// `RenameSymbol` rather than `Rename`, which is the file tree's and
+    /// renames a *file*: the two are one word in English and two different
+    /// things, and the sidebar's has had the short name since before there
+    /// was a language server to ask.
+    RenameSymbol,
+    /// What can be done about the text here: the fix for a squiggle, the
+    /// import that is missing, the refactor for what is selected. Answered
+    /// with a list in the palette, and picking a row is that thing happening.
+    CodeActions,
+    /// Lay this file out as the language's own formatter would, through the
+    /// language server. What is selected when something is, the whole file
+    /// when nothing is.
+    Format,
     /// Offer to install the language server for what is being edited: a popup
     /// naming what was looked for and what would be run.
     InstallLanguageServer,
@@ -735,6 +760,10 @@ impl Command {
             ("Go To Symbol…".into(), Command::GotoSymbol),
             ("Show Type".into(), Command::Hover),
             ("Autocomplete".into(), Command::Complete),
+            ("Signature Help".into(), Command::SignatureHelp),
+            ("Rename Symbol".into(), Command::RenameSymbol),
+            ("What Can Be Done Here".into(), Command::CodeActions),
+            ("Format".into(), Command::Format),
             (
                 "Go to Definition".into(),
                 Command::Goto {
@@ -1210,6 +1239,10 @@ impl Command {
             // Every position query is the same command with a different name,
             // and `"args": { "peek": true }` is what makes it a popup.
             "hover" | "show_hover" | "show_type" => Command::Hover,
+            "signature_help" | "show_signature" => Command::SignatureHelp,
+            "rename_symbol" | "rename_at_caret" => Command::RenameSymbol,
+            "code_actions" | "code_action" | "quick_fix" => Command::CodeActions,
+            "format" | "format_document" | "format_selection" => Command::Format,
             "goto_definition" | "go_to_definition" => Command::Goto {
                 kind: Ask::Definition,
                 peek: flag("peek")?,
@@ -1998,6 +2031,38 @@ impl Command {
             Command::Complete => Action::LspQuery {
                 view: view?,
                 kind: Ask::Complete,
+                at: at(),
+                peek: false,
+                auto: false,
+            },
+            // The four that are the same shape as the rest: a question about
+            // where the caret is, asked out loud. What each of them *needs*
+            // beyond the position is worked out where the view is — see
+            // `AppState::ask_detail` — so none of it is spelled here.
+            Command::SignatureHelp => Action::LspQuery {
+                view: view?,
+                kind: Ask::Signature,
+                at: at(),
+                peek: false,
+                auto: false,
+            },
+            Command::RenameSymbol => Action::LspQuery {
+                view: view?,
+                kind: Ask::Naming,
+                at: at(),
+                peek: false,
+                auto: false,
+            },
+            Command::CodeActions => Action::LspQuery {
+                view: view?,
+                kind: Ask::Actions,
+                at: at(),
+                peek: false,
+                auto: false,
+            },
+            Command::Format => Action::LspQuery {
+                view: view?,
+                kind: Ask::Format,
                 at: at(),
                 peek: false,
                 auto: false,

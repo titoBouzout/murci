@@ -183,12 +183,39 @@ pub fn documented<T: serde::Serialize>(
     let mut out = String::from("{\n");
     for (index, (field, doc)) in docs.iter().enumerate() {
         let value = map.get(*field).ok_or_else(|| format!("no entry `{field}`"))?;
-        let value = serde_json::to_string(value).map_err(|e| e.to_string())?;
+        // On the line with its name, unless it holds a shape of its own —
+        // then it is laid out over several lines and indented to sit under
+        // the name. A list of four numbers reads as a list of four numbers;
+        // a map of maps, which is what to say to each language server, is a
+        // line four hundred characters long in a file whose whole point is
+        // that a person edits it.
+        let value = match nested(value) {
+            true => indented(&serde_json::to_string_pretty(value).map_err(|e| e.to_string())?),
+            false => serde_json::to_string(value).map_err(|e| e.to_string())?,
+        };
         out.push_str(&format!("  // {doc}\n  {field:?}: {value}"));
         out.push_str(if index + 1 == docs.len() { "\n" } else { ",\n\n" });
     }
     out.push_str("}\n");
     Ok(out)
+}
+
+/// Whether a value has anything with a shape of its own inside it, which is
+/// what decides whether it is written flat or laid out.
+fn nested(value: &serde_json::Value) -> bool {
+    let inside: Box<dyn Iterator<Item = &serde_json::Value>> = match value {
+        serde_json::Value::Array(items) => Box::new(items.iter()),
+        serde_json::Value::Object(map) => Box::new(map.values()),
+        _ => return false,
+    };
+    inside.into_iter().any(|item| item.is_array() || item.is_object())
+}
+
+/// Every line but the first moved in two spaces, so a value written over
+/// several lines sits under the name it belongs to rather than back at the
+/// margin.
+fn indented(text: &str) -> String {
+    text.replace('\n', "\n  ")
 }
 
 /// A template in `assets/` has to *be* what the code would write, or the file

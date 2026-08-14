@@ -886,5 +886,24 @@ pub enum Action {
     /// document and which version it was about — an answer whose document has
     /// moved on since is dropped, never shown.
     LspReply { request: u64, reply: LspReply },
+    /// Rename what the caret is on, once there is a name to rename it to.
+    ///
+    /// Two steps rather than one because the server is asked twice: first what
+    /// there is to rename here, which is what the field opens on, and then to
+    /// do it. This is the second, and it is an `Action` of its own because
+    /// what fills the gap between them is the user typing into the palette.
+    LspRenameTo { view: TabId, at: usize, name: String },
+    /// Run one of the code actions the server offered: `answer` is the request
+    /// its list came back on and `index` is the row. Neither is a description
+    /// of what it does — see [`crate::workers::lsp::LspMessage::Invoke`] for
+    /// why an offer is given back rather than understood.
+    LspInvoke { view: TabId, answer: u64, index: usize },
+    /// Changes a server has asked to be made: what a rename answers, what a
+    /// code action carrying an edit comes to, and what a server that ran a
+    /// command of its own sends back afterwards.
+    ///
+    /// The last of those is why this is an `Action` rather than a reply to a
+    /// question: it arrives unasked, at whatever moment the server finished.
+    LspApplyEdit { fixes: Vec<crate::workers::lsp::Fix> },
     Error(String),
 }
