@@ -2820,7 +2820,6 @@ impl AppState {
                     self.close_popups_from(index, w);
                 }
             }
-            Action::PeekLocation { origin, anchor, loc } => self.peek(origin, anchor, loc, w),
             Action::OfferInstall { view } => self.offer_install(view, w),
             Action::UpdateSyntaxes => self.update_syntaxes(w),
             Action::RunInstall { language } => self.run_install(language, w),
@@ -8448,17 +8447,18 @@ impl AppState {
                     },
                     w,
                 ),
-                // Where a name is *used* is a list to pick from — dozens of
-                // rows across a dozen files — so it is the palette, with the
-                // path and the line in each row for the query to reach. The
-                // other queries answer with a handful of places you read as a
-                // list and peek into, which is what the popup is for.
-                _ if matches!(ask.kind, Ask::References) => {
+                // Several places is a list to pick from, and a list to pick
+                // from is the palette — whichever question was asked. Where a
+                // name is used, what implements it and what its type is are
+                // the same answer in different words: rows carrying a path and
+                // a line, which the query narrows and Enter goes to. A second
+                // widget listing them would be a second way to read one kind
+                // of answer, with the query missing from it.
+                _ => {
                     let root = self.win().workspace.clone();
                     self.win_mut().palette =
                         Some(palette::Palette::locations(&locations, root.as_deref()));
                 }
-                _ => self.open_locations(&ask, locations, w),
             },
             // The list of what this file declares, which is a list to pick from
             // and therefore the palette — never a second widget that looks like
@@ -10031,42 +10031,6 @@ impl AppState {
                     .map(|name| std::sync::Arc::from(name.as_str()))
             })
         })
-    }
-
-    /// Several places: a popup listing them, one per line. It is an ordinary
-    /// read-only document, so it scrolls, selects and copies like anything else.
-    fn open_locations(&mut self, ask: &PendingAsk, locations: Vec<Loc>, w: &Workers) {
-        let root = self.win().workspace.clone();
-        let mut text = String::new();
-        for loc in &locations {
-            let shown = root
-                .as_ref()
-                .and_then(|r| loc.path.strip_prefix(r).ok())
-                .unwrap_or(loc.path.as_path());
-            text.push_str(&format!(
-                "{}:{}:{}\n",
-                shown.display(),
-                loc.line + 1,
-                loc.character + 1
-            ));
-        }
-        let title = format!("{} ({})", ask.kind.label(), locations.len());
-        let doc = self.docs.insert(Document::composed(
-            title.clone(),
-            Rope::from_str(text.trim_end_matches('\n')),
-            Language::PlainText,
-            Vec::new(),
-        ));
-        let view = self.new_view(doc);
-        self.open_popup(
-            ask.view,
-            ask.anchor,
-            title,
-            PopupKind::Locations(locations),
-            view,
-            false,
-            w,
-        );
     }
 
     /// A popup onto a real file, at a place in it. The document is *the* one —
@@ -22722,8 +22686,10 @@ fn main() { pri
         assert!(state.win().popups.is_empty());
         state.apply(Action::ClosePalette, &w);
 
-        // Every other query answering with several places is still a list you
-        // read and peek into.
+        // And so does every other query that answers with several places:
+        // what implements a name is the same shape of answer as where it is
+        // used, so it is read in the same list rather than in a popup of its
+        // own.
         let many = ask(&mut state, tab, Ask::Implementation, false);
         state.apply(
             Action::LspReply {
@@ -22732,13 +22698,11 @@ fn main() { pri
             },
             &w,
         );
-        assert!(matches!(
-            state.win().popups[0].kind,
-            PopupKind::Locations(ref l) if l.len() == 2
-        ));
-        let listed = state.docs[state.views[&state.win().popups[0].id].doc].text.to_string();
-        assert_eq!(listed.lines().count(), 2);
-        state.apply(Action::CloseAllPopups, &w);
+        let palette = state.win().palette.as_ref().expect("implementations opened no palette");
+        assert!(matches!(palette.kind, palette::Kind::Locations));
+        assert_eq!(palette.rows.len(), 2);
+        assert!(state.win().popups.is_empty(), "a list to pick from is the palette, not a popup");
+        state.apply(Action::ClosePalette, &w);
 
         // One place, peeked: a live view onto the same document, not a copy.
         let one = ask(&mut state, tab, Ask::Definition, true);

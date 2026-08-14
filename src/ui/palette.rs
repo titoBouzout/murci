@@ -68,16 +68,29 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
         actions.push(Action::ClosePalette);
     }
     if enter {
-        match palette.kind.takes_the_query() {
+        // Answered, so it goes away — and *before* the answer runs, which is
+        // the one order that works: an answer that puts another palette up
+        // (an operation asking for a message, a rename field) would otherwise
+        // be taken down again by the close that followed it. Some answers
+        // close it themselves, because they are also reachable from a chord
+        // or a menu while it is up; closing an already-closed palette is
+        // nothing.
+        //
+        // Here rather than on each `Action`, because what closes it is a row
+        // being *picked* — every kind of row, including the four that used to
+        // leave the list standing over the file they had just jumped to.
+        let answer = match palette.kind.takes_the_query() {
             // The field *is* the answer — a line number — so there is no row
             // to run. Nothing typed yet means Enter does nothing, rather than
             // closing on a half-typed number.
-            true => actions.extend(palette.kind.submit(&palette.query)),
-            false => {
-                if let Some((_, index)) = matches.get(selected) {
-                    actions.push(palette.rows[*index].action());
-                }
-            }
+            true => palette.kind.submit(&palette.query),
+            false => matches
+                .get(selected)
+                .map(|(_, index)| palette.rows[*index].action()),
+        };
+        if let Some(answer) = answer {
+            actions.push(Action::ClosePalette);
+            actions.push(answer);
         }
     }
 
@@ -314,7 +327,10 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                             galley,
                             text,
                         );
+                        // Picked with the pointer, which is the same answer
+                        // Enter gives — and puts the list away the same way.
                         if response.clicked() {
+                            actions.push(Action::ClosePalette);
                             actions.push(palette.rows[*index].action());
                         }
                     }

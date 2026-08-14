@@ -299,63 +299,20 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
 
     // Enter runs the install the popup is showing — the same command the
     // button runs, and the same one the document has on screen.
-    if focused {
-        if let PopupKind::Install {
+    if focused
+        && let PopupKind::Install {
             language,
             plan: Some(_),
             running: false,
         } = &popup.kind
-        {
-            let pressed = ui
-                .ctx()
-                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-            if pressed {
-                actions.push(Action::RunInstall {
-                    language: *language,
-                });
-            }
-        }
-    }
-
-    // Enter opens the place the caret is on, shift+Enter peeks at it without
-    // leaving. Only in a list — everywhere else Enter is a keystroke the
-    // document owns.
-    if focused {
-        if let PopupKind::Locations(locations) = &popup.kind {
-            let (open, peek) = ui.ctx().input_mut(|i| {
-                (
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                    i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter),
-                )
+    {
+        let pressed = ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        if pressed {
+            actions.push(Action::RunInstall {
+                language: *language,
             });
-            let caret = state
-                .view(popup.id)
-                .and_then(|v| state.docs.get(v.doc).map(|d| (v.cursor(), d)))
-                .map(|(cursor, d)| {
-                    let pos = cursor.min(d.len_chars());
-                    (d.text.char_to_line(pos), pos)
-                });
-            if let (true, Some(loc), Some((_, anchor))) =
-                (open || peek, caret.and_then(|(line, _)| locations.get(line)), caret)
-            {
-                if peek {
-                    // Nested inside the list it came from: the list is still
-                    // the thing being read.
-                    actions.push(Action::PeekLocation {
-                        origin: popup.id,
-                        anchor,
-                        loc: loc.clone(),
-                    });
-                } else {
-                    actions.push(Action::RevealLocation {
-                        path: loc.path.clone(),
-                        line: loc.line,
-                        col: loc.character,
-                        utf16: true,
-                    });
-                    actions.push(Action::CloseAllPopups);
-                }
-            }
         }
     }
 
@@ -570,7 +527,6 @@ fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec
     let mut actions = Vec::new();
     let theme = cx.state.theme();
     let hint = match &popup.kind {
-        PopupKind::Locations(_) => Some("enter opens, shift+enter peeks"),
         // A peek is a view onto the real file, so it says so: what is typed in
         // there is typed into the file.
         PopupKind::Peek(_) => Some("live"),

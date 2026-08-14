@@ -12,7 +12,7 @@ use crate::state::filetree::{DirListing, SearchHit, SelectMode};
 use crate::state::popup::Job;
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
-use crate::workers::lsp::{Ask, Loc, LspReply, LspStatus};
+use crate::workers::lsp::{Ask, LspReply, LspStatus};
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -511,9 +511,6 @@ pub enum Action {
     /// The size a popup was dragged to by its corner. From then on it is that
     /// size, whatever it holds.
     ResizePopup { view: TabId, w: f32 },
-    /// Show a place in a popup rather than a tab: a live view onto the real
-    /// document, so everything that works in a tab works in there too.
-    PeekLocation { origin: TabId, anchor: usize, loc: Loc },
     /// Offer to install the language server this view's file would use: a
     /// popup saying what is missing and exactly what would be run.
     OfferInstall { view: TabId },
