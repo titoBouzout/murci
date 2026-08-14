@@ -231,10 +231,16 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
 
     loop {
         // Block only when there is nothing to do. Anything waiting is taken
-        // first — a document somebody is looking at now beats both a queued
-        // pass and finishing a walk into one they were looking at a moment
-        // ago — and work happens only once the channel has run dry, so no
-        // choice is ever made with a message still unread.
+        // first, the resumed walk last, and work happens only once the channel
+        // has run dry, so no choice is ever made with a message still unread.
+        //
+        // Last on purpose, and not by rank: a queued pass is a viewport, a
+        // slice of walk is `CATCH_UP` lines — a quarter of a second against a
+        // millisecond. Letting the viewport through costs the walk that
+        // millisecond, and holding it back would cost the window that asked
+        // for it the whole walk. So even a `Behind` viewport goes first; what
+        // the ranking decides is the order among the passes, which is where
+        // the difference is between two comparable pieces of work.
         let msg = match pending.is_empty() && resume.is_none() {
             true => match rx.recv() {
                 Ok(msg) => Some(msg),
@@ -282,10 +288,22 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
                 syntaxes = Syntaxes::load();
                 docs.clear();
                 // Every checkpoint was produced by a syntax that may no longer
-                // exist, the half-finished walk's included. What is queued is
-                // kept: it says which lines of which document are wanted, which
-                // is still true, and it will be coloured by the new set.
-                resume = None;
+                // exist, the half-finished walk's included. What was *asked
+                // for* is kept, the walk's request with it: it says which lines
+                // of which document are wanted, which is still true, and it
+                // will be coloured by the new set from the top, since the
+                // checkpoints it had got as far as are gone.
+                //
+                // Requeued rather than dropped, because a request that never
+                // gets a reply is a document that never asks again: the state
+                // layer marks it in flight when it sends and clears that on
+                // `Action::Highlights`, and the editor widget will not ask for
+                // a window it believes is already on its way. A definition
+                // dropped into the user folder during a long walk used to
+                // leave that file uncoloured until its tab was closed.
+                if let Some(req) = resume.take() {
+                    queue(&mut pending, req);
+                }
                 // A definition dropped into the user folder is a name the menu
                 // did not have a moment ago.
                 let _ = actions.send(Action::SyntaxesListed(syntaxes.names()));
@@ -311,15 +329,23 @@ fn run(rx: Receiver<Message>, actions: Sender<Action>) {
             }
             Message::Request(req) => {
                 // Queued, not coloured: what to do next is decided in the
-                // branch above, once nothing is left to read. One entry per
-                // document — the state layer keeps one job in flight per
-                // document and so cannot send a second, and replacing rather
-                // than appending means it stays true here whatever it does.
-                pending.retain(|queued| queued.doc != req.doc);
-                pending.push(req);
+                // branch above, once nothing is left to read.
+                queue(&mut pending, req);
             }
         }
     }
+}
+
+/// Put a request in the queue: one entry per document, always.
+///
+/// The state layer keeps one job in flight per document and so cannot send a
+/// second, and replacing rather than appending means that stays true here
+/// whatever it does — including for a walk handed back by a reload, whose
+/// document may have been asked about again in the meantime.
+#[allow(clippy::vec_box)]
+fn queue(pending: &mut Vec<Box<HighlightRequest>>, req: Box<HighlightRequest>) {
+    pending.retain(|queued| queued.doc != req.doc);
+    pending.push(req);
 }
 
 /// The pass to run next: the first one for a view in the window the user is
@@ -1159,11 +1185,29 @@ mod queue_tests {
     fn a_document_is_queued_once() {
         let id = ids();
         let mut pending = vec![request(id[0], 1, Priority::Behind)];
-        let newer = request(id[0], 2, Priority::Front);
-        pending.retain(|queued| queued.doc != newer.doc);
-        pending.push(newer);
+        queue(&mut pending, request(id[0], 2, Priority::Front));
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].version, 2);
+    }
+
+    /// A reload arrives in the middle of a long walk. The half-finished pass
+    /// goes back in the queue rather than being dropped: the state layer marks
+    /// a document in flight when it asks and clears it on the reply, so a
+    /// request that never gets one is a document that never asks again.
+    #[test]
+    fn a_reload_hands_the_unfinished_walk_back_to_the_queue() {
+        let id = ids();
+        let mut pending = vec![request(id[1], 1, Priority::Front)];
+        let mut resume = Some(request(id[0], 1, Priority::Behind));
+        if let Some(req) = resume.take() {
+            queue(&mut pending, req);
+        }
+        assert!(resume.is_none());
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().any(|req| req.doc == id[0]));
+        // And the window being worked in is still what runs first.
+        assert_eq!(take_next(&mut pending).unwrap().doc, id[1]);
+        assert_eq!(take_next(&mut pending).unwrap().doc, id[0]);
     }
 }
 
