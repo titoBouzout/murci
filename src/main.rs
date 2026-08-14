@@ -66,6 +66,10 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_position(pos);
     }
     let options = eframe::NativeOptions {
+        // OpenGL, not wgpu: it is 345 ms of the 450 this used to take to reach
+        // its first frame, spent enumerating every graphics device on the
+        // machine before a window could be shown. `Cargo.toml` says the rest.
+        renderer: eframe::Renderer::Glow,
         viewport,
         event_loop_builder: display_server(settings.display_server.as_deref()),
         ..Default::default()

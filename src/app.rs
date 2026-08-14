@@ -774,7 +774,7 @@ impl eframe::App for App {
         [0.0, 0.0, 0.0, 0.0]
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Written here, synchronously, rather than handed to the fs worker:
         // there is no frame left to miss, and a worker racing process exit
         // would lose the file it was asked to write.

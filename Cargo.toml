@@ -17,7 +17,28 @@ strip = true
 
 [dependencies]
 crossbeam-channel = "0.5.16"
-eframe = "0.35.0"
+# `glow` — OpenGL — rather than eframe's default renderer, which is `wgpu`,
+# and `default-features = false` so wgpu is not built at all. Measured on this
+# machine: the editor reached its first frame in 450 ms on wgpu and 105 ms on
+# glow. The 345 ms is wgpu enumerating adapters before a window can be shown —
+# a Vulkan instance, every device on the machine probed (which on a laptop with
+# two GPUs means loading both drivers), and a GL fallback probed after them:
+# around 1,700 ioctls and a hundred libraries dlopened, all of it before any of
+# our code runs. Under glow the same bring-up is one EGL display, one context
+# and two shaders. It also drops wgpu, ash and naga from the binary, which is
+# 30.3 MB down to 25.4 MB.
+#
+# Nothing here asks for what wgpu offers over glow: the editor draws through
+# egui and never touches a render state, so this is a choice about which
+# backend paints egui's meshes and nothing else. `renderer` in `main.rs` names
+# it, since the feature only makes it available.
+eframe = { version = "0.35.0", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
 egui = "0.35.0"
 ignore = "0.4.31"
 notify = "8.2.0"
