@@ -640,12 +640,20 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
     let mut showing: Option<String> = None;
     area.show_viewport(ui, |ui, viewport| {
         // As wide as the area, less the bar and the air the rest of the page
-        // is laid out with: the bar is drawn over the right edge of a scroll
-        // area, so this is what keeps it off the ends of the lines while
-        // itself staying at the window's edge.
-        let metrics = &state.theme().metrics;
-        let content = (ui.available_width() - metrics.scrollbar_width - metrics.dialog_padding.right)
-            .max(1.0);
+        // is laid out with: the bar is drawn *over* the right edge of a scroll
+        // area — egui's is floating and allocates nothing — so this is what
+        // keeps it off the ends of the lines while itself staying at the
+        // window's edge.
+        //
+        // egui's own numbers, not the editor's `scrollbar_width`: that one is
+        // the bar the editor draws down a document, and this bar is egui's,
+        // which is as wide as it is whatever the theme says. It is measured at
+        // its widest — the width it grows to under the pointer — because the
+        // row it would cover is the row the pointer is on.
+        let scroll = &ui.spacing().scroll;
+        let bar = scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin;
+        let content =
+            (ui.available_width() - bar - state.theme().metrics.dialog_padding.right).max(1.0);
         ui.set_min_width(content);
         ui.set_max_width(content);
         let top = ui.cursor().top();
