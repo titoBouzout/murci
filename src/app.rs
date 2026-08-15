@@ -265,6 +265,37 @@ fn window_title(state: &AppState, id: WindowId) -> String {
     })
 }
 
+/// How big the settings window opens, in logical pixels. Smaller than a window
+/// you work in on purpose: it is a page about the editor, read next to the
+/// editor, not a second place to put a file.
+const SETTINGS_SIZE: [f32; 2] = [880.0, 640.0];
+
+/// Where a window of that size sits in the middle of the screen.
+///
+/// Asked of the monitor the parent window is on, and remembered against the
+/// window it is for: the builder is rebuilt every frame, so this has to be the
+/// same answer every time or the window would be dragged back to the middle
+/// under the user's hand. `None` where the platform does not say how big the
+/// screen is, and then the window manager places it.
+fn centered(ctx: &egui::Context, id: WindowId, size: [f32; 2]) -> Option<[f32; 2]> {
+    let key = egui::Id::new(("centered", id.0));
+    if let Some(at) = ctx.data(|d| d.get_temp::<[f32; 2]>(key)) {
+        return Some(at);
+    }
+    // In points, like everything egui lays out; a builder is given logical
+    // pixels, and this window's zoom is the whole of the difference.
+    let monitor = ctx.input(|i| i.viewport().monitor_size)? * ctx.zoom_factor();
+    if monitor.x < size[0] || monitor.y < size[1] {
+        return None;
+    }
+    let at = [
+        ((monitor.x - size[0]) * 0.5).round(),
+        ((monitor.y - size[1]) * 0.5).round(),
+    ];
+    ctx.data_mut(|d| d.insert_temp(key, at));
+    Some(at)
+}
+
 /// Which viewport a window is. One of them is drawn in the window the platform
 /// gave us, which is always `ROOT`; the rest are keyed by their id. Which one
 /// that is can change — see `AppState::close_window`.
@@ -644,10 +675,24 @@ impl eframe::App for App {
             // dragged, while one that changed to where it *is* would be a
             // command sent every frame of the drag.
             let placed = state.win_by(id).and_then(|win| win.placed);
+            // The settings window is not a place you work in, so it does not
+            // open at the size one does: it is a page to read down, and it
+            // comes up in the middle of the screen where a thing you asked for
+            // belongs — worked out once, from the monitor the parent window is
+            // on, and kept, because a position recomputed every frame would
+            // shove the window back the moment it was dragged.
+            let settings = state.win_by(id).is_some_and(|win| win.settings.is_some());
+            let size = match settings {
+                true => SETTINGS_SIZE,
+                false => [1100.0, 760.0],
+            };
             let mut builder = egui::ViewportBuilder::default()
-                .with_inner_size(placed.and_then(|g| g.size()).unwrap_or([1100.0, 760.0]))
+                .with_inner_size(placed.and_then(|g| g.size()).unwrap_or(size))
                 .with_maximized(placed.is_some_and(|g| g.maximized))
-                .with_min_inner_size([700.0, 420.0])
+                .with_min_inner_size(match settings {
+                    true => [520.0, 380.0],
+                    false => [700.0, 420.0],
+                })
                 .with_title(window_title(state, id))
                 // Whatever the first window wears, so a second one is the same
                 // program rather than a differently-shaped one — and a window
@@ -655,7 +700,10 @@ impl eframe::App for App {
                 // window can change for itself anyway.
                 .with_decorations(state.settings().window_decorations)
                 .with_icon(ui::icon::app_icon());
-            if let Some(pos) = placed.and_then(|g| g.pos()) {
+            if let Some(pos) = placed
+                .and_then(|g| g.pos())
+                .or_else(|| settings.then(|| centered(&ctx, id, size)).flatten())
+            {
                 builder = builder.with_position(pos);
             }
             ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {

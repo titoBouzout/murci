@@ -50,28 +50,28 @@ const FILES: &[File] = &[
     File {
         group: Group::Settings,
         name: "settings.json",
-        about: "The application",
+        about: "The Application",
         docs: crate::user::settings::APP_DOCS,
         sections: crate::user::settings::APP_SECTIONS,
     },
     File {
         group: Group::Settings,
         name: "editor.json",
-        about: "The code",
+        about: "The Code",
         docs: crate::user::settings::EDITOR_DOCS,
         sections: crate::user::settings::EDITOR_SECTIONS,
     },
     File {
         group: Group::Theme,
         name: "theme.json",
-        about: "Every gap in the interface",
+        about: "Every Gap in the Interface",
         docs: crate::user::theme::DOCS,
         sections: crate::user::theme::SECTIONS,
     },
     File {
         group: Group::Colors,
         name: "colors.json",
-        about: "Every colour of it",
+        about: "Every Colour of It",
         docs: crate::user::colors::Colors::DOCS,
         sections: crate::user::colors::SECTIONS,
     },
@@ -86,25 +86,25 @@ const FILES: &[File] = &[
 /// wants. So they are named here with a way in, and what opens is the file, in
 /// a window that has tabs.
 const AS_TEXT: &[(&str, crate::keymap::Command)] = &[
-    ("Keyboard shortcuts", crate::keymap::Command::OpenKeymap),
-    ("Mouse bindings", crate::keymap::Command::OpenMousemap),
+    ("Keyboard Shortcuts", crate::keymap::Command::OpenKeymap),
+    ("Mouse Bindings", crate::keymap::Command::OpenMousemap),
     (
-        "The tab menu",
+        "The Tab Menu",
         crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Tab),
     ),
     (
-        "The editor menu",
+        "The Editor Menu",
         crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Editor),
     ),
     (
-        "The file tree menu",
+        "The File Tree Menu",
         crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Tree),
     ),
     (
-        "The widget menu",
+        "The Widget Menu",
         crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Widget),
     ),
-    ("The user folder", crate::keymap::Command::OpenUserFolder),
+    ("The User Folder", crate::keymap::Command::OpenUserFolder),
 ];
 
 /// What a value is edited with, where its own type does not say.
@@ -158,12 +158,12 @@ fn kind(group: Group, name: &str, value: &Value) -> Kind {
             ("underline", "Underline"),
         ]),
         "binary_files" => Kind::Choice(&[
-            ("desktop", "Hand it to the desktop"),
-            ("open", "Open it here anyway"),
+            ("desktop", "Hand It to the Desktop"),
+            ("open", "Open It Here Anyway"),
             ("refuse", "Refuse"),
         ]),
         "display_server" => Kind::Choice(&[
-            ("", "Whatever the session runs"),
+            ("", "Whatever the Session Runs"),
             ("wayland", "Wayland"),
             ("x11", "X11"),
         ]),
@@ -261,6 +261,82 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         actions.push(Action::CloseWindow(state.win().id));
     }
 
+    // The title bar. There is no other one: `window_decorations` off means the
+    // editor draws its own, and in a window with no tabs there is no tab strip
+    // to be it — so this window has a strip of its own with the same three
+    // buttons in the same corner, and blank bar to drag it by. With the
+    // desktop's decorations on it is the desktop's job and this is not drawn.
+    if super::sidebar::window_buttons_shown(state) {
+        egui::Panel::top(Id::new(("settings-title", win)))
+            .exact_size(metrics.tabbar_height)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(theme.tabbar))
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                let side = super::tabbar::BUTTON_W;
+                let button = |back: f32| {
+                    egui::Rect::from_center_size(
+                        egui::Pos2::new(full.right() - side * (back + 0.5), full.center().y),
+                        egui::vec2(side, full.height()),
+                    )
+                };
+                // The window's own three, counted back from the corner in the
+                // order a title bar has them.
+                for (back, icon, hint, action) in [
+                    (
+                        2.0,
+                        super::icon::MINIMIZE,
+                        "Minimize window",
+                        Action::MinimizeWindow(state.win().id),
+                    ),
+                    (
+                        1.0,
+                        super::icon::MAXIMIZE,
+                        "Maximize window",
+                        Action::MaximizeWindow(state.win().id),
+                    ),
+                    (
+                        0.0,
+                        super::icon::CLOSE,
+                        "Close window",
+                        Action::CloseWindow(state.win().id),
+                    ),
+                ] {
+                    if super::button::icon_at(
+                        state,
+                        ui,
+                        button(back),
+                        ui.id().with(("settings_corner", back as i32)),
+                        icon,
+                        hint,
+                    )
+                    .clicked()
+                    {
+                        actions.push(action);
+                    }
+                }
+                // What it is, and blank bar out to the buttons to drag it by —
+                // the same gesture the tab bar's blank is, because it is the
+                // same thing: a window with nowhere to grab cannot be moved.
+                let blank = egui::Rect::from_min_max(full.left_top(), button(2.0).left_bottom());
+                let response =
+                    ui.interact(blank, ui.id().with("settings_drag"), egui::Sense::click_and_drag());
+                if response.drag_started_by(egui::PointerButton::Primary) {
+                    actions.push(Action::DragWindow(state.win().id));
+                }
+                if response.double_clicked() {
+                    actions.push(Action::MaximizeWindow(state.win().id));
+                }
+                ui.painter().text(
+                    egui::Pos2::new(blank.left() + metrics.tab_padding.left, blank.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "Settings",
+                    egui::FontId::proportional(state.ui_font_size()),
+                    theme.text,
+                );
+            });
+    }
+
     // The three buttons, along the bottom, where a page of settings puts them.
     // Save and Cancel at the trailing edge — the pair is read as one thing —
     // and Defaults at the other end, away from them, because it is not one of
@@ -345,46 +421,32 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 .id_salt(("settings-list-scroll", win))
                 .show(ui, |ui| {
                     // Justified, so a row is the width of the list and the
-                    // one you are in is a band rather than a button the length
-                    // of its own caption — the same shape a menu has, for the
-                    // same reason.
+                    // whole of it answers a click rather than the length of
+                    // its own caption.
                     ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-                    for file in FILES {
-                        ui.add_space(metrics.row_padding.top);
-                        ui.label(RichText::new(file.name).color(theme.text_dim).strong());
-                        ui.label(RichText::new(file.about).color(theme.text_dim).small());
-                        for (field, heading) in file.sections {
-                            let id = section_id(file, field);
-                            let here = showing.as_deref() == Some(id.as_str());
-                            if super::menu::item(
-                                state,
-                                ui,
-                                match here {
-                                    true => super::menu::Mark::Radio(true),
-                                    false => super::menu::Mark::None,
-                                },
-                                heading,
-                            )
-                            .clicked()
-                            {
-                                ui.ctx()
-                                    .data_mut(|d| d.insert_temp(key(win, "wanted"), id.clone()));
+                        for file in FILES {
+                            category(state, ui, file.name, file.about);
+                            for (field, heading) in file.sections {
+                                let id = section_id(file, field);
+                                let here = showing.as_deref() == Some(id.as_str());
+                                if entry(state, ui, heading, here).clicked() {
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(key(win, "wanted"), id.clone())
+                                    });
+                                }
                             }
                         }
-                    }
-                    ui.add_space(metrics.row_padding.top);
-                    ui.label(RichText::new("Files of their own").color(theme.text_dim).strong());
-                    ui.label(
-                        RichText::new("What an input means, and what is asked of a server")
-                            .color(theme.text_dim)
-                            .small(),
-                    );
-                    for (caption, command) in AS_TEXT {
-                        if super::menu::item(state, ui, super::menu::Mark::None, caption).clicked()
-                        {
-                            actions.extend(command.to_action(state));
+                        category(
+                            state,
+                            ui,
+                            "Files of Their Own",
+                            "What an input means, and what is asked of a server",
+                        );
+                        for (caption, command) in AS_TEXT {
+                            if entry(state, ui, caption, false).clicked() {
+                                actions.extend(command.to_action(state));
+                            }
                         }
-                    }
                     });
                 });
         });
@@ -399,7 +461,51 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     // The dialog the close button raises, over the page like anywhere else.
     actions.extend(super::dialog::ui(state, ui));
+    // And the window's own edges, which are what resizes a window the desktop
+    // draws no frame around. Last in the frame, like everywhere else, so the
+    // few points at the edge belong to the window rather than to whatever is
+    // drawn under them.
+    actions.extend(super::edges(state, ui));
     actions
+}
+
+/// One of the four files, in the list down the left: what it is called, and
+/// the line under it saying what it is for. Not a row you can pick — the
+/// headings under it are — so it is drawn as text rather than as a button.
+fn category(state: &AppState, ui: &mut egui::Ui, name: &str, about: &str) {
+    let theme = state.theme();
+    ui.add_space(state.ui_font_size());
+    ui.label(
+        RichText::new(name)
+            .strong()
+            .size(state.ui_font_size() * 1.2)
+            .color(theme.text),
+    );
+    ui.label(RichText::new(about).color(theme.text_dim).small());
+}
+
+/// One heading under it. No box and no mark: the one you are looking at is the
+/// one drawn in the colour text is, and the rest are dim — which is the whole
+/// of what "you are here" has to say in a list this short. Indented, so the
+/// two levels read as two levels without a second colour or a rule.
+fn entry(state: &AppState, ui: &mut egui::Ui, caption: &str, here: bool) -> egui::Response {
+    let theme = state.theme();
+    let color = match here {
+        true => theme.text,
+        false => theme.text_dim,
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(state.theme().metrics.row_indent);
+        ui.add(
+            egui::Button::new(
+                RichText::new(caption).size(state.ui_font_size() * 1.05).color(color),
+            )
+            // No background, ever: a list of a dozen headings does not need a
+            // band behind each one, and the colour already says which is which.
+            .frame(false),
+        )
+    })
+    .inner
 }
 
 /// A heading's name, which is what the list scrolls to: the file it is in and

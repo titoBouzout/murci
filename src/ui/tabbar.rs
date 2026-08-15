@@ -19,7 +19,10 @@ const NAMED: f32 = 44.0;
 /// dot and the cross rode against the right-hand side of every tab.
 const CLOSE_BOX: f32 = 15.0;
 /// The buttons at the right-hand end: the folder list and the window's own.
-const BUTTON_W: f32 = 28.0;
+/// The settings window's title bar counts its corner in the same squares, so
+/// the three buttons are in the same place in both — a window's corner is a
+/// window's corner whatever is under it.
+pub const BUTTON_W: f32 = 28.0;
 /// Points of wheel travel that count as one notch, for the devices that report
 /// their scrolling in points rather than in lines.
 const SCROLL_PER_NOTCH: f32 = 60.0;

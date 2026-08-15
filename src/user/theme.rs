@@ -744,21 +744,21 @@ pub const DOCS: &[(&str, &str)] = &[
 /// `settings::APP_SECTIONS`: a field name and the heading that begins at it,
 /// never a second list of what each section holds.
 pub const SECTIONS: &[(&str, &str)] = &[
-    ("rounded_corners", "The shell"),
+    ("rounded_corners", "The Shell"),
     ("tabbar_height", "Tabs"),
-    ("icon_button", "Icon buttons"),
+    ("icon_button", "Icon Buttons"),
     ("sidebar_width", "Sidebar"),
-    ("statusbar_height", "Status line"),
-    ("editor_padding", "The editor"),
-    ("scrollbar_width", "Scrollbar and minimap"),
+    ("statusbar_height", "Status Line"),
+    ("editor_padding", "The Editor"),
+    ("scrollbar_width", "Scrollbar and Minimap"),
     ("popup_rounding", "Popups"),
-    ("palette_width", "Command palette"),
-    ("completion_rows", "Completion list"),
+    ("palette_width", "Command Palette"),
+    ("completion_rows", "Completion List"),
     ("menu_item_padding", "Menus"),
     ("tooltip_padding", "Tooltips"),
     ("dialog_width", "Dialogs"),
-    ("report_width", "Spelling report"),
-    ("picker_width", "Colour picker"),
+    ("report_width", "Spelling Report"),
+    ("picker_width", "Colour Picker"),
 ];
 
 #[cfg(test)]

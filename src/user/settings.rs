@@ -883,8 +883,8 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
     ("zoom", "Interface"),
     ("sidebar_side", "Sidebar"),
     ("smooth_scrolling", "Input"),
-    ("web_search", "The desktop"),
-    ("window_decorations", "The window"),
+    ("web_search", "The Desktop"),
+    ("window_decorations", "The Window"),
 ];
 
 /// The same for the file about the code. More sections, because it is the
@@ -892,15 +892,15 @@ pub const APP_SECTIONS: &[(&str, &str)] = &[
 /// drawn with is not what a bracket does.
 pub const EDITOR_SECTIONS: &[(&str, &str)] = &[
     ("font_size", "Text"),
-    ("word_wrap", "What a view draws"),
-    ("syntax_colors", "Colour scheme"),
+    ("word_wrap", "What a View Draws"),
+    ("syntax_colors", "Colour Scheme"),
     ("scroll_past_end", "Scrolling"),
-    ("caret_blink_ms", "The caret"),
+    ("caret_blink_ms", "The Caret"),
     ("popup_current_line", "Popups"),
     ("auto_close_tags", "Typing"),
-    ("color_preview", "Colour swatches"),
+    ("color_preview", "Colour Swatches"),
     ("word_separators", "Words"),
-    ("bracket_match", "Brackets and tags"),
+    ("bracket_match", "Brackets and Tags"),
     ("place_lines", "Places"),
     ("trim_trailing_whitespace_on_save", "Saving"),
     ("syntax_by_extension", "Syntax"),

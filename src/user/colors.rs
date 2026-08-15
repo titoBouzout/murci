@@ -258,10 +258,10 @@ pub fn to_hex(color: Color32) -> String {
 pub const SECTIONS: &[(&str, &str)] = &[
     ("bg", "Surfaces"),
     ("text", "Text"),
-    ("gutter", "The gutter"),
-    ("selection", "The text"),
-    ("error", "What the server said"),
-    ("indent_guide", "Marks in the text"),
+    ("gutter", "The Gutter"),
+    ("selection", "The Text"),
+    ("error", "What the Server Said"),
+    ("indent_guide", "Marks in the Text"),
 ];
 
 #[cfg(test)]
