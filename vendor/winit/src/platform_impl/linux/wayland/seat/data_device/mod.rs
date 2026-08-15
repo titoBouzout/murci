@@ -11,8 +11,13 @@
 //! draw the thing being carried into, which is a renderer's job rather than a
 //! backend's, and nothing here asks for it.
 //!
+//! The other half — being a drag *source*, which is what makes a drag visible
+//! outside the window it started in — is `source.rs`.
+//!
 //! `vendor/PATCH.md` is the record of what this changes and how to move it to
 //! a new winit.
+
+pub mod source;
 
 use std::io::Read;
 use std::os::fd::AsFd;
@@ -36,6 +41,19 @@ use crate::platform_impl::wayland::{make_wid, WindowId};
 /// drag — thumbnails, the source's own private types — is not a path and is
 /// not what these three events are about.
 const URI_LIST: &str = "text/uri-list";
+
+/// What a drag started by `source::start_drag` may say it is, when the thing
+/// being dragged means something only to the program dragging it — a tab, a
+/// row, a shape. It is offered *beside* `text/uri-list`, so the same drag can
+/// land on a file manager as a file and on another window of the program as
+/// whatever it really is.
+///
+/// The path it carries is a hint and may be empty: what the drag *is* is
+/// something only the program knows, and it already knows, because it is the
+/// one that put it in the air. All that is wanted from the compositor is
+/// which window the pointer is over and when it was let go of — which is
+/// exactly what `enter`, `leave` and `drop` are.
+const OURS: &str = "application/x-winit-drag";
 
 /// How long the source is given to write the list down the pipe.
 ///
@@ -79,18 +97,24 @@ impl DataDeviceHandler for WinitState {
         // request *is* the answer — a drag never accepted is cancelled at the
         // source, and the file manager draws the "no" cursor over us for the
         // whole of the gesture.
-        if !offer.with_mime_types(|types| types.iter().any(|mime| mime == URI_LIST)) {
+        let Some(mime) = wanted(&offer) else {
             offer.accept_mime_type(offer.serial, None);
             return;
-        }
-        offer.accept_mime_type(offer.serial, Some(URI_LIST.into()));
-        offer.set_actions(DndAction::Copy, DndAction::Copy);
+        };
+        offer.accept_mime_type(offer.serial, Some(mime.into()));
+        // A drag of the program's own is a move — the tab leaves the window it
+        // came from — and anything else is a copy of a file.
+        let action = match mime == OURS {
+            true => DndAction::Move,
+            false => DndAction::Copy,
+        };
+        offer.set_actions(action, action);
 
         // And read it now rather than at the drop, because `HoveredFile`
         // carries the path: the protocol allows the destination to fetch the
         // data during the drag for exactly this, so that a program can say
         // what it is about to receive while the pointer is still choosing.
-        let paths = read_uri_list(conn, &offer);
+        let paths = read_paths(conn, &offer, mime);
         let announced = !paths.is_empty();
         for path in paths {
             self.events_sink.push_window_event(WindowEvent::HoveredFile(path), window_id);
@@ -132,7 +156,7 @@ impl DataDeviceHandler for WinitState {
         // Read again rather than keeping what `enter` read: a drag can be
         // dragged over one window, out, and back over another, and the offer
         // is what the source is offering *now*.
-        let paths = read_uri_list(conn, &offer);
+        let paths = wanted(&offer).map(|mime| read_paths(conn, &offer, mime)).unwrap_or_default();
         if paths.is_empty() && dnd.announced {
             // Something was promised and nothing came. Take the hint back, or
             // the program is left drawing a drop target for a drop that
@@ -181,61 +205,23 @@ impl DataOfferHandler for WinitState {
     }
 }
 
-/// We offer nothing. The delegate covers `wl_data_source` because one macro
-/// wires up the whole protocol, and a program that never starts a drag and
-/// never owns the selection is never sent one of these events — but the trait
-/// has to be here for the macro to compile.
-impl sctk::data_device_manager::data_source::DataSourceHandler for WinitState {
-    fn accept_mime(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &sctk::reexports::client::protocol::wl_data_source::WlDataSource,
-        _: Option<String>,
-    ) {
-    }
+/// Which of the types on offer we would take, best first. The program's own
+/// beats a file, so a tab dragged between two of its windows arrives as the
+/// tab it is rather than as the file it happens to be showing.
+fn wanted(offer: &DragOffer) -> Option<&'static str> {
+    offer.with_mime_types(|types| {
+        [OURS, URI_LIST].into_iter().find(|ours| types.iter().any(|mime| mime == ours))
+    })
+}
 
-    fn send_request(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &sctk::reexports::client::protocol::wl_data_source::WlDataSource,
-        _: String,
-        _: sctk::data_device_manager::WritePipe,
-    ) {
-    }
-
-    fn cancelled(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &sctk::reexports::client::protocol::wl_data_source::WlDataSource,
-    ) {
-    }
-
-    fn dnd_dropped(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &sctk::reexports::client::protocol::wl_data_source::WlDataSource,
-    ) {
-    }
-
-    fn dnd_finished(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &sctk::reexports::client::protocol::wl_data_source::WlDataSource,
-    ) {
-    }
-
-    fn action(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &sctk::reexports::client::protocol::wl_data_source::WlDataSource,
-        _: DndAction,
-    ) {
+/// The paths a drag is carrying, as far as anybody outside the program can
+/// tell. A drag of the program's own answers with one empty path — there is
+/// one thing in the air and only the program knows what it is, and the events
+/// exist here to say *where* it is, not what.
+fn read_paths(conn: &Connection, offer: &DragOffer, mime: &str) -> Vec<PathBuf> {
+    match mime == OURS {
+        true => vec![PathBuf::new()],
+        false => read_uri_list(conn, offer),
     }
 }
 

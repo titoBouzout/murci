@@ -21,7 +21,7 @@ use crate::platform_impl::wayland::state::WinitState;
 
 // TEXT-EDITOR PATCH: drag-and-drop into the window, which upstream's Wayland
 // backend does not implement at all. See `data_device/mod.rs`.
-mod data_device;
+pub mod data_device;
 mod keyboard;
 mod pointer;
 mod text_input;
@@ -41,11 +41,12 @@ pub struct WinitSeatState {
     /// The pointer bound on the seat.
     pointer: Option<Arc<ThemedPointer<WinitPointerData>>>,
 
-    /// TEXT-EDITOR PATCH: the data device bound on the seat, which is how a
-    /// drag from another program reaches us. Held for as long as the seat is,
-    /// because dropping it releases the device and the compositor stops
-    /// offering us drops; it is never read, only kept alive.
-    data_device: Option<sctk::data_device_manager::data_device::DataDevice>,
+    /// TEXT-EDITOR PATCH: the data device bound on the seat — how a drag from
+    /// another program reaches us, and what a drag of ours starts from. Held
+    /// for as long as the seat is, because dropping it releases the device and
+    /// the compositor stops offering us drops. Shared rather than owned
+    /// because starting a drag needs it and cannot borrow the seat map.
+    data_device: Option<Arc<sctk::data_device_manager::data_device::DataDevice>>,
 
     /// The touch bound on the seat.
     touch: Option<WlTouch>,
@@ -74,15 +75,27 @@ impl WinitSeatState {
         Default::default()
     }
 
-    /// TEXT-EDITOR PATCH: hand the seat its data device. Set here rather than
-    /// written from `WinitState::new`, because the field is this module's —
-    /// nothing outside it has any business reading a device that is only ever
-    /// held alive.
+    /// TEXT-EDITOR PATCH: take a data device for this seat, and file it where
+    /// starting a drag will look for it. Both, or neither: a device the tools
+    /// know about but nobody holds would be released the moment this returns.
     pub fn set_data_device(
         &mut self,
-        device: Option<sctk::data_device_manager::data_device::DataDevice>,
+        tools: &data_device::source::DragTools,
+        queue_handle: &QueueHandle<WinitState>,
+        seat: &WlSeat,
     ) {
-        self.data_device = device;
+        let Some(manager) = tools.manager.as_ref() else {
+            return;
+        };
+        let device = Arc::new(manager.get_data_device(queue_handle, seat));
+        tools.devices.lock().unwrap().insert(seat.id(), device.clone());
+        self.data_device = Some(device);
+    }
+
+    /// And give it back, with the seat.
+    pub fn drop_data_device(&mut self, tools: &data_device::source::DragTools, seat: &ObjectId) {
+        tools.devices.lock().unwrap().remove(seat);
+        self.data_device = None;
     }
 }
 
@@ -230,10 +243,7 @@ impl SeatHandler for WinitState {
         // TEXT-EDITOR PATCH: a data device is per seat and is not a
         // capability — there is no `wl_seat.capabilities` bit for it — so it
         // is taken when the seat appears rather than when a capability does.
-        seat_state.data_device = self
-            .data_device_manager_state
-            .as_ref()
-            .map(|manager| manager.get_data_device(queue_handle, &seat));
+        seat_state.set_data_device(&self.drag_tools.clone(), queue_handle, &seat);
         self.seats.insert(seat.id(), seat_state);
     }
 
@@ -243,6 +253,14 @@ impl SeatHandler for WinitState {
         _queue_handle: &QueueHandle<Self>,
         seat: WlSeat,
     ) {
+        // TEXT-EDITOR PATCH: the data device goes with the seat, and so does
+        // the grab, which is only ever a grab on a seat that exists.
+        self.drag_tools.devices.lock().unwrap().remove(&seat.id());
+        let mut grab = self.drag_tools.grab.lock().unwrap();
+        if grab.as_ref().is_some_and(|grab| grab.seat == seat.id()) {
+            *grab = None;
+        }
+        drop(grab);
         let _ = self.seats.remove(&seat.id());
         self.on_keyboard_destroy(&seat.id());
     }

@@ -118,18 +118,17 @@ fn restart() {
 
 /// Force one of the two Linux backends, when `settings.json` names one.
 ///
-/// The reason anybody would: what a window is allowed to know about itself.
-/// Wayland never tells a client where its window is on the desktop and gives
-/// it no way to put one anywhere, so the ghost that follows the pointer while
-/// a tab is carried out of the window cannot be placed there and is not shown
-/// — `ui::Ghost::at` is `None`, and the gesture goes invisible at the edge.
-/// Under X11, XWayland included, both are ordinary and the tab stays under the
-/// pointer the whole way. What it costs is XWayland's scaling, so this is a
-/// choice the user makes rather than one made for them.
+/// The reason anybody would is no longer drag and drop. Wayland never tells a
+/// client where its window is on the desktop and gives it no way to put one
+/// anywhere, so a ghost window cannot be placed under the pointer there and
+/// upstream winit's Wayland backend had no `wl_data_device` at all — between
+/// them, a file dragged in was refused and a tab dragged out went invisible at
+/// the edge. `vendor/winit` answers both: a drop arrives, and the compositor
+/// carries the ghost, which is that display server's own way of doing it.
 ///
-/// Dragging a file *in* from a file manager is no longer one of the reasons:
-/// `vendor/winit` binds the `wl_data_device` upstream's Wayland backend never
-/// had, so a drop arrives on both.
+/// What is left is the ordinary reason to pin a backend — a compositor that
+/// misbehaves, or XWayland's scaling, which is a thing to *avoid* rather than
+/// to reach for. So this stays, and stays the user's choice.
 #[cfg(target_os = "linux")]
 fn display_server(which: Option<&str>) -> Option<eframe::EventLoopBuilderHook> {
     use winit::platform::wayland::EventLoopBuilderExtWayland;

@@ -28,6 +28,7 @@ use sctk::subcompositor::SubcompositorState;
 
 use crate::platform_impl::wayland::event_loop::sink::EventSink;
 use crate::platform_impl::wayland::output::MonitorHandle;
+use crate::platform_impl::wayland::seat::data_device::source::{self, DragTools};
 use crate::platform_impl::wayland::seat::{
     DndState, PointerConstraintsState, RelativePointerState, TextInputState, WinitPointerData,
     WinitPointerDataExt, WinitSeatState,
@@ -57,10 +58,11 @@ pub struct WinitState {
     /// The seat state responsible for all sorts of input.
     pub seat_state: SeatState,
 
-    /// TEXT-EDITOR PATCH: the data device manager, when the compositor has
-    /// one — it is how a drag from another program reaches us, and a
-    /// compositor without it simply never offers a drop.
-    pub data_device_manager_state: Option<DataDeviceManagerState>,
+    /// TEXT-EDITOR PATCH: everything a drag out of the window needs, owned,
+    /// so that starting one borrows nothing. Also how the seats' data devices
+    /// are found, and where the pointer's implicit grab is recorded. See
+    /// `seat/data_device/source.rs`.
+    pub drag_tools: DragTools,
 
     /// TEXT-EDITOR PATCH: the drag currently over one of our windows, if any.
     /// One for the program rather than one per seat: two hands dragging two
@@ -133,6 +135,9 @@ pub struct WinitState {
 
 impl WinitState {
     pub fn new(
+        // TEXT-EDITOR PATCH: the connection, which a drag needs to flush on —
+        // a drag that stays in our buffer has not started.
+        connection: &Connection,
         globals: &GlobalList,
         queue_handle: &QueueHandle<Self>,
         loop_handle: LoopHandle<'static, WinitState>,
@@ -157,24 +162,38 @@ impl WinitState {
 
         let seat_state = SeatState::new(globals, queue_handle);
 
+        let shm = Shm::bind(globals, queue_handle).map_err(WaylandError::Bind)?;
+
         // TEXT-EDITOR PATCH: bound before the seats are walked, because each
-        // of them takes a data device from it.
-        let data_device_manager_state = match DataDeviceManagerState::bind(globals, queue_handle) {
-            Ok(state) => Some(state),
+        // of them takes a data device from it. A compositor without the global
+        // is one that will never offer us a drop and never carry one of ours,
+        // and everything below simply does nothing.
+        let manager = match DataDeviceManagerState::bind(globals, queue_handle) {
+            Ok(state) => Some(Arc::new(state)),
             Err(err) => {
                 tracing::warn!("wl_data_device_manager not available, no drag and drop: {err:?}");
                 None
             },
         };
+        let drag_tools = DragTools {
+            connection: connection.clone(),
+            queue_handle: queue_handle.clone(),
+            compositor: Arc::new(compositor_state.clone()),
+            manager,
+            // One page to start with; a drag icon is a tab, and the pool grows
+            // itself if somebody drags something bigger.
+            icon_pool: Arc::new(Mutex::new(SlotPool::new(4096, &shm).map_err(|_| {
+                OsError::Misc("failed to create the pool for drag icons")
+            })?)),
+            devices: Default::default(),
+            grab: Default::default(),
+            active: Default::default(),
+        };
 
         let mut seats = AHashMap::default();
         for seat in seat_state.seats() {
             let mut winit_seat = WinitSeatState::new();
-            winit_seat.set_data_device(
-                data_device_manager_state
-                    .as_ref()
-                    .map(|manager| manager.get_data_device(queue_handle, &seat)),
-            );
+            winit_seat.set_data_device(&drag_tools, queue_handle, &seat);
             seats.insert(seat.id(), winit_seat);
         }
 
@@ -185,16 +204,15 @@ impl WinitState {
                 (None, None)
             };
 
-        let shm = Shm::bind(globals, queue_handle).map_err(WaylandError::Bind)?;
         let custom_cursor_pool = Arc::new(Mutex::new(SlotPool::new(2, &shm).unwrap()));
 
-        Ok(Self {
+        let state = Self {
             registry_state,
             compositor_state: Arc::new(compositor_state),
             subcompositor_state: subcompositor_state.map(Arc::new),
             output_state,
             seat_state,
-            data_device_manager_state,
+            drag_tools,
             dnd: None,
             shm,
             custom_cursor_pool,
@@ -224,7 +242,12 @@ impl WinitState {
             loop_handle,
             // Make it true by default.
             dispatched_events: true,
-        })
+        };
+        // TEXT-EDITOR PATCH: `source::start_drag` is a free function — the
+        // surface a drag may start from is the one the pointer grabbed, which
+        // is ours to know and not a caller's — so this is how it reaches us.
+        source::install(state.drag_tools.clone());
+        Ok(state)
     }
 
     pub fn scale_factor_changed(

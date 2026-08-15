@@ -3,6 +3,7 @@ pub mod color;
 pub mod completion;
 pub mod context_menu;
 pub mod dialog;
+pub mod ghost_image;
 pub mod icon;
 pub mod menu;
 pub mod palette;
@@ -34,7 +35,7 @@ pub struct Ctx<'a> {
 /// A folder is not a tab and never was, so dropping one means "show me this
 /// beside what I already have" — the same thing *Promote* means from the tree.
 /// Per window, because a drop lands in the window it was aimed at.
-fn dropped(ctx: &egui::Context) -> Vec<Action> {
+fn dropped(state: &AppState, ctx: &egui::Context) -> Vec<Action> {
     let paths: Vec<std::path::PathBuf> = ctx.input(|i| {
         i.raw
             .dropped_files
@@ -42,6 +43,18 @@ fn dropped(ctx: &egui::Context) -> Vec<Action> {
             .filter_map(|f| f.path.clone())
             .collect()
     });
+    // A drop of *ours*, come back to us the long way round. On Wayland a tab
+    // carried out of its window is carried by the compositor, and the window
+    // it lands on is told by the compositor rather than by the pointer — which
+    // it never sees, because the drag holds it. The path is empty because
+    // there is nothing to say: what is in the air is already in `pending_drop`
+    // here, and all that was wanted from the desktop was *which window*.
+    if paths.iter().any(|path| path.as_os_str().is_empty()) {
+        return match state.dropped_waiting() {
+            true => vec![Action::TakeDropped(state.win().id)],
+            false => Vec::new(),
+        };
+    }
     paths
         .into_iter()
         .map(|path| {
@@ -188,7 +201,7 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             false => Vec::new(),
         };
         actions.extend(state.keymap.dispatch(state, ui.ctx()));
-        actions.extend(dropped(ui.ctx()));
+        actions.extend(dropped(state, ui.ctx()));
         // A list of completions that is no longer about anything: the caret
         // walked out of the word, the text was undone under it, the keyboard
         // went to the sidebar or a palette opened over the top. It stopped
@@ -373,6 +386,47 @@ pub fn carried_layer(
 /// which is what makes them a thing that can be replayed into another window at
 /// all, and what keeps them identical from frame to frame while the pointer
 /// travels.
+/// What the ghost *is*, for the display server that has to carry it when this
+/// window cannot draw it: what a drop outside means, and what the thing is to
+/// anybody outside the program.
+///
+/// Only Wayland reads it. On X11 the ghost is a window of ours and the drop is
+/// settled between our own windows without the desktop being involved at all,
+/// so nothing has to be said about it in anybody else's vocabulary.
+#[derive(Clone)]
+pub struct GhostPayload {
+    /// What is in the air, so that letting go outside can be resolved into the
+    /// action it already resolves into on X11.
+    pub what: Carrying,
+    /// The files it is, for a program that is not this one. A tab is the file
+    /// it is showing; a row of the tree is the path it names. Empty for a
+    /// buffer that has never been saved, which is not a file anywhere yet —
+    /// the drag still works between our own windows, and lands on nothing
+    /// outside them.
+    pub paths: Vec<std::path::PathBuf>,
+}
+
+/// The two things a pointer can carry out of a window, named so that a ghost
+/// can say which it is without holding an `Action` — the drop is decided where
+/// it lands, not where it was picked up.
+#[derive(Clone)]
+pub enum Carrying {
+    /// A tab, by its place in the strip it left.
+    Tab(usize),
+    /// Rows out of the file tree.
+    Paths(Vec<std::path::PathBuf>),
+}
+
+impl Carrying {
+    /// What letting go of it outside every window of ours means.
+    pub fn dropped_outside(&self) -> Action {
+        match self {
+            Self::Tab(index) => Action::DropTab(*index),
+            Self::Paths(paths) => Action::DropPaths(paths.clone()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Ghost {
     /// Where the pointer is on the desktop, when the display server says where
@@ -386,6 +440,9 @@ pub struct Ghost {
     /// started on stays under the pointer, out here as much as in the row.
     pub grab: egui::Vec2,
     pub shapes: Vec<egui::epaint::ClippedShape>,
+    /// What it is, for the one display server that has to be told. See
+    /// `GhostPayload`.
+    pub payload: GhostPayload,
 }
 
 /// The one ghost. Two things cannot be in one hand, so there is one of these
@@ -413,6 +470,7 @@ pub fn carried<T>(
     window: crate::state::window::WindowId,
     rect: egui::Rect,
     pointer: egui::Pos2,
+    payload: GhostPayload,
     paint: impl FnOnce(&egui::Painter, egui::Rect) -> T,
 ) -> T {
     if ctx.viewport_rect().contains(pointer) {
@@ -442,6 +500,7 @@ pub fn carried<T>(
         size: rect.size(),
         grab: pointer - rect.min,
         shapes: list.all_entries().cloned().collect(),
+        payload,
     };
     ctx.data_mut(|d| d.insert_temp(ghost_id(), ghost));
     out
@@ -458,17 +517,20 @@ pub fn carried<T>(
 /// one of the editor's windows: it holds no tabs, takes no keyboard, and the
 /// pointer passes through it — it is the pointer's hand made visible, and it is
 /// over whatever the desktop has under it, ours or not.
-pub fn ghost(ctx: &egui::Context) {
+/// Returns the ghost when it could not be shown this way — no window can be
+/// placed where the pointer is, which is Wayland — so that the caller can hand
+/// it to the compositor instead, which can. Nothing is drawn in that case, and
+/// the caller is the only thing standing between the user and an invisible
+/// drag.
+pub fn ghost(ctx: &egui::Context) -> Option<Ghost> {
     let ghost = ctx.data_mut(|d| {
         let ghost = d.get_temp::<Ghost>(ghost_id());
         d.remove::<Ghost>(ghost_id());
         ghost
     });
-    let Some(ghost) = ghost else {
-        return;
-    };
+    let ghost = ghost?;
     let Some(at) = ghost.at else {
-        return;
+        return Some(ghost);
     };
     let builder = egui::ViewportBuilder::default()
         .with_position(at - ghost.grab)
@@ -514,6 +576,7 @@ pub fn ghost(ctx: &egui::Context) {
                 });
         },
     );
+    None
 }
 
 /// Let go of a drag the window manager has just taken over.
@@ -648,7 +711,7 @@ mod tests {
         let seat = include_str!("../../vendor/winit/src/platform_impl/linux/wayland/seat/mod.rs");
         assert!(
             seat.contains("delegate_data_device!(WinitState)")
-                && seat.contains("get_data_device(queue_handle, &seat)"),
+                && seat.contains("get_data_device(queue_handle, seat)"),
             "vendor/winit binds no data device: a drop is never offered to us"
         );
         let state = include_str!("../../vendor/winit/src/platform_impl/linux/wayland/state.rs");
@@ -656,6 +719,41 @@ mod tests {
             state.contains("DataDeviceManagerState::bind"),
             "vendor/winit does not bind wl_data_device_manager"
         );
+        // And the source half — the drag icon, which is the only way a drag
+        // is visible outside the window it started in on Wayland, and the
+        // only way a second window of ours is ever told the pointer is over
+        // it while another window holds the button down.
+        let source = include_str!(
+            "../../vendor/winit/src/platform_impl/linux/wayland/seat/data_device/source.rs"
+        );
+        assert!(
+            source.contains("TEXT-EDITOR PATCH")
+                && source.contains("fn start_drag")
+                && source.contains("start_drag(&device, &grab.surface, surface.as_ref()"),
+            "vendor/winit can no longer start a drag: the ghost would go invisible              at the window's edge — see vendor/PATCH.md and workflow rule 5"
+        );
+        assert!(
+            source.contains("set_buffer_scale"),
+            "the drag icon no longer says its scale, so it is drawn at the wrong size"
+        );
+        let platform = include_str!("../../vendor/winit/src/platform/wayland.rs");
+        assert!(
+            platform.contains("pub fn start_drag"),
+            "vendor/winit no longer exposes start_drag, which app.rs calls"
+        );
+        // The mime type is the handshake between the two halves: the source
+        // offers it and the receiving side prefers it over the file, which is
+        // what makes a tab arrive as a tab rather than as the file it shows.
+        // Named in three places, and all three have to agree.
+        assert!(
+            source.contains("start_drag") && module.contains("application/x-winit-drag"),
+            "the receiving side no longer knows the type a drag of ours says it is"
+        );
+        assert!(
+            include_str!("../app.rs").contains("\"application/x-winit-drag\""),
+            "app.rs and vendor/winit disagree about what a drag of ours is called"
+        );
+
         // The feature the parser needs, which is `x11`'s upstream and is the
         // one line of `Cargo.toml` the patch touches: without it a build of
         // this crate with `wayland` and no `x11` stops compiling.

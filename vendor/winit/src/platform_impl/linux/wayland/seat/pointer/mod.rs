@@ -158,6 +158,22 @@ impl PointerHandler for WinitState {
                     // Update the last button serial.
                     pointer.winit_data().inner.lock().unwrap().latest_button_serial = serial;
 
+                    // TEXT-EDITOR PATCH: and where the implicit grab is, which
+                    // is the only surface a drag may be started from and the
+                    // only serial it may be started with. Recorded on the
+                    // press and let go of on the release, so a drag can only
+                    // begin while a button is actually down.
+                    let mut grab = self.drag_tools.grab.lock().unwrap();
+                    *grab = match matches!(kind, PointerEventKind::Press { .. }) {
+                        true => Some(crate::platform_impl::wayland::seat::data_device::source::Grab {
+                            seat: seat.id(),
+                            surface: surface.clone(),
+                            serial,
+                        }),
+                        false => None,
+                    };
+                    drop(grab);
+
                     let button = wayland_button_to_winit(button);
                     let state = if matches!(kind, PointerEventKind::Press { .. }) {
                         ElementState::Pressed

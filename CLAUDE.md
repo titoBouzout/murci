@@ -409,11 +409,12 @@ what is active, so the same name works from a chord and from a right-click.
    way, and puts back what it can when it is done.
 5. **A patched dependency stays patched.** `vendor/` holds three, and all of
    them are invisible when lost: the build succeeds, the tests pass, and Ctrl+V
-   silently stops seeing a clipboard that holds files, or a file dragged from
-   the file manager is silently refused again, or a line of colouring quietly
+   silently stops seeing a clipboard that holds files, or a drag on Wayland
+   goes back to being refused and invisible, or a line of colouring quietly
    costs twice what it should. `vendor/egui-winit` is upstream with nine lines
-   changed; `vendor/winit` is upstream with one module added, the
-   `wl_data_device` its Wayland backend never had; `vendor/syntect` is a fork
+   changed; `vendor/winit` is upstream with two modules added, the
+   `wl_data_device` its Wayland backend never had — both directions;
+   `vendor/syntect` is a fork
    of upstream's **master**, and `vendor/syntect/FORK.md` says what is in it —
    some of it the difference between an editor and an editor that hangs.
    Upgrading `eframe`, `egui`, `winit` or that crate is not done until the
@@ -509,10 +510,13 @@ assets/           laid out as the user folder is, so a template and the file it
                   by the commit it came from
 vendor/           three dependencies of ours. `egui-winit` is a *patch* — nine
                   lines, so Ctrl+V is visible when the clipboard holds files
-                  and no text. `winit` is a *patch* too — one module, the
-                  `wl_data_device` its Wayland backend never had, so a file
+                  and no text. `winit` is a *patch* too — two modules, the
+                  `wl_data_device` its Wayland backend never had: a file
                   dragged out of a file manager arrives there as it does
-                  everywhere else; change sites are marked `TEXT-EDITOR PATCH`.
+                  everywhere else, and a tab dragged out of the window is
+                  carried by the compositor, which is the only thing on that
+                  display server that can draw it where the pointer is;
+                  change sites are marked `TEXT-EDITOR PATCH`.
                   `vendor/PATCH.md` is why, for both. `syntect` is a *fork*
                   of upstream's **master**, not a release; what it changes is
                   `vendor/syntect/FORK.md`'s to say and is deliberately not

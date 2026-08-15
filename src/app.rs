@@ -53,6 +53,17 @@ pub struct App {
     /// this is what says whether asking for attention instead is the honest
     /// answer or a taskbar left flashing on a window already in front.
     wayland: bool,
+    /// A drag the compositor is carrying for us.
+    ///
+    /// On Wayland the ghost cannot be a window of ours — a client is never
+    /// told where its windows are on the desktop and cannot put one anywhere —
+    /// so the picture is handed to the compositor, which draws it under the
+    /// cursor itself. From that moment the pointer is the compositor's: no
+    /// pointer events arrive at all, the button release included, so this is
+    /// how the drag's end is heard about. `None` everywhere else and whenever
+    /// nothing is in the air.
+    #[cfg(target_os = "linux")]
+    compositor_drag: Option<winit::platform::wayland::DragHandle>,
 }
 
 /// Is this window a Wayland surface? Asked of the real handle rather than of
@@ -90,6 +101,8 @@ impl App {
         ui::icon::install(&cc.egui_ctx, "");
 
         let mut app = App {
+            #[cfg(target_os = "linux")]
+            compositor_drag: None,
             state,
             workers,
             inbox,
@@ -591,6 +604,8 @@ impl eframe::App for App {
             applied_scheme,
             applied_ui_font,
             wayland,
+            #[cfg(target_os = "linux")]
+            compositor_drag,
         } = self;
         let wayland = *wayland;
 
@@ -742,7 +757,16 @@ impl eframe::App for App {
         // editor's — it is over the desktop, over other programs, over our own
         // other windows — and because a viewport shown from inside another
         // immediate one would be a child of it, closing when it does.
-        ui::ghost(&ctx);
+        // On Wayland it cannot be shown that way, and `ghost` hands it back
+        // rather than dropping it: there the compositor carries the picture.
+        if let Some(ghost) = ui::ghost(&ctx) {
+            #[cfg(target_os = "linux")]
+            hand_to_compositor(&ctx, state, workers, compositor_drag, ghost);
+            #[cfg(not(target_os = "linux"))]
+            let _ = ghost;
+        }
+        #[cfg(target_os = "linux")]
+        compositor_drag_ended(&ctx, state, workers, compositor_drag);
 
         // A tab let go of outside its window is still looking for one. Keep
         // the windows painting until it finds one — the pointer arriving in
@@ -757,7 +781,15 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
-        if state.dropped_gave_up() {
+        // A drop the compositor is still carrying has not been given up on,
+        // however long it takes: `DROP_WAIT` is a wait for a *window* to be
+        // drawn and say it has the pointer, and out there the answer comes
+        // from the display server when the button goes up, not from a clock.
+        #[cfg(target_os = "linux")]
+        let waiting_on_compositor = compositor_drag.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let waiting_on_compositor = false;
+        if state.dropped_gave_up() && !waiting_on_compositor {
             state.apply(Action::DropGaveUp, workers);
         } else if state.dropped_waiting() {
             ctx.request_repaint();
@@ -982,6 +1014,149 @@ impl eframe::App for App {
         // claim left behind costs the next window a failed connect to clear.
         self.workers.ipc.shutdown();
     }
+}
+
+/// Hand a drag to the compositor, which is the only thing on Wayland that can
+/// draw it where the pointer is.
+///
+/// The gesture is the same one it was: the shapes are the shapes the X11 ghost
+/// would have been drawn from, rendered here into a picture the compositor
+/// carries. What changes is who owns the pointer from now on — it does, until
+/// the button goes up — so the drop is settled the same way any drop from
+/// another program is, through `wl_data_device`, and this window will hear
+/// nothing more about the pointer until it is over.
+///
+/// Once per drag: the picture does not follow the pointer, the compositor does
+/// that with the picture it already has.
+#[cfg(target_os = "linux")]
+fn hand_to_compositor(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    workers: &Workers,
+    handle: &mut Option<winit::platform::wayland::DragHandle>,
+    ghost: ui::Ghost,
+) {
+    use winit::platform::wayland::{DragData, DragIcon};
+
+    // One at a time, and one is already in the air.
+    if handle.is_some() {
+        return;
+    }
+    // And only for a drag that has somewhere to go. The ghost is recorded for
+    // any drag that leaves the window; `carrying` is what says the drop would
+    // be taken — the only tab of the only window is outside and going nowhere,
+    // and handing that to the compositor would take the pointer away for a
+    // gesture that then refuses itself.
+    if state.carrying().is_none() {
+        return;
+    }
+    let Some(image) = ui::ghost_image::render(ctx, &ghost) else {
+        return;
+    };
+
+    // What it is, best first. Ours says only that the thing in the air belongs
+    // to this program — the *what* is in `pending_drop` below, which is here
+    // and needs no describing to anybody — and the files are for a program
+    // that is not this one, so a tab dropped on a file manager is the file.
+    let mut data = vec![DragData { mime_type: OURS.into(), bytes: Vec::new() }];
+    if !ghost.payload.paths.is_empty() {
+        data.push(DragData { mime_type: "text/uri-list".into(), bytes: uri_list(&ghost.payload.paths) });
+    }
+
+    let icon = DragIcon {
+        argb: image.argb,
+        width: image.width,
+        height: image.height,
+        scale: image.scale,
+        // Where it was picked up, in the picture's own pixels, so the thing
+        // stays under the pointer exactly where the hand closed on it.
+        hotspot: (
+            (ghost.grab.x * image.scale as f32).round() as i32,
+            (ghost.grab.y * image.scale as f32).round() as i32,
+        ),
+    };
+
+    let Some(started) = winit::platform::wayland::start_drag(data, Some(icon)) else {
+        return;
+    };
+    *handle = Some(started);
+
+    // From here it is a drop looking for a window, exactly as it is once the
+    // button goes up on X11 — because the button going up is the one thing
+    // this window will not be told about. `pending_drop` is what the window it
+    // lands on claims, and what `DropGaveUp` puts back if nobody does.
+    state.apply(ghost.payload.what.dropped_outside(), workers);
+    state.apply(Action::Carrying(None), workers);
+    // egui is still holding a drag whose release it will never see — the
+    // compositor has the pointer now — and a widget left dragged swallows
+    // every hover and every click after it.
+    ui::handed_over_drag(ctx);
+}
+
+/// Notice that a drag the compositor was carrying is over.
+///
+/// Polled rather than delivered: a drag *source* has no place in winit's event
+/// vocabulary on any backend, and two atomics read once a frame are cheaper
+/// than a variant every program matching on window events would have to know.
+#[cfg(target_os = "linux")]
+fn compositor_drag_ended(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    workers: &Workers,
+    handle: &mut Option<winit::platform::wayland::DragHandle>,
+) {
+    let Some(drag) = handle.as_ref() else {
+        return;
+    };
+    if !drag.finished() {
+        // No pointer events arrive while the compositor has the pointer, so
+        // nothing else would bring us back to look again.
+        ctx.request_repaint();
+        return;
+    }
+    let accepted = drag.accepted();
+    *handle = None;
+    // Whether anything is still waiting is the whole of the answer. One of our
+    // windows claims the drop as it arrives — `ui::dropped` — so a drop that
+    // landed there is already settled by now. Anything still waiting landed
+    // somewhere that is not a window of ours: on another program, which took a
+    // copy of the file and leaves the tab where it is, or on nothing at all.
+    // Both mean the same thing here, and it is what `DropGaveUp` already does
+    // for a tab let go of over the desktop — a window of its own.
+    let _ = accepted;
+    if state.dropped_waiting() {
+        state.apply(Action::DropGaveUp, workers);
+    }
+}
+
+/// The mime type a drag of ours says it is. It matches the one
+/// `vendor/winit`'s Wayland backend looks for, which is what makes a tab
+/// dropped on another of our windows arrive as a tab rather than as the file
+/// it happens to be showing.
+#[cfg(target_os = "linux")]
+const OURS: &str = "application/x-winit-drag";
+
+/// Paths as `text/uri-list`, which is what every file manager and every
+/// program that takes a file speaks.
+#[cfg(target_os = "linux")]
+fn uri_list(paths: &[std::path::PathBuf]) -> Vec<u8> {
+    let mut out = String::new();
+    for path in paths {
+        let Some(path) = path.to_str() else { continue };
+        out.push_str("file://");
+        // Everything that is not unreserved is escaped, which is what the
+        // other side will be undoing. `/` stays a `/` — it is the path.
+        for byte in path.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                    out.push(byte as char)
+                }
+                _ => out.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        out.push_str("\r\n");
+    }
+    out.into_bytes()
 }
 
 #[cfg(test)]

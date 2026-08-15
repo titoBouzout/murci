@@ -23,6 +23,34 @@ use crate::window::{Window, WindowAttributes};
 
 pub use crate::window::Theme;
 
+// TEXT-EDITOR PATCH: dragging something *out of* the window. See
+// `platform_impl/linux/wayland/seat/data_device/source.rs` for why this is a
+// free function rather than a method on `Window`, and `vendor/PATCH.md` for
+// what the patch is.
+pub use crate::platform_impl::wayland::seat::data_device::source::{
+    DragData, DragHandle, DragIcon,
+};
+
+/// TEXT-EDITOR PATCH: start dragging something out of the window the pointer
+/// is currently holding a button down in.
+///
+/// `data` is what a drop will carry, best type first; `icon` is the picture
+/// the compositor draws under the cursor for the length of the gesture, which
+/// is the only way a drag is visible outside the window it started in — a
+/// Wayland client is never told where its windows are on the desktop and
+/// cannot put one anywhere, so it cannot draw the thing itself.
+///
+/// The drag is over when the returned handle says so, and until then the
+/// compositor has the pointer: no pointer events arrive at all.
+///
+/// [`None`] when there is nothing to start: not a Wayland session, no button
+/// down, no `wl_data_device_manager` on this compositor, or a drag already in
+/// the air.
+#[cfg(wayland_platform)]
+pub fn start_drag(data: Vec<DragData>, icon: Option<DragIcon>) -> Option<DragHandle> {
+    crate::platform_impl::wayland::seat::data_device::source::start_drag(data, icon)
+}
+
 /// Additional methods on [`ActiveEventLoop`] that are specific to Wayland.
 pub trait ActiveEventLoopExtWayland {
     /// True if the [`ActiveEventLoop`] uses Wayland.

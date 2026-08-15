@@ -5,8 +5,9 @@ Three dependencies of ours, and one file each says why.
 - **`egui-winit`** — a *patch*: nine lines in one function, described below.
   Small enough that a description is the honest way to carry it.
 - **`winit`** — a *patch* too, and a bigger one: the Wayland backend gains the
-  `wl_data_device` it never had, which is the whole of drag-and-drop *into* the
-  window on Wayland. One new module and four small edits, described below.
+  `wl_data_device` it never had, which is the whole of drag-and-drop on
+  Wayland — into the window, and out of it. Two new modules and a handful of
+  small edits, described below.
 - **`syntect`** — a *fork*: the parser is meaningfully different, and
   `vendor/syntect/FORK.md` is its record. Not a patch file, deliberately: the
   changes are too big for one to stay readable, a stored diff drifts against a
@@ -33,8 +34,8 @@ copy beside ours.
 
 # vendor/winit
 
-A copy of the `winit` crate with **one module added and four edits around it**,
-all in the Wayland backend. Every change site is marked `TEXT-EDITOR PATCH`, so
+A copy of the `winit` crate with **two modules added and a handful of edits
+around them**, all in the Wayland backend. Every change site is marked `TEXT-EDITOR PATCH`, so
 `grep -rn "TEXT-EDITOR PATCH" vendor/winit` is the diff. Everything else is
 upstream 0.30.13 byte for byte.
 
@@ -69,9 +70,26 @@ Nothing above the backend can work around it, and nothing above it can even
 indistinguishable from a drop nobody made. `ui::dropped` was correct all along
 and was never called.
 
-The workaround was `"display_server": "x11"` in `settings.json`, which runs the
-whole editor under XWayland — the drop arrives, and every window in the editor
-pays XWayland's scaling for it. That is a large price for one gesture.
+The other direction is worse, because it is not an omission — it is what
+Wayland is. A client is never told where its windows are on the desktop and has
+no way to put one anywhere, so the trick every X11 program uses for the thing
+under the pointer during a drag — a small borderless always-on-top window,
+moved to follow it — cannot be done at all. `ui::Ghost::at` is `None` there and
+says so. Dragging a tab out of the window worked and was *invisible* from the
+window's edge onward, and a second window of the same process never heard about
+the pointer either, because the first one holds it for as long as the button is
+down. So a tab could not be dragged into another window on Wayland, and nothing
+showed you why.
+
+What Wayland offers instead is `wl_data_device.start_drag` with an **icon
+surface**: you hand the compositor a picture and it draws it under the cursor
+itself, over any window of anybody's, and it delivers `enter`/`leave`/`drop` to
+whichever surface the pointer is over — ours included. That is both problems at
+once, and it is the second module here.
+
+The workaround for all of it was `"display_server": "x11"` in `settings.json`,
+which runs the whole editor under XWayland and pays XWayland's scaling in every
+window for it. That is a large price for one gesture.
 
 ## The patch
 
@@ -98,19 +116,56 @@ of Wayland drag-and-drop; it is the wiring upstream never wrote.
    drag currently over one of our windows, and the same device taken for the
    seats that already existed at startup.
 
-4. **`Cargo.toml`** (and `Cargo.toml.orig`, kept in step) — `percent-encoding`
+4. **`seat/data_device/source.rs`** — new, and the drag *source*: an icon
+   surface with an shm buffer the caller's picture is copied into, a
+   `wl_data_source` that serves payloads handed over up front, and
+   `start_drag`. Plus `DataSourceHandler`, which answers a target's request for
+   the data and tears the drag down when it ends.
+
+5. **`platform/wayland.rs`** — `start_drag`, `DragData`, `DragIcon` and
+   `DragHandle`, the public API for it.
+
+6. **`seat/pointer/mod.rs`** — record where the implicit pointer grab is: the
+   surface a button went down on and the serial of the press.
+
+7. **`Cargo.toml`** (and `Cargo.toml.orig`, kept in step) — `percent-encoding`
    added to the `wayland` feature. It was `x11`'s alone; the uri-list parser
    needs it, and both backends now do.
 
-Reading the list happens on the event loop's own thread, so it is bounded:
-`poll` with a 500 ms deadline, and a source that never writes loses its drop
+Reading the list, and writing the answer to a target that asks for one, both
+happen on the event loop's own thread, so both are bounded: `poll` with a
+500 ms deadline, and a peer that never reads or never writes loses its drop
 rather than hanging the window.
 
-**Only the receiving side.** Being a drag *source* on Wayland means handing the
-compositor an icon surface to draw the thing being carried, which is a
-renderer's job rather than a backend's — so a tab dragged out of the window
-still has no ghost under Wayland, and `display_server` is still the answer to
-that one.
+### Why `start_drag` is a free function
+
+Because the surface a drag starts from **must** be the one the implicit pointer
+grab is on, or the compositor kills the client for a protocol error. Winit
+knows which that is — it is tracking the pointer — and a caller holding a
+`Window` does not, and would guess wrong the moment there is a second window.
+So the caller says what it is dragging and what it looks like, and the backend
+answers the rest. It reaches the backend through a thread local holding owned
+handles only, so nothing borrows `WinitState`, which the event loop has
+borrowed mutably whenever a caller could be running.
+
+### Why the end of a drag is polled
+
+A drag *source* has no place in winit's event vocabulary on any backend.
+Adding `WindowEvent` variants for it would put them in a public enum that every
+program matching on window events has to know about — including
+`vendor/egui-winit`, which would silently ignore them. `DragHandle` is two
+atomics read once a frame instead.
+
+### The mime type
+
+`application/x-winit-drag` is offered beside `text/uri-list`, and the receiving
+half prefers it. That is what makes a tab dropped on another of *our* windows
+arrive as a tab — with its carets, its scroll and its undo — while the same tab
+dropped on a file manager arrives as the file it is showing. The path it
+carries is empty on purpose: what is in the air is already known to the program
+that put it there, and all that is wanted from the compositor is *which window*
+and *when*. It is named in three places — `source.rs` offers it, `mod.rs`
+prefers it, `src/app.rs` sends it — and the guard test checks all three agree.
 
 ## Updating to a new winit version
 
@@ -165,27 +220,39 @@ cargo builds both and the binary ends up with two event loops in it.
    reason a forgotten re-vendor cannot reach a commit; never delete a marker to
    make it pass.
 
-6. Then try it by hand, because no test here can drag anything: with
-   `display_server` unset (or `"wayland"`) on a Wayland session, drag a file
-   out of a file manager onto the window. It should light up as a drop target
-   while the pointer is over it, and open the file when let go. Drag a folder
-   for a new root in the sidebar, and drag several at once.
+6. Then try it by hand, because no test here can drag anything. With
+   `display_server` unset (or `"wayland"`) on a Wayland session:
+   - drag a file out of a file manager onto the window — it should light up as
+     a drop target while the pointer is over it, and open the file when let
+     go. A folder becomes a root in the sidebar; several at once work too.
+   - drag a tab out of the window — the tab itself should stay under the
+     pointer over the desktop and over other programs, not vanish at the edge.
+   - drag it into another window of the editor — that window should light up
+     and take the tab, with its carets and its scroll.
+   - let it go over the desktop — it should become a window of its own.
+   - drag a tab onto a file manager — it should copy the file, and the tab
+     should stay where it is.
 
 ## If upstream fixes it
 
-If a future `winit` implements Wayland drag-and-drop itself, delete this
-directory, the `winit` line in `[patch.crates-io]` and the
-`the_vendored_windowing_is_still_patched` test, and nothing else changes:
-`ui::dropped` reads egui's `dropped_files` and never knew where they came
-from. Upstream's own reworked API is not the same events, so read what it
-sends before deleting anything.
+If a future `winit` implements Wayland drag-and-drop itself, read what shape it
+arrived in before deleting anything — upstream's reworked API is not these
+events. The receiving half unplugs cleanly: `ui::dropped` reads egui's
+`dropped_files` and never knew where they came from. The source half has a
+caller — `hand_to_compositor` in `src/app.rs`, and `ui::ghost_image` renders
+the picture for it — so that is the part to read across to whatever upstream
+offers.
 
 ## If you would rather not carry it
 
-Delete the directory, the `[patch.crates-io]` line and the guard test.
-Everything keeps working except dragging a file in from a file manager on
-Wayland, which goes back to being refused by the compositor — and
-`"display_server": "x11"` in `settings.json` is the workaround it was before.
+Delete the directory, the `[patch.crates-io]` line, the guard test, and
+`hand_to_compositor` and `compositor_drag_ended` in `src/app.rs` with the call
+to them. Everything keeps working except, on Wayland: dragging a file in from a
+file manager, which goes back to being refused by the compositor; the ghost,
+which goes back to vanishing at the window's edge; and dragging a tab into
+another window, which goes back to landing wherever the timeout decides.
+`"display_server": "x11"` in `settings.json` is the workaround all three had
+before.
 
 ---
 

@@ -657,7 +657,7 @@ pub const APP_DOCS: &[(&str, &str)] = &[
     ("web_search", "Where Search the Web goes. `{query}` is where the selected words are put, escaped as a URL component; anything else in the line is the address of whatever search you use. It is only ever handed to the desktop's own browser."),
     ("binary_files", "What opening a file with no text in it does: \"desktop\" hands it to whatever the desktop opens it with, \"open\" shows the bytes here anyway, \"refuse\" says so and does nothing."),
     ("window_decorations", "Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made."),
-    ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Under \"x11\" a tab dragged past the window's edge is still drawn under the pointer, which Wayland does not let a window do. Changing it restarts the editor."),
+    ("display_server", "Linux only: \"wayland\", \"x11\", or null for whatever the session runs. Both carry drag and drop now, so this is only for a compositor that misbehaves — \"x11\" on a Wayland session means XWayland, and XWayland's scaling. Changing it restarts the editor."),
 ];
 
 /// And every setting that is about the **code**: what the editor draws, how it
