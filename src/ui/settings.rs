@@ -261,6 +261,21 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         actions.push(Action::CloseWindow(state.win().id));
     }
 
+    // Zoom, from whatever `keymap.json` and `mousemap.json` bind it to —
+    // Ctrl and the wheel, Ctrl+plus, Ctrl+0. The maps are dispatched here like
+    // anywhere else so the gesture is the user's to rebind, and only what the
+    // *program* answers is kept: everything else in those files is about a
+    // document or about a window's tabs, and this window has neither.
+    actions.extend(
+        state
+            .keymap
+            .dispatch(state, ui.ctx())
+            .into_iter()
+            .filter(|action| {
+                matches!(action, Action::AdjustZoom(_) | Action::SetZoom(_))
+            }),
+    );
+
     // The title bar. There is no other one: `window_decorations` off means the
     // editor draws its own, and in a window with no tabs there is no tab strip
     // to be it — so this window has a strip of its own with the same three
@@ -402,8 +417,9 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // a click on one scrolls the page to it.
     let marks: Marks = ui.ctx().data(|d| d.get_temp(key(win, "marks"))).unwrap_or_default();
     let showing: Option<String> = ui.ctx().data(|d| d.get_temp(key(win, "showing")));
+    let width = list_width(state, ui.ctx(), win);
     egui::Panel::left(Id::new(("settings-list", win)))
-        .exact_size(metrics.sidebar_width.clamp(140.0, 800.0))
+        .exact_size(width)
         // Fixed, and no rule down its edge: the list has a colour of its own,
         // which is what divides it from the page — the same argument the
         // sidebar makes, and the same reason egui's own handle is turned off
@@ -451,13 +467,27 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 });
         });
 
-    egui::CentralPanel::no_frame()
+    let page = egui::CentralPanel::no_frame()
         .frame(
-            egui::Frame::NONE
-                .fill(theme.bg)
-                .inner_margin(metrics.dialog_padding),
+            egui::Frame::NONE.fill(theme.bg).inner_margin(egui::Margin {
+                // Room at the right for the scrollbar to stand in rather than
+                // over the words: a bar drawn on top of the last two letters
+                // of every line is a bar that has to be read around.
+                right: (metrics.dialog_padding.right + metrics.scrollbar_width) as i8,
+                ..metrics.dialog_padding.margin()
+            }),
         )
         .show(ui, |ui| actions.extend(page(state, ui, win, &marks)));
+
+    // The edge between the list and the page, dragged like the sidebar's — the
+    // same strip of pointer, the same cursor, drawing nothing, because the two
+    // colours are what divides them. After the page, so a scroll area ending
+    // at that edge cannot eat the drag, and only down the page's own height,
+    // so it is not lying across the title bar and the buttons. What it leaves
+    // behind is this window's alone: how wide its list is says nothing about
+    // the editor, so it is not `theme.json`'s `sidebar_width` and never writes
+    // to it.
+    grip(ui, win, width, page.response.rect.y_range());
 
     // The dialog the close button raises, over the page like anywhere else.
     actions.extend(super::dialog::ui(state, ui));
@@ -469,19 +499,57 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     actions
 }
 
+/// How narrow and how wide the list down the left may be dragged.
+const LIST_RANGE: egui::Rangef = egui::Rangef { min: 150.0, max: 520.0 };
+
+/// How wide it is now. The editor's own idea of how wide a list of names is
+/// until this window is told otherwise, and after that whatever it was dragged
+/// to — kept in egui's memory, with the window, because it is a fact about
+/// this window's shape and not about the editor. `theme.json` is untouched:
+/// dragging this must not move the sidebar in the window next door.
+fn list_width(state: &AppState, ctx: &egui::Context, win: u64) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(key(win, "width")))
+        .unwrap_or(state.metrics().sidebar_width)
+        .clamp(LIST_RANGE.min, LIST_RANGE.max)
+}
+
+/// The strip you grab to drag that edge: the same width and the same cursor
+/// the sidebar's is, so the gesture is the one the editor already teaches.
+fn grip(ui: &egui::Ui, win: u64, width: f32, y: egui::Rangef) {
+    let rect = ui.ctx().content_rect();
+    let grab = ui.style().interaction.resize_grab_radius_side;
+    let handle = egui::Rect::from_x_y_ranges(
+        egui::Rangef::new(rect.left() + width - grab, rect.left() + width + grab),
+        y,
+    );
+    let response = ui.interact(handle, Id::new(("settings-list-grip", win)), egui::Sense::drag());
+    if response.hovered() || response.dragged() {
+        // Which way it can still go, so the cursor never points at a direction
+        // the width is already at the end of.
+        ui.ctx().set_cursor_icon(match width {
+            w if w <= LIST_RANGE.min => egui::CursorIcon::ResizeEast,
+            w if w >= LIST_RANGE.max => egui::CursorIcon::ResizeWest,
+            _ => egui::CursorIcon::ResizeHorizontal,
+        });
+    }
+    if response.dragged()
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        let now = (at.x - rect.left()).clamp(LIST_RANGE.min, LIST_RANGE.max);
+        ui.ctx().data_mut(|d| d.insert_temp(key(win, "width"), now));
+    }
+}
+
 /// One of the four files, in the list down the left: what it is called, and
 /// the line under it saying what it is for. Not a row you can pick — the
 /// headings under it are — so it is drawn as text rather than as a button.
 fn category(state: &AppState, ui: &mut egui::Ui, name: &str, about: &str) {
     let theme = state.theme();
-    ui.add_space(state.ui_font_size());
-    ui.label(
-        RichText::new(name)
-            .strong()
-            .size(state.ui_font_size() * 1.2)
-            .color(theme.text),
-    );
-    ui.label(RichText::new(about).color(theme.text_dim).small());
+    let size = state.ui_font_size();
+    ui.add_space(size * 1.6);
+    ui.label(RichText::new(name).strong().size(size * 1.25).color(theme.text));
+    ui.label(RichText::new(about).size(size * 0.95).color(theme.text_dim));
+    ui.add_space(size * 0.4);
 }
 
 /// One heading under it. No box and no mark: the one you are looking at is the
@@ -490,22 +558,40 @@ fn category(state: &AppState, ui: &mut egui::Ui, name: &str, about: &str) {
 /// two levels read as two levels without a second colour or a rule.
 fn entry(state: &AppState, ui: &mut egui::Ui, caption: &str, here: bool) -> egui::Response {
     let theme = state.theme();
+    let metrics = &theme.metrics;
+    let size = state.ui_font_size();
+    // The whole row, edge to edge: a click anywhere along it is a click on the
+    // heading it names. A caption-sized target in a column of empty space is a
+    // row you have to aim at.
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), metrics.row_height.max(size * 1.8)),
+        egui::Sense::click(),
+    );
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    // Nothing behind it while it is only being read — the one you are in is
+    // said by the colour of the words. Under the pointer there is a wash, so
+    // the row you would land on is the row that lights up.
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            metrics.rounding(metrics.row_rounding),
+            theme.chrome_active.gamma_multiply(0.5),
+        );
+    }
     let color = match here {
         true => theme.text,
         false => theme.text_dim,
     };
-    ui.horizontal(|ui| {
-        ui.add_space(state.theme().metrics.row_indent);
-        ui.add(
-            egui::Button::new(
-                RichText::new(caption).size(state.ui_font_size() * 1.05).color(color),
-            )
-            // No background, ever: a list of a dozen headings does not need a
-            // band behind each one, and the colour already says which is which.
-            .frame(false),
-        )
-    })
-    .inner
+    ui.painter().text(
+        egui::Pos2::new(rect.left() + metrics.row_indent * 2.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        caption,
+        egui::FontId::proportional(size * 1.1),
+        color,
+    );
+    response
 }
 
 /// A heading's name, which is what the list scrolls to: the file it is in and
@@ -518,7 +604,6 @@ fn section_id(file: &File, field: &str) -> String {
 fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
-    let metrics = &theme.metrics;
 
     // What the four files say right now. Three serialisations of three small
     // structs, once per frame in one window — and it is what lets every row be
@@ -592,15 +677,34 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
                     continue;
                 }
                 next.push((id, y, 0.0));
-                ui.add_space(metrics.dialog_gap * 2.0);
+                let size = state.ui_font_size();
+                // The file this section is in, said once where the file
+                // starts: a title, what it is for, and a rule under the pair.
+                // Every heading used to carry the file's name under it, which
+                // was the same four words fifteen times over — the list down
+                // the left already says which file you are in.
+                if index == 0 {
+                    ui.add_space(size * 2.0);
+                    ui.label(
+                        RichText::new(file.name).strong().size(size * 1.6).color(theme.text),
+                    );
+                    ui.label(
+                        RichText::new(file.about).size(size).color(theme.text_dim),
+                    );
+                    ui.add_space(size * 0.5);
+                    rule(state, ui);
+                } else {
+                    // Between two sections, a hairline: what tells a run of
+                    // rows from the run under it without a second colour or a
+                    // box around either.
+                    ui.add_space(size * 1.6);
+                    rule(state, ui);
+                }
+                ui.add_space(size * 1.2);
                 ui.label(
-                    RichText::new(*heading)
-                        .strong()
-                        .size(state.ui_font_size() * 1.25)
-                        .color(theme.text),
+                    RichText::new(*heading).strong().size(size * 1.25).color(theme.text),
                 );
-                ui.label(RichText::new(file.name).color(theme.text_dim).small());
-                ui.add_space(metrics.dialog_gap);
+                ui.add_space(size * 0.8);
                 for (name, doc) in &file.docs[start..end] {
                     actions.extend(row(state, ui, file, name, doc, live(file.group)));
                 }
@@ -618,6 +722,18 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
         }
     });
     actions
+}
+
+/// The hairline between one section and the next, in the colour every other
+/// rule in the editor is drawn in — `ui.separator()` would be egui's own idea
+/// of both the colour and the space around it.
+fn rule(state: &AppState, ui: &mut egui::Ui) {
+    let metrics = &state.theme().metrics;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), metrics.border.max(1.0)),
+        egui::Sense::hover(),
+    );
+    ui.painter().rect_filled(rect, 0.0, state.theme().border);
 }
 
 /// Fill in every height that is still zero, from where the section after it
@@ -664,13 +780,16 @@ fn row(
         .cloned();
     let shown = pending.clone().unwrap_or_else(|| value.clone());
 
+    let size = state.ui_font_size();
     ui.push_id(("row", file.name, name), |ui| {
         ui.horizontal(|ui| {
-            // The name the *file* uses, not a prettied version of it: this is
-            // the page for the file, the user hand-edits the same file, and a
-            // caption nothing can be searched for is a caption that has to be
-            // translated back before it is any use.
-            ui.label(RichText::new(name).color(theme.text).strong());
+            // Read as a caption, then spelled as the file spells it. Both,
+            // because they answer different questions: "Word Wrap" is what
+            // the setting is, and `word_wrap` is what to search the file for
+            // when you go to edit it by hand — and this page and that file are
+            // the same four files.
+            ui.label(RichText::new(title_case(name)).size(size).color(theme.text).strong());
+            ui.label(RichText::new(name).size(size * 0.9).color(theme.text_dim));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Back to what the editor ships with — only when it is not
                 // that already, so the mark says something wherever it is.
@@ -701,17 +820,62 @@ fn row(
                 }
             });
         });
-        ui.label(RichText::new(doc).color(theme.text_dim).small());
+        // The line that says what it does, at the size of everything else: it
+        // is the half of the row that is worth reading, and it was being drawn
+        // at egui's `small`, which is under three quarters of a chrome already
+        // eleven points tall.
+        ui.label(RichText::new(doc).size(size * 0.95).color(theme.text_dim));
         if pending.is_some() {
             ui.label(
                 RichText::new("Applied when you press Save; the editor restarts")
-                    .color(theme.warning)
-                    .small(),
+                    .size(size * 0.95)
+                    .color(theme.warning),
             );
         }
-        ui.add_space(metrics.dialog_gap);
+        ui.add_space(size * 0.9);
     });
     actions
+}
+
+/// A field name as a caption: `trim_trailing_whitespace_on_save` reads
+/// "Trim Trailing Whitespace on Save".
+///
+/// Worked out rather than written down, because a table of a hundred and sixty
+/// captions is a hundred and sixty more things to keep in step with the files
+/// — and the rule is short: words split on the underscore, each one capitalised
+/// except the little ones that are never capitalised in the middle of a title,
+/// with the handful of names that are not words spelled the way they are said.
+fn title_case(name: &str) -> String {
+    // Never capitalised unless they start the title: articles, conjunctions
+    // and the short prepositions.
+    const SMALL: &[&str] = &["a", "an", "and", "at", "by", "for", "in", "of", "on", "the", "to"];
+    // And the ones that are not words at all.
+    const SPELLED: &[(&str, &str)] = &[
+        ("ui", "UI"),
+        ("lsp", "LSP"),
+        ("ms", "ms"),
+        ("bg", "Background"),
+    ];
+    let mut out = String::with_capacity(name.len() + 4);
+    for (index, word) in name.split('_').enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        if let Some((_, spelled)) = SPELLED.iter().find(|(from, _)| *from == word) {
+            out.push_str(spelled);
+            continue;
+        }
+        if index > 0 && SMALL.contains(&word) {
+            out.push_str(word);
+            continue;
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
 }
 
 /// The widget for one value, and what it now says when it was moved.
@@ -821,7 +985,11 @@ fn widget(
             // writes them in, labelled so nobody has to remember which is
             // which.
             for (index, side) in ["T", "R", "B", "L"].iter().enumerate() {
-                ui.label(RichText::new(*side).color(state.theme().text_dim).small());
+                ui.label(
+                    RichText::new(*side)
+                        .size(state.ui_font_size() * 0.9)
+                        .color(state.theme().text_dim),
+                );
                 changed |= ui
                     .add(
                         egui::DragValue::new(&mut edges[index])
@@ -931,6 +1099,31 @@ mod tests {
             }
         }
         assert_eq!(skipped, vec!["syntax_by_extension"]);
+    }
+
+    /// A field name reads as a caption, and is still the name in the file.
+    #[test]
+    fn a_field_name_reads_as_a_caption() {
+        assert_eq!(title_case("word_wrap"), "Word Wrap");
+        assert_eq!(
+            title_case("trim_trailing_whitespace_on_save"),
+            "Trim Trailing Whitespace on Save"
+        );
+        assert_eq!(title_case("ui_font_size"), "UI Font Size");
+        assert_eq!(title_case("caret_blink_ms"), "Caret Blink ms");
+        assert_eq!(title_case("bg"), "Background");
+        // Nothing is dropped and nothing is empty: every name in the four
+        // files comes out as something to read.
+        for file in FILES {
+            for (name, _) in file.docs {
+                let caption = title_case(name);
+                assert!(!caption.is_empty(), "`{name}` reads as nothing");
+                assert!(
+                    caption.starts_with(|c: char| c.is_uppercase()),
+                    "`{name}` reads as `{caption}`"
+                );
+            }
+        }
     }
 
     /// A number's limits here are the limits the editor enforces. The page
