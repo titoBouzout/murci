@@ -631,6 +631,19 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
         ui.ctx().data_mut(|d| d.remove_temp::<String>(key(win, "wanted")));
     }
 
+    // The bar stands *beside* the page rather than over it.
+    //
+    // egui's scroll bars float by default: they allocate no width at all and
+    // are painted on top of the right edge of the content, growing wider under
+    // the pointer — which is exactly where this page puts the thing each row
+    // is edited with, so the bar came up under the hand every time it reached
+    // for one. Told not to float, the scroll area keeps the width for itself
+    // and lays the content out to the left of it, with the page's own air
+    // between the two. Set on this `Ui`, so it is this page's answer and not
+    // a change to how anything else in the editor scrolls.
+    ui.spacing_mut().scroll.floating = false;
+    ui.spacing_mut().scroll.bar_inner_margin = theme.metrics.dialog_padding.right;
+
     let mut area = egui::ScrollArea::vertical().id_salt(("settings-page", win));
     if let Some(offset) = offset {
         area = area.vertical_scroll_offset(offset);
@@ -639,23 +652,9 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
     let mut next: Marks = Vec::new();
     let mut showing: Option<String> = None;
     area.show_viewport(ui, |ui, viewport| {
-        // As wide as the area, less the bar and the air the rest of the page
-        // is laid out with: the bar is drawn *over* the right edge of a scroll
-        // area — egui's is floating and allocates nothing — so this is what
-        // keeps it off the ends of the lines while itself staying at the
-        // window's edge.
-        //
-        // egui's own numbers, not the editor's `scrollbar_width`: that one is
-        // the bar the editor draws down a document, and this bar is egui's,
-        // which is as wide as it is whatever the theme says. It is measured at
-        // its widest — the width it grows to under the pointer — because the
-        // row it would cover is the row the pointer is on.
-        let scroll = &ui.spacing().scroll;
-        let bar = scroll.bar_inner_margin + scroll.bar_width + scroll.bar_outer_margin;
-        let content =
-            (ui.available_width() - bar - state.theme().metrics.dialog_padding.right).max(1.0);
-        ui.set_min_width(content);
-        ui.set_max_width(content);
+        // The area has already kept the bar's width to itself, so what is
+        // available here is the page and nothing else.
+        ui.set_min_width(ui.available_width());
         let top = ui.cursor().top();
         for file in FILES {
             // Which rows each heading covers: from the field it starts at to
