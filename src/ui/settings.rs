@@ -17,6 +17,12 @@
 //! type cannot give: which strings are a fixed set of choices, and what a
 //! number's limits are.
 //!
+//! **Four files, and only four.** What an input means, what a menu holds,
+//! what a language server is asked — each of those is a shape rather than a
+//! value, and a page of checkboxes is not what any of them wants. They are not
+//! listed here at all: they are opened by name from the palette, which is
+//! where every command with no chord is reached.
+//!
 //! A change is applied the instant it is made — that is the whole point of
 //! previewing — so the editor beside the window is what the setting does.
 //! `AppState::sync_settings` writes it back a moment later like every other
@@ -39,9 +45,11 @@ use crate::state::AppState;
 /// start.
 struct File {
     group: Group,
+    /// What it is, which is what a heading says: the file it happens to be
+    /// kept in follows in brackets, because that is the answer to a different
+    /// question — where to go and edit this by hand.
+    title: &'static str,
     name: &'static str,
-    /// What the file is for, in one line, under its name in the list.
-    about: &'static str,
     docs: &'static [(&'static str, &'static str)],
     sections: &'static [(&'static str, &'static str)],
 }
@@ -49,62 +57,32 @@ struct File {
 const FILES: &[File] = &[
     File {
         group: Group::Settings,
+        title: "The Application",
         name: "settings.json",
-        about: "The Application",
         docs: crate::user::settings::APP_DOCS,
         sections: crate::user::settings::APP_SECTIONS,
     },
     File {
         group: Group::Settings,
+        title: "The Code",
         name: "editor.json",
-        about: "The Code",
         docs: crate::user::settings::EDITOR_DOCS,
         sections: crate::user::settings::EDITOR_SECTIONS,
     },
     File {
         group: Group::Theme,
+        title: "The Layout",
         name: "theme.json",
-        about: "Every Gap in the Interface",
         docs: crate::user::theme::DOCS,
         sections: crate::user::theme::SECTIONS,
     },
     File {
         group: Group::Colors,
+        title: "The Colours",
         name: "colors.json",
-        about: "Every Colour of It",
         docs: crate::user::colors::Colors::DOCS,
         sections: crate::user::colors::SECTIONS,
     },
-];
-
-/// The files this page has no widgets for, and would be lying about if it left
-/// them out: what an input means, what a menu holds, what a language server is
-/// asked, what git is run with, and how prose is checked.
-///
-/// Each is a shape rather than a value — a list of bindings, a tree of menu
-/// entries, a map of maps — and a row of checkboxes is not what any of them
-/// wants. So they are named here with a way in, and what opens is the file, in
-/// a window that has tabs.
-const AS_TEXT: &[(&str, crate::keymap::Command)] = &[
-    ("Keyboard Shortcuts", crate::keymap::Command::OpenKeymap),
-    ("Mouse Bindings", crate::keymap::Command::OpenMousemap),
-    (
-        "The Tab Menu",
-        crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Tab),
-    ),
-    (
-        "The Editor Menu",
-        crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Editor),
-    ),
-    (
-        "The File Tree Menu",
-        crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Tree),
-    ),
-    (
-        "The Widget Menu",
-        crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Widget),
-    ),
-    ("The User Folder", crate::keymap::Command::OpenUserFolder),
 ];
 
 /// What a value is edited with, where its own type does not say.
@@ -441,7 +419,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     // its own caption.
                     ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                         for file in FILES {
-                            category(state, ui, file.name, file.about);
+                            category(state, ui, file);
                             for (field, heading) in file.sections {
                                 let id = section_id(file, field);
                                 let here = showing.as_deref() == Some(id.as_str());
@@ -450,17 +428,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                                         d.insert_temp(key(win, "wanted"), id.clone())
                                     });
                                 }
-                            }
-                        }
-                        category(
-                            state,
-                            ui,
-                            "Files of Their Own",
-                            "What an input means, and what is asked of a server",
-                        );
-                        for (caption, command) in AS_TEXT {
-                            if entry(state, ui, caption, false).clicked() {
-                                actions.extend(command.to_action(state));
                             }
                         }
                     });
@@ -544,13 +511,45 @@ fn grip(ui: &egui::Ui, win: u64, width: f32, y: egui::Rangef) {
 /// One of the four files, in the list down the left: what it is called, and
 /// the line under it saying what it is for. Not a row you can pick — the
 /// headings under it are — so it is drawn as text rather than as a button.
-fn category(state: &AppState, ui: &mut egui::Ui, name: &str, about: &str) {
-    let theme = state.theme();
+fn category(state: &AppState, ui: &mut egui::Ui, file: &File) {
     let size = state.ui_font_size();
     ui.add_space(size * 1.6);
-    ui.label(RichText::new(name).strong().size(size * 1.25).color(theme.text));
-    ui.label(RichText::new(about).size(size * 0.95).color(theme.text_dim));
+    ui.label(file_heading(state, file, size * 1.25));
     ui.add_space(size * 0.4);
+}
+
+/// A file's heading, as one line: what it is, then the file it is kept in, in
+/// brackets and a shade quieter.
+///
+/// One line rather than two. A title with a subtitle under it is two rows for
+/// one thing, four times over in a list of a dozen headings — and the file
+/// name is not a second fact about the file, it is where to go and edit this
+/// by hand, which is worth saying beside the name and not underneath it.
+fn file_heading(state: &AppState, file: &File, size: f32) -> egui::text::LayoutJob {
+    let theme = state.theme();
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        file.title,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(size),
+            color: theme.text,
+            ..Default::default()
+        },
+    );
+    job.append(
+        &format!(" ({})", file.name),
+        0.0,
+        egui::TextFormat {
+            // Smaller, but not the small that has to be leaned in for: this is
+            // the answer to "which file is this" and is read as often as the
+            // title beside it.
+            font_id: egui::FontId::proportional(size * 0.8),
+            color: theme.text_dim,
+            ..Default::default()
+        },
+    );
+    job
 }
 
 /// One heading under it. No box and no mark: the one you are looking at is the
@@ -694,12 +693,7 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
                 // the left already says which file you are in.
                 if index == 0 {
                     ui.add_space(size * 2.0);
-                    ui.label(
-                        RichText::new(file.name).strong().size(size * 1.6).color(theme.text),
-                    );
-                    ui.label(
-                        RichText::new(file.about).size(size).color(theme.text_dim),
-                    );
+                    ui.label(file_heading(state, file, size * 1.6));
                     ui.add_space(size * 0.5);
                     rule(state, ui);
                 } else {
