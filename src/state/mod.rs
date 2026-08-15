@@ -1422,12 +1422,12 @@ impl AppState {
                     self.refold(id, |folds, _, _, _| folds.clear());
                 }
             }
+            // Not per view, unlike the ones above: room after the last line is
+            // about writing rather than about one view of one file.
             Action::ToggleScrollPastEnd => {
-                self.toggle_pref(
-                    |p| &mut p.scroll_past_end,
-                    |s| s.scroll_past_end,
-                    "scroll past end",
-                );
+                self.settings_mut().scroll_past_end = !self.settings().scroll_past_end;
+                let on = self.settings().scroll_past_end;
+                self.set_status(format!("scroll past end {}", if on { "on" } else { "off" }));
             }
             Action::ToggleTreeStickyParents => {
                 self.settings_mut().tree_sticky_parents = !self.settings().tree_sticky_parents;
@@ -6125,9 +6125,9 @@ impl AppState {
     ) -> Option<(TabId, bool)> {
         let id = self.focus()?;
         let default = default(self.settings());
-        let view = self.views.get_mut(&id)?;
-        let on = !pick(&mut view.prefs).unwrap_or(default);
-        view.prefs.set(pick, on, default);
+        let said = pick(&mut self.views.get_mut(&id)?.prefs);
+        let on = !said.unwrap_or(default);
+        *said = crate::user::session::opinion(on, default);
         self.set_status(format!("{name} {}", if on { "on" } else { "off" }));
         Some((id, on))
     }
@@ -6394,16 +6394,44 @@ impl AppState {
         // It moves next door, keeping its carets, its scroll and its undo,
         // and the user is asked about it whenever *that* window closes — so
         // unsaved work walks from window to window as they close, and the last
-        // one to go is the one that asks. Bounded by this window's tabs.
+        // one to go is the one that asks.
+        //
+        // Only where this is the *last* view of that document, which is the
+        // whole reason to move it. A rope some other window is also showing is
+        // not at risk from this window going, and moving a second view of it
+        // next door would leave the same file open twice there for nothing.
+        // Bounded by this window's tabs, and the check by the views of one
+        // document.
+        // Every view this window is about to drop, popups included: a peek at
+        // the same file is one of *this* window's views, and counting it as
+        // somebody else's would leave the work behind.
+        let leaving: Vec<TabId> = self
+            .win_by(id)
+            .into_iter()
+            .flat_map(|win| {
+                win.tabs
+                    .iter()
+                    .map(|tab| tab.id)
+                    .chain(win.popups.iter().map(|popup| popup.id))
+            })
+            .collect();
         let rescue: Vec<TabId> = self
             .win_by(id)
             .into_iter()
             .flat_map(|win| win.tabs.iter().map(|tab| tab.id))
             .filter(|tab| {
-                self.views
-                    .get(tab)
-                    .and_then(|view| self.docs.get(view.doc))
-                    .is_some_and(|doc| doc.is_dirty())
+                let Some(doc) = self.views.get(tab).map(|view| view.doc) else {
+                    return false;
+                };
+                if !self.docs.get(doc).is_some_and(|doc| doc.is_dirty()) {
+                    return false;
+                }
+                // Every other view of it is in this window too — a clone, a
+                // peek — so the work goes with them or goes nowhere.
+                !self
+                    .views
+                    .iter()
+                    .any(|(other, view)| view.doc == doc && !leaving.contains(other))
             })
             .collect();
         for tab in rescue {
@@ -10567,7 +10595,7 @@ impl AppState {
         // Scrolling past the end is the last *row* at the top, exactly as it
         // is the last line at the top without wrapping.
         let ceiling = rows_of(here).saturating_sub(1);
-        if view.prefs.scroll_past_end(self.settings()) && !self.is_popup(tab) {
+        if self.settings().scroll_past_end && !self.is_popup(tab) {
             return ceiling;
         }
         let fits = view.rows.max(1);
@@ -10605,7 +10633,7 @@ impl AppState {
         // room to scroll past it is room to scroll the answer off the top and
         // be left looking at an empty box. The preference is about a document
         // you are typing in, and a popup is something you are reading.
-        if view.prefs.scroll_past_end(self.settings()) && !self.is_popup(tab) {
+        if self.settings().scroll_past_end && !self.is_popup(tab) {
             return lines.saturating_sub(1) as f32;
         }
         // What the widget measured, when it has: only it knows where the text
@@ -19017,9 +19045,9 @@ mod tests {
         assert_eq!(session.windows[0].tabs[0].path.as_deref(), Some(path.as_path()));
 
         // Closing the second window closes its view, not the file. The buffer
-        // has unsaved work in it, so that view is not thrown away either: it
-        // moves to the window that is staying, which is the one place work in
-        // progress can go when the window it was in stops existing.
+        // has unsaved work in it, but the first window is showing the same
+        // rope — so there is nothing at risk and nothing to move: the view
+        // goes and the document stays.
         let second = state.windows()[1].id;
         state.apply(Action::CloseWindow(second), &w);
         assert_eq!(state.windows().len(), 1);
@@ -19027,8 +19055,8 @@ mod tests {
         assert_eq!(state.docs.len(), 1);
         assert_eq!(state.doc_by_path(&path), Some(doc));
         assert!(state.views.contains_key(&here));
-        assert!(state.views.contains_key(&there), "unsaved work is not dropped");
-        assert!(state.win().tabs.iter().any(|tab| tab.id == there));
+        assert!(!state.views.contains_key(&there));
+        assert_eq!(state.win().tabs.len(), 1, "and no second tab of it next door");
     }
 
     /// A window is a window: closing one closes that window and nothing else,
@@ -19097,6 +19125,34 @@ mod tests {
         );
         assert!(!state.views.contains_key(&saved), "and the saved file simply closed");
         assert!(state.win_by(first).is_some());
+    }
+
+    /// And only where the work is actually at risk: a dirty rope another
+    /// window is also showing goes nowhere, or closing a window would leave
+    /// the file open twice next door for nothing.
+    #[test]
+    fn work_another_window_is_also_showing_is_not_moved() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::NewFile, &w);
+        let here = state.active_tab_id().unwrap();
+        state.apply(
+            Action::Edit { tab: here, op: EditOp::Insert("work".into()) },
+            &w,
+        );
+        let doc = state.views[&here].doc;
+
+        // A second window onto the same rope, and it is the one that closes.
+        state.apply(Action::NewWindow, &w);
+        let second = state.win().id;
+        state.open_doc_tab(doc);
+        let there = state.active_tab_id().unwrap();
+        assert_eq!(state.views[&there].doc, doc);
+
+        state.apply(Action::CloseWindow(second), &w);
+        assert!(!state.views.contains_key(&there), "its view simply closed");
+        assert!(state.views.contains_key(&here), "and the work is where it was");
+        assert_eq!(state.win().tabs.len(), 1);
     }
 
 

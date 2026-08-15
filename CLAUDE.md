@@ -191,8 +191,8 @@ about the editor — the side the sidebar is on, the font, the pointer, the
 scheme code is coloured with — and there is one of it for the program, in
 `settings.json`, `editor.json`, `theme.json` and `colors.json`. What a **view**
 draws — word wrap, the minimap, the current-line band, the gutter, the
-whitespace dots, folding, scrolling past the end — is about the one view of the
-one file you are reading through, and is never written to those files.
+whitespace dots, folding — is about the one view of the one file you are
+reading through, and is never written to those files.
 
 - **`AppState::settings()` is the editor's** and is the only way to read a
   preference; `AppState::metrics()` and `theme()` the same for how it is drawn.
@@ -201,15 +201,15 @@ one file you are reading through, and is never written to those files.
   second window is a second place you are working, not a second opinion about
   the program, so changing a preference in one changes it everywhere and the
   file says so (`sync_settings`, once a frame, coalesced).
-- **A view's answers are `EditorView::prefs`** — `ViewPrefs`, nine `Option`s —
+- **A view's answers are `EditorView::prefs`** — `ViewPrefs`, eight `Option`s —
   and `None` is the load-bearing case: it means *this view has not said
   anything*, so it draws what the settings say and keeps following them when
   they change. Read one with `view.prefs.word_wrap(state.settings())`, never by
   reaching for `settings().word_wrap` where a view is in hand.
 - **A toggle is about the view the keyboard is in.** `AppState::toggle_pref` is
   the only place one is set: it flips the *resolved* answer, and stores it only
-  when it differs from the settings — toggled back, the view has nothing to say
-  again rather than an opinion that happens to agree. Nothing written to
+  when it differs from the settings (`session::opinion`) — toggled back, the
+  view has nothing to say again rather than an opinion that happens to agree. Nothing written to
   `settings.json`, ever. Changing a default is editing the file, which is the
   only way to say something about views that do not exist yet.
 - **A view's answers travel with the file, not with the tab.** They are in
@@ -237,9 +237,10 @@ Quit closes them all.
 - **`close_window` is the judge of it.** No window is a parent of another and
   none of them inherits anything (`open_window` copies the workspace and the
   folders on show, which is what it is *looking at*, and nothing else).
-- **Unsaved work moves next door.** A buffer with work in it goes to the window
-  worked in most recently of the ones staying (`focus_order`), keeping its
-  carets, scroll and undo. So unsaved work walks from window to window as they
+- **Unsaved work moves next door.** A buffer with work in it, and no view of it
+  left anywhere else, goes to the window worked in most recently of the ones
+  staying (`focus_order`), keeping its carets, scroll and undo. A rope another
+  window is also showing is not at risk and does not move. So unsaved work walks from window to window as they
   close, and the question is asked when the last one goes — which is the only
   moment there is nowhere for it to go.
 - **The root viewport is the one asymmetry, and it is the platform's.** egui's

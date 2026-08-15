@@ -91,7 +91,9 @@ pub enum Action {
     ToggleGutter,
     /// Show or hide the numbers in that strip, leaving the strip itself.
     ToggleLineNumbers,
-    /// Whether there is a screenful of room after the last line to scroll into.
+    /// Whether there is a screenful of room after the last line to scroll
+    /// into. Not per view, unlike the ones above: it is about writing rather
+    /// than about one view of one file.
     ToggleScrollPastEnd,
     /// Whether this view folds at all. Turning it off unfolds it: a fold that
     /// is remembered but not in force is a second answer to what is on screen.

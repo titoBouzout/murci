@@ -272,8 +272,6 @@ pub struct ViewPrefs {
     pub show_line_numbers: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folding: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scroll_past_end: Option<bool>,
 }
 
 impl ViewPrefs {
@@ -296,17 +294,6 @@ macro_rules! view_prefs {
                     self.$name.unwrap_or(settings.$name)
                 }
             )*
-            /// Say this view's answer — or, when it comes to the same thing the
-            /// settings already say, say nothing, so the view goes back to
-            /// following the default and nothing is written down about it.
-            pub fn set(
-                &mut self,
-                pick: fn(&mut ViewPrefs) -> &mut Option<bool>,
-                value: bool,
-                default: bool,
-            ) {
-                *pick(self) = (value != default).then_some(value);
-            }
         }
     };
 }
@@ -320,8 +307,17 @@ view_prefs!(
     show_gutter,
     show_line_numbers,
     folding,
-    scroll_past_end,
 );
+
+/// What a view has to say about an answer it was just given, which is nothing
+/// at all when it comes to what the settings already say.
+///
+/// The difference matters twice: a view with nothing to say keeps following a
+/// default that changes later, and there is nothing about it to write into the
+/// session or `places.bin`.
+pub fn opinion(value: bool, default: bool) -> Option<bool> {
+    (value != default).then_some(value)
+}
 
 /// One view, as far as a session can carry it: what it was looking at and how.
 ///

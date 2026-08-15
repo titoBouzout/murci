@@ -484,7 +484,7 @@ fn draw(
     // that scrolls away to nothing in the hand. `AppState` already refuses it
     // when it clamps a scroll; this is the same answer where the bound is
     // *worked out*, so the wheel, the rail and the clamp agree.
-    let past_end = view.prefs.scroll_past_end(state.settings()) && !state.is_popup(tab);
+    let past_end = state.settings().scroll_past_end && !state.is_popup(tab);
     let coarse = if past_end {
         (visible_count as f32).max(1.0) - 1.0
     } else {

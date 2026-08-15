@@ -250,12 +250,11 @@ fn unpack(flags: u32) -> ViewPrefs {
     take(&mut prefs.show_gutter);
     take(&mut prefs.show_line_numbers);
     take(&mut prefs.folding);
-    take(&mut prefs.scroll_past_end);
     prefs
 }
 
 /// The order the two halves agree on, and the only place it is written down.
-fn fields(prefs: &ViewPrefs) -> [Option<bool>; 9] {
+fn fields(prefs: &ViewPrefs) -> [Option<bool>; 8] {
     [
         prefs.word_wrap,
         prefs.minimap,
@@ -265,7 +264,6 @@ fn fields(prefs: &ViewPrefs) -> [Option<bool>; 9] {
         prefs.show_gutter,
         prefs.show_line_numbers,
         prefs.folding,
-        prefs.scroll_past_end,
     ]
 }
 
@@ -381,7 +379,7 @@ mod tests {
             prefs: ViewPrefs {
                 word_wrap: Some(true),
                 current_line: Some(false),
-                scroll_past_end: Some(true),
+                folding: Some(true),
                 ..Default::default()
             },
             folds: vec![7, 40],
@@ -403,8 +401,8 @@ mod tests {
         assert_eq!(a.prefs.word_wrap, Some(true));
         assert_eq!(a.prefs.minimap, None, "what a view never said stays unsaid");
         assert_eq!(a.prefs.current_line, Some(false));
-        // The last of the nine, which is what says the whole word made it.
-        assert_eq!(a.prefs.scroll_past_end, Some(true));
+        // The last of the eight, which is what says the whole word made it.
+        assert_eq!(a.prefs.folding, Some(true));
         assert!(back.get(Path::new("/tmp/b with spaces.rs")).is_some());
         assert!(back.get(Path::new("/tmp/never.rs")).is_none());
     }

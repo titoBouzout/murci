@@ -248,7 +248,8 @@ pub enum Command {
     ToggleGutter,
     /// Show or hide the numbers in it, leaving the strip.
     ToggleLineNumbers,
-    /// Whether there is a screenful of room to scroll into after the last line.
+    /// Whether there is a screenful of room to scroll into after the last
+    /// line. The editor's, not a view's.
     ToggleScrollPastEnd,
     /// Slide into place on a notch of the wheel, or land there.
     ToggleSmoothScrolling,
@@ -981,9 +982,7 @@ impl Command {
             Command::ToggleIndentGuides => {
                 Self::view_prefs(state, view)?.indent_guides(state.settings())
             }
-            Command::ToggleScrollPastEnd => {
-                Self::view_prefs(state, view)?.scroll_past_end(state.settings())
-            }
+            Command::ToggleScrollPastEnd => state.settings().scroll_past_end,
             Command::ToggleGutter => Self::view_prefs(state, view)?.show_gutter(state.settings()),
             Command::ToggleLineNumbers => {
                 Self::view_prefs(state, view)?.show_line_numbers(state.settings())
