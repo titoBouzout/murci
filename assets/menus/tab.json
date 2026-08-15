@@ -4,6 +4,7 @@
   { "caption": "Undo Close Tab", "command": "undo_close_tab" },
   { "caption": "-" },
   { "caption": "Save", "command": "save" },
+  { "caption": "Save Without Formatting", "command": "save_without_formatting" },
   { "caption": "Save As…", "command": "save_as" },
   { "caption": "Save All", "command": "save_all" },
   { "caption": "-" },

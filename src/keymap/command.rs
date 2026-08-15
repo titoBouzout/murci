@@ -99,6 +99,12 @@ pub enum Command {
     MinimizeWindow,
     MaximizeWindow,
     Save,
+    /// Write the file exactly as it is on the screen, with the formatter left
+    /// out — the way past `format_on_save` for the one save where the
+    /// formatter would be wrong: a file the project does not format, a
+    /// half-written line, a server that lays it out badly. The same command
+    /// with the setting off is simply Save.
+    SaveNoFormat,
     SaveAs,
     SaveAll,
     CloseTab,
@@ -551,6 +557,7 @@ impl Command {
             ("Minimize Window".into(), Command::MinimizeWindow),
             ("Maximize Window".into(), Command::MaximizeWindow),
             ("Save".into(), Command::Save),
+            ("Save Without Formatting".into(), Command::SaveNoFormat),
             ("Save As…".into(), Command::SaveAs),
             ("Save All".into(), Command::SaveAll),
             ("Revert File".into(), Command::Reload),
@@ -1013,6 +1020,7 @@ impl Command {
             "minimize_window" | "minimize" => Command::MinimizeWindow,
             "maximize_window" | "maximize" => Command::MaximizeWindow,
             "save" => Command::Save,
+            "save_without_formatting" | "save_no_format" => Command::SaveNoFormat,
             "save_as" => Command::SaveAs,
             "save_all" => Command::SaveAll,
             "close_tab" => Command::CloseTab,
@@ -1513,8 +1521,12 @@ impl Command {
             Command::MinimizeWindow => Action::MinimizeWindow(state.win().id),
             Command::MaximizeWindow => Action::MaximizeWindow(state.win().id),
             Command::Save => match target {
-                Target::Tab(_) => Action::SaveTab(index?),
-                _ => Action::Save,
+                Target::Tab(_) => Action::SaveTab { index: index?, format: true },
+                _ => Action::Save { format: true },
+            },
+            Command::SaveNoFormat => match target {
+                Target::Tab(_) => Action::SaveTab { index: index?, format: false },
+                _ => Action::Save { format: false },
             },
             Command::SaveAs => Action::SaveAs,
             Command::SaveAll => Action::SaveAllTabs,

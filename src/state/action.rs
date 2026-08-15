@@ -249,8 +249,9 @@ pub enum Action {
     CloseOtherTabs { keep: usize, force: bool },
     CloseAllTabs,
     /// Save one tab by index, not whichever happens to be active — a context
-    /// menu acts on the thing that was right-clicked.
-    SaveTab(usize),
+    /// menu acts on the thing that was right-clicked. `format` as in
+    /// [`Action::Save`].
+    SaveTab { index: usize, format: bool },
     /// Save every tab that has a file and unsaved changes.
     SaveAllTabs,
     /// A second tab onto the same document, with the same cursor and scroll.
@@ -395,7 +396,11 @@ pub enum Action {
     /// The list as it now stands, from the worker that read or wrote it.
     FoldersChanged(Vec<PathBuf>),
     SetWorkspace(PathBuf),
-    Save,
+    /// Write the active tab. `format` is whether the formatter is allowed to
+    /// run first when `format_on_save` is on — `false` is the save that says
+    /// "as I wrote it", and is the only way past a setting that is otherwise
+    /// about every save.
+    Save { format: bool },
     SaveAs,
     SetLanguage(Language),
     /// Colour the focused document with this `.sublime-syntax`, by name.

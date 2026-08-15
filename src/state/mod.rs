@@ -1948,7 +1948,7 @@ impl AppState {
                     // the work in it — exactly where it was.
                     Some(path) => {
                         self.close_after_save.entry(path).or_default().push(view);
-                        self.save_tab(index, w, false);
+                        self.save_tab(index, w, false, true);
                     }
                     // Untitled: it has nowhere to go until the user says where,
                     // and cancelling that dialog cancels the close with it.
@@ -1989,7 +1989,7 @@ impl AppState {
                     self.close_tab(index, w);
                 }
             }
-            Action::SaveTab(index) => self.save_tab(index, w, false),
+            Action::SaveTab { index, format } => self.save_tab(index, w, false, format),
             Action::SaveAllTabs => {
                 // Only tabs that have a file and something to write: an
                 // untitled buffer would pop a dialog per tab.
@@ -2002,7 +2002,7 @@ impl AppState {
                         .map(|d| d.path.is_some() && d.is_dirty())
                         .unwrap_or(false);
                     if has_file {
-                        self.save_tab(index, w, false);
+                        self.save_tab(index, w, false, true);
                     }
                 }
             }
@@ -2424,8 +2424,8 @@ impl AppState {
                 // more lose their servers.
                 self.resync_lsp_roots(w);
             }
-            Action::Save => self.save_active(w, false),
-            Action::SaveAs => self.save_active(w, true),
+            Action::Save { format } => self.save_active(w, false, format),
+            Action::SaveAs => self.save_active(w, true, true),
             Action::SetLanguage(language) => {
                 if let Some(id) = self.active_tab_id().and_then(|t| self.views.get(&t)).map(|v| v.doc)
                 {
@@ -7461,12 +7461,18 @@ impl AppState {
         self.sync_doc_watches(w);
     }
 
-    fn save_active(&mut self, w: &Workers, force_dialog: bool) {
+    fn save_active(&mut self, w: &Workers, force_dialog: bool, format: bool) {
         let Some(index) = self.win().active_tab else { return };
-        self.save_tab(index, w, force_dialog);
+        self.save_tab(index, w, force_dialog, format);
     }
 
-    fn save_tab(&mut self, index: usize, w: &Workers, force_dialog: bool) {
+    /// Write a tab. `format` is the caller's permission for the formatter to
+    /// run first, not the setting: `format_on_save` says what a save does, and
+    /// `false` here is the user asking for this one save to skip it — the file
+    /// exactly as it is on the screen. Everything that saves on the user's
+    /// behalf rather than at their word — Save All, the dialog on a close —
+    /// passes `true` and so obeys the setting.
+    fn save_tab(&mut self, index: usize, w: &Workers, force_dialog: bool, format: bool) {
         let Some(tab) = self.win().tabs.get(index).map(|t| t.id) else {
             return;
         };
@@ -7496,7 +7502,7 @@ impl AppState {
         // The whole file, never the selection: laying out only the lines that
         // happen to be selected is a thing to ask for by name, and it would be
         // a surprising thing for Ctrl+S to do.
-        if self.lsp_settings.format_on_save && !self.formatting_to_save(tab) {
+        if format && self.lsp_settings.format_on_save && !self.formatting_to_save(tab) {
             let detail = match self.ask_detail(tab, Ask::Format, None) {
                 Detail::Layout { width, spaces, .. } => Detail::Layout { width, spaces, run: None },
                 other => other,
@@ -17655,7 +17661,10 @@ mod tests {
         // A run of typing, saved part of the way through, and carried on with
         // straight away — well inside the window two keystrokes join in.
         state.apply(Action::Edit { tab, op: EditOp::Insert("a".into()) }, &w);
-        state.apply(Action::Save, &w);
+        // The text as it stands: this is about what a save does to the undo
+        // run, and a formatter between the key and the write is a different
+        // test (`format_on_save_never_loses_the_save`).
+        state.apply(Action::Save { format: false }, &w);
         state.apply(Action::Edit { tab, op: EditOp::Insert("b".into()) }, &w);
         assert_eq!(state.docs[doc].text.to_string(), "ab\n");
         assert_eq!(
@@ -17770,8 +17779,10 @@ mod tests {
         state.apply(Action::Edit { tab, op: EditOp::Paste("// a\n".into()) }, &w);
         assert!(state.docs[doc].is_dirty());
 
-        // Out it goes, and while it is in the air the user types on.
-        state.apply(Action::Save, &w);
+        // Out it goes, and while it is in the air the user types on. No
+        // formatter in front of it: what is being asked here is which text
+        // the write took.
+        state.apply(Action::Save { format: false }, &w);
         state.apply(Action::Edit { tab, op: EditOp::Paste("// b\n".into()) }, &w);
         assert!(pump(&mut state, &w, &rx, |state| state.saving.is_empty()));
 
@@ -21478,7 +21489,7 @@ fn main() { pri
 
         // The question goes out and nothing is written yet: what is written is
         // to be the formatted text.
-        state.apply(Action::Save, &w);
+        state.apply(Action::Save { format: true }, &w);
         assert!(!state.saving.contains_key(&path), "waiting on the formatter");
         let waiting = *state
             .asks
@@ -21497,6 +21508,23 @@ fn main() { pri
             &w,
         );
         assert!(state.saving.contains_key(&path), "the save happened anyway");
+    }
+
+    /// The way past the setting, for the one file the formatter would be wrong
+    /// about: the file is written straight out, with no question asked and
+    /// nothing to wait for.
+    #[test]
+    fn a_save_without_formatting_never_asks_the_formatter() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let path = state.docs[doc].path.clone().unwrap();
+        let mut settings = crate::user::lsp::Lsp::default();
+        settings.format_on_save = true;
+        state.lsp_settings = std::sync::Arc::new(settings);
+
+        state.apply(Action::Save { format: false }, &w);
+        assert!(state.saving.contains_key(&path), "written as it stands");
+        assert!(!state.asks.values().any(|ask| ask.save), "nothing was asked");
     }
 
     fn ask(state: &mut AppState, view: TabId, kind: Ask, peek: bool) -> u64 {
@@ -24572,7 +24600,7 @@ fn main() { pri
         assert!(state.session().tabs.is_empty());
 
         // Saving with nothing written is nothing to commit.
-        state.apply(Action::Save, &w);
+        state.apply(Action::Save { format: true }, &w);
         assert!(state.git_jobs.is_empty());
         assert!(state.win().status.contains("message is empty"));
 
@@ -24585,7 +24613,7 @@ fn main() { pri
             },
             &w,
         );
-        state.apply(Action::Save, &w);
+        state.apply(Action::Save { format: true }, &w);
         assert_eq!(state.git_jobs.len(), 1, "the save did not commit");
         assert!(pump(&mut state, &w, &rx, |state| state.git_jobs.is_empty()));
         assert!(
