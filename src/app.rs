@@ -1071,10 +1071,11 @@ fn hand_to_compositor(
         // Where it was picked up, in the picture's own pixels, so the thing
         // stays under the pointer exactly where the hand closed on it — plus
         // the air the picture has around it, which moved the thing that far
-        // down and right inside its own buffer.
+        // down and right inside its own buffer. In *pixels*: the grab is in
+        // egui's points, and a point is `pixels_per_point` of them.
         hotspot: (
-            (ghost.grab.x * image.scale as f32).round() as i32 + image.pad,
-            (ghost.grab.y * image.scale as f32).round() as i32 + image.pad,
+            (ghost.grab.x * ctx.pixels_per_point()).round() as i32 + image.pad,
+            (ghost.grab.y * ctx.pixels_per_point()).round() as i32 + image.pad,
         ),
     };
 

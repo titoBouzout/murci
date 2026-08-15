@@ -742,6 +742,14 @@ mod tests {
             source.contains("set_buffer_scale"),
             "the drag icon no longer says its scale, so it is drawn at the wrong size"
         );
+        // The hotspot arrives in the picture's pixels and the protocol wants
+        // the desktop's units. On a 1x display with no zoom the two are the
+        // same number, which is why this is a mistake that survives being
+        // tried and needs a test instead.
+        assert!(
+            source.contains("surface.offset(-(x / scale), -(y / scale))"),
+            "the drag icon's hotspot is no longer converted out of buffer pixels:              the tab would sit away from the pointer at any scale but 1"
+        );
         let platform = include_str!("../../vendor/winit/src/platform/wayland.rs");
         assert!(
             platform.contains("pub fn start_drag"),

@@ -73,9 +73,12 @@ pub struct DragData {
 ///
 /// `scale` is the buffer's scale factor, so a picture rendered for a 2x screen
 /// says 2 and comes out the right size rather than twice it. `hotspot` is
-/// where the pointer is inside the picture, in the same pixels: the point the
-/// drag was grabbed at, so the thing stays under the pointer exactly where it
-/// was picked up.
+/// where the pointer is inside the picture, in those same **pixels**: the
+/// point the drag was grabbed at, so the thing stays under the pointer exactly
+/// where it was picked up. Pixels rather than the surface-local units the
+/// protocol asks for, because a caller has the picture and not the surface —
+/// dividing by the scale is this side's job, and getting it wrong is a drag
+/// icon that sits a little away from the pointer.
 #[derive(Debug, Clone)]
 pub struct DragIcon {
     pub argb: Vec<u8>,
@@ -259,12 +262,18 @@ fn icon_surface(tools: &DragTools, icon: &DragIcon) -> Option<(WlSurface, Buffer
         surface.destroy();
         return None;
     }
-    // Where the pointer is inside the picture. Version 5 forbids saying it in
-    // `attach`, which is why `attach_to` above passes nothing and this says it
-    // separately; older compositors are given it the only way they have.
+    // Where the pointer is inside the picture, moved so that point lands on
+    // the cursor. Version 5 forbids saying it in `attach`, which is why
+    // `attach_to` above passes nothing and this says it separately.
+    //
+    // In *surface-local* coordinates — the desktop's units, which is the
+    // buffer divided by its scale — while the hotspot arrives in the picture's
+    // pixels. On a 1x display they are the same number, which is exactly why
+    // this is the kind of mistake that survives being tried.
+    let scale = icon.scale.max(1);
     let (x, y) = icon.hotspot;
     if surface.version() >= 5 {
-        surface.offset(-x, -y);
+        surface.offset(-(x / scale), -(y / scale));
     }
     surface.damage_buffer(0, 0, icon.width, icon.height);
     Some((surface, buffer))

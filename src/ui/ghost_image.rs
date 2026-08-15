@@ -36,8 +36,14 @@ pub struct GhostImage {
     /// the middle of it — which moves where the pointer is holding it, and is
     /// why the caller has to know.
     pub pad: i32,
-    /// How many of these pixels there are to a point, so the compositor draws
-    /// the picture at the size it was meant rather than at the size it is.
+    /// The buffer's scale: how many of these pixels the *display* has to a
+    /// unit of the desktop's own coordinates.
+    ///
+    /// Not egui's `pixels_per_point`, which is that times the editor's zoom —
+    /// a zoomed editor draws a bigger tab, and a bigger tab is bigger on the
+    /// desktop too, not the same size at a finer resolution. Saying the zoom
+    /// here would have the compositor shrink the picture back by exactly the
+    /// zoom, which is a tab that changes size as it leaves the window.
     pub scale: i32,
 }
 
@@ -53,17 +59,38 @@ pub fn render(ctx: &egui::Context, ghost: &Ghost) -> Option<GhostImage> {
     /// rectangle it was asked for: see `GhostImage::pad`.
     const PAD: f32 = 3.0;
 
+    // Two different numbers, and using one for the other is a tab that changes
+    // size as it crosses the window's edge.
+    //
+    // `pixels_per_point` is how many pixels egui puts down for a point, which
+    // is the display's scale *times the editor's zoom*. That is what the
+    // picture is rendered at: the same pixels the window would have drawn.
+    //
+    // The buffer's scale is the display's alone. It is what the compositor
+    // divides the picture by to find how big it is on the desktop, and the
+    // answer wanted is the size the tab has on the desktop — which a zoomed
+    // editor makes bigger, not finer. Told the zoom as well, the compositor
+    // would shrink the picture back by exactly the zoom.
     let points_per_pixel = ctx.pixels_per_point();
-    // A Wayland buffer's scale is a whole number, so the picture is rendered
-    // at the nearest one and the compositor is told which. On the ordinary
-    // displays — 1x and 2x — that is exactly the scale everything else is
-    // drawn at; on a fractional one the glyphs are sampled from an atlas built
-    // for a slightly different size, which costs a little sharpness on a thing
-    // that is moving under the pointer anyway.
-    let scale = points_per_pixel.round().max(1.0);
-    let pad = (PAD * scale).ceil() as i32;
-    let width = (ghost.size.x * scale).round() as i32 + pad * 2;
-    let height = (ghost.size.y * scale).round() as i32 + pad * 2;
+    let display = ctx
+        .native_pixels_per_point()
+        .unwrap_or_else(|| points_per_pixel / ctx.zoom_factor().max(f32::EPSILON));
+    // A Wayland buffer's scale is a whole number. On a fractional display the
+    // nearest one is what the picture is measured against; the pixels in it
+    // are still the screen's own, so nothing is resampled that was not going
+    // to be.
+    let scale = display.round().max(1.0);
+    let pad = (PAD * points_per_pixel).ceil() as i32;
+    // A multiple of the scale on every side, because a buffer that is not one
+    // has no whole size on the desktop and a compositor is entitled to refuse
+    // it.
+    let round_up = |size: f32| {
+        let pixels = (size * points_per_pixel).round() as i32 + pad * 2;
+        let scale = scale as i32;
+        pixels + (scale - pixels % scale) % scale
+    };
+    let width = round_up(ghost.size.x);
+    let height = round_up(ghost.size.y);
     if width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE {
         return None;
     }
@@ -104,14 +131,14 @@ pub fn render(ctx: &egui::Context, ghost: &Ghost) -> Option<GhostImage> {
         if mesh.texture_id != egui::TextureId::Managed(0) {
             continue;
         }
-        let clip = clip_of(primitive.clip_rect, scale, pad, width, height);
+        let clip = clip_of(primitive.clip_rect, points_per_pixel, pad, width, height);
         for triangle in mesh.indices.chunks_exact(3) {
             let vertices = [
                 mesh.vertices[triangle[0] as usize],
                 mesh.vertices[triangle[1] as usize],
                 mesh.vertices[triangle[2] as usize],
             ];
-            fill(&mut pixels, width, &clip, &atlas, vertices, scale, pad as f32);
+            fill(&mut pixels, width, &clip, &atlas, vertices, points_per_pixel, pad as f32);
         }
     }
 
@@ -327,13 +354,15 @@ mod tests {
         assert_eq!(pixel(&image, 0, 0), [0, 0, 0, 0]);
     }
 
-    /// The picture is in *pixels* and the shapes are in points, so a ghost on
-    /// a doubled screen is twice the buffer for the same tab — and says so, or
-    /// the compositor would draw it at twice the size.
+    /// The picture is in *pixels* and the shapes are in points, so a zoomed
+    /// editor is twice the buffer for the same tab — and must *not* say so, or
+    /// the compositor would divide the picture back down by the zoom and the
+    /// tab would shrink as it left the window. The buffer's scale is the
+    /// display's alone, and this context has no display at all.
     #[test]
-    fn a_doubled_screen_gets_a_doubled_picture() {
+    fn zoom_makes_the_picture_bigger_and_the_buffer_scale_is_not_told()  {
         let ctx = egui::Context::default();
-        ctx.set_pixels_per_point(2.0);
+        ctx.set_zoom_factor(2.0);
         let _ = ctx.run_ui(Default::default(), |_| {});
         let ghost = Ghost {
             at: None,
@@ -347,12 +376,14 @@ mod tests {
             },
         };
         let image = render(&ctx, &ghost).expect("renderable");
-        assert_eq!(image.scale, 2);
+        // Twice the pixels for a tab drawn twice the size, and a buffer scale
+        // of one, because nothing about the *display* changed.
+        assert_eq!(image.scale, 1);
         let pad = image.pad;
         assert_eq!((image.width, image.height), (60 + pad * 2, 20 + pad * 2));
         assert_eq!(image.argb.len(), (image.width * image.height * 4) as usize);
         // And the air is measured in pixels, not in points: it is the same
-        // amount of room on either screen.
+        // amount of room whatever the zoom.
         assert_eq!(pad, 6);
     }
 
