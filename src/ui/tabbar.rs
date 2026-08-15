@@ -117,11 +117,11 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // these belong to the strip and are centred in it.
     let buttons_y = full.center().y;
     // The corner controls: the folder list, then the window's own buttons. They
-    // belong in the window's top-right corner — and that corner is only this
-    // bar's when the sidebar is not standing in it. With the sidebar on the
-    // right the sidebar draws the whole group, in the same place on screen, and
-    // this bar draws none of it: one window, one set of them, and they do not
-    // move about as the sidebar is flipped.
+    // belong in the window's top-right corner, and that corner is this bar's
+    // whichever side the sidebar is on: the bar runs the full width of the
+    // window when the sidebar is on the right, and the sidebar hangs under it.
+    // So there is one set of them, in one place on screen, and they do not move
+    // about as the sidebar is flipped.
     //
     // In the order a title bar has them, counted back from the corner: close in
     // it, then maximize, then minimize, and the folders button ahead of the
@@ -130,15 +130,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // would be three icons that do what the three above them already do — but
     // the folders button stays, because nothing else on the desktop draws that
     // one.
-    let sidebar_owns = super::sidebar::owns_window_buttons(state);
-    let window_buttons = super::sidebar::window_buttons_shown(state) && !sidebar_owns;
+    let window_buttons = super::sidebar::window_buttons_shown(state);
     let at = |back: f32| {
         Rect::from_center_size(
             Pos2::new(full.right() - BUTTON_W * (back + 0.5), buttons_y),
             Vec2::new(BUTTON_W, h),
         )
     };
-    let folders = (!sidebar_owns).then(|| at(if window_buttons { 3.0 } else { 0.0 }));
+    let folders = Some(at(if window_buttons { 3.0 } else { 0.0 }));
     let corner = window_buttons.then(|| [at(2.0), at(1.0), at(0.0)]);
     // Where the row of tabs has to stop. The tabs never claim the blank the
     // grip needs, so a bar full of tabs is still a window you can move.
@@ -595,16 +594,18 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.push(Action::DragWindow(state.win().id));
             crate::ui::handed_over_drag(ui.ctx());
         }
-        // And double-clicking it maximizes, the way double-clicking a title bar
-        // does everywhere else. This blank *is* the title bar — it is the thing
-        // you drag the window to the next screen by — so it answers the two
-        // gestures a title bar answers, and it answers them the same here and
-        // in the sidebar's corner strip, which is the same band of chrome. A
-        // command, resolved by name like every other, and it toggles: the
-        // desktop is asked whether the window is maximized when the action
-        // lands, because the user can have maximized it by other means.
+        // And double-clicking it opens an untitled tab, the way double-clicking
+        // the strip does in every editor that has one. Not maximize, which is
+        // what a title bar answers with and what this blank used to do: the
+        // blank is a title bar only in that you drag the window by it, and the
+        // three buttons for the window are an inch away at the end of the same
+        // bar, while a new file has nowhere else on this strip to be asked
+        // for. A command resolved by name, like every other, so the gesture and
+        // Ctrl+N are one thing — and nothing is asked on the way: the buffer
+        // has no path until it is saved, and `cwd` is what says where that
+        // dialog opens, which is the folder last worked in.
         if response.double_clicked() {
-            actions.extend(crate::keymap::Command::MaximizeWindow.to_action(state));
+            actions.extend(crate::keymap::Command::NewFile.to_action(state));
         }
         // And right-clicking it is the same menu a tab has. `Target::None`
         // rather than a tab index: nothing here was pointed at, so every entry

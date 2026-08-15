@@ -19,51 +19,6 @@ pub fn window_buttons_shown(state: &AppState) -> bool {
     !state.settings().window_decorations
 }
 
-/// Whether the sidebar is the one that draws the window's buttons — minimize,
-/// maximize, and the close cross.
-///
-/// With no title bar, they belong in the window's top-right corner — and the
-/// sidebar takes the full height of the window, so when it is showing on the
-/// right that corner is the sidebar's row of icons, not the tab bar's end. The
-/// tab bar asks this and leaves them out when the answer is yes, so there is
-/// exactly one set of them and they do not move when the sidebar flips: the
-/// corner is the corner either way, and the three travel together because they
-/// are one group, not three buttons that happen to be next to each other.
-pub fn owns_window_buttons(state: &AppState) -> bool {
-    window_buttons_shown(state)
-        && state.settings().sidebar_visible
-        && state.settings().sidebar_side == Side::Right
-}
-
-/// The three window buttons, drawn right to left into whichever strip is
-/// standing in the window's corner.
-///
-/// One function for both callers, so the pair that follows the cross about
-/// cannot be added to one strip and forgotten in the other. Which way the
-/// middle one reads — fill the screen, or put the window back — is the *window
-/// manager's* answer, read from the viewport each frame rather than remembered
-/// here: the user can maximize a window by double-clicking its edge, and an
-/// icon of ours saying otherwise would be a lie about what pressing it does.
-pub fn window_buttons(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
-    let mut actions = Vec::new();
-    let id = state.win().id;
-    if super::button::icon(state, ui, super::icon::CLOSE, "Close window", false).clicked() {
-        actions.push(Action::CloseWindow(id));
-    }
-    let maximized = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
-    let (icon, tip) = match maximized {
-        true => (super::icon::RESTORE, "Restore window"),
-        false => (super::icon::MAXIMIZE, "Maximize window"),
-    };
-    if super::button::icon(state, ui, icon, tip, false).clicked() {
-        actions.push(Action::MaximizeWindow(id));
-    }
-    if super::button::icon(state, ui, super::icon::MINIMIZE, "Minimize window", false).clicked() {
-        actions.push(Action::MinimizeWindow(id));
-    }
-    actions
-}
-
 /// The sidebar host. Flipping sides is a state read, not a rebuild: the panel
 /// list and the active panel are identical either way.
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
@@ -111,117 +66,20 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 .inner_margin(state.theme().metrics.sidebar_padding),
         )
         .show(ui, |ui| {
-            // The strip across the top, and *only* when this sidebar is the
-            // thing standing in the window's corner: it holds the corner group
-            // — the folder list and the window's three buttons — and nothing
-            // else. With the sidebar on the left that corner is the tab bar's,
-            // the group is drawn there, and there is nothing left for a strip
-            // to hold: a band of blank chrome above the tree, spending a row of
-            // every window on saying nothing, is exactly what this leaves out.
+            // No strip across the top, and no window buttons here. With the
+            // sidebar on the right the tab bar runs the full width of the
+            // window above it and its end *is* the corner — the folder list
+            // and the window's three buttons, in the same place on screen as
+            // when the sidebar is on the left, so they do not move when it is
+            // flipped. What used to be here was a band of tab-bar-coloured
+            // chrome standing in for the bar that was not reaching this far;
+            // now the bar reaches, and the panel below it starts with its own
+            // padding like the one on the other side.
             //
-            // No panel switcher here either. Which panel is showing is a
-            // question asked rarely and answered by name — "Files", "Search" in
-            // the palette, or the chord — not something worth a permanent pair
-            // of icons in every window.
-            //
-            // The blank of the strip drags the window, exactly as the blank of
-            // the tab bar does: with no title bar, every band of chrome that is
-            // not a control is one. Claimed *before* the buttons are drawn,
-            // over the band they are about to fill: a later widget wins the
-            // pointer, so every icon in the row still gets its own clicks and
-            // only the gaps between them are left for the drag.
-            if owns_window_buttons(state) {
-                let band = ui.available_rect_before_wrap();
-                // In the tab bar's colour, not the sidebar's, and exactly as
-                // tall as the tab bar beside it: this strip and that bar are
-                // one band across the top of the window — the same height, the
-                // same buttons' line, the same hairline under them — and a
-                // corner painted in the sidebar's shade breaks it in two at
-                // the sidebar's edge for no reason the user can name. So the
-                // colour follows what the strip *is*, which is the top of the
-                // window, rather than which panel happens to be drawing it.
-                //
-                // Out to the panel's own edges, past `sidebar_padding`, which
-                // means past this `Ui`'s rect: `with_clip_rect` sets the clip
-                // to the band rather than narrowing the one the frame left.
-                let metrics = &state.theme().metrics;
-                let pad = metrics.sidebar_padding;
-                let top = egui::Rect::from_min_size(
-                    band.min - egui::vec2(pad.left, pad.top),
-                    egui::vec2(band.width() + pad.left + pad.right, metrics.tabbar_height),
-                );
-                let painter = ui.painter().with_clip_rect(top);
-                painter.rect_filled(top, 0.0, state.theme().tabbar);
-                // Nothing under it: the band is closed off by its own colour
-                // against the panel below, the same way the tab bar is against
-                // the document, and a hairline here would be the one the tab
-                // bar no longer draws, left running across half the window.
-                // The strip is what is left of the band once the sidebar's own
-                // top padding is paid — never less than a button — and it is
-                // said outright rather than left to `ui.horizontal`, which
-                // sizes a row to egui's `interact_size`: 18 points, where an
-                // icon button is 24. Claiming the whole band is also what
-                // keeps the tree below it: a row only as tall as a button
-                // leaves the last points of the band for the first file, which
-                // would then be painted on the band's own colour rather than
-                // below it.
-                let height = (metrics.tabbar_height - pad.top).max(metrics.icon_button);
-                let grip = ui.interact(
-                    egui::Rect::from_min_size(band.min, egui::vec2(band.width(), height)),
-                    ui.id().with("sidebar_grip"),
-                    egui::Sense::click_and_drag(),
-                );
-                if grip.drag_started() {
-                    actions.push(Action::DragWindow(state.win().id));
-                    crate::ui::handed_over_drag(ui.ctx());
-                }
-                // And double-clicking it maximizes, exactly as the blank of the
-                // tab bar does: the two are one band across the top of the
-                // window, and a gesture that works on one half of a title bar
-                // and not the other is a title bar the user has to remember the
-                // shape of.
-                if grip.double_clicked() {
-                    actions.extend(crate::keymap::Command::MaximizeWindow.to_action(state));
-                }
-                let row = egui::vec2(ui.available_width(), height);
-                ui.allocate_ui_with_layout(
-                    row,
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        // First in a right-to-left row is the rightmost: the
-                        // window's corner, which is where the cross and the two
-                        // beside it live, with the folders button ahead of them
-                        // — the same order the tab bar's end has.
-                        actions.extend(window_buttons(state, ui));
-                        super::button::icon_menu(
-                            state,
-                            ui,
-                            super::icon::FOLDERS,
-                            "Folders",
-                            |ui| actions.extend(folders_menu(state, ui)),
-                        );
-                        // No button for which edge the sidebar sits on. It is
-                        // decided once and then not thought about again, so a
-                        // button for it spends a corner of every window on a
-                        // question nobody is asking — `sidebar_side` in the
-                        // settings answers it, and "Sidebar Left"/"Sidebar
-                        // Right" are in the palette for the once it changes.
-                    },
-                );
-                // No separator: the band ends where its colour ends, and a line
-                // here was a second edge a few points below that one with a
-                // strip of blank between them, which is what made the sidebar
-                // on the right start lower than the one on the left. What
-                // follows the band is the panel's own top padding, so the first
-                // row stands off it by exactly what it stands off the top edge
-                // with the sidebar on the other side.
-                //
-                // Less the spacing egui puts between two things anyway, or the
-                // padding would be paid twice and the gap would be the thing
-                // this is fixing, smaller.
-                ui.add_space((pad.top - ui.spacing().item_spacing.y).max(0.0));
-            }
+            // No panel switcher either. Which panel is showing is a question
+            // asked rarely and answered by name — "Files", "Search" in the
+            // palette, or the chord — not something worth a permanent pair of
+            // icons in every window.
 
             // Claiming the width, still: a panel reports the width of what is
             // *in* it, and a sidebar showing a short file name would otherwise

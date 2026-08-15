@@ -9,31 +9,18 @@
 //!
 //! So there is one: a square of `icon_button` points with a glyph of
 //! `icon_size` in the middle of it, a wash behind it while the pointer is
-//! there or while it is the one in force, and the shared tooltip. Both strips
-//! call it, and `theme.json` moves all of them at once.
+//! there or while it is the one in force, and the shared tooltip. The tab
+//! bar's corner group is the one strip left — the sidebar's went when the bar
+//! started reaching across the whole window — and `theme.json` moves all of it
+//! at once.
 
 use egui::{Align2, FontId, Rect, Sense, Vec2};
 
 use crate::state::AppState;
 
-/// One icon button, allocated where the layout is. For a strip built out of a
-/// `ui.horizontal` — the sidebar's.
-pub fn icon(
-    state: &AppState,
-    ui: &mut egui::Ui,
-    glyph: &str,
-    hint: &str,
-    selected: bool,
-) -> egui::Response {
-    let side = state.theme().metrics.icon_button;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
-    paint(state, ui, rect, glyph, selected, response.hovered());
-    super::tooltip::on(state, &response, hint);
-    response
-}
-
-/// The same button in a rect the caller measured. For a strip that lays itself
-/// out — the tab bar's.
+/// One icon button, in a rect the caller measured — the tab bar's corner lays
+/// itself out, and there is nowhere else in the chrome a strip of icons is
+/// built any more.
 pub fn icon_at(
     state: &AppState,
     ui: &egui::Ui,
@@ -78,27 +65,9 @@ fn paint(
     );
 }
 
-/// An icon button that opens a menu. The same square as the ones beside it —
-/// `menu_button` would have drawn egui's, which is a different size and a
-/// different padding, and the whole point of this file is that a row of icons
-/// is a row of one thing.
-pub fn icon_menu<R>(
-    state: &AppState,
-    ui: &mut egui::Ui,
-    glyph: &str,
-    hint: &str,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) {
-    let side = state.theme().metrics.icon_button;
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
-    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    paint(state, ui, rect, glyph, open, response.hovered());
-    super::tooltip::on(state, &response, hint);
-    egui::Popup::menu(&response).show(add);
-}
-
-/// The menu button in a rect the caller measured — `icon_at` is to `icon` what
-/// this is to `icon_menu`, for the tab bar, which lays its own corner out.
+/// The same, for a button that opens a menu — the folder list. `egui`'s own
+/// `menu_button` is a different size and a different padding, and the whole
+/// point of this file is that a row of icons is a row of one thing.
 pub fn icon_menu_at<R>(
     state: &AppState,
     ui: &egui::Ui,

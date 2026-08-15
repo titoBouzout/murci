@@ -14,7 +14,7 @@ pub mod tabbar;
 pub mod theme;
 pub mod tooltip;
 
-use crate::state::action::Action;
+use crate::state::action::{Action, Side};
 use crate::state::tab::TabId;
 use crate::state::AppState;
 use crate::user;
@@ -205,13 +205,29 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             actions.extend(statusbar::ui(state, ui));
         });
 
-    actions.extend(sidebar::ui(state, ui));
-
-    // After the sidebar, which is what keeps the bar over the document rather
-    // than over the whole window: panels claim their edge in the order they are
-    // shown, so the sidebar takes the full height and the tabs begin where the
-    // text under them does. The tabs belong to the document, not to the window.
+    // Which of the two claims its edge first is which of them the other one
+    // starts below — panels take what is left of the window in the order they
+    // are shown — and the answer is the side the sidebar is on.
     //
+    // On the left it is the sidebar, taking the full height, and the tabs
+    // begin where the text under them does: the tabs belong to the document,
+    // and on that side the sidebar is what the window opens with, down its
+    // whole edge.
+    //
+    // On the right it is the tab bar, all the way across, with the sidebar
+    // hanging under it. The corner it would otherwise stand in is the tab
+    // bar's end — which is where the window's buttons already are with the
+    // sidebar on the left, so they do not move when it is flipped, and the
+    // sidebar no longer draws a strip of tab-bar-coloured chrome above itself
+    // to stand in for the bar it was covering. It also takes the resize handle
+    // off the top band: the handle is the panel's own height, so with the
+    // sidebar under the bar there is no longer a strip of drag-the-width
+    // running up the side of the tabs.
+    let sidebar_first = state.settings().sidebar_side == Side::Left;
+    if sidebar_first {
+        actions.extend(sidebar::ui(state, ui));
+    }
+
     // Air above and to the left of the tabs — except when the window is against
     // the edge of the screen, where the tabs take it. Flush with that edge a tab
     // can be hit by throwing the pointer at the top of the screen, or into the
@@ -246,6 +262,10 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         .show(ui, |ui| {
             actions.extend(tabbar::ui(state, ui));
         });
+
+    if !sidebar_first {
+        actions.extend(sidebar::ui(state, ui));
+    }
 
     let document_area = egui::CentralPanel::no_frame()
         .frame(egui::Frame::NONE.fill(theme.bg))
