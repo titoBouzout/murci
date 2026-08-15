@@ -27,6 +27,13 @@ pub struct Settings {
     pub tab_width: usize,
     /// Whole-UI zoom factor.
     pub zoom: f32,
+    /// The nine below — this one down to `folding`, plus `scroll_past_end` —
+    /// are what a view draws with *unless that view says otherwise*. A toggle
+    /// in the editor is about the tab it is in and is kept with the file
+    /// (`ViewPrefs`, `places.bin`); this file is the answer for every view
+    /// that has not said anything, including the ones opened tomorrow. So
+    /// changing one here reaches them all and takes nothing back from a tab
+    /// somebody wrapped by hand.
     pub word_wrap: bool,
     pub minimap: bool,
     /// Whether the plain scrollbar is drawn beside the minimap when the minimap
@@ -618,59 +625,8 @@ fn salvage(user: serde_json::Map<String, serde_json::Value>) -> Settings {
         .unwrap_or_default()
 }
 
-/// What a window has said for itself: the preferences where it disagrees with
-/// the file, by name.
-///
-/// This is the whole of "a window branches out". There is no flag per setting
-/// and nothing to keep in step — a window's own answers are, by definition,
-/// the ones that differ from the defaults, so they can be worked out whenever
-/// they are wanted and never go stale. Named rather than typed so that a
-/// setting added later is carried without a line of code here, and so that a
-/// session written by an older build loses only the settings it never knew of.
-///
-/// Costs one comparison per setting: a fixed number, however long the session.
-pub fn overrides(mine: &Settings, defaults: &Settings) -> serde_json::Map<String, serde_json::Value> {
-    let (Ok(serde_json::Value::Object(mine)), Ok(serde_json::Value::Object(theirs))) =
-        (serde_json::to_value(mine), serde_json::to_value(defaults))
-    else {
-        return Default::default();
-    };
-    mine.into_iter()
-        .filter(|(key, value)| theirs.get(key) != Some(value))
-        .collect()
-}
 
-/// The defaults, with a window's own answers put back over them. The inverse
-/// of `overrides`, and what a window is restored from.
-pub fn with_overrides(
-    defaults: &Settings,
-    overrides: &serde_json::Map<String, serde_json::Value>,
-) -> Settings {
-    let Ok(serde_json::Value::Object(mut base)) = serde_json::to_value(defaults) else {
-        return defaults.clone();
-    };
-    for (key, value) in overrides {
-        // A name this build does not know is dropped rather than kept: it
-        // would only be handed straight back to a deserialiser that refuses
-        // it, taking the settings that *are* understood down with it.
-        if base.contains_key(key) {
-            base.insert(key.clone(), value.clone());
-        }
-    }
-    serde_json::from_value(serde_json::Value::Object(base))
-        .map(Settings::clamped)
-        .unwrap_or_else(|_| defaults.clone())
-}
 
-/// The file has changed: what this window should be wearing now.
-///
-/// Where it agreed with the old file it follows the new one — that is a hand
-/// edit reaching the windows that never disagreed. Where it did not, it keeps
-/// its own answer, because that answer is the user having said something about
-/// *this* window and no read may take it back.
-pub fn rebase(mine: &Settings, was: &Settings, now: &Settings) -> Settings {
-    with_overrides(now, &overrides(mine, was))
-}
 
 /// Every setting, in the order the file lists them, and the one line each gets
 /// above it. The list is checked against the struct by a test, so a new
@@ -711,18 +667,18 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("tab_width", "How many columns wide a tab character is drawn."),
     ("font", "The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it."),
 
-    ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways."),
-    ("minimap", "Draw the miniature of the document instead of a plain scrollbar."),
+    ("word_wrap", "Wrap long lines to the width of the view instead of scrolling sideways. A view that has been wrapped by hand keeps its own answer; this is what the rest use."),
+    ("minimap", "Draw the miniature of the document instead of a plain scrollbar. Per view once a view says otherwise, like word_wrap."),
     ("minimap_scrollbar", "Whether the plain scrollbar is drawn beside the minimap as well, at the window's edge. A view with no minimap always has the scrollbar: there it is the only thing that says the document is longer than the window."),
-    ("current_line", "Band the line each caret is on, and every line a selection reaches into."),
-    ("show_whitespace", "Draw a dot where a space is and an arrow where a tab is. Characters with no glyph at all — a zero-width space, a non-breaking space, a bidi override — are named on screen whatever this says."),
-    ("indent_guides", "Rule a hairline down each level of indentation."),
-    ("show_gutter", "Draw the strip down the left edge: the line numbers, the band each caret's line carries across it, and the rule between it and the code."),
-    ("show_line_numbers", "Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on."),
-    ("folding", "Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded."),
+    ("current_line", "Band the line each caret is on, and every line a selection reaches into. Per view once a view says otherwise."),
+    ("show_whitespace", "Draw a dot where a space is and an arrow where a tab is. Characters with no glyph at all — a zero-width space, a non-breaking space, a bidi override — are named on screen whatever this says. Per view once a view says otherwise."),
+    ("indent_guides", "Rule a hairline down each level of indentation. Per view once a view says otherwise."),
+    ("show_gutter", "Draw the strip down the left edge: the line numbers, the band each caret's line carries across it, and the rule between it and the code. Per view once a view says otherwise."),
+    ("show_line_numbers", "Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on. Per view once a view says otherwise."),
+    ("folding", "Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded. Per view once a view says otherwise."),
     ("gutter_diagnostics", "Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says."),
     ("syntax_colors", "Which colours the code is drawn in: the name of a scheme in syntaxes-colors/, or one of the thirty-odd built in. The colours of the editor itself are theme/colors.json, and they follow this one unless that file says otherwise."),
-    ("scroll_past_end","Let a view scroll past the last line, leaving the end of the file above the bottom."),
+    ("scroll_past_end", "Let a view scroll past the last line, leaving the end of the file above the bottom. Per view once a view says otherwise."),
     ("scroll_off", "How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is."),
     ("caret_blink_ms", "How long one whole blink of the caret takes, in milliseconds: on, faded out, off, faded back. 0 leaves it solid."),
     ("caret_blink_smooth", "Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does."),

@@ -8,31 +8,31 @@
   // The font to draw with: a file in fonts/, or a path to one. Empty is the font that ships with the editor. It goes ahead of the built-in fonts rather than replacing them, so anything it is missing still falls through to one that has it.
   "font": "",
 
-  // Wrap long lines to the width of the view instead of scrolling sideways.
+  // Wrap long lines to the width of the view instead of scrolling sideways. A view that has been wrapped by hand keeps its own answer; this is what the rest use.
   "word_wrap": false,
 
-  // Draw the miniature of the document instead of a plain scrollbar.
+  // Draw the miniature of the document instead of a plain scrollbar. Per view once a view says otherwise, like word_wrap.
   "minimap": true,
 
   // Whether the plain scrollbar is drawn beside the minimap as well, at the window's edge. A view with no minimap always has the scrollbar: there it is the only thing that says the document is longer than the window.
   "minimap_scrollbar": false,
 
-  // Band the line each caret is on, and every line a selection reaches into.
+  // Band the line each caret is on, and every line a selection reaches into. Per view once a view says otherwise.
   "current_line": true,
 
-  // Draw a dot where a space is and an arrow where a tab is. Characters with no glyph at all — a zero-width space, a non-breaking space, a bidi override — are named on screen whatever this says.
+  // Draw a dot where a space is and an arrow where a tab is. Characters with no glyph at all — a zero-width space, a non-breaking space, a bidi override — are named on screen whatever this says. Per view once a view says otherwise.
   "show_whitespace": false,
 
-  // Rule a hairline down each level of indentation.
+  // Rule a hairline down each level of indentation. Per view once a view says otherwise.
   "indent_guides": true,
 
-  // Draw the strip down the left edge: the line numbers, the band each caret's line carries across it, and the rule between it and the code.
+  // Draw the strip down the left edge: the line numbers, the band each caret's line carries across it, and the rule between it and the code. Per view once a view says otherwise.
   "show_gutter": true,
 
-  // Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on.
+  // Whether that strip carries line numbers. Off with the gutter still on, what is left is a few points of band saying which lines the carets are on. Per view once a view says otherwise.
   "show_line_numbers": true,
 
-  // Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded.
+  // Whether blocks can be folded away: the arrows beside the line numbers, the fold commands, and the mark left where a block was folded. Off shows everything and forgets what was folded. Per view once a view says otherwise.
   "folding": true,
 
   // Whether the gutter marks the lines the language server complained about, left of the line number: an error or warning icon in that severity's colour. The squiggle under the text is drawn whatever this says.
@@ -41,7 +41,7 @@
   // Which colours the code is drawn in: the name of a scheme in syntaxes-colors/, or one of the thirty-odd built in. The colours of the editor itself are theme/colors.json, and they follow this one unless that file says otherwise.
   "syntax_colors": "Monokai Extended",
 
-  // Let a view scroll past the last line, leaving the end of the file above the bottom.
+  // Let a view scroll past the last line, leaving the end of the file above the bottom. Per view once a view says otherwise.
   "scroll_past_end": true,
 
   // How many lines to keep between a caret and the top or bottom edge: put the caret closer than this and the view scrolls to leave that much beyond it. 0 scrolls only when the caret would be off screen, so a click near an edge leaves the text where it is.

@@ -69,9 +69,9 @@ pub struct Entry {
 /// The colours the code is drawn in, and everything that has to be asked of
 /// them.
 ///
-/// Held per window, because the scheme is a preference and two windows may be
-/// wearing two of them (the eighth rule). Cheap to clone — a `Theme` is a list
-/// of some seventy rules.
+/// One for the editor, because a scheme is a preference (the eighth rule) and
+/// what code looks like is not a question two windows can answer differently.
+/// Cheap to clone — a `Theme` is a list of some seventy rules.
 #[derive(Clone)]
 pub struct SyntaxColors {
     /// The name it goes by, which is what `editor.json` stores.

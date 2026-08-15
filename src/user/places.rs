@@ -32,14 +32,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::session::ViewSession;
+use super::session::{ViewPrefs, ViewSession};
 
 pub const PLACES: &str = "session/places.bin";
 
 /// Magic and version in one: the last byte is the format, so a file written by
 /// a build that laid the fields out differently reads as "not ours" and is
 /// skipped rather than misparsed.
-const MAGIC: &[u8; 8] = b"TEPLACE2";
+const MAGIC: &[u8; 8] = b"TEPLACE3";
 
 /// How many files are remembered. Around 80 bytes each in the ordinary case,
 /// so this is a megabyte and change — a number chosen to be more files than
@@ -199,7 +199,7 @@ fn encode_one(out: &mut Vec<u8>, path: &str, place: &Place) {
     // view that cannot be scrolled back out of.
     out.extend_from_slice(&finite(view.scroll_y).to_le_bytes());
     out.extend_from_slice(&finite(view.scroll_x).to_le_bytes());
-    out.push(bits(view.word_wrap) | bits(view.minimap) << 2 | bits(view.current_line) << 4);
+    out.extend_from_slice(&pack(&view.prefs).to_le_bytes());
     let carets = &view.carets[..view.carets.len().min(MAX_CARETS)];
     out.extend_from_slice(&(carets.len() as u16).to_le_bytes());
     for (anchor, cursor) in carets {
@@ -223,7 +223,53 @@ fn finite(v: f32) -> f32 {
 /// A switch is three-valued on the way in — off, on, or "whatever the setting
 /// says", which is what a view that never disagreed with the preference has —
 /// so it is two bits rather than one.
-fn bits(value: Option<bool>) -> u8 {
+/// The view's own answers, two bits each: nothing said, `false`, `true`.
+/// Nothing said is the common case and is what a fresh view has for all of
+/// them, so an entry for a file nobody has toggled anything in costs the four
+/// bytes and says nothing.
+fn pack(prefs: &ViewPrefs) -> u32 {
+    let mut out = 0;
+    for (at, value) in fields(prefs).iter().enumerate() {
+        out |= bits(*value) << (at * 2);
+    }
+    out
+}
+
+fn unpack(flags: u32) -> ViewPrefs {
+    let mut prefs = ViewPrefs::default();
+    let mut at = 0;
+    let mut take = |slot: &mut Option<bool>| {
+        *slot = unbits(flags >> (at * 2));
+        at += 1;
+    };
+    take(&mut prefs.word_wrap);
+    take(&mut prefs.minimap);
+    take(&mut prefs.current_line);
+    take(&mut prefs.show_whitespace);
+    take(&mut prefs.indent_guides);
+    take(&mut prefs.show_gutter);
+    take(&mut prefs.show_line_numbers);
+    take(&mut prefs.folding);
+    take(&mut prefs.scroll_past_end);
+    prefs
+}
+
+/// The order the two halves agree on, and the only place it is written down.
+fn fields(prefs: &ViewPrefs) -> [Option<bool>; 9] {
+    [
+        prefs.word_wrap,
+        prefs.minimap,
+        prefs.current_line,
+        prefs.show_whitespace,
+        prefs.indent_guides,
+        prefs.show_gutter,
+        prefs.show_line_numbers,
+        prefs.folding,
+        prefs.scroll_past_end,
+    ]
+}
+
+fn bits(value: Option<bool>) -> u32 {
     match value {
         None => 0,
         Some(false) => 1,
@@ -231,7 +277,7 @@ fn bits(value: Option<bool>) -> u8 {
     }
 }
 
-fn unbits(value: u8) -> Option<bool> {
+fn unbits(value: u32) -> Option<bool> {
     match value & 0b11 {
         1 => Some(false),
         2 => Some(true),
@@ -266,7 +312,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
     let seen = r.u64()?;
     let scroll_y = r.f32()?;
     let scroll_x = r.f32()?;
-    let flags = r.u8()?;
+    let flags = r.u32()?;
     let count = (r.u16()? as usize).min(MAX_CARETS);
     let mut carets = Vec::with_capacity(count);
     for _ in 0..count {
@@ -287,9 +333,7 @@ fn decode_one(r: &mut Reader<'_>) -> Option<(PathBuf, Place)> {
         scroll_y: finite(scroll_y),
         scroll_x: finite(scroll_x),
         carets,
-        word_wrap: unbits(flags),
-        minimap: unbits(flags >> 2),
-        current_line: unbits(flags >> 4),
+        prefs: unpack(flags),
         folds,
     };
     Some((PathBuf::from(path), Place { view, seen }))
@@ -310,8 +354,8 @@ impl<'a> Reader<'a> {
         self.at = end;
         Some(slice)
     }
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
     fn u16(&mut self) -> Option<u16> {
         Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
@@ -334,9 +378,12 @@ mod tests {
             scroll_row: 0,
             scroll_x: 3.5,
             carets,
-            word_wrap: Some(true),
-            minimap: None,
-            current_line: Some(false),
+            prefs: ViewPrefs {
+                word_wrap: Some(true),
+                current_line: Some(false),
+                scroll_past_end: Some(true),
+                ..Default::default()
+            },
             folds: vec![7, 40],
         }
     }
@@ -353,9 +400,11 @@ mod tests {
         assert_eq!(a.scroll_y, 120.0);
         assert_eq!(a.scroll_x, 3.5);
         assert_eq!(a.carets, vec![(4, 9), (20, 20)]);
-        assert_eq!(a.word_wrap, Some(true));
-        assert_eq!(a.minimap, None);
-        assert_eq!(a.current_line, Some(false));
+        assert_eq!(a.prefs.word_wrap, Some(true));
+        assert_eq!(a.prefs.minimap, None, "what a view never said stays unsaid");
+        assert_eq!(a.prefs.current_line, Some(false));
+        // The last of the nine, which is what says the whole word made it.
+        assert_eq!(a.prefs.scroll_past_end, Some(true));
         assert!(back.get(Path::new("/tmp/b with spaces.rs")).is_some());
         assert!(back.get(Path::new("/tmp/never.rs")).is_none());
     }

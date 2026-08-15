@@ -248,6 +248,8 @@ pub enum Command {
     ToggleGutter,
     /// Show or hide the numbers in it, leaving the strip.
     ToggleLineNumbers,
+    /// Whether there is a screenful of room to scroll into after the last line.
+    ToggleScrollPastEnd,
     /// Slide into place on a notch of the wheel, or land there.
     ToggleSmoothScrolling,
     /// Keep the folders a sidebar row is inside pinned to the top of the tree
@@ -838,6 +840,7 @@ impl Command {
             ("Toggle Current Line".into(), Command::ToggleCurrentLine),
             ("Toggle Whitespace".into(), Command::ToggleWhitespace),
             ("Toggle Indentation Guides".into(), Command::ToggleIndentGuides),
+            ("Toggle Scroll Past End".into(), Command::ToggleScrollPastEnd),
             ("Toggle Gutter".into(), Command::ToggleGutter),
             ("Toggle Line Numbers".into(), Command::ToggleLineNumbers),
             ("Toggle Smooth Scrolling".into(), Command::ToggleSmoothScrolling),
@@ -937,6 +940,13 @@ impl Command {
             .map(|(_, command)| command)
     }
 
+    /// What the view the keyboard is in has said about how it draws — and
+    /// `None` when there is no view, which is what leaves a switch about a
+    /// view unticked in a window with nothing open.
+    fn view_prefs(state: &AppState, view: Option<TabId>) -> Option<&crate::user::session::ViewPrefs> {
+        Some(&state.views.get(&view?)?.prefs)
+    }
+
     /// Whether this command is a *switch*, and which way it is set.
     ///
     /// `None` is the ordinary case of a command that does something rather
@@ -957,18 +967,31 @@ impl Command {
                 !state.language_tool.skips_file(path)
             }
             Command::ToggleSidebar => state.settings().sidebar_visible,
-            Command::ToggleFolding => state.settings().folding,
-            Command::ToggleMinimap => view.and_then(|v| state.views.get(&v))?.minimap,
+            Command::ToggleFolding => Self::view_prefs(state, view)?.folding(state.settings()),
+            Command::ToggleMinimap => {
+                Self::view_prefs(state, view)?.minimap(state.settings())
+            }
             Command::ToggleMinimapScrollbar => state.settings().minimap_scrollbar,
-            Command::ToggleCurrentLine => view.and_then(|v| state.views.get(&v))?.current_line,
-            Command::ToggleWhitespace => state.settings().show_whitespace,
-            Command::ToggleIndentGuides => state.settings().indent_guides,
-            Command::ToggleGutter => state.settings().show_gutter,
-            Command::ToggleLineNumbers => state.settings().show_line_numbers,
+            Command::ToggleCurrentLine => {
+                Self::view_prefs(state, view)?.current_line(state.settings())
+            }
+            Command::ToggleWhitespace => {
+                Self::view_prefs(state, view)?.show_whitespace(state.settings())
+            }
+            Command::ToggleIndentGuides => {
+                Self::view_prefs(state, view)?.indent_guides(state.settings())
+            }
+            Command::ToggleScrollPastEnd => {
+                Self::view_prefs(state, view)?.scroll_past_end(state.settings())
+            }
+            Command::ToggleGutter => Self::view_prefs(state, view)?.show_gutter(state.settings()),
+            Command::ToggleLineNumbers => {
+                Self::view_prefs(state, view)?.show_line_numbers(state.settings())
+            }
             Command::ToggleSmoothScrolling => state.settings().smooth_scrolling,
             Command::ToggleTreeStickyParents => state.settings().tree_sticky_parents,
             Command::CaretStyle(style) => state.settings().caret_style == *style,
-            Command::ToggleWordWrap => view.and_then(|v| state.views.get(&v))?.word_wrap,
+            Command::ToggleWordWrap => Self::view_prefs(state, view)?.word_wrap(state.settings()),
             _ => return None,
         })
     }
@@ -1105,6 +1128,7 @@ impl Command {
             "toggle_current_line" | "current_line" => Command::ToggleCurrentLine,
             "toggle_whitespace" | "show_whitespace" => Command::ToggleWhitespace,
             "toggle_indent_guides" | "indent_guides" => Command::ToggleIndentGuides,
+            "toggle_scroll_past_end" | "scroll_past_end" => Command::ToggleScrollPastEnd,
             "toggle_gutter" | "gutter" => Command::ToggleGutter,
             "toggle_line_numbers" | "line_numbers" => Command::ToggleLineNumbers,
             "toggle_smooth_scrolling" | "smooth_scrolling" => Command::ToggleSmoothScrolling,
@@ -1712,6 +1736,7 @@ impl Command {
             Command::ToggleCurrentLine => Action::ToggleCurrentLine,
             Command::ToggleWhitespace => Action::ToggleWhitespace,
             Command::ToggleIndentGuides => Action::ToggleIndentGuides,
+            Command::ToggleScrollPastEnd => Action::ToggleScrollPastEnd,
             Command::ToggleGutter => Action::ToggleGutter,
             Command::ToggleLineNumbers => Action::ToggleLineNumbers,
             Command::ToggleSmoothScrolling => Action::ToggleSmoothScrolling,

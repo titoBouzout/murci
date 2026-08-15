@@ -305,6 +305,11 @@ fn draw(
     let state = cx.state;
     let theme: &Theme = state.theme();
     let mut actions: Vec<Action> = Vec::new();
+    // How *this* view draws, which is what it has said for itself and the
+    // settings everywhere it has not. Read once: it is asked for all over the
+    // layout, and a view that never toggled anything must follow a default
+    // that moves while it is on screen.
+    let wraps = view.prefs.word_wrap(state.settings());
 
     let metrics = &theme.metrics;
     let font = FontId::monospace(state.settings().font_size);
@@ -337,8 +342,8 @@ fn draw(
     // that never had a chrome to begin with — a hover popup. Numbers can go
     // while the strip stays: what is left is the band that says which lines
     // the carets are on, which is the smallest thing the gutter is for.
-    let has_gutter = chrome.gutter && state.settings().show_gutter;
-    let numbers = has_gutter && state.settings().show_line_numbers;
+    let has_gutter = chrome.gutter && view.prefs.show_gutter(state.settings());
+    let numbers = has_gutter && view.prefs.show_line_numbers(state.settings());
     // The column the fold arrows live in, between the numbers and the text —
     // the side of the gutter the blocks they open are on. It is part of the
     // gutter, so a click in it is a click on a line and not on a character.
@@ -350,7 +355,7 @@ fn draw(
     // Sized off the code, not off a number of points: the gutter is read
     // beside the line numbers, so a mark the size of a digit at one font size
     // has to be the size of a digit at every other one.
-    let fold_w = if has_gutter && state.settings().folding {
+    let fold_w = if has_gutter && view.prefs.folding(state.settings()) {
         metrics.fold_scale * state.settings().font_size
     } else {
         0.0
@@ -431,10 +436,10 @@ fn draw(
     // And how far into that line: rows of it above the top edge, which only a
     // wrapped view can have. A view that stopped wrapping keeps the line and
     // drops the rest, since without wrapping a line is one row.
-    let skip_rows = if view.word_wrap { view.scroll_row } else { 0 };
+    let skip_rows = if wraps { view.scroll_row } else { 0 };
     // Wrapped text has nowhere to go sideways, so it always starts at the
     // gutter regardless of what `scroll_x` last was.
-    let scroll_x = if view.word_wrap { 0.0 } else { view.scroll_x };
+    let scroll_x = if wraps { 0.0 } else { view.scroll_x };
     let text_x0 = rect.left() + gutter_w - scroll_x * char_w;
 
     // Half the added height, above the glyphs; the other half is below them.
@@ -471,14 +476,15 @@ fn draw(
     // appeared or vanished between them.
     // `Some(width)` when this view wants the diagram, `None` when it wants the
     // plain bar — the same shape `Rail::layout` reads.
-    let minimap = (view.minimap && chrome.minimap).then_some(state.metrics().minimap_width);
+    let minimap = (view.prefs.minimap(state.settings()) && chrome.minimap)
+        .then_some(state.metrics().minimap_width);
     // Room after the last line is for a window you are *writing* in — it puts
     // the line you are working on up where you can see it. A popup is an answer
     // being read, and a screenful of blank under a three-line hover is a box
     // that scrolls away to nothing in the hand. `AppState` already refuses it
     // when it clamps a scroll; this is the same answer where the bound is
     // *worked out*, so the wheel, the rail and the clamp agree.
-    let past_end = state.settings().scroll_past_end && !state.is_popup(tab);
+    let past_end = view.prefs.scroll_past_end(state.settings()) && !state.is_popup(tab);
     let coarse = if past_end {
         (visible_count as f32).max(1.0) - 1.0
     } else {
@@ -516,9 +522,7 @@ fn draw(
         ((right - inset.right - rect.left() - gutter_w) / char_w).floor().max(4.0)
     };
     let (probe_map, probe_bar) = strips(coarse, coarse);
-    let probe_wrap = view
-        .word_wrap
-        .then(|| cols_of(&probe_map, &probe_bar) as usize);
+    let probe_wrap = wraps.then(|| cols_of(&probe_map, &probe_bar) as usize);
     // Where the text ends, whatever the scroll is allowed to be: the minimap
     // slides by this, so that the end of the file is at the bottom of the strip
     // when it is at the bottom of the screen — with `scroll_past_end` on those
@@ -535,7 +539,7 @@ fn draw(
         .unwrap_or(rect.right())
         - inset.right;
     let view_cols = cols_of(&map, &bar);
-    let wrap = view.word_wrap.then(|| view_cols as usize);
+    let wrap = wraps.then(|| view_cols as usize);
     // The same number `AppState` clamps scrolling with: it is the height and
     // the width of *this* window that say where the end of the file lands, so
     // the widget is the only thing that can work it out, and it reports it the
@@ -617,7 +621,7 @@ fn draw(
         skip_rows,
         visible_rows,
         wrap,
-        state.settings().show_whitespace,
+        view.prefs.show_whitespace(state.settings()),
     );
 
     // Where the folded-away blocks are marked in the text, filled in as the
@@ -647,9 +651,9 @@ fn draw(
     let cursor = view.cursor().min(doc.len_chars());
     let cursor_line = doc.text.char_to_line(cursor);
     let highlights = doc.highlights.get();
-    // Whether this window draws the colour a value says under it. The window's
-    // answer, not the document's: the same rope may be open in another window
-    // that has them off (see the eighth rule).
+    // Whether the colour a value says is drawn under it. A preference, not a
+    // view's answer: it is about what a *value* is worth showing, which is the
+    // same question wherever that rope is open (see the eighth rule).
     let swatches = state.settings().color_preview;
     let diagnostics = doc.diagnostics.get();
     // What the prose checker made of the text on screen. The same shape as a
@@ -686,7 +690,7 @@ fn draw(
     let banding = if state.is_popup(tab) {
         state.settings().popup_current_line
     } else {
-        view.current_line
+        view.prefs.current_line(state.settings())
     };
 
     // The brackets to mark: the one each caret is touching, and the one that
@@ -741,7 +745,7 @@ fn draw(
     // How far each laid-out line's indentation reaches, in display columns —
     // where its hairlines stop. Empty when the guides are off, which is also
     // the whole of the cost of having them off.
-    let guides = state.settings().indent_guides.then(|| indents(&layout));
+    let guides = view.prefs.indent_guides(state.settings()).then(|| indents(&layout));
     let tab_stop = state.settings().tab_width.max(1) as u32;
 
     for (index, row) in layout.rows.iter().enumerate() {
@@ -1665,7 +1669,7 @@ fn draw(
     // are on screen, so a bar that changed the layout would change what it was
     // measuring.
     let hrail = HRail::layout(&m, gutter_w, text_right, scroll_x, view_cols, &layout)
-        .filter(|_| !view.word_wrap);
+        .filter(|_| !wraps);
     if let Some(hrail) = &hrail {
         draw_hscrollbar(&full_painter, theme, hrail);
     }
@@ -2382,7 +2386,7 @@ fn draw(
         x == view.scroll_x
     };
     let visible = |(index, caret_x): (usize, f32)| {
-        on_screen(index as f32 - frac) && (view.word_wrap || across(caret_x))
+        on_screen(index as f32 - frac) && (wraps || across(caret_x))
     };
     if view.follow_cursor {
         let mut y = view.scroll_y;
@@ -2429,7 +2433,7 @@ fn draw(
         // caret with no row yet leaves it alone; the scroll above brings the
         // row back, and the frame that lays it out is the one that can say
         // where across it sits.
-        if view.word_wrap {
+        if wraps {
             x = 0.0;
         } else if let Some((_, caret_x)) = here {
             let col = caret_col(caret_x);

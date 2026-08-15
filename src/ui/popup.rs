@@ -56,7 +56,9 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // a width nobody is looking at and once by the one they are. The code keeps
     // the line breaks its own formatter gave it, which is the only wrapping in
     // here anybody chose; everything else wraps at the edge of the box.
-    let wraps = state.view(popup.id).is_some_and(|v| v.word_wrap);
+    let wraps = state
+        .view(popup.id)
+        .is_some_and(|v| v.prefs.word_wrap(state.settings()));
     let doc = state
         .view(popup.id)
         .and_then(|v| state.docs.get(v.doc));

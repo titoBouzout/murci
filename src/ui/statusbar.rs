@@ -441,13 +441,13 @@ fn indent_button(state: &AppState, ui: &mut egui::Ui, doc: &Document) -> Vec<Act
                 ui.separator();
                 run(
                     ui,
-                    Mark::Check(state.settings().show_whitespace),
+                    Mark::Check(Command::ToggleWhitespace.checked(state).unwrap_or(false)),
                     "Show Whitespace",
                     Command::ToggleWhitespace,
                 );
                 run(
                     ui,
-                    Mark::Check(state.settings().indent_guides),
+                    Mark::Check(Command::ToggleIndentGuides.checked(state).unwrap_or(false)),
                     "Show Indentation Guides",
                     Command::ToggleIndentGuides,
                 );

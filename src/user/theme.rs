@@ -655,55 +655,8 @@ impl Metrics {
 
 }
 
-/// What a window has said for itself about the geometry: the metrics where it
-/// disagrees with the file, by name.
-///
-/// The same thing `settings::overrides` is, for the same reason and worked out
-/// the same way — a window's own answers are, by definition, the ones that
-/// differ from what the file said, so there is no flag per metric and nothing
-/// that can go stale. In the ordinary case it is empty: nobody drags a
-/// sidebar in a second window, and every other number here is typed into the
-/// file and shared by everyone.
-pub fn overrides(
-    mine: &Metrics,
-    defaults: &Metrics,
-) -> serde_json::Map<String, serde_json::Value> {
-    let (Ok(serde_json::Value::Object(mine)), Ok(serde_json::Value::Object(theirs))) =
-        (serde_json::to_value(mine), serde_json::to_value(defaults))
-    else {
-        return Default::default();
-    };
-    mine.into_iter()
-        .filter(|(key, value)| theirs.get(key) != Some(value))
-        .collect()
-}
 
-/// The file, with a window's own answers put back over it.
-pub fn with_overrides(
-    defaults: &Metrics,
-    overrides: &serde_json::Map<String, serde_json::Value>,
-) -> Metrics {
-    let Ok(serde_json::Value::Object(mut base)) = serde_json::to_value(defaults) else {
-        return defaults.clone();
-    };
-    for (key, value) in overrides {
-        // A name this build does not know is dropped rather than kept: it
-        // would only be handed straight back to a deserialiser that refuses
-        // it, taking the metrics that *are* understood down with it.
-        if base.contains_key(key) {
-            base.insert(key.clone(), value.clone());
-        }
-    }
-    serde_json::from_value(serde_json::Value::Object(base))
-        .map(Metrics::clamped)
-        .unwrap_or_else(|_| defaults.clone())
-}
 
-/// The file has changed: what this window should be laid out with now. New
-/// value where it agreed with the old file, its own where it did not.
-pub fn rebase(mine: &Metrics, was: &Metrics, now: &Metrics) -> Metrics {
-    with_overrides(now, &overrides(mine, was))
-}
 
 /// Every metric, in the order the file lists them, and what each one moves.
 /// Checked against the struct by a test: a gap nobody described is a gap
@@ -816,26 +769,6 @@ mod tests {
         let four: Edges = serde_json::from_str("[1, 2, 3, 4]").unwrap();
         assert_eq!(four, Edges::new(1.0, 2.0, 3.0, 4.0));
         assert!(serde_json::from_str::<Edges>("[1, 2, 3]").is_err());
-    }
-
-    /// A window that dragged its sidebar keeps that width when the file is
-    /// read again, and still follows the file for everything it never touched.
-    /// The eighth rule, for the geometry.
-    #[test]
-    fn a_read_of_the_file_does_not_undo_what_a_window_dragged() {
-        let was = Metrics::default();
-        let mut mine = was.clone();
-        mine.sidebar_width = 184.0;
-        assert_eq!(overrides(&mine, &was).keys().collect::<Vec<_>>(), ["sidebar_width"]);
-
-        // The file is hand-edited: a wider row, and a sidebar somebody typed.
-        let mut now = was.clone();
-        now.row_height = 24.0;
-        now.sidebar_width = 300.0;
-
-        let after = rebase(&mine, &was, &now);
-        assert_eq!(after.row_height, 24.0, "what it never touched follows the file");
-        assert_eq!(after.sidebar_width, 184.0, "what it dragged is its own");
     }
 
     /// A file full of nonsense still leaves an editor that can be used to fix

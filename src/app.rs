@@ -259,12 +259,13 @@ fn window_title(state: &AppState, id: WindowId) -> String {
     })
 }
 
-/// Which viewport a window is. The first window is the one the platform gave
-/// us, and that one is always `ROOT`; the rest are keyed by their id.
-fn viewport_of(windows: &[WindowId], id: WindowId) -> egui::ViewportId {
-    match windows.first() {
-        Some(first) if *first == id => egui::ViewportId::ROOT,
-        _ => egui::ViewportId::from_hash_of(id.0),
+/// Which viewport a window is. One of them is drawn in the window the platform
+/// gave us, which is always `ROOT`; the rest are keyed by their id. Which one
+/// that is can change — see `AppState::close_window`.
+fn viewport_of(state: &AppState, id: WindowId) -> egui::ViewportId {
+    match state.root_window() == id {
+        true => egui::ViewportId::ROOT,
+        false => egui::ViewportId::from_hash_of(id.0),
     }
 }
 
@@ -284,12 +285,11 @@ fn claim_drop(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: 
 }
 
 /// Dress egui's own frames — menus, tooltips, the shadow under a popup — in
-/// the colours of the window about to be drawn.
+/// the editor's colours.
 ///
-/// Only when they changed: two windows wearing one scheme, which is the
-/// ordinary case, is one call on the first frame and none after it. Everything
-/// the editor paints itself already reads `state.theme()`, which is this
-/// window's; this is for the parts egui draws.
+/// Only when they changed, which after the first frame is only when a file was
+/// re-read. Everything the editor paints itself already reads `state.theme()`;
+/// this is for the parts egui draws.
 fn dress(ctx: &egui::Context, state: &AppState, applied: &mut u64) {
     // Keyed on the syntax scheme's revision, which is not what is applied here
     // — what is applied is the *interface's* colours and geometry — but is
@@ -332,9 +332,8 @@ fn modifiers(ctx: &egui::Context, state: &mut AppState, workers: &Workers) {
 /// There is only one size in the chrome now, and `zoom` is what moves it — see
 /// `Metrics::ui_font_size`.
 ///
-/// Only when it changed, and `applied` is per *pass* like `dress`, because
-/// `ui_font_size` is a window's: two windows at different chrome sizes each set
-/// it once as they are drawn.
+/// Only when it changed, which after the first frame is only when `theme.json`
+/// was re-read or the zoom moved.
 fn text_sizes(ctx: &egui::Context, state: &AppState, applied: &mut f32) {
     let size = state.ui_font_size();
     if *applied == size {
@@ -588,30 +587,49 @@ impl eframe::App for App {
         let mut dirty = false;
         let mut focused = None;
 
-        state.apply(Action::FocusWindow(windows[0]), workers);
+        // The window the platform's own window is showing. Ordinarily the one
+        // the editor started as, and after that one has been closed whichever
+        // window took it over: the root cannot be hidden or closed while the
+        // process lives, so it always draws one of them.
+        let root = state.root_window();
+        state.apply(Action::FocusWindow(root), workers);
         dress(&ctx, state, applied_scheme);
         text_sizes(&ctx, state, applied_ui_font);
         scrolling(&ctx, state);
         modifiers(&ctx, state, workers);
-        let actions = ui::render(state, ui);
+        let mut actions = ui::render(state, ui);
+        // The window manager's close button on the root. It closes that
+        // *window*, like every other close button — not the editor — unless it
+        // is the only window left, which `close_window` is the judge of. eframe
+        // would otherwise take a close request on the root as "quit", so it is
+        // withdrawn here and the editor decides.
+        // Not while the editor is on its way out: quitting *is* the root
+        // being closed, and taking that for the close button would withdraw
+        // the request and leave the process running with a window fewer.
+        if ctx.input(|i| i.viewport().close_requested()) && !state.should_quit {
+            if state.windows().len() > 1 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            actions.push(Action::CloseWindow(root));
+        }
         dirty |= !actions.is_empty();
         for action in actions {
             state.apply(action, workers);
         }
         if ctx.input(|i| i.viewport().focused).unwrap_or(false) {
-            focused = Some(windows[0]);
+            focused = Some(root);
         }
-        claim_drop(&ctx, state, workers, windows[0]);
+        claim_drop(&ctx, state, workers, root);
         pointer(&ctx, state);
-        title(&ctx, egui::ViewportId::ROOT, state, windows[0]);
-        geometry(&ctx, state, workers, windows[0]);
+        title(&ctx, egui::ViewportId::ROOT, state, root);
+        geometry(&ctx, state, workers, root);
 
         // The rest are viewports of this one — real OS windows that share every
         // document, which is the only arrangement in which a file can be open
         // in two of them and still be one rope. Immediate rather than deferred
         // because the closure edits the state it draws: a deferred one would
         // have to own its copy, and a copy is the thing we are avoiding.
-        for &id in &windows[1..] {
+        for &id in windows.iter().filter(|&&id| id != root) {
             let viewport = egui::ViewportId::from_hash_of(id.0);
             // Where a session says this window was, or the size a new one
             // opens at. `placed` never changes once the window exists — this
@@ -629,7 +647,7 @@ impl eframe::App for App {
                 // program rather than a differently-shaped one — and a window
                 // is built with its decorations, so this is not a preference a
                 // window can change for itself anyway.
-                .with_decorations(state.file_settings().window_decorations)
+                .with_decorations(state.settings().window_decorations)
                 .with_icon(ui::icon::app_icon());
             if let Some(pos) = placed.and_then(|g| g.pos()) {
                 builder = builder.with_position(pos);
@@ -646,7 +664,7 @@ impl eframe::App for App {
                     .show(ctx, |ui| actions = ui::render(state, ui));
                 // The window manager's close button. The window goes; the
                 // documents in it survive as long as another window shows them.
-                if ctx.input(|i| i.viewport().close_requested()) {
+                if ctx.input(|i| i.viewport().close_requested()) && !state.should_quit {
                     actions.push(Action::CloseWindow(id));
                 }
                 if ctx.input(|i| i.viewport().focused).unwrap_or(false) {
@@ -729,13 +747,6 @@ impl eframe::App for App {
 
         // Zoom is the one piece of state egui owns rather than us; push it
         // across only when it actually moved (it rebuilds the font atlas).
-        //
-        // It is also the one preference that cannot be per window, however
-        // much it is one: egui keeps a single zoom factor for the process and
-        // applies it at the outermost viewport, so there is nowhere to put a
-        // second one. Every window is drawn at the focused window's zoom, and
-        // each still remembers its own across a restart. The font below is
-        // global for the same kind of reason — one glyph atlas.
         if state.settings().zoom != *applied_zoom {
             *applied_zoom = state.settings().zoom;
             ctx.set_zoom_factor(state.settings().zoom);
@@ -752,14 +763,14 @@ impl eframe::App for App {
         // Dragging blank tab bar moves the window: there is no title bar to
         // grab, so the bar is it, and only here can the window manager be told.
         if let Some(id) = state.should_drag.take() {
-            ctx.send_viewport_cmd_to(viewport_of(&windows, id), egui::ViewportCommand::StartDrag);
+            ctx.send_viewport_cmd_to(viewport_of(state, id), egui::ViewportCommand::StartDrag);
         }
 
         // And the edges resize it, for the same reason: an undecorated window
         // has no frame of its own for the pointer to find.
         if let Some((id, direction)) = state.should_resize.take() {
             ctx.send_viewport_cmd_to(
-                viewport_of(&windows, id),
+                viewport_of(state, id),
                 egui::ViewportCommand::BeginResize(direction),
             );
         }
@@ -768,7 +779,7 @@ impl eframe::App for App {
         // can do is ask, and only from here.
         if let Some((id, on)) = state.should_fullscreen.take() {
             ctx.send_viewport_cmd_to(
-                viewport_of(&windows, id),
+                viewport_of(state, id),
                 egui::ViewportCommand::Fullscreen(on),
             );
         }
@@ -782,12 +793,12 @@ impl eframe::App for App {
         // leaves it `None`, and the first press asks to maximize.
         if let Some(id) = state.should_minimize.take() {
             ctx.send_viewport_cmd_to(
-                viewport_of(&windows, id),
+                viewport_of(state, id),
                 egui::ViewportCommand::Minimized(true),
             );
         }
         if let Some(id) = state.should_maximize.take() {
-            let viewport = viewport_of(&windows, id);
+            let viewport = viewport_of(state, id);
             let now = ctx
                 .input_for(viewport, |i| i.viewport().maximized)
                 .unwrap_or(false);
@@ -799,7 +810,7 @@ impl eframe::App for App {
         // has the window minimized, which is what a file manager's double
         // click most often arrives on top of.
         if let Some(id) = state.should_raise.take() {
-            let viewport = viewport_of(&windows, id);
+            let viewport = viewport_of(state, id);
             // Un-minimize first: a window nobody can see cannot usefully be
             // focused, and on X11, Windows and macOS this is the half that
             // brings it back onto the screen.
@@ -873,7 +884,7 @@ impl eframe::App for App {
         // still preferences, so they go back to the file they came from — the
         // first window's, which is the window the file follows. A second
         // window's are its own and went into the session with it.
-        if let Err(err) = self.state.file_settings().save() {
+        if let Err(err) = self.state.settings().save() {
             eprintln!("settings: {err}");
         }
         // Everything above is what makes a restart cost the user nothing: the

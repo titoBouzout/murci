@@ -37,8 +37,8 @@ macro_rules! colors {
     // part of a `#rrggbbaa` in the file, so there is one place a colour is
     // said.
     ($($field:ident = $name:literal, $doc:literal, $r:literal $g:literal $b:literal $($a:literal)?;)*) => {
-        /// The colours of the interface. Cloned per window: a window wears its
-        /// own, and the cheapest way to give it some is a copy.
+        /// The colours of the interface. One set for the editor, held on the
+        /// `Theme` and cheap to clone — a list of `Color32`s.
         #[derive(Clone, Debug, PartialEq)]
         pub struct Colors {
             $(pub $field: Color32,)*
@@ -143,9 +143,8 @@ impl Colors {
         }
     }
 
-    /// The rules of the file, over what is here. Split from reading it because
-    /// every window is dressed from the same file, and a complaint about it is
-    /// worth making once rather than once per window.
+    /// The rules of the file, over what is here. Split from reading it so the
+    /// file is read once and a complaint about it made once.
     pub fn with(&mut self, rules: &[(String, Color32)]) {
         for (name, color) in rules {
             self.set(name, *color);

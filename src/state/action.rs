@@ -69,33 +69,32 @@ pub enum ClipOp {
 pub enum Action {
     // ---- shell -----------------------------------------------------------
     ToggleSidebar,
-    /// Show or hide the minimap strip in the view the keyboard is in, and set
-    /// what the next view opens with.
+    /// How the view the keyboard is in draws — each of these lands on that
+    /// view and nowhere else, and none of them is written to `settings.json`.
+    /// The file says what a view that has not been told anything looks like;
+    /// changing it is editing the file, and it reaches every view that never
+    /// disagreed. See `ViewPrefs`.
     ToggleMinimap,
     /// Draw the plain scrollbar beside the minimap as well, or leave the
     /// minimap alone on the right. Not per view: it is about what the strip on
     /// the right is made of, and a view without a minimap keeps its scrollbar
     /// either way.
     ToggleMinimapScrollbar,
-    /// Show or hide the band marking the line the caret is on, in that same
-    /// view.
+    /// Show or hide the band marking the line the caret is on.
     ToggleCurrentLine,
-    /// Draw a dot where a space is and an arrow where a tab is, or stop. A
-    /// preference about how text is read rather than a property of one view, so
-    /// unlike the minimap it lands everywhere at once.
+    /// Draw a dot where a space is and an arrow where a tab is, or stop.
     ToggleWhitespace,
     /// Rule a hairline down each level of indentation, or stop.
     ToggleIndentGuides,
-    /// Show or hide the strip down the left edge of every editor in this
-    /// window: the line numbers and the band that says which lines the carets
-    /// are on. Like the whitespace, this is about how a file is read rather
-    /// than about one view of it.
+    /// Show or hide the strip down the left edge: the line numbers and the
+    /// band that says which lines the carets are on.
     ToggleGutter,
     /// Show or hide the numbers in that strip, leaving the strip itself.
     ToggleLineNumbers,
-    /// Whether this window folds at all. Turning it off unfolds every view in
-    /// it: a fold that is remembered but not in force is a second answer to
-    /// what is on screen.
+    /// Whether there is a screenful of room after the last line to scroll into.
+    ToggleScrollPastEnd,
+    /// Whether this view folds at all. Turning it off unfolds it: a fold that
+    /// is remembered but not in force is a second answer to what is on screen.
     ToggleFolding,
     /// Slide into place on a notch of the wheel, or land there — in the
     /// editor and in every list, menu and panel alike.

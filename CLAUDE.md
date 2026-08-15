@@ -184,44 +184,70 @@ because a task would be easier from a clean tree.
   fine: `git show HEAD:assets/<file>` is how a user copy is checked without
   touching anything.
 
-## The eighth hard rule: a preference belongs to a window
+## The eighth hard rule: a preference is the editor's, a view's is the view's
 
-`settings.json` and `editor.json` are where a window *starts*, not what every
-window is. Zoom, word wrap, the minimap, the syntax colours, the side the
-sidebar is on — each is a
-choice about the window you are looking at, and a second window is a second
-place you are working, not a second opinion about the program.
+There are two kinds of answer here and they never mix. A **preference** is
+about the editor — the side the sidebar is on, the font, the pointer, the
+scheme code is coloured with — and there is one of it for the program, in
+`settings.json`, `editor.json`, `theme.json` and `colors.json`. What a **view**
+draws — word wrap, the minimap, the current-line band, the gutter, the
+whitespace dots, folding, scrolling past the end — is about the one view of the
+one file you are reading through, and is never written to those files.
 
-- **`AppState::settings()` is this window's** (`Window::settings`), and it is
-  the only way to read a preference. There is no program-wide answer to "is
-  word wrap on". `AppState::defaults` is the *file*, and is read for exactly
-  two things: what a window with no parent starts from, and what says which of
-  a window's answers are its own.
-- **`theme.json` is a window's too**, for the numbers a drag can change:
-  `AppState::metrics()` is this window's geometry, `AppState::theme_defaults`
-  the file, and `theme::overrides` / `theme::rebase` say what `settings::`
-  does. `colors.json` is a window's as well, but nothing in the editor writes
-  it, so there is nothing to rebase.
-- **A window inherits, then branches.** `open_window` copies the settings and
-  colours of the window it was opened from; from then on the two disagree
-  freely. A window's own answers are *worked out, never tracked* — they are the
-  ones that differ from `defaults` (`settings::overrides`) — so there is no
-  flag per setting and nothing that can go stale.
-- **A read of the file may not undo them.** `apply_settings` rebases every
-  window: the new value where it agreed with the old file, its own where it did
-  not. So a hand edit reaches the windows that never disagreed and none of the
-  ones that did, and a sidebar dragged wider here is not the other window being
-  asked anything. That is the sixth rule, per window.
-- **The first window is the one the file follows** (`file_settings`), which is
-  what a single-window editor has always done; every other window's are carried
-  across a restart by `session.json`, as overrides. Once it is closed nothing
-  writes the file: a window closing is not the user saying its answers should
-  become everyone's.
-- **The exceptions are the ones that are not about a window.** A syntax pinned
-  to an extension is about a file type, and that file may be open in the other
-  window: `set_everywhere`, with the reason at the site. Zoom and the font are
-  the other way round — per window in state, but applied to whichever window is
-  focused, because egui keeps one zoom factor and one glyph atlas per process.
+- **`AppState::settings()` is the editor's** and is the only way to read a
+  preference; `AppState::metrics()` and `theme()` the same for how it is drawn.
+  A window has no settings of its own — `Window` holds what it is *showing*
+  (tabs, tree, workspace, palette, dialog), never how the editor behaves. A
+  second window is a second place you are working, not a second opinion about
+  the program, so changing a preference in one changes it everywhere and the
+  file says so (`sync_settings`, once a frame, coalesced).
+- **A view's answers are `EditorView::prefs`** — `ViewPrefs`, nine `Option`s —
+  and `None` is the load-bearing case: it means *this view has not said
+  anything*, so it draws what the settings say and keeps following them when
+  they change. Read one with `view.prefs.word_wrap(state.settings())`, never by
+  reaching for `settings().word_wrap` where a view is in hand.
+- **A toggle is about the view the keyboard is in.** `AppState::toggle_pref` is
+  the only place one is set: it flips the *resolved* answer, and stores it only
+  when it differs from the settings — toggled back, the view has nothing to say
+  again rather than an opinion that happens to agree. Nothing written to
+  `settings.json`, ever. Changing a default is editing the file, which is the
+  only way to say something about views that do not exist yet.
+- **A view's answers travel with the file, not with the tab.** They are in
+  `session.json` for what was open and in `places.bin` for where you have been
+  lately, so a file you wrapped comes back wrapped after being closed. Only
+  what was actually said is written down — a view that followed the defaults
+  costs nothing in either file.
+- **A read of the file may not undo any of it.** `apply_settings` replaces the
+  settings and touches no view: the ones that never disagreed follow the new
+  answer because they resolve through it, and the ones that did keep theirs
+  because it is *theirs*. That is the sixth rule, per view.
+- **A pinned view says so itself.** A hover always wraps and a scope name never
+  does — `view.prefs.word_wrap = Some(true)` right where the popup is built,
+  which is an answer, not a default being copied.
+- **Zoom and the font are the process's**, however much they read as
+  preferences: egui keeps one zoom factor and one glyph atlas per process.
+
+## The other window rule: every window closes on its own
+
+A window is a place you are working. Closing one closes *that* window —
+whichever it is, whichever one opened it, and whether or not it was the first.
+Only closing the last one is quitting, because there is nowhere left to look;
+Quit closes them all.
+
+- **`close_window` is the judge of it.** No window is a parent of another and
+  none of them inherits anything (`open_window` copies the workspace and the
+  folders on show, which is what it is *looking at*, and nothing else).
+- **Unsaved work moves next door.** A buffer with work in it goes to the window
+  worked in most recently of the ones staying (`focus_order`), keeping its
+  carets, scroll and undo. So unsaved work walks from window to window as they
+  close, and the question is asked when the last one goes — which is the only
+  moment there is nowhere for it to go.
+- **The root viewport is the one asymmetry, and it is the platform's.** egui's
+  root is the window winit made at startup: it cannot be hidden (the Wayland
+  backend says so in as many words) and closing it ends the process. So
+  `AppState::root` says which window it is *drawing*, and closing that window
+  hands the root to a survivor — the frame loop withdraws the close request and
+  the editor decides. Nothing else about that window is special.
 
 ## The ninth hard rule: the screen is the user's
 
@@ -526,7 +552,7 @@ size the interface is laid out with — including the three that are dragged
 rather than typed, the sidebar's width, the minimap's and the ceiling on a
 popup — and `theme/colors.json` is every colour it is drawn in: the sidebar,
 the tabs, the status line, the menus, the gutter, the caret, the page behind
-the text. Both are windows' (the eighth rule); neither has anything to do with
+the text. Both are the editor's (the eighth rule); neither has anything to do with
 what the code is coloured with.
 
 The *syntax colours* are the **code**: a `.tmTheme` in `syntaxes-colors/`,

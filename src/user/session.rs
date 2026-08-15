@@ -6,13 +6,15 @@
 //! here only when it differs from the file, so the ordinary tab is still a
 //! path and the file is still read from disk.
 //!
-//! Preferences — zoom, font size, word wrap, the sidebar's shape — live in
+//! Preferences — zoom, the font, the sidebar's shape — live in
 //! `settings.json`, because they are choices rather than the residue of one
-//! work session, and this file is rewritten on every exit. What is here is
-//! *which window* said something different: the file is one set of defaults,
-//! and a second window with the sidebar on the other side is part of the shape
-//! of the session rather than a second opinion about the program. The first
-//! window is what the file says, so only the others carry any.
+//! work session, and this file is rewritten on every exit. There is one set of
+//! them for the editor, so no window carries any of its own here.
+//!
+//! The exception is what a *view* said about itself — wrapped, no minimap — and
+//! that is not a preference: it is about one view of one file, it is `None`
+//! everywhere the view never said anything, and only what was actually said is
+//! written (`ViewPrefs`).
 //!
 //! It lives in the user folder next to the maps, is plain JSON, and every field
 //! is optional-by-default — a hand-edited file loses at most the fields it does
@@ -120,15 +122,6 @@ pub struct Session {
     pub geometry: Geometry,
 }
 
-/// What one window had said for itself: the preferences where it disagreed
-/// with `settings.json`, by name.
-///
-/// Only the disagreements, because that is what a window's own answers *are*
-/// — see `settings::overrides`. Writing the lot would freeze a window at the
-/// values it happened to have, and an edit to `settings.json` afterwards would
-/// reach nothing.
-pub type Overrides = serde_json::Map<String, serde_json::Value>;
-
 /// One more window, and what it was showing — its tabs *and* its sidebar.
 ///
 /// The listings are shared by every window, but which folders a window shows
@@ -155,16 +148,6 @@ pub struct WindowSession {
     /// nothing if this build no longer has that entry. Per window like the
     /// tabs: repeating what you last did is about the window you did it in.
     pub last_command: Option<String>,
-    /// What this window had said for itself: the sidebar on the right, its own
-    /// scheme, word wrap off. Without it a second window comes back wearing
-    /// the file's answers, which is the arrangement you had, undone.
-    pub settings: Overrides,
-    /// And what it had said about its own geometry — the sidebar it dragged
-    /// wider, the minimap it made narrow. The same shape and the same reason
-    /// as `settings`, for the file next door; see `theme::overrides`. Almost
-    /// always empty, since the rest of `theme.json` is typed rather than
-    /// dragged and is therefore everybody's.
-    pub metrics: Overrides,
     /// The folder of the last file on disk this window showed — where its file
     /// dialogs open. Without it the first Save As after a restart drops you
     /// somewhere unrelated, usually the process's working directory, rather
@@ -256,6 +239,90 @@ pub struct ClosedSession {
     pub view: ViewSession,
 }
 
+/// How one view of one file is drawn, where that view has said so.
+///
+/// `None` is the whole point of the type, and it is not the same as `false`:
+/// it means *this view has no opinion*, so it draws whatever `settings.json`
+/// and `editor.json` say and keeps following them when they change. Only what
+/// the user actually toggled here is `Some`, which is also exactly what is
+/// worth writing down — a session that recorded every view's resolved answer
+/// would freeze every tab ever opened against a default it happened to agree
+/// with.
+///
+/// It travels with the *file*, not with the tab: closing a wrapped tab and
+/// opening that path again gives it back wrapped, because this is written into
+/// `places.bin` alongside the carets and the scroll (see
+/// [`crate::user::places`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewPrefs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub word_wrap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_line: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_whitespace: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indent_guides: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_gutter: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_line_numbers: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folding: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scroll_past_end: Option<bool>,
+}
+
+impl ViewPrefs {
+    /// Whether this view has said anything at all. What keeps a tab that
+    /// simply followed the defaults out of `session.json` entirely, rather
+    /// than in it as nine nulls.
+    pub fn is_empty(&self) -> bool {
+        *self == ViewPrefs::default()
+    }
+}
+
+/// Every one of them reads the same way: what this view said, else what the
+/// settings say. Written out rather than generated because a preference is a
+/// field, and a field is what the rest of the editor asks for by name.
+macro_rules! view_prefs {
+    ($($name:ident),* $(,)?) => {
+        impl ViewPrefs {
+            $(
+                pub fn $name(&self, settings: &crate::user::settings::Settings) -> bool {
+                    self.$name.unwrap_or(settings.$name)
+                }
+            )*
+            /// Say this view's answer — or, when it comes to the same thing the
+            /// settings already say, say nothing, so the view goes back to
+            /// following the default and nothing is written down about it.
+            pub fn set(
+                &mut self,
+                pick: fn(&mut ViewPrefs) -> &mut Option<bool>,
+                value: bool,
+                default: bool,
+            ) {
+                *pick(self) = (value != default).then_some(value);
+            }
+        }
+    };
+}
+
+view_prefs!(
+    word_wrap,
+    minimap,
+    current_line,
+    show_whitespace,
+    indent_guides,
+    show_gutter,
+    show_line_numbers,
+    folding,
+    scroll_past_end,
+);
+
 /// One view, as far as a session can carry it: what it was looking at and how.
 ///
 /// The carets are here as plain `(anchor, cursor)` pairs — all of them, not
@@ -274,12 +341,9 @@ pub struct ViewSession {
     pub scroll_row: usize,
     pub scroll_x: f32,
     pub carets: Vec<(usize, usize)>,
-    /// How this view draws. `None` means "whatever `settings.json` says a new
-    /// view looks like" — a view that never disagreed with the preference
-    /// keeps following it rather than freezing the answer it happened to have.
-    pub word_wrap: Option<bool>,
-    pub minimap: Option<bool>,
-    pub current_line: Option<bool>,
+    /// How this view draws, where it has said anything at all.
+    #[serde(skip_serializing_if = "ViewPrefs::is_empty")]
+    pub prefs: ViewPrefs,
     /// The lines the view had folded, by the line each fold *starts* on — and
     /// only that. Where a fold ends is worked out again from the text it comes
     /// back to: the file may have been edited by something else since, and a

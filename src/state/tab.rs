@@ -156,17 +156,16 @@ pub struct EditorView {
     /// Unlike `follow_cursor` this *is* a one-shot request — arriving happens
     /// once — and the scroll that answers it clears it.
     pub center_cursor: bool,
-    /// How *this* view draws, not how the editor draws.
+    /// How *this* view draws, where it has said anything — and `None`
+    /// everywhere it has not.
     ///
-    /// Word wrap, the minimap and the current-line band are properties of the
-    /// window you are reading through, not of the file you are reading: one
-    /// view of a document may be wrapped while another shows the same rope
-    /// unwrapped beside it. `settings.json` says what a *new* view starts as;
-    /// from then on each one answers for itself, and a clone keeps the answer
-    /// it was cloned with rather than following the view it came from.
-    pub word_wrap: bool,
-    pub minimap: bool,
-    pub current_line: bool,
+    /// Word wrap, the minimap, the gutter, the whitespace dots: all of them
+    /// are properties of the view you are reading through rather than of the
+    /// editor, so one view of a document may be wrapped while another shows
+    /// the same rope unwrapped beside it. A view starts with nothing to say
+    /// and follows the settings; a toggle here is about *this* view and is
+    /// never written back to `settings.json`, which is what a default is for.
+    pub prefs: crate::user::session::ViewPrefs,
     /// The underlines the language server put under the name the caret is in.
     /// Per view, like the carets that decide it: two views of one file have
     /// their carets in two different names.
@@ -191,9 +190,7 @@ impl EditorView {
             cols: 0,
             follow_cursor: false,
             center_cursor: false,
-            word_wrap: false,
-            minimap: true,
-            current_line: true,
+            prefs: Default::default(),
             occurrences: None,
             folds: super::fold::Folds::default(),
         }
@@ -215,9 +212,7 @@ impl EditorView {
                 .take(crate::user::session::MAX_CARETS)
                 .map(|c| (c.anchor, c.cursor))
                 .collect(),
-            word_wrap: Some(self.word_wrap),
-            minimap: Some(self.minimap),
-            current_line: Some(self.current_line),
+            prefs: self.prefs.clone(),
             folds: {
                 let mut heads = self.folds.heads();
                 heads.truncate(crate::user::session::MAX_FOLDS);
@@ -253,15 +248,7 @@ impl EditorView {
         self.scroll_y = session.scroll_y.max(0.0);
         self.scroll_row = session.scroll_row;
         self.scroll_x = session.scroll_x.max(0.0);
-        if let Some(wrap) = session.word_wrap {
-            self.word_wrap = wrap;
-        }
-        if let Some(minimap) = session.minimap {
-            self.minimap = minimap;
-        }
-        if let Some(current_line) = session.current_line {
-            self.current_line = current_line;
-        }
+        self.prefs = session.prefs.clone();
         let carets: Vec<Caret> = session
             .carets
             .iter()
