@@ -47,6 +47,30 @@ pub struct App {
     /// And the size egui's own text styles were last set to, for the same
     /// reason: it is a window's, so it is per pass rather than per frame.
     applied_ui_font: f32,
+    /// Whether the windows this process got are Wayland surfaces, asked once
+    /// of the first one. Two things a window is asked to do — come back from
+    /// minimized, and take the focus — are refused there and nowhere else, so
+    /// this is what says whether asking for attention instead is the honest
+    /// answer or a taskbar left flashing on a window already in front.
+    wayland: bool,
+}
+
+/// Is this window a Wayland surface? Asked of the real handle rather than of
+/// `WAYLAND_DISPLAY`, which says what the session offers and not what winit
+/// chose — `display_server` in `settings.json` can send us to X11 while a
+/// Wayland compositor is right there.
+#[cfg(target_os = "linux")]
+fn on_wayland(cc: &eframe::CreationContext<'_>) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    matches!(
+        cc.window_handle().map(|handle| handle.as_raw()),
+        Ok(RawWindowHandle::Wayland(_))
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn on_wayland(_cc: &eframe::CreationContext<'_>) -> bool {
+    false
 }
 
 impl App {
@@ -73,6 +97,7 @@ impl App {
             applied_font: String::new(),
             applied_scheme: 0,
             applied_ui_font: 0.0,
+            wayland: on_wayland(cc),
         };
 
         // The user's maps, layered over the built-in ones.
@@ -468,13 +493,14 @@ fn title(ctx: &egui::Context, viewport: egui::ViewportId, state: &AppState, id: 
 /// there this leaves the geometry at whatever the session brought back and the
 /// compositor places the window as it sees fit.
 fn geometry(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: WindowId) {
-    let (outer, inner, maximized, fullscreen) = ctx.input(|i| {
+    let (outer, inner, maximized, fullscreen, screen) = ctx.input(|i| {
         let vp = i.viewport();
         (
             vp.outer_rect,
             vp.inner_rect,
             vp.maximized.unwrap_or(false),
             vp.fullscreen.unwrap_or(false),
+            i.viewport_rect(),
         )
     });
     let Some(win) = state.win_by(id) else { return };
@@ -489,9 +515,27 @@ fn geometry(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: Wi
             geometry.x = outer.min.x;
             geometry.y = outer.min.y;
         }
-        if let Some(inner) = inner {
-            geometry.w = inner.width();
-            geometry.h = inner.height();
+        match inner {
+            Some(inner) => {
+                geometry.w = inner.width();
+                geometry.h = inner.height();
+            }
+            // Wayland tells no client where its window is, and `inner_rect` is
+            // built out of a position — so the *size*, which is never in
+            // doubt there, was being thrown away with the position it could
+            // not be paired with, and every window came back the size the
+            // program was compiled with. It is what egui just laid this window
+            // out in. In logical pixels, which is what a `ViewportBuilder` is
+            // given and what the rest of this function deals in: `viewport_rect`
+            // is in points, and this window's zoom is the whole of the
+            // difference between the two.
+            None => {
+                let size = screen.size() * ctx.zoom_factor();
+                if size.x >= 1.0 && size.y >= 1.0 {
+                    geometry.w = size.x;
+                    geometry.h = size.y;
+                }
+            }
         }
     }
     if geometry != win.geometry {
@@ -510,7 +554,9 @@ impl eframe::App for App {
             applied_font,
             applied_scheme,
             applied_ui_font,
+            wayland,
         } = self;
+        let wayland = *wayland;
 
         // 1. Worker replies. Bounded per frame so a flood of diagnostics can
         //    never stretch a frame; the rest waits one more frame. The focused
@@ -749,9 +795,35 @@ impl eframe::App for App {
         }
 
         // Another process sent us a file one of our windows already holds.
-        // Showing it is not enough if the user is looking somewhere else.
+        // Showing it is not enough if the user is looking somewhere else — or
+        // has the window minimized, which is what a file manager's double
+        // click most often arrives on top of.
         if let Some(id) = state.should_raise.take() {
-            ctx.send_viewport_cmd_to(viewport_of(&windows, id), egui::ViewportCommand::Focus);
+            let viewport = viewport_of(&windows, id);
+            // Un-minimize first: a window nobody can see cannot usefully be
+            // focused, and on X11, Windows and macOS this is the half that
+            // brings it back onto the screen.
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+            // And on Wayland, where both of those are refused: a client there
+            // cannot raise itself or un-minimize itself at all — the protocol
+            // has no request for either, and winit's are documented no-ops. A
+            // window can only be *activated* with a token issued for a user
+            // action, and the user's action happened in the file manager, in
+            // the process that handed us the launch and exited. So the most
+            // that can be said from here is that this window wants attention:
+            // the compositor raises it if it is willing to, and marks it in
+            // the task bar if it is not. Asked only on Wayland, because
+            // elsewhere the focus above has already worked and a window in
+            // front demanding attention is a window flashing at nobody.
+            if wayland {
+                ctx.send_viewport_cmd_to(
+                    viewport,
+                    egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Critical,
+                    ),
+                );
+            }
         }
 
         if state.should_quit {
@@ -820,8 +892,45 @@ impl eframe::App for App {
 
 #[cfg(test)]
 mod tests {
-    use super::path_arg;
+    use super::{geometry, path_arg};
+    use crate::state::AppState;
+    use crate::workers::Workers;
     use std::path::PathBuf;
+
+    /// A window keeps the shape the user made it, on a display server that
+    /// will not say where its windows are.
+    ///
+    /// Wayland answers `inner_position` with an error, and egui builds
+    /// `inner_rect` out of a position — so the size arrived as `None` and
+    /// every window came back at the size compiled in, session or no session.
+    /// The size is not in doubt there: it is what the window was just laid
+    /// out in.
+    #[test]
+    fn a_window_with_no_rectangle_still_remembers_how_big_it_was() {
+        let (workers, _inbox) = Workers::new();
+        let mut state = AppState::default();
+        let id = state.windows()[0].id;
+
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            // What Wayland gives: a size, and no rectangle either side of it.
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1234.0, 567.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| {
+            let ctx = ui.ctx().clone();
+            geometry(&ctx, &mut state, &workers, id);
+        });
+
+        let geometry = state.win_by(id).unwrap().geometry;
+        assert_eq!((geometry.w, geometry.h), (1234.0, 567.0));
+        // And it is a size worth restoring, which is the whole point of
+        // writing it down.
+        assert_eq!(geometry.size(), Some([1234.0, 567.0]));
+    }
 
     /// What a file manager hands us through the desktop entry, and what a
     /// shell hands us, are the same file.
