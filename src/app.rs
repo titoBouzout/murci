@@ -891,6 +891,25 @@ impl eframe::App for App {
             }
         }
 
+        // A window that is not the root is drawn *inside* the root's frame:
+        // that is what an immediate viewport is, and it is what lets two
+        // windows share one `AppState` without a lock. The cost is that the
+        // root is what drives them — and a minimized window is asked to
+        // repaint by nobody, so the other windows would sit there taking
+        // clicks nothing ever drew the answer to. So while this window is
+        // minimized and there is another one, keep asking: eframe paints a
+        // minimized window directly rather than waiting for the desktop to
+        // ask, and throttles it, so this costs ten frames a second of a window
+        // nobody is looking at and keeps the ones they are looking at alive.
+        //
+        // Nothing about the settings window in particular — it is every second
+        // window, and the settings window is only where it was noticed.
+        if state.windows().len() > 1
+            && ctx.input(|i| i.viewport().minimized.unwrap_or(false))
+        {
+            ctx.request_repaint();
+        }
+
         if state.should_quit {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

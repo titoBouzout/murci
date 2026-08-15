@@ -418,10 +418,15 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             egui::ScrollArea::vertical()
                 .id_salt(("settings-list-scroll", win))
                 .show(ui, |ui| {
-                    // Justified, so a row is the width of the list and the
-                    // whole of it answers a click rather than the length of
-                    // its own caption.
-                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                    // Plainly top-down, never *justified*. A justified layout
+                    // is not only about how wide a widget is: egui hands the
+                    // flag to the text layout as well, and a justified galley
+                    // spreads its glyphs to fill the line — which is a heading
+                    // whose letters are further apart than the ones under it,
+                    // and further apart again on the longer rows. The rows are
+                    // the width of the list because `entry` allocates that
+                    // width itself.
+                    ui.vertical(|ui| {
                         for (index, file) in FILES.iter().enumerate() {
                             category(state, ui, file, index == 0);
                             for (field, heading) in file.sections {
@@ -867,11 +872,21 @@ fn row(
         // is the half of the row that is worth reading, and it was being drawn
         // at egui's `small`, which is under three quarters of a chrome already
         // eleven points tall.
-        ui.label(RichText::new(doc).size(size * 0.95).color(theme.text_dim));
+        // With room between the lines: this is the only prose in the window
+        // that runs to two and three lines, and set solid it reads as a block
+        // rather than as sentences. Half a line again, which is what a
+        // paragraph of text is set at anywhere it is meant to be read.
+        ui.label(
+            RichText::new(doc)
+                .size(size * 0.95)
+                .line_height(Some(size * 1.5))
+                .color(theme.text_dim),
+        );
         if pending.is_some() {
             ui.label(
                 RichText::new("Applied when you press Save; the editor restarts")
                     .size(size * 0.95)
+                    .line_height(Some(size * 1.5))
                     .color(theme.warning),
             );
         }
