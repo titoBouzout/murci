@@ -254,6 +254,32 @@ pub fn assert_documented<T: serde::Serialize>(value: &T, docs: &[(&str, &str)]) 
     assert_eq!(docs.len(), fields.len(), "something is described twice");
 }
 
+/// Every section marker names a field that exists, in the order the fields
+/// are in, and the first field starts one. The settings window lays the file
+/// out under these headings, so a marker naming a field that has been renamed
+/// is a heading that silently stops appearing — and a file whose first field
+/// is under no heading is a row the list down the left cannot reach.
+#[cfg(test)]
+pub fn assert_sections(docs: &[(&str, &str)], sections: &[(&str, &str)]) {
+    assert_eq!(
+        sections.first().map(|(field, _)| *field),
+        docs.first().map(|(field, _)| *field),
+        "the first field is under no heading"
+    );
+    let mut at = 0;
+    for (field, heading) in sections {
+        let found = docs
+            .iter()
+            .position(|(name, _)| name == field)
+            .unwrap_or_else(|| panic!("`{heading}` starts at `{field}`, which does not exist"));
+        assert!(
+            found >= at,
+            "`{heading}` starts at `{field}`, which is above the section before it"
+        );
+        at = found;
+    }
+}
+
 /// The folder the running binary is in, when the editor may write into it.
 ///
 /// This is what makes the editor portable: the install *is* the folder the
@@ -412,8 +438,8 @@ pub fn git_settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join(git::GIT))
 }
 
-/// The colours of the interface. Watched like the rest and never written: no
-/// chord, menu or drag changes a colour, so this file is only ever read.
+/// The colours of the interface. Watched like the rest, and written back when
+/// the settings window picks one — see `colors::Colors::save`.
 pub fn colors_path() -> Option<PathBuf> {
     dir().map(|d| d.join(COLORS))
 }

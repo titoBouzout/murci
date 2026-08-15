@@ -130,6 +130,12 @@ pub const FOLDER_OPEN: &str = "\u{e2c8}"; // folder_open
 pub const FOLDER_LINK: &str = "\u{e617}"; // folder_special
 /// The stack of folders on the button that lists the folders this editor knows.
 pub const FOLDERS: &str = "\u{ebbd}"; // folder_copy
+/// The gear beside it: the settings window. The one mark on the corner group
+/// that is about the editor itself rather than about what is open in it.
+pub const SETTINGS: &str = "\u{e8b8}"; // settings
+/// What puts one setting back to what the editor ships with, on the row it is
+/// about — and the same mark on the button that does it for all of them.
+pub const RESET: &str = "\u{e166}"; // undo
 /// One file in the tree, and one that is a symlink.
 pub const FILE: &str = "\u{e873}"; // description
 pub const LINK: &str = "\u{e250}"; // link
@@ -545,6 +551,8 @@ mod tests {
             (super::FOLDER_OPEN, "FOLDER_OPEN"),
             (super::FOLDER_LINK, "FOLDER_LINK"),
             (super::FOLDERS, "FOLDERS"),
+            (super::SETTINGS, "SETTINGS"),
+            (super::RESET, "RESET"),
             (super::FILE, "FILE"),
             (super::LINK, "LINK"),
             (super::DOWNLOAD, "DOWNLOAD"),

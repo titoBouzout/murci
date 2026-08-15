@@ -138,7 +138,8 @@
   { "keys": "ctrl+0", "command": "set_zoom", "args": { "zoom": 1.0 } },
   { "keys": "ctrl+alt+0", "command": "set_font_size", "args": { "size": 14 } },
 
-  { "keys": "ctrl+,", "command": "open_settings" },
+  { "keys": "ctrl+,", "command": "settings" },
+  { "keys": "ctrl+shift+,", "command": "open_settings" },
   { "keys": "ctrl+alt+k", "command": "open_keymap" },
   { "keys": "ctrl+shift+u", "command": "open_user_folder" },
 

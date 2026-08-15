@@ -43,7 +43,7 @@ pub struct App {
     /// popup — were last dressed in, as the key that says which scheme and
     /// when it was read. Windows may wear different ones, so this is per
     /// *pass* rather than per frame, and only when it changed: see `dress`.
-    applied_scheme: u64,
+    applied_scheme: (u64, u64),
     /// And the size egui's own text styles were last set to, for the same
     /// reason: it is a window's, so it is per pass rather than per frame.
     applied_ui_font: f32,
@@ -95,7 +95,7 @@ impl App {
             inbox,
             applied_zoom: 1.0,
             applied_font: String::new(),
-            applied_scheme: 0,
+            applied_scheme: (0, 0),
             applied_ui_font: 0.0,
             wayland: on_wayland(cc),
         };
@@ -245,6 +245,12 @@ fn window_title(state: &AppState, id: WindowId) -> String {
     let Some(win) = state.win_by(id) else {
         return crate::state::window::NAME.to_string();
     };
+    // The settings window says what it is: it has no tabs to be named after
+    // and no folder it is working in, and a second window called `murci` in
+    // the task switcher is a window you have to click to identify.
+    if win.settings.is_some() {
+        return format!("Settings — {}", crate::state::window::NAME);
+    }
     // What the tab calls itself, not what its document is called: an untitled
     // buffer has a name too, and a window showing one that said only the
     // folder's name would be the folder's window.
@@ -290,13 +296,13 @@ fn claim_drop(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: 
 /// Only when they changed, which after the first frame is only when a file was
 /// re-read. Everything the editor paints itself already reads `state.theme()`;
 /// this is for the parts egui draws.
-fn dress(ctx: &egui::Context, state: &AppState, applied: &mut u64) {
-    // Keyed on the syntax scheme's revision, which is not what is applied here
-    // — what is applied is the *interface's* colours and geometry — but is
-    // bumped by the same read: `reload_colors` is what re-reads `colors.json`,
-    // `theme.json` and the scheme together, and it is a number, so this costs
-    // a comparison per window per frame rather than a name copied to compare.
-    let now = state.syntax().key;
+fn dress(ctx: &egui::Context, state: &AppState, applied: &mut (u64, u64)) {
+    // Keyed on the scheme's revision and on the theme's: `reload_colors`
+    // re-reads `colors.json`, `theme.json` and the scheme together and moves
+    // both, and a colour picked in the settings window moves the second on its
+    // own. Numbers, so this costs a comparison per window per frame rather
+    // than a palette copied to compare.
+    let now = state.style_key();
     if *applied == now {
         return;
     }
@@ -886,6 +892,16 @@ impl eframe::App for App {
         // window's are its own and went into the session with it.
         if let Err(err) = self.state.settings().save() {
             eprintln!("settings: {err}");
+        }
+        // And the two files with a clock of their own, when the clock had not
+        // run out: a gap dragged or a colour picked in the last half second is
+        // a change like any other, and exit is where its frame loop stops.
+        let (metrics, colors) = self.state.unwritten();
+        if metrics && let Err(err) = self.state.metrics().save() {
+            eprintln!("theme: {err}");
+        }
+        if colors && let Err(err) = self.state.theme().colors.save() {
+            eprintln!("colors: {err}");
         }
         // Everything above is what makes a restart cost the user nothing: the
         // session, the unsaved buffers in it, the places, the undo stacks and

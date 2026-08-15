@@ -14,11 +14,13 @@
 //! back to the table, so a file with three lines in it is a file with three
 //! opinions in it.
 //!
-//! Nothing in the editor writes this file: no chord, menu or drag changes a
-//! colour, so a window's colours are exactly what the table and this file come
-//! to, and there is nothing to rebase. If a way to pick a colour from inside
-//! the editor is ever added, that stops being true and this file joins the two
-//! that are written back once a frame.
+//! The editor writes it, since the settings window can pick a colour: it
+//! joins `settings.json` and `theme.json` as a file written back once a frame
+//! and coalesced (`AppState::sync_settings`), and what is written is marked in
+//! `self_writes` so the watcher's report of our own write is dropped rather
+//! than read back over the colour that caused it. Every colour is written,
+//! which is what the template hands the user in the first place — there is no
+//! sparse form of this file to preserve.
 
 use egui::Color32;
 use serde::Serialize;
@@ -154,9 +156,22 @@ impl Colors {
     /// The file as the user reads it: every colour under the line that says
     /// what it paints, the same function that produces the template — so the
     /// documentation cannot be lost and cannot drift.
-    #[cfg(test)]
     pub fn to_jsonc(&self) -> Result<String, String> {
         super::documented(self, Colors::DOCS)
+    }
+
+    /// Write it back, and hand back what was written so the caller can record
+    /// it: the watcher is about to report this write, and recognising it by
+    /// its contents is what keeps the editor from reading its own answer back
+    /// over the colour the user just picked.
+    pub fn save(&self) -> Result<(std::path::PathBuf, String), String> {
+        let path = super::colors_path().ok_or("no config directory")?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let text = self.to_jsonc()?;
+        std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((path, text))
     }
 }
 
@@ -238,6 +253,17 @@ pub fn to_hex(color: Color32) -> String {
     }
 }
 
+/// Where a heading starts in the settings window's page of this file. See
+/// `settings::APP_SECTIONS`: a field name and the heading that begins at it.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("bg", "Surfaces"),
+    ("text", "Text"),
+    ("gutter", "The gutter"),
+    ("selection", "The text"),
+    ("error", "What the server said"),
+    ("indent_guide", "Marks in the text"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +279,11 @@ mod tests {
         );
         assert_eq!(parse("nope"), None);
         assert_eq!(parse("#12345"), None);
+    }
+
+    #[test]
+    fn every_section_starts_at_a_color() {
+        super::super::assert_sections(Colors::DOCS, SECTIONS);
     }
 
     /// Every colour is described, nothing twice, nothing that does not exist.

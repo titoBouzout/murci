@@ -1,0 +1,857 @@
+//! The settings window: the four files the editor keeps about itself, as one
+//! page.
+//!
+//! `settings.json` (what the application does), `editor.json` (what the code
+//! is drawn like), `theme.json` (every gap in the interface) and `colors.json`
+//! (every colour of it). One page, because they are one question asked four
+//! ways, with the list down the left saying where you are in it and scrolling
+//! you to the part you meant.
+//!
+//! **Nothing here is a list of settings.** Every row comes out of the `DOCS`
+//! table the file is *written* from — the name, and the one line saying what
+//! it does — and the widget comes out of the value's own type: a bool is a
+//! checkbox, a number is a drag, a colour is the editor's own wheel. So a
+//! preference added tomorrow is a line in that table and appears here with no
+//! code written for it, and the caption it appears under is the caption the
+//! file documents it with. The only tables here are the handful of answers a
+//! type cannot give: which strings are a fixed set of choices, and what a
+//! number's limits are.
+//!
+//! A change is applied the instant it is made — that is the whole point of
+//! previewing — so the editor beside the window is what the setting does.
+//! `AppState::sync_settings` writes it back a moment later like every other
+//! preference the editor changes at runtime, and Cancel puts back the answers
+//! *this window* moved. See `state::settings_page`.
+//!
+//! Cost is what is on screen: the sections whose rectangles the scroll area is
+//! not showing are skipped and their height left as a gap, so a page of a
+//! hundred and sixty rows lays out the dozen you are looking at.
+
+use egui::{Id, RichText};
+use serde_json::Value;
+
+use crate::state::action::Action;
+use crate::state::settings_page::Group;
+use crate::state::AppState;
+
+/// One of the four files, as the page shows it: which struct it is part of,
+/// what it is called, the table it is documented by, and where its headings
+/// start.
+struct File {
+    group: Group,
+    name: &'static str,
+    /// What the file is for, in one line, under its name in the list.
+    about: &'static str,
+    docs: &'static [(&'static str, &'static str)],
+    sections: &'static [(&'static str, &'static str)],
+}
+
+const FILES: &[File] = &[
+    File {
+        group: Group::Settings,
+        name: "settings.json",
+        about: "The application",
+        docs: crate::user::settings::APP_DOCS,
+        sections: crate::user::settings::APP_SECTIONS,
+    },
+    File {
+        group: Group::Settings,
+        name: "editor.json",
+        about: "The code",
+        docs: crate::user::settings::EDITOR_DOCS,
+        sections: crate::user::settings::EDITOR_SECTIONS,
+    },
+    File {
+        group: Group::Theme,
+        name: "theme.json",
+        about: "Every gap in the interface",
+        docs: crate::user::theme::DOCS,
+        sections: crate::user::theme::SECTIONS,
+    },
+    File {
+        group: Group::Colors,
+        name: "colors.json",
+        about: "Every colour of it",
+        docs: crate::user::colors::Colors::DOCS,
+        sections: crate::user::colors::SECTIONS,
+    },
+];
+
+/// The files this page has no widgets for, and would be lying about if it left
+/// them out: what an input means, what a menu holds, what a language server is
+/// asked, what git is run with, and how prose is checked.
+///
+/// Each is a shape rather than a value — a list of bindings, a tree of menu
+/// entries, a map of maps — and a row of checkboxes is not what any of them
+/// wants. So they are named here with a way in, and what opens is the file, in
+/// a window that has tabs.
+const AS_TEXT: &[(&str, crate::keymap::Command)] = &[
+    ("Keyboard shortcuts", crate::keymap::Command::OpenKeymap),
+    ("Mouse bindings", crate::keymap::Command::OpenMousemap),
+    (
+        "The tab menu",
+        crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Tab),
+    ),
+    (
+        "The editor menu",
+        crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Editor),
+    ),
+    (
+        "The file tree menu",
+        crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Tree),
+    ),
+    (
+        "The widget menu",
+        crate::keymap::Command::OpenMenu(crate::user::menus::MenuId::Widget),
+    ),
+    ("The user folder", crate::keymap::Command::OpenUserFolder),
+];
+
+/// What a value is edited with, where its own type does not say.
+///
+/// A `bool` is a checkbox and a number is a drag without anybody deciding; a
+/// *string* is where the type stops answering, because "left" is one of two
+/// and a web search is a sentence. So the only entries here are the strings
+/// that are a fixed set, the two numbers that may be absent, and the one map
+/// nothing but the status bar should be writing.
+enum Kind {
+    Bool,
+    /// A whole number, and a fractional one — the same widget, different steps.
+    Int,
+    Float,
+    /// A line of text, committed as it is typed.
+    Text,
+    /// The same, committed when the field is left: naming a font rebuilds the
+    /// glyph atlas, and doing that once per keystroke would be a rebuild for
+    /// every prefix of the name.
+    TextOnBlur,
+    /// One of a fixed set. The empty caption's value is `null` in the file,
+    /// which is how `display_server` says "whatever the session runs".
+    Choice(&'static [(&'static str, &'static str)]),
+    /// Four numbers: top, right, bottom, left, as `theme.json` writes them.
+    Edges,
+    /// A number that may be absent — `popup_width` is `null` until a popup is
+    /// dragged wider.
+    MaybeFloat,
+    /// A colour, opened with the editor's own wheel.
+    Color,
+    /// Not shown at all: a shape a row cannot hold, set from somewhere the
+    /// user is already pointing at the thing it is about.
+    Skip,
+}
+
+fn kind(group: Group, name: &str, value: &Value) -> Kind {
+    if group == Group::Colors {
+        return Kind::Color;
+    }
+    match name {
+        // Set from the status bar's syntax menu, pointing at the file it is
+        // about — a map of extension to syntax name is a list this page has
+        // nowhere to put and no list of syntaxes to offer.
+        "syntax_by_extension" => Kind::Skip,
+        "sidebar_side" => Kind::Choice(&[("left", "Left"), ("right", "Right")]),
+        "panel" => Kind::Choice(&[("files", "Files"), ("search", "Search")]),
+        "caret_style" => Kind::Choice(&[
+            ("thin", "Thin"),
+            ("line", "Line"),
+            ("block", "Block"),
+            ("underline", "Underline"),
+        ]),
+        "binary_files" => Kind::Choice(&[
+            ("desktop", "Hand it to the desktop"),
+            ("open", "Open it here anyway"),
+            ("refuse", "Refuse"),
+        ]),
+        "display_server" => Kind::Choice(&[
+            ("", "Whatever the session runs"),
+            ("wayland", "Wayland"),
+            ("x11", "X11"),
+        ]),
+        "font" => Kind::TextOnBlur,
+        "popup_width" => Kind::MaybeFloat,
+        _ => match value {
+            Value::Bool(_) => Kind::Bool,
+            Value::Number(n) if n.is_f64() => Kind::Float,
+            Value::Number(_) => Kind::Int,
+            Value::String(_) => Kind::Text,
+            Value::Array(items) if items.len() == 4 => Kind::Edges,
+            // A value with no type to read: nothing sensible to draw, and
+            // drawing something would be inventing an answer.
+            _ => Kind::Skip,
+        },
+    }
+}
+
+/// How far a number may be dragged, where something already says.
+///
+/// The same limits `Settings::clamped` and the drag handles enforce, so the
+/// page cannot offer a number the editor will refuse — one list would have
+/// been better, but a clamp is code and this is data, and the test below is
+/// what keeps them the same shape.
+fn range(name: &str) -> Option<(f64, f64)> {
+    Some(match name {
+        "font_size" => (6.0, 48.0),
+        "tab_width" => (1.0, 16.0),
+        "zoom" => (0.4, 4.0),
+        "caret_blink_ms" => (0.0, 10_000.0),
+        "pointer_hide_ms" => (0.0, 3_600_000.0),
+        "match_scan_limit" => (64.0, 1_000_000.0),
+        "place_lines" => (1.0, 100_000.0),
+        "place_dwell_ms" => (0.0, 3_600_000.0),
+        "scroll_off" => (0.0, 100.0),
+        "sidebar_width" => (140.0, 800.0),
+        "minimap_width" => (30.0, 600.0),
+        "picker_width" => (160.0, 900.0),
+        _ => return None,
+    })
+}
+
+/// The editor's own answers, serialised once for the life of the process:
+/// they are constants, and the page compares every row against them to decide
+/// whether it can be put back.
+fn defaults(group: Group) -> &'static Value {
+    use std::sync::OnceLock;
+    static SETTINGS: OnceLock<Value> = OnceLock::new();
+    static THEME: OnceLock<Value> = OnceLock::new();
+    static COLORS: OnceLock<Value> = OnceLock::new();
+    match group {
+        Group::Settings => SETTINGS.get_or_init(|| {
+            serde_json::to_value(crate::user::settings::Settings::default()).unwrap_or_default()
+        }),
+        Group::Theme => THEME.get_or_init(|| {
+            serde_json::to_value(crate::user::theme::Metrics::default()).unwrap_or_default()
+        }),
+        Group::Colors => COLORS.get_or_init(|| {
+            serde_json::to_value(crate::user::colors::Colors::default()).unwrap_or_default()
+        }),
+    }
+}
+
+/// Where the page keeps what only the page needs: where each heading is, which
+/// one the list is pointing at, and which one was asked for.
+///
+/// In egui's memory rather than in `AppState`, for the reason the colour
+/// wheel's conversion is: it is a fact about a widget on a screen, not about
+/// the editor, and it is worked out by the frame that draws it.
+fn key(win: u64, what: &str) -> Id {
+    Id::new(("settings-page", win, what))
+}
+
+/// Every heading and where it starts, from the last frame that laid the page
+/// out: what the list down the left scrolls to, and what says which section is
+/// on screen.
+type Marks = Vec<(String, f32, f32)>;
+
+pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let theme = state.theme();
+    let metrics = &theme.metrics;
+    let win = state.win().id.0;
+
+    // Escape closes the window, which asks before throwing anything away —
+    // `close_window` is the judge of that, here as everywhere else. Not while
+    // that question is up: Escape is the dialog's own then, and taking it
+    // first would be the window asking itself the same thing again for as
+    // long as the key was pressed.
+    if state.win().dialog.is_none()
+        && ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        actions.push(Action::CloseWindow(state.win().id));
+    }
+
+    // The three buttons, along the bottom, where a page of settings puts them.
+    // Save and Cancel at the trailing edge — the pair is read as one thing —
+    // and Defaults at the other end, away from them, because it is not one of
+    // the two answers to the question "am I done".
+    egui::Panel::bottom(Id::new(("settings-buttons", win)))
+        .frame(
+            egui::Frame::NONE
+                .fill(theme.chrome)
+                .inner_margin(metrics.dialog_padding)
+                .stroke(egui::Stroke::NONE),
+        )
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Defaults")
+                    .on_hover_text(
+                        "Put every setting back to what the editor ships with. Cancel still takes it back.",
+                    )
+                    .clicked()
+                {
+                    actions.push(Action::ResetSettings { group: None });
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new("Save")
+                                .min_size(egui::vec2(metrics.dialog_button_width, 0.0)),
+                        )
+                        .clicked()
+                    {
+                        actions.push(Action::CloseSettings { keep: true });
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("Cancel")
+                                .min_size(egui::vec2(metrics.dialog_button_width, 0.0)),
+                        )
+                        .on_hover_text("Put back everything this window changed")
+                        .clicked()
+                    {
+                        actions.push(Action::CloseSettings { keep: false });
+                    }
+                    // What Save is going to do that the editing did not: the
+                    // two settings that cannot be previewed, and the restart
+                    // they cost. Said here, beside the button that does it,
+                    // rather than in a dialog after the fact.
+                    let pending = state
+                        .win()
+                        .settings
+                        .as_ref()
+                        .is_some_and(|page| !page.pending.is_empty());
+                    if pending {
+                        ui.label(
+                            RichText::new("Save restarts the editor: a window is made with those")
+                                .color(theme.text_dim),
+                        );
+                    }
+                });
+            });
+        });
+
+    // The list. Every heading in the four files, under the file it is in, and
+    // a click on one scrolls the page to it.
+    let marks: Marks = ui.ctx().data(|d| d.get_temp(key(win, "marks"))).unwrap_or_default();
+    let showing: Option<String> = ui.ctx().data(|d| d.get_temp(key(win, "showing")));
+    egui::Panel::left(Id::new(("settings-list", win)))
+        .exact_size(metrics.sidebar_width.clamp(140.0, 800.0))
+        // Fixed, and no rule down its edge: the list has a colour of its own,
+        // which is what divides it from the page — the same argument the
+        // sidebar makes, and the same reason egui's own handle is turned off
+        // rather than left to draw a line nobody asked for.
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(
+            egui::Frame::NONE
+                .fill(theme.sidebar)
+                .inner_margin(metrics.sidebar_padding),
+        )
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            egui::ScrollArea::vertical()
+                .id_salt(("settings-list-scroll", win))
+                .show(ui, |ui| {
+                    // Justified, so a row is the width of the list and the
+                    // one you are in is a band rather than a button the length
+                    // of its own caption — the same shape a menu has, for the
+                    // same reason.
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                    for file in FILES {
+                        ui.add_space(metrics.row_padding.top);
+                        ui.label(RichText::new(file.name).color(theme.text_dim).strong());
+                        ui.label(RichText::new(file.about).color(theme.text_dim).small());
+                        for (field, heading) in file.sections {
+                            let id = section_id(file, field);
+                            let here = showing.as_deref() == Some(id.as_str());
+                            if super::menu::item(
+                                state,
+                                ui,
+                                match here {
+                                    true => super::menu::Mark::Radio(true),
+                                    false => super::menu::Mark::None,
+                                },
+                                heading,
+                            )
+                            .clicked()
+                            {
+                                ui.ctx()
+                                    .data_mut(|d| d.insert_temp(key(win, "wanted"), id.clone()));
+                            }
+                        }
+                    }
+                    ui.add_space(metrics.row_padding.top);
+                    ui.label(RichText::new("Files of their own").color(theme.text_dim).strong());
+                    ui.label(
+                        RichText::new("What an input means, and what is asked of a server")
+                            .color(theme.text_dim)
+                            .small(),
+                    );
+                    for (caption, command) in AS_TEXT {
+                        if super::menu::item(state, ui, super::menu::Mark::None, caption).clicked()
+                        {
+                            actions.extend(command.to_action(state));
+                        }
+                    }
+                    });
+                });
+        });
+
+    egui::CentralPanel::no_frame()
+        .frame(
+            egui::Frame::NONE
+                .fill(theme.bg)
+                .inner_margin(metrics.dialog_padding),
+        )
+        .show(ui, |ui| actions.extend(page(state, ui, win, &marks)));
+
+    // The dialog the close button raises, over the page like anywhere else.
+    actions.extend(super::dialog::ui(state, ui));
+    actions
+}
+
+/// A heading's name, which is what the list scrolls to: the file it is in and
+/// the field it starts at, because two files may well both have a "Sidebar".
+fn section_id(file: &File, field: &str) -> String {
+    format!("{}#{field}", file.name)
+}
+
+/// The page itself: four files, one after the other, each under its headings.
+fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let theme = state.theme();
+    let metrics = &theme.metrics;
+
+    // What the four files say right now. Three serialisations of three small
+    // structs, once per frame in one window — and it is what lets every row be
+    // built from the tables rather than written out by hand.
+    let values = [
+        serde_json::to_value(state.settings()).unwrap_or_default(),
+        serde_json::to_value(state.metrics()).unwrap_or_default(),
+        serde_json::to_value(&state.theme().colors).unwrap_or_default(),
+    ];
+    let live = |group: Group| match group {
+        Group::Settings => &values[0],
+        Group::Theme => &values[1],
+        Group::Colors => &values[2],
+    };
+
+    // Where the list asked to be taken. Resolvable only once the page has been
+    // laid out once — before that nothing knows where anything is — so it
+    // waits in memory rather than being lost.
+    let wanted: Option<String> = ui.ctx().data(|d| d.get_temp(key(win, "wanted")));
+    let offset = wanted
+        .as_ref()
+        .and_then(|id| marks.iter().find(|(name, _, _)| name == id))
+        .map(|(_, top, _)| *top);
+    if offset.is_some() {
+        ui.ctx().data_mut(|d| d.remove_temp::<String>(key(win, "wanted")));
+    }
+
+    let mut area = egui::ScrollArea::vertical().id_salt(("settings-page", win));
+    if let Some(offset) = offset {
+        area = area.vertical_scroll_offset(offset);
+    }
+
+    let mut next: Marks = Vec::new();
+    let mut showing: Option<String> = None;
+    area.show_viewport(ui, |ui, viewport| {
+        ui.set_min_width(ui.available_width());
+        let top = ui.cursor().top();
+        for file in FILES {
+            // Which rows each heading covers: from the field it starts at to
+            // the field the next one starts at. Worked out here rather than
+            // written down, so the sections table stays one line per heading
+            // and cannot fall out of step with the order of the file.
+            for (index, (at, heading)) in file.sections.iter().enumerate() {
+                let start = file.docs.iter().position(|(name, _)| name == at).unwrap_or(0);
+                let end = file
+                    .sections
+                    .get(index + 1)
+                    .and_then(|(next, _)| file.docs.iter().position(|(name, _)| name == next))
+                    .unwrap_or(file.docs.len());
+                let id = section_id(file, at);
+                let y = ui.cursor().top() - top;
+                // Which heading the list points at: the last one that starts
+                // at or above the top of what is on screen.
+                if y <= viewport.top() + 1.0 || showing.is_none() {
+                    showing = Some(id.clone());
+                }
+                // Off screen, and known from the last frame to be: leave the
+                // gap it took and lay out none of it. This is what keeps a
+                // page of a hundred and sixty rows costing the dozen that are
+                // being read.
+                let was = marks
+                    .iter()
+                    .find(|(mark, _, _)| *mark == id)
+                    .map(|(_, _, height)| *height)
+                    .filter(|height| *height > 0.0);
+                if let Some(height) = was
+                    && (y > viewport.bottom() || y + height < viewport.top())
+                {
+                    next.push((id, y, height));
+                    ui.add_space(height);
+                    continue;
+                }
+                next.push((id, y, 0.0));
+                ui.add_space(metrics.dialog_gap * 2.0);
+                ui.label(
+                    RichText::new(*heading)
+                        .strong()
+                        .size(state.ui_font_size() * 1.25)
+                        .color(theme.text),
+                );
+                ui.label(RichText::new(file.name).color(theme.text_dim).small());
+                ui.add_space(metrics.dialog_gap);
+                for (name, doc) in &file.docs[start..end] {
+                    actions.extend(row(state, ui, file, name, doc, live(file.group)));
+                }
+            }
+            // A section's height is where the next one starts, and the last
+            // one's is where the file ends.
+            let end = ui.cursor().top() - top;
+            close_heights(&mut next, end);
+        }
+    });
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(key(win, "marks"), next);
+        if let Some(showing) = showing {
+            d.insert_temp(key(win, "showing"), showing);
+        }
+    });
+    actions
+}
+
+/// Fill in every height that is still zero, from where the section after it
+/// starts — and the last one from where the file ends.
+fn close_heights(marks: &mut Marks, end: f32) {
+    for index in 0..marks.len() {
+        if marks[index].2 > 0.0 {
+            continue;
+        }
+        let next = marks.get(index + 1).map(|(_, y, _)| *y).unwrap_or(end);
+        marks[index].2 = (next - marks[index].1).max(0.0);
+    }
+}
+
+/// One setting: its name, what it is now, and the line saying what it does.
+fn row(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    file: &File,
+    name: &str,
+    doc: &str,
+    values: &Value,
+) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let theme = state.theme();
+    let metrics = &theme.metrics;
+    let Some(value) = values.get(name) else {
+        return actions;
+    };
+    let group = file.group;
+    let kind = kind(group, name, value);
+    if matches!(kind, Kind::Skip) {
+        return actions;
+    }
+    let default = defaults(group).get(name);
+    // The two that cannot be previewed are shown as what Save will make them,
+    // not as what the editor is doing — otherwise the checkbox would spring
+    // back the moment it was clicked.
+    let pending = state
+        .win()
+        .settings
+        .as_ref()
+        .and_then(|page| page.pending.get(name))
+        .cloned();
+    let shown = pending.clone().unwrap_or_else(|| value.clone());
+
+    ui.push_id(("row", file.name, name), |ui| {
+        ui.horizontal(|ui| {
+            // The name the *file* uses, not a prettied version of it: this is
+            // the page for the file, the user hand-edits the same file, and a
+            // caption nothing can be searched for is a caption that has to be
+            // translated back before it is any use.
+            ui.label(RichText::new(name).color(theme.text).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Back to what the editor ships with — only when it is not
+                // that already, so the mark says something wherever it is.
+                if default.is_some_and(|d| *d != shown)
+                    && ui
+                        .add(
+                            egui::Button::new(RichText::new(super::icon::RESET).size(
+                                metrics.icon_size,
+                            ))
+                            .frame(false),
+                        )
+                        .on_hover_text("Back to the default")
+                        .clicked()
+                    && let Some(default) = default
+                {
+                    actions.push(Action::SetSetting {
+                        group,
+                        name: name.to_string(),
+                        value: default.clone(),
+                    });
+                }
+                if let Some(value) = widget(state, ui, &kind, name, &shown) {
+                    actions.push(Action::SetSetting {
+                        group,
+                        name: name.to_string(),
+                        value,
+                    });
+                }
+            });
+        });
+        ui.label(RichText::new(doc).color(theme.text_dim).small());
+        if pending.is_some() {
+            ui.label(
+                RichText::new("Applied when you press Save; the editor restarts")
+                    .color(theme.warning)
+                    .small(),
+            );
+        }
+        ui.add_space(metrics.dialog_gap);
+    });
+    actions
+}
+
+/// The widget for one value, and what it now says when it was moved.
+fn widget(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    kind: &Kind,
+    name: &str,
+    value: &Value,
+) -> Option<Value> {
+    match kind {
+        Kind::Bool => {
+            let mut on = value.as_bool().unwrap_or(false);
+            ui.checkbox(&mut on, "")
+                .changed()
+                .then_some(Value::Bool(on))
+        }
+        Kind::Int => {
+            let mut number = value.as_f64().unwrap_or(0.0);
+            let (min, max) = range(name).unwrap_or((0.0, u32::MAX as f64));
+            let response = ui.add(
+                egui::DragValue::new(&mut number)
+                    .speed(1.0)
+                    .range(min..=max)
+                    .max_decimals(0),
+            );
+            response
+                .changed()
+                .then(|| Value::from(number.round() as i64))
+        }
+        Kind::Float => {
+            let mut number = value.as_f64().unwrap_or(0.0);
+            let (min, max) = range(name).unwrap_or((0.0, 4000.0));
+            // A step that suits the size of the thing: a scale of 0.85 and a
+            // width of 800 are both numbers, and one speed for both would make
+            // one of them impossible to land on.
+            let speed = match number.abs() < 5.0 {
+                true => 0.01,
+                false => 0.25,
+            };
+            ui.add(egui::DragValue::new(&mut number).speed(speed).range(min..=max))
+                .changed()
+                .then(|| Value::from(number))
+        }
+        Kind::Text => {
+            let mut text = value.as_str().unwrap_or_default().to_string();
+            ui.add(egui::TextEdit::singleline(&mut text).desired_width(240.0))
+                .changed()
+                .then_some(Value::String(text))
+        }
+        Kind::TextOnBlur => {
+            // Held in egui's memory while it is being typed in, and handed
+            // over when the field is left or Enter is pressed: this is the one
+            // setting whose every keystroke would cost a font atlas.
+            let id = ui.id().with("blur");
+            let live = value.as_str().unwrap_or_default().to_string();
+            let mut text: String = ui
+                .ctx()
+                .data(|d| d.get_temp::<String>(id))
+                .unwrap_or_else(|| live.clone());
+            let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(240.0));
+            if !response.has_focus() && !response.gained_focus() {
+                // Not being typed in: what the file says is what it shows, so
+                // a change from anywhere else is not sitting behind a stale
+                // buffer.
+                ui.ctx().data_mut(|d| d.remove_temp::<String>(id));
+                return None;
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(id, text.clone()));
+            let done = response.lost_focus()
+                || ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
+            (done && text != live).then_some(Value::String(text))
+        }
+        Kind::Choice(options) => {
+            let now = match value {
+                Value::String(text) => text.as_str(),
+                // `null` is the empty choice: "whatever the session runs".
+                _ => "",
+            };
+            let caption = options
+                .iter()
+                .find(|(value, _)| *value == now)
+                .map(|(_, caption)| *caption)
+                .unwrap_or(now);
+            let mut picked = None;
+            egui::ComboBox::from_id_salt(ui.id().with("choice"))
+                .selected_text(caption)
+                .show_ui(ui, |ui| {
+                    for (value, caption) in *options {
+                        if ui.selectable_label(*value == now, *caption).clicked() {
+                            picked = Some(match value.is_empty() {
+                                true => Value::Null,
+                                false => Value::String((*value).to_string()),
+                            });
+                        }
+                    }
+                });
+            picked
+        }
+        Kind::Edges => {
+            let mut edges: Vec<f64> = value
+                .as_array()
+                .map(|items| items.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect())
+                .unwrap_or_else(|| vec![0.0; 4]);
+            let mut changed = false;
+            // The order `theme.json` writes them in, which is the order CSS
+            // writes them in, labelled so nobody has to remember which is
+            // which.
+            for (index, side) in ["T", "R", "B", "L"].iter().enumerate() {
+                ui.label(RichText::new(*side).color(state.theme().text_dim).small());
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut edges[index])
+                            .speed(0.25)
+                            .range(0.0..=400.0),
+                    )
+                    .changed();
+            }
+            changed.then(|| Value::from(edges))
+        }
+        Kind::MaybeFloat => {
+            let mut set = value.is_number();
+            let mut number = value.as_f64().unwrap_or(0.0);
+            let mut changed = false;
+            if set {
+                changed |= ui
+                    .add(egui::DragValue::new(&mut number).speed(1.0).range(0.0..=4000.0))
+                    .changed();
+            }
+            if ui
+                .checkbox(&mut set, "")
+                .on_hover_text("Off leaves it unset")
+                .changed()
+            {
+                return Some(match set {
+                    true => Value::from(number.max(1.0)),
+                    false => Value::Null,
+                });
+            }
+            changed.then(|| Value::from(number))
+        }
+        Kind::Color => color(state, ui, value),
+        Kind::Skip => None,
+    }
+}
+
+/// A colour: the swatch, and the editor's own wheel under it.
+///
+/// The same wheel that hangs under a colour in a document — one picker in the
+/// editor, not two — opened from the swatch and closed by clicking away from
+/// it. What it hands back is written straight into the interface, so the
+/// window around it changes colour while the hand is still on the square.
+fn color(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
+    let rgba = value
+        .as_str()
+        .and_then(crate::user::colors::parse)
+        .unwrap_or(egui::Color32::BLACK)
+        .to_srgba_unmultiplied();
+    let metrics = &state.theme().metrics;
+    let height = state.ui_font_size() * 1.4;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(height * 3.0, height),
+        egui::Sense::click(),
+    );
+    let color = egui::Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]);
+    let rounding = metrics.rounding(metrics.row_rounding);
+    ui.painter().rect_filled(rect, rounding, color);
+    ui.painter().rect_stroke(
+        rect,
+        rounding,
+        egui::Stroke::new(metrics.border, state.theme().border),
+        egui::StrokeKind::Inside,
+    );
+    let mut picked = None;
+    egui::Popup::from_toggle_button_response(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let width = metrics.picker_width;
+            ui.set_max_width(width);
+            picked = super::color::wheel(state, ui, ui.id().with("wheel"), width, rgba);
+        });
+    picked.map(|rgba| {
+        Value::String(crate::user::colors::to_hex(
+            egui::Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every setting in the four files is either drawn or deliberately left
+    /// out — and the ones left out are named here, so a preference added
+    /// tomorrow cannot go missing from the page by accident.
+    #[test]
+    fn every_setting_is_on_the_page_or_named_as_not() {
+        let values = [
+            serde_json::to_value(crate::user::settings::Settings::default()).unwrap(),
+            serde_json::to_value(crate::user::theme::Metrics::default()).unwrap(),
+            serde_json::to_value(crate::user::colors::Colors::default()).unwrap(),
+        ];
+        let mut skipped = Vec::new();
+        for file in FILES {
+            let values = match file.group {
+                Group::Settings => &values[0],
+                Group::Theme => &values[1],
+                Group::Colors => &values[2],
+            };
+            for (name, _) in file.docs {
+                let value = values.get(name).unwrap_or_else(|| {
+                    panic!("`{name}` is documented in {} but is not a field", file.name)
+                });
+                if matches!(kind(file.group, name, value), Kind::Skip) {
+                    skipped.push(*name);
+                }
+            }
+        }
+        assert_eq!(skipped, vec!["syntax_by_extension"]);
+    }
+
+    /// A number's limits here are the limits the editor enforces. The page
+    /// offering a value that is clamped away the moment it is applied is a
+    /// drag that snaps back under the hand.
+    #[test]
+    fn the_ranges_are_the_editors() {
+        use crate::user::settings::Settings;
+        let defaults = serde_json::to_value(Settings::default()).unwrap();
+        for name in ["font_size", "tab_width", "zoom", "scroll_off", "place_lines"] {
+            let (min, max) = range(name).unwrap();
+            assert!(min <= max);
+            let mut over = defaults.clone();
+            // Past the ceiling, in whatever kind of number the field holds: a
+            // whole number field will not take 32.0.
+            over[name] = match defaults[name].is_f64() {
+                true => serde_json::json!(max * 2.0),
+                false => serde_json::json!(max as i64 * 2),
+            };
+            let clamped =
+                serde_json::to_value(serde_json::from_value::<Settings>(over).unwrap().clamped())
+                    .unwrap();
+            assert_eq!(
+                clamped[name].as_f64().unwrap(),
+                max,
+                "`{name}` is clamped somewhere other than this page says"
+            );
+        }
+    }
+}

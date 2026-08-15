@@ -125,6 +125,39 @@ pub enum Action {
     ToggleWordWrap,
     /// Re-read settings, keymap, mousemap and menus from the user folder.
     ReloadSettings,
+    /// Show the settings window — one of it, raised if it is already up. A
+    /// window with no tabs, no sidebar and no status line: the four files the
+    /// editor keeps about itself, laid out as a page.
+    OpenSettings,
+    /// One setting moved from the settings window: the file it is in, its name
+    /// in that file, and what it now says. Applied to the editor at once —
+    /// that is the preview — and remembered as this window's doing, so Cancel
+    /// knows which answers are its to put back.
+    ///
+    /// A `Value` rather than a variant per setting because the page is built
+    /// from the same tables the files are written from: one arm here is what
+    /// keeps a new preference from needing a second one.
+    SetSetting {
+        group: crate::state::settings_page::Group,
+        name: String,
+        value: serde_json::Value,
+    },
+    /// Put everything in one of the four files — or in all of them — back to
+    /// what the editor ships with, from the settings window.
+    ///
+    /// One action rather than one `SetSetting` per field: it is a hundred and
+    /// sixty answers, every one of them marked as this window's doing so that
+    /// Cancel still takes the whole thing back. `group` is `None` for the
+    /// Defaults button at the bottom of the page, which means all of them.
+    ResetSettings {
+        group: Option<crate::state::settings_page::Group>,
+    },
+    /// The settings window is finished with: `keep` is Save, which applies the
+    /// two settings that could not be previewed and leaves everything else
+    /// where it is, and `!keep` is Cancel, which puts back every answer this
+    /// window moved. Either way the window closes.
+    CloseSettings { keep: bool },
+
 
     // ---- the command palette ---------------------------------------------
     /// Show the palette over this window, asking whichever question the kind

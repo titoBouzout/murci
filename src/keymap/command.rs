@@ -484,7 +484,13 @@ pub enum Command {
     /// commands. Not a setting to type by hand — the point of a switcher is
     /// seeing the names you have.
     SyntaxColors,
-    /// Open `settings.json`: how the application behaves.
+    /// The settings window: the four files the editor keeps about itself —
+    /// what it does, how it is laid out, what it is drawn in — as one page of
+    /// checkboxes, numbers and colours. A window of its own, with no tabs and
+    /// no sidebar, because it is about the program rather than about a file.
+    Settings,
+    /// Open `settings.json`: how the application behaves. The file, as text —
+    /// `Settings` is the same answers with widgets on them.
     OpenSettings,
     /// Open `editor.json`: how the code is drawn and what typing in it does.
     /// A file of its own because it is the half a person tunes while they are
@@ -492,9 +498,9 @@ pub enum Command {
     OpenEditorSettings,
     /// Open `theme.json`: every padding and margin in the interface.
     OpenTheme,
-    /// Open `colors.json`: what the interface is drawn in. Every entry in it
-    /// is commented out to begin with, because what it does not pin comes
-    /// from the syntax colours instead.
+    /// Open `colors.json`: what the interface is drawn in, every colour of it
+    /// listed under the line that says what it paints. The settings window
+    /// picks them with a wheel; this is the same answers as text.
     OpenColors,
     OpenKeymap,
     OpenMousemap,
@@ -879,6 +885,7 @@ impl Command {
                 "Open This Extension As…".into(),
                 Command::PinSyntaxPalette,
             ),
+            ("Settings…".into(), Command::Settings),
             ("Edit Settings…".into(), Command::OpenSettings),
             ("Edit Editor Settings…".into(), Command::OpenEditorSettings),
             ("Edit Theme…".into(), Command::OpenTheme),
@@ -1362,6 +1369,7 @@ impl Command {
                 "widget" | "popup" | "tooltip" => MenuId::Widget,
                 other => return Err(format!("unknown menu `{other}`")),
             }),
+            "settings" | "preferences" | "settings_window" => Command::Settings,
             "open_user_folder" => Command::OpenUserFolder,
             "reload_keymap" | "reload_settings" => Command::ReloadSettings,
             "restore_default_config" | "restore_defaults" | "reset_settings" => {
@@ -2178,6 +2186,7 @@ impl Command {
             }
 
             Command::Acknowledgements => Action::Acknowledgements,
+            Command::Settings => Action::OpenSettings,
             Command::OpenSettings => Action::OpenUserFile(crate::user::SETTINGS),
             Command::OpenEditorSettings => Action::OpenUserFile(crate::user::EDITOR),
             Command::OpenTheme => Action::OpenUserFile(crate::user::THEME),
@@ -2274,6 +2283,8 @@ mod tests {
     fn the_settings_files_are_all_reachable_by_name() {
         let nothing = serde_json::Value::Null;
         for (name, expected) in [
+            ("settings", Command::Settings),
+            ("preferences", Command::Settings),
             ("open_settings", Command::OpenSettings),
             ("open_editor_settings", Command::OpenEditorSettings),
             ("open_theme", Command::OpenTheme),

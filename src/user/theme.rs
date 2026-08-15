@@ -740,9 +740,35 @@ pub const DOCS: &[(&str, &str)] = &[
     ("color_swatch_height", "How tall the bar of colour under a hex or rgb value is, in points. It is drawn under the text rather than beside it, so it costs no columns and moves nothing."),
 ];
 
+/// Where a heading starts in the settings window's page of this file. See
+/// `settings::APP_SECTIONS`: a field name and the heading that begins at it,
+/// never a second list of what each section holds.
+pub const SECTIONS: &[(&str, &str)] = &[
+    ("rounded_corners", "The shell"),
+    ("tabbar_height", "Tabs"),
+    ("icon_button", "Icon buttons"),
+    ("sidebar_width", "Sidebar"),
+    ("statusbar_height", "Status line"),
+    ("editor_padding", "The editor"),
+    ("scrollbar_width", "Scrollbar and minimap"),
+    ("popup_rounding", "Popups"),
+    ("palette_width", "Command palette"),
+    ("completion_rows", "Completion list"),
+    ("menu_item_padding", "Menus"),
+    ("tooltip_padding", "Tooltips"),
+    ("dialog_width", "Dialogs"),
+    ("report_width", "Spelling report"),
+    ("picker_width", "Colour picker"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_section_starts_at_a_metric() {
+        super::super::assert_sections(DOCS, SECTIONS);
+    }
 
     #[test]
     fn every_metric_is_documented() {

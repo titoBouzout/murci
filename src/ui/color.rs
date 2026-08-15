@@ -29,15 +29,8 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
     // leave of the width, and it is as tall as it is wide. So one number —
     // `picker_width`, which is what the edge drags — is the whole size of the
     // thing, and there is no second one to disagree with it.
-    let gap = metrics.report_gap;
-    // Wide enough to put a thumb on: the bars follow the chrome's text size
-    // like everything else here, half again as wide as a caption is tall, and
-    // the swatch beside them is wider still because it is the thing being read
-    // rather than dragged.
-    let bar = state.ui_font_size() * 1.4;
-    let swatch_w = bar * 1.5;
     let pad = metrics.report_padding;
-    let square = (width - swatch_w - bar * 2.0 - gap * 3.0 - pad.horizontal()).max(bar * 4.0);
+    let square = columns(state, width - pad.horizontal()).2;
     let height = square + pad.vertical();
 
     // Under the value, or above it when there is more room up there — the same
@@ -71,8 +64,6 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
     // *conversion* is what is remembered, under the colour it is a conversion
     // of: it stands while the document still says that colour, and a value
     // that arrives from anywhere else is converted afresh.
-    let mut hsv = remembered(ui, pick);
-
     let response = egui::Area::new(egui::Id::new(("picker", pick.view)))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
@@ -96,50 +87,9 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
                     // the alpha a reach away at the bottom; beside each other
                     // the whole thing is one glance and one short drag between
                     // any two of its parts.
-                    let mut changed = false;
-                    let mut ring = egui::Shape::Noop;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        // What the document says, at the height of everything
-                        // else: no text under the box saying it again — the
-                        // value is in the file, three lines away, spelled the
-                        // way the file spells it.
-                        swatch(ui, egui::Vec2::new(swatch_w, square), hsv);
-                        let (moved, mark) = square_sv(ui, egui::Vec2::splat(square), &mut hsv);
-                        changed |= moved;
-                        ring = mark;
-                        changed |= bar_1d(ui, egui::Vec2::new(bar, square), &mut hsv.h, |t| {
-                            egui::ecolor::HsvaGamma {
-                                h: t,
-                                s: 1.0,
-                                v: 1.0,
-                                a: 1.0,
-                            }
-                            .into()
-                        });
-                        // Alpha is offered because CSS has it in every notation
-                        // here, and a value that had none simply grows one the
-                        // moment it stops being opaque — `rgb(…)` becomes
-                        // `rgba(…)`, `#abc` becomes `#aabbccdd`.
-                        let opaque = egui::ecolor::HsvaGamma { a: 1.0, ..hsv };
-                        changed |= bar_1d(ui, egui::Vec2::new(bar, square), &mut hsv.a, |t| {
-                            egui::ecolor::HsvaGamma { a: t, ..opaque }.into()
-                        });
-                    });
-                    // The ring on the square, after the columns beside it: it
-                    // is drawn a little wider than the colour it marks, so at
-                    // the right-hand edge it laps over the hue bar — and what
-                    // is painted last is what is on top. Anywhere else this is
-                    // the same shape in the same place.
-                    ui.painter().add(ring);
-                    if changed {
-                        let color = egui::Color32::from(hsv);
-                        let rgba = color.to_srgba_unmultiplied();
-                        // Remembered against the colour it produced, so the
-                        // next frame — which sees that colour in the document —
-                        // picks this conversion up rather than making its own.
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(memory(pick), (rgba, hsv)));
+                    if let Some(rgba) =
+                        wheel(state, ui, memory(pick), width - pad.horizontal(), pick.rgba)
+                    {
                         actions.push(Action::ColorPicked { rgba });
                     }
                 });
@@ -223,25 +173,104 @@ fn grip(ui: &egui::Ui, width: f32, size: f32) -> Vec<Action> {
     actions
 }
 
+/// What the four columns come to inside a box `width` wide: the swatch, one
+/// bar, the square, and the gap between them. Worked out before the box is
+/// placed, because the square is what says how tall it is — so one number is
+/// the whole size of the thing and there is no second one to disagree.
+pub fn columns(state: &AppState, width: f32) -> (f32, f32, f32, f32) {
+    let gap = state.theme().metrics.report_gap;
+    // Wide enough to put a thumb on: the bars follow the chrome's text size
+    // like everything else here, half again as wide as a caption is tall, and
+    // the swatch beside them is wider still because it is the thing being read
+    // rather than dragged.
+    let bar = state.ui_font_size() * 1.4;
+    let swatch_w = bar * 1.5;
+    let square = (width - swatch_w - bar * 2.0 - gap * 3.0).max(bar * 4.0);
+    (swatch_w, bar, square, gap)
+}
+
+/// The wheel itself: a swatch, the saturation-and-value square, and the hue
+/// and alpha bars beside it. `Some` on the frame it was dragged, with the
+/// colour it now says.
+///
+/// Split from the box around it so there is one colour picker in the editor
+/// and not two that drift apart: this is what hangs under a value in a
+/// document, and what a swatch in the settings window opens. `key` is where
+/// its conversion to HSV is kept, and is the caller's because the two are
+/// asking about different things.
+pub fn wheel(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    key: egui::Id,
+    width: f32,
+    rgba: [u8; 4],
+) -> Option<[u8; 4]> {
+    // In HSV, because that is what a wheel is: the picked colour is the one
+    // thing the caller holds, and going back and forth through it loses the
+    // hue of a colour with no saturation left — black is every hue at once, so
+    // dragging the value to nothing and back would come up red. The
+    // *conversion* is what is remembered, under the colour it is a conversion
+    // of: it stands while the caller still says that colour, and a value that
+    // arrives from anywhere else is converted afresh.
+    let mut hsv = remembered(ui, key, rgba);
+    let (swatch_w, bar, square, gap) = columns(state, width);
+    let mut changed = false;
+    let mut ring = egui::Shape::Noop;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        // What it is now, at the height of everything else: no text under the
+        // box saying it again — the value is where it lives, spelled the way
+        // that place spells it.
+        swatch(ui, egui::Vec2::new(swatch_w, square), hsv);
+        let (moved, mark) = square_sv(ui, egui::Vec2::splat(square), &mut hsv);
+        changed |= moved;
+        ring = mark;
+        changed |= bar_1d(ui, egui::Vec2::new(bar, square), &mut hsv.h, |t| {
+            egui::ecolor::HsvaGamma { h: t, s: 1.0, v: 1.0, a: 1.0 }.into()
+        });
+        // Alpha is offered because CSS has it in every notation here, and a
+        // value that had none simply grows one the moment it stops being
+        // opaque — `rgb(…)` becomes `rgba(…)`, `#abc` becomes `#aabbccdd`.
+        let opaque = egui::ecolor::HsvaGamma { a: 1.0, ..hsv };
+        changed |= bar_1d(ui, egui::Vec2::new(bar, square), &mut hsv.a, |t| {
+            egui::ecolor::HsvaGamma { a: t, ..opaque }.into()
+        });
+    });
+    // The ring on the square, after the columns beside it: it is drawn a
+    // little wider than the colour it marks, so at the right-hand edge it laps
+    // over the hue bar — and what is painted last is what is on top. Anywhere
+    // else this is the same shape in the same place.
+    ui.painter().add(ring);
+    if !changed {
+        return None;
+    }
+    let picked = egui::Color32::from(hsv).to_srgba_unmultiplied();
+    // Remembered against the colour it produced, so the next frame — which
+    // sees that colour where it came from — picks this conversion up rather
+    // than making its own.
+    ui.ctx().data_mut(|d| d.insert_temp(key, (picked, hsv)));
+    Some(picked)
+}
+
 /// Where this picker's conversion to HSV is kept, and what it is about.
 fn memory(pick: &ColorPick) -> egui::Id {
     egui::Id::new(("picker_hsv", pick.view))
 }
 
-/// The colour the document holds, as hue, saturation and value.
+/// The colour in hand, as hue, saturation and value.
 ///
 /// The stored conversion when it is still a conversion *of this colour*, and a
 /// fresh one otherwise. That is the whole of what the slot is for: two
 /// different HSV triples say `#000000`, and the one the user has been dragging
 /// is the one that keeps the wheel where they left it.
-fn remembered(ui: &egui::Ui, pick: &ColorPick) -> egui::ecolor::HsvaGamma {
+fn remembered(ui: &egui::Ui, key: egui::Id, rgba: [u8; 4]) -> egui::ecolor::HsvaGamma {
     let kept = ui
         .ctx()
-        .data(|d| d.get_temp::<([u8; 4], egui::ecolor::HsvaGamma)>(memory(pick)))
-        .filter(|(rgba, _)| *rgba == pick.rgba)
+        .data(|d| d.get_temp::<([u8; 4], egui::ecolor::HsvaGamma)>(key))
+        .filter(|(kept, _)| *kept == rgba)
         .map(|(_, hsv)| hsv);
     kept.unwrap_or_else(|| {
-        let [r, g, b, a] = pick.rgba;
+        let [r, g, b, a] = rgba;
         egui::Color32::from_rgba_unmultiplied(r, g, b, a).into()
     })
 }

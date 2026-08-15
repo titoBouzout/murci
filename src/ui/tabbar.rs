@@ -137,11 +137,18 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             Vec2::new(BUTTON_W, h),
         )
     };
-    let folders = Some(at(if window_buttons { 3.0 } else { 0.0 }));
+    // The gear sits beside the folder list, one place further from the corner:
+    // the two of them are what this bar carries about the *program* rather
+    // than about the document, and the window's own three buttons stay in the
+    // corner where a title bar would have put them.
+    let corner_first = if window_buttons { 3.0 } else { 0.0 };
+    let settings = Some(at(corner_first + 1.0));
+    let folders = Some(at(corner_first));
     let corner = window_buttons.then(|| [at(2.0), at(1.0), at(0.0)]);
     // Where the row of tabs has to stop. The tabs never claim the blank the
     // grip needs, so a bar full of tabs is still a window you can move.
-    let tail = folders
+    let tail = settings
+        .or(folders)
         .or(corner.map(|buttons| buttons[0]))
         .map_or(full.right(), |first| first.left());
     let strip = Rect::from_min_max(
@@ -618,6 +625,22 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     // here that is about the *program* rather than about this document, so it
     // travels with the window's buttons — to the sidebar's strip when the
     // sidebar is holding the corner, and to this bar's end when it is not.
+    // The settings window, ahead of the folder list: the same click wherever
+    // the corner is, and a command like everything else — so the chord, the
+    // palette and this button are one thing.
+    if let Some(rect) = settings
+        && super::button::icon_at(
+            state,
+            ui,
+            rect,
+            ui.id().with("tabbar_settings"),
+            super::icon::SETTINGS,
+            "Settings",
+        )
+        .clicked()
+    {
+        actions.extend(crate::keymap::Command::Settings.to_action(state));
+    }
     if let Some(rect) = folders {
         super::button::icon_menu_at(
             state,

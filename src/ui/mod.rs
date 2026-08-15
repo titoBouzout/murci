@@ -8,6 +8,7 @@ pub mod menu;
 pub mod palette;
 pub mod popup;
 pub mod report;
+pub mod settings;
 pub mod sidebar;
 pub mod statusbar;
 pub mod tabbar;
@@ -150,6 +151,15 @@ pub fn shadow_x(painter: &egui::Painter, edge: f32, width: f32, y: egui::Rangef)
 /// window's number, because egui keys panel sizes by id and two windows both
 /// calling their sidebar "sidebar" would share one width.
 pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
+    // The settings window is a page about the editor, not a place you work: no
+    // tabs, no sidebar, no status line, and no chords either — every command
+    // there is about a document or about the window's own tabs, and Ctrl+N in
+    // a window with no tab bar would open a file where nothing could show it.
+    // What it does answer is Escape and its own three buttons.
+    if state.win().settings.is_some() {
+        return settings::ui(state, ui);
+    }
+
     // A modal is modal: while one is up nothing else in the window can be
     // reached, so the chords are not dispatched and the drop is not taken.
     // `egui::Modal` stops the pointer; this is what stops the keyboard.

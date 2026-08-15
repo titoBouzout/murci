@@ -712,9 +712,29 @@ pub fn needs_restart(was: &Settings, now: &Settings) -> bool {
     was.window_decorations != now.window_decorations || was.display_server != now.display_server
 }
 
+/// Whether this setting is one of the two that cannot be changed in a running
+/// editor, by the name it goes by in the file.
+///
+/// The same two `needs_restart` compares, said the other way round: it asks
+/// "did anything that matters move", and the settings window has to know
+/// *before* it moves anything, because previewing one of these would restart
+/// the editor out from under the window doing the previewing.
+pub fn restart_field(name: &str) -> bool {
+    matches!(name, "window_decorations" | "display_server")
+}
+
+
 #[cfg(test)]
 mod doc_tests {
     use super::*;
+
+    /// And every heading in the settings window starts at a setting that is
+    /// still there, in the order the file lists them.
+    #[test]
+    fn every_section_starts_at_a_setting() {
+        super::super::assert_sections(APP_DOCS, APP_SECTIONS);
+        super::super::assert_sections(EDITOR_DOCS, EDITOR_SECTIONS);
+    }
 
     /// Every setting is described exactly once, in exactly one of the two
     /// files, and nothing is described that no longer exists. A preference
@@ -845,3 +865,43 @@ mod tests {
         assert_eq!(settings.font_size, 6.0);
     }
 }
+
+/// Where a heading starts, for the one place that shows these files as a page
+/// rather than as text: the settings window's list down the left.
+///
+/// A field name and the heading that begins *at* it — never a second list of
+/// what is in each section, which would be every field written down twice and
+/// two lists that disagree the first time one is edited. The order of the page
+/// is the order of the table above it, which is the order of the file, so
+/// there is one answer to "what comes after what" and moving an entry moves it
+/// everywhere.
+///
+/// A test checks each marker names a field that exists and that the first
+/// field of the file starts a section, so nothing can end up above the first
+/// heading with nowhere to be listed.
+pub const APP_SECTIONS: &[(&str, &str)] = &[
+    ("zoom", "Interface"),
+    ("sidebar_side", "Sidebar"),
+    ("smooth_scrolling", "Input"),
+    ("web_search", "The desktop"),
+    ("window_decorations", "The window"),
+];
+
+/// The same for the file about the code. More sections, because it is the
+/// longer file and the questions in it are further apart: what the text is
+/// drawn with is not what a bracket does.
+pub const EDITOR_SECTIONS: &[(&str, &str)] = &[
+    ("font_size", "Text"),
+    ("word_wrap", "What a view draws"),
+    ("syntax_colors", "Colour scheme"),
+    ("scroll_past_end", "Scrolling"),
+    ("caret_blink_ms", "The caret"),
+    ("popup_current_line", "Popups"),
+    ("auto_close_tags", "Typing"),
+    ("color_preview", "Colour swatches"),
+    ("word_separators", "Words"),
+    ("bracket_match", "Brackets and tags"),
+    ("place_lines", "Places"),
+    ("trim_trailing_whitespace_on_save", "Saving"),
+    ("syntax_by_extension", "Syntax"),
+];

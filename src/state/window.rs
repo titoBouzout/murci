@@ -173,6 +173,17 @@ pub struct Window {
     /// started the moment the user moved it. Set once, when the window is
     /// restored, and never again — `geometry` above is the live one.
     pub placed: Option<crate::user::session::Geometry>,
+    /// What this window is: `None` is a window you work in — tabs, a sidebar,
+    /// a status line — and `Some` is the settings window, which has none of
+    /// those and shows the four files as a page instead.
+    ///
+    /// Here rather than in `AppState` because it is what this window is
+    /// *showing*, which is the one thing a window owns (the eighth rule). What
+    /// it holds is the snapshot Cancel puts back and nothing else: the values
+    /// being edited are the editor's, in `settings`, `theme` and `colors`,
+    /// where every other window reads them from — which is what makes a
+    /// change in here visible everywhere the moment it is made.
+    pub settings: Option<crate::state::settings_page::SettingsPage>,
     /// How far the tab strip is scrolled, in points.
     ///
     /// Only ever non-zero once the tabs have shrunk as far as they may and
@@ -210,6 +221,7 @@ impl Window {
             jumps: Trail::default(),
             geometry: Default::default(),
             placed: None,
+            settings: None,
             tab_scroll: 0.0,
         }
     }

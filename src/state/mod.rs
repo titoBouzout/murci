@@ -11,6 +11,7 @@ pub mod jumps;
 pub mod palette;
 pub mod paths;
 pub mod popup;
+pub mod settings_page;
 pub mod window;
 pub mod tab;
 
@@ -52,6 +53,7 @@ use history::{Carets, Transaction};
 use filetree::{FileTree, SearchState, SelectMode};
 use jumps::JUMP_LINES;
 use popup::{Job, Popup, PopupKind};
+use settings_page::Group as SettingsGroup;
 use window::{Pane, Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 use filetree::Place;
@@ -473,6 +475,11 @@ pub struct AppState {
     metrics_known: crate::user::theme::Metrics,
     /// When the geometry last moved away from that, if it has.
     metrics_touched: Option<std::time::Instant>,
+    /// And the same pair for `colors.json`, which the settings window picks
+    /// colours in. Its own clock, like the two above: choosing a colour is not
+    /// a reason to rewrite the preferences beside it.
+    colors_known: crate::user::colors::Colors,
+    colors_touched: Option<std::time::Instant>,
     /// Files that changed on disk while the buffer held unsaved work, and
     /// which the user has already been asked about. A watcher reports a save
     /// by another program as a burst of events, and asking the same question
@@ -694,6 +701,8 @@ impl Default for AppState {
             settings_touched: None,
             metrics_known: crate::user::theme::Metrics::default(),
             metrics_touched: None,
+            colors_known: crate::user::colors::Colors::default(),
+            colors_touched: None,
             conflicts: HashSet::new(),
             cut: Vec::new(),
             paste_indent: None,
@@ -1504,6 +1513,10 @@ impl AppState {
                 // the user folder is armed.
                 self.sync_user_watches(w);
             }
+            Action::OpenSettings => self.open_settings(),
+            Action::SetSetting { group, name, value } => self.set_setting(group, name, value),
+            Action::ResetSettings { group } => self.reset_settings(group),
+            Action::CloseSettings { keep } => self.close_settings(keep, w),
             Action::FoldersChanged(folders) => self.folders = folders,
             Action::RememberFolder(folder) => {
                 // Already in the list is the common case — every folder opened
@@ -1780,7 +1793,18 @@ impl AppState {
                 // message would be the last word about something else.
                 self.set_status(format!("restored defaults in {}", dir.display()));
             }
-            Action::AddTreeRoot(path) => self.add_tree_root(path, true, true, w),
+            Action::AddTreeRoot(path) => {
+                // Into a window that has a sidebar to show it in: the settings
+                // window has none, and the user folder is reachable from the
+                // page in it.
+                if self.win().settings.is_some()
+                    && let Some(to) = self.work_window()
+                {
+                    self.window = to;
+                    self.should_raise = Some(to);
+                }
+                self.add_tree_root(path, true, true, w)
+            }
             Action::RemoveTreeRoot(path) => {
                 if !self.tree_mut().remove_root(&path) {
                     return;
@@ -4435,10 +4459,26 @@ impl AppState {
         errors.extend(scheme_errors);
         let mut colors = crate::user::colors::Colors::default();
         colors.with(&rules);
+        // The file has just spoken, so the baseline is what it said and the
+        // clock stops: a read must not come back round as a write, or a
+        // hand-edited `colors.json` would be rewritten in our own order a
+        // moment after the user saved it (the sixth rule).
+        self.colors_known = colors.clone();
+        self.colors_touched = None;
         self.theme.colors = colors;
         self.syntax = syntax;
         self.theme_errors = errors;
         self.repaint_highlights();
+    }
+
+    /// What the parts egui draws for itself — menus, tooltips, the shadow
+    /// under a popup — were last dressed from: the scheme code is coloured
+    /// with, and the revision the interface's own colours and geometry were
+    /// read (or edited) at. Two numbers rather than one because they move for
+    /// different reasons: picking a scheme changes the first, and picking a
+    /// colour in the settings window changes the second.
+    pub fn style_key(&self) -> (u64, u64) {
+        (self.syntax.key, self.theme_rev)
     }
 
     /// Put back the scheme the settings name.
@@ -4578,6 +4618,13 @@ impl AppState {
             self.metrics_known = self.theme.metrics.clone();
             self.metrics_touched = Some(std::time::Instant::now());
         }
+        // And the colours, which the settings window drags a wheel through:
+        // the same shape again, so a hue being dragged is one write when the
+        // hand stops rather than one per frame.
+        if self.theme.colors != self.colors_known {
+            self.colors_known = self.theme.colors.clone();
+            self.colors_touched = Some(std::time::Instant::now());
+        }
         // A zoom is a stream of steps and a drag on the sidebar is a stream of
         // widths; one write per frame each would be both files rewritten sixty
         // times a second. What is returned is whichever write is due first, so
@@ -4596,11 +4643,28 @@ impl AppState {
             self.metrics_touched = None;
             self.save_metrics(w);
         }
-        match (settings_left, metrics_left) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (left, None) => left,
-            (None, left) => left,
+        let colors_left = self
+            .colors_touched
+            .and_then(|at| SETTINGS_SETTLE.checked_sub(at.elapsed()));
+        if self.colors_touched.is_some() && colors_left.is_none() {
+            self.colors_touched = None;
+            self.save_colors(w);
         }
+        [settings_left, metrics_left, colors_left]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// What `sync_settings` has not got round to writing yet: the geometry and
+    /// the colours, each with its own clock and half a second to settle.
+    ///
+    /// Asked on the way out, where there is no next frame for the clock to run
+    /// out in — a colour picked and the editor closed a moment later is a
+    /// colour that would otherwise never reach the file. The preferences are
+    /// not here because `App::on_exit` writes those whatever happened.
+    pub fn unwritten(&self) -> (bool, bool) {
+        (self.metrics_touched.is_some(), self.colors_touched.is_some())
     }
 
     /// Write the preferences back, off the UI thread, saying afterwards what
@@ -4628,6 +4692,19 @@ impl AppState {
     /// file we just wrote throws away every colour and every layout derived
     /// from it to arrive back where we already were, and the screen flashes on
     /// the way.
+    /// The interface's colours, off the UI thread and marked as ours, exactly
+    /// as the geometry beside it is.
+    fn save_colors(&mut self, w: &Workers) {
+        let colors = self.theme.colors.clone();
+        let tx = w.actions.clone();
+        std::thread::spawn(move || match colors.save() {
+            Ok((path, text)) => wrote_user_file(&tx, Some(path), &text),
+            Err(err) => {
+                let _ = tx.send(Action::Error(format!("colors.json: {err}")));
+            }
+        });
+    }
+
     fn save_metrics(&mut self, w: &Workers) {
         let metrics = self.theme.metrics.clone();
         let tx = w.actions.clone();
@@ -4816,7 +4893,14 @@ impl AppState {
     /// file does not — unsaved work, or a buffer that never had a file —
     /// carries its text, because nowhere else has it.
     pub fn session(&self) -> Session {
-        let mut windows = self.windows.iter().map(|win| self.window_session(win));
+        // Never the settings window: it holds nothing that was open, and a
+        // window with no tabs restored next start is an empty shell to close
+        // by hand. It is opened by asking for it, which takes one chord.
+        let mut windows = self
+            .windows
+            .iter()
+            .filter(|win| win.settings.is_none())
+            .map(|win| self.window_session(win));
         let first = windows.next().unwrap_or_default();
 
         Session {
@@ -6367,29 +6451,307 @@ impl AppState {
         id
     }
 
+    // ---- the settings window ---------------------------------------------
+
+    /// Which window is the settings window, if one is up. One of it: it is a
+    /// page about the program, and the program has one set of answers.
+    pub fn settings_window(&self) -> Option<WindowId> {
+        self.windows
+            .iter()
+            .find(|win| win.settings.is_some())
+            .map(|win| win.id)
+    }
+
+    /// A window a file can go in: the one worked in most recently that is not
+    /// the settings window. `None` only while the settings window is the only
+    /// one there is, which `close_window` does not allow to happen.
+    fn work_window(&self) -> Option<WindowId> {
+        self.focus_order
+            .iter()
+            .copied()
+            .find(|id| self.win_by(*id).is_some_and(|win| win.settings.is_none()))
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .find(|win| win.settings.is_none())
+                    .map(|win| win.id)
+            })
+    }
+
+    /// Show the settings window, or raise the one that is already up.
+    ///
+    /// A window rather than a tab: what is in it is not a document — there is
+    /// no rope, no carets and nothing to save — and it is read with two hands
+    /// while the editor it is changing stays on the screen beside it. It opens
+    /// with the four files as they are *now*, which is what Cancel puts back.
+    fn open_settings(&mut self) {
+        if let Some(id) = self.settings_window() {
+            self.should_raise = Some(id);
+            self.window = id;
+            return;
+        }
+        let id = self.open_window();
+        let page = crate::state::settings_page::SettingsPage::new(
+            self.settings.clone(),
+            self.theme.metrics.clone(),
+            self.theme.colors.clone(),
+        );
+        if let Some(win) = self.win_by_mut(id) {
+            win.settings = Some(page);
+            // It is not a place you are working: no folders, no project, no
+            // sidebar. `open_window` copies both because the common case is a
+            // second window onto the same work, and this is the case that is
+            // not.
+            win.tree = FileTree::default();
+            win.workspace = None;
+        }
+        self.window = id;
+        self.should_raise = Some(id);
+    }
+
+    /// Note that the settings window moved this answer, so Cancel knows to put
+    /// it back. Nothing else is recorded: the value itself is in the file's
+    /// struct, where every window reads it from.
+    fn touch_setting(&mut self, group: SettingsGroup, name: String) {
+        if let Some(id) = self.settings_window()
+            && let Some(page) = self.win_by_mut(id).and_then(|win| win.settings.as_mut())
+        {
+            page.touched.insert((group, name));
+        }
+    }
+
+    /// One setting, from the settings window: applied to the editor now, which
+    /// is the preview, and written back to its file by `sync_settings` like
+    /// every other preference the editor changes at runtime.
+    ///
+    /// Through `serde_json` rather than a field per setting: the page is built
+    /// from the same `DOCS` tables the files are written from, so a preference
+    /// added tomorrow is a line in a table and nothing here.
+    fn set_setting(&mut self, group: SettingsGroup, name: String, value: serde_json::Value) {
+        match group {
+            SettingsGroup::Settings => {
+                // The two that are decided when a window is made are not
+                // applied at all until Save: applying one restarts the editor,
+                // and a restart in the middle of a preview would take the
+                // window doing the previewing with it.
+                if crate::user::settings::restart_field(&name) {
+                    if let Some(id) = self.settings_window()
+                        && let Some(page) =
+                            self.win_by_mut(id).and_then(|win| win.settings.as_mut())
+                    {
+                        page.pending.insert(name, value);
+                    }
+                    return;
+                }
+                let Ok(serde_json::Value::Object(mut map)) = serde_json::to_value(&self.settings)
+                else {
+                    return;
+                };
+                map.insert(name.clone(), value);
+                let Ok(next) =
+                    serde_json::from_value::<Settings>(serde_json::Value::Object(map))
+                else {
+                    // A value the struct will not take — a colour name where a
+                    // number goes. The widget that produced it is the bug, and
+                    // the answer is to change nothing.
+                    return;
+                };
+                let scheme = next.syntax_colors != self.settings.syntax_colors;
+                self.settings = next.clamped();
+                // Which scheme the code is coloured with is a preference like
+                // any other, and it is the one that has something behind it to
+                // re-read.
+                if scheme {
+                    self.show_own_colors();
+                }
+            }
+            SettingsGroup::Theme => {
+                let Ok(serde_json::Value::Object(mut map)) =
+                    serde_json::to_value(&self.theme.metrics)
+                else {
+                    return;
+                };
+                map.insert(name.clone(), value);
+                let Ok(next) = serde_json::from_value::<crate::user::theme::Metrics>(
+                    serde_json::Value::Object(map),
+                ) else {
+                    return;
+                };
+                self.theme.metrics = next;
+                // The parts egui draws for itself are dressed from this, and
+                // only when the number says it moved.
+                self.theme_rev += 1;
+            }
+            SettingsGroup::Colors => {
+                let Some(color) = value.as_str().and_then(crate::user::colors::parse) else {
+                    return;
+                };
+                if !self.theme.colors.set(&name, color) {
+                    return;
+                }
+                self.theme_rev += 1;
+            }
+        }
+        self.touch_setting(group, name);
+    }
+
+    /// Everything in one file — or in all four — back to what the editor
+    /// ships with. Every answer that actually moves is marked as this window's
+    /// doing, so Cancel takes the whole thing back in one press.
+    ///
+    /// Bounded by the tables, which are the editor's own and a fixed size.
+    fn reset_settings(&mut self, group: Option<SettingsGroup>) {
+        let wanted = |g: SettingsGroup| group.is_none_or(|only| only == g);
+        if wanted(SettingsGroup::Settings) {
+            let defaults = serde_json::to_value(Settings::default()).unwrap_or_default();
+            let now = serde_json::to_value(&self.settings).unwrap_or_default();
+            for (name, value) in defaults.as_object().into_iter().flatten() {
+                if now.get(name) != Some(value) {
+                    self.set_setting(SettingsGroup::Settings, name.clone(), value.clone());
+                }
+            }
+        }
+        if wanted(SettingsGroup::Theme) {
+            let defaults =
+                serde_json::to_value(crate::user::theme::Metrics::default()).unwrap_or_default();
+            let now = serde_json::to_value(&self.theme.metrics).unwrap_or_default();
+            for (name, value) in defaults.as_object().into_iter().flatten() {
+                if now.get(name) != Some(value) {
+                    self.set_setting(SettingsGroup::Theme, name.clone(), value.clone());
+                }
+            }
+        }
+        if wanted(SettingsGroup::Colors) {
+            let defaults =
+                serde_json::to_value(crate::user::colors::Colors::default()).unwrap_or_default();
+            let now = serde_json::to_value(&self.theme.colors).unwrap_or_default();
+            for (name, value) in defaults.as_object().into_iter().flatten() {
+                if now.get(name) != Some(value) {
+                    self.set_setting(SettingsGroup::Colors, name.clone(), value.clone());
+                }
+            }
+        }
+    }
+
+    /// Save or Cancel, and the window goes either way.
+    ///
+    /// Save is nearly nothing, because the editing already happened: the file
+    /// is already what the screen says (`sync_settings` wrote it a moment
+    /// after each change), so all that is left is the two settings that could
+    /// not be previewed — and applying one of those is what asks for the
+    /// restart.
+    ///
+    /// Cancel walks what this window moved, and only that: a preference some
+    /// other window changed while this one was open is not this window's to
+    /// take back.
+    fn close_settings(&mut self, keep: bool, w: &Workers) {
+        let Some(id) = self.settings_window() else {
+            return;
+        };
+        let Some(page) = self.win_by_mut(id).and_then(|win| win.settings.take()) else {
+            return;
+        };
+        match keep {
+            true => {
+                let was = self.settings.clone();
+                for (name, value) in page.pending {
+                    let Ok(serde_json::Value::Object(mut map)) =
+                        serde_json::to_value(&self.settings)
+                    else {
+                        continue;
+                    };
+                    map.insert(name, value);
+                    if let Ok(next) =
+                        serde_json::from_value::<Settings>(serde_json::Value::Object(map))
+                    {
+                        self.settings = next.clamped();
+                    }
+                }
+                // The same judgement `apply_settings` makes when the file is
+                // read: what a window is made of is decided when it is made,
+                // so the editor comes back rather than leaving the file saying
+                // one thing and the window doing another. Everything is on
+                // disk before the process goes — see `App::on_exit`.
+                if crate::user::settings::needs_restart(&was, &self.settings) {
+                    self.should_restart = true;
+                    self.should_quit = true;
+                    self.set_status("restarting: that setting is decided when a window is made");
+                }
+            }
+            false => {
+                let settings = serde_json::to_value(&page.was_settings).unwrap_or_default();
+                let metrics = serde_json::to_value(&page.was_metrics).unwrap_or_default();
+                let colors = serde_json::to_value(&page.was_colors).unwrap_or_default();
+                for (group, name) in &page.touched {
+                    let was = match group {
+                        SettingsGroup::Settings => settings.get(name),
+                        SettingsGroup::Theme => metrics.get(name),
+                        SettingsGroup::Colors => colors.get(name),
+                    };
+                    if let Some(was) = was.cloned() {
+                        self.set_setting(*group, name.clone(), was);
+                    }
+                }
+            }
+        }
+        self.close_window(id, w);
+    }
+
     /// Close a window and everything in it. Its documents survive exactly as
     /// long as some other window is still looking at them.
     fn close_window(&mut self, id: WindowId, w: &Workers) {
         if self.win_by(id).is_none() {
             return;
         }
+        // The settings window with changes in it is not closed by its corner
+        // cross without a word: the preview is already in force everywhere, so
+        // "close" has to say whether it is keeping that or putting it back.
+        // Keep first because it is the answer that loses nothing (the tenth
+        // rule), and Escape leaves the window where it is.
+        if self
+            .win_by(id)
+            .is_some_and(|win| win.settings.as_ref().is_some_and(|page| page.dirty()))
+        {
+            self.window = id;
+            self.ask(dialog::Dialog {
+                title: "Settings".into(),
+                message: "Keep the settings you changed?".into(),
+                buttons: vec![
+                    dialog::Button::new("Keep", Action::CloseSettings { keep: true }),
+                    dialog::Button::new("Discard", Action::CloseSettings { keep: false }),
+                    dialog::Button::cancel("Cancel"),
+                ],
+                default: 0,
+                cancel: 2,
+            });
+            return;
+        }
         // The last window is the editor: there is nowhere for its tabs to go
         // and nothing left to look at, so closing it is quitting. Every other
         // window closes on its own terms, whichever it is and whichever one
         // opened it — a window is a place you are working, not a child.
-        if self.windows.len() <= 1 {
+        //
+        // The settings window does not count as somewhere left to look: it is
+        // a page about the editor, with no tabs, no sidebar and nowhere for a
+        // buffer to go. So closing the last window you work in is quitting
+        // even with it up, and it goes with everything else.
+        let elsewhere = |state: &AppState, other: WindowId| {
+            other != id && state.win_by(other).is_some_and(|win| win.settings.is_none())
+        };
+        if !self.windows.iter().any(|win| elsewhere(self, win.id)) {
             self.should_quit = true;
             return;
         }
         // Where its work goes: the window worked in most recently of the ones
-        // that are staying.
+        // that are staying — never the settings window, which has no tab bar
+        // to put a rescued buffer in.
         let to = self
             .focus_order
             .iter()
             .copied()
-            .find(|other| *other != id && self.win_by(*other).is_some())
-            .or_else(|| self.windows.iter().map(|win| win.id).find(|w| *w != id))
-            .expect("more than one window");
+            .find(|other| elsewhere(self, *other))
+            .or_else(|| self.windows.iter().map(|win| win.id).find(|w| elsewhere(self, *w)))
+            .expect("a window that is worked in");
         // A buffer with unsaved work in it is not this window's to throw away.
         // It moves next door, keeping its carets, its scroll and its undo,
         // and the user is asked about it whenever *that* window closes — so
@@ -7093,6 +7455,16 @@ impl AppState {
 
     fn open_path(&mut self, path: PathBuf, w: &Workers) {
         let path = path.canonicalize().unwrap_or(path);
+        // Never into the settings window: it is a page about the editor, with
+        // no tab bar for a file to land in. Every route a file arrives by —
+        // a click in the page, a drop, another process handing us one — comes
+        // through here, so this is the one place that has to know it.
+        if self.win().settings.is_some()
+            && let Some(to) = self.work_window()
+        {
+            self.window = to;
+            self.should_raise = Some(to);
+        }
         if path.is_dir() {
             // Cheap metadata call on a path the user just clicked; not a walk.
             self.apply(Action::SetWorkspace(path), w);
@@ -18959,6 +19331,172 @@ mod tests {
         // about wrapping, and still follows it about the minimap.
         assert!(state.views[&second].prefs.word_wrap(state.settings()));
         assert!(!state.views[&second].prefs.minimap(state.settings()));
+    }
+
+    // ---- the settings window ---------------------------------------------
+
+    /// One settings window, whatever asks for it, and it is a shell with
+    /// nothing in it: no tabs, no folders, no project.
+    #[test]
+    fn there_is_one_settings_window_and_it_holds_nothing() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::OpenSettings, &w);
+        let id = state.settings_window().expect("a settings window");
+        assert_eq!(state.windows().len(), 2);
+        assert!(state.win_by(id).unwrap().tabs.is_empty());
+        assert!(state.win_by(id).unwrap().tree.roots.is_empty());
+        assert!(state.win_by(id).unwrap().workspace.is_none());
+
+        // Asking again raises the one that is up rather than opening a second.
+        state.apply(Action::OpenSettings, &w);
+        assert_eq!(state.windows().len(), 2);
+        assert_eq!(state.settings_window(), Some(id));
+
+        // And it is not written to the session: there is nothing in it that
+        // was open, and an empty shell next start is a window to close by
+        // hand.
+        assert!(state.session().windows.is_empty());
+    }
+
+    /// A setting is applied as it is edited — that is the preview — and Cancel
+    /// puts back exactly what this window moved.
+    #[test]
+    fn cancel_puts_back_what_the_settings_window_moved() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let was_size = state.settings().font_size;
+        state.apply(Action::OpenSettings, &w);
+
+        state.apply(
+            Action::SetSetting {
+                group: SettingsGroup::Settings,
+                name: "font_size".into(),
+                value: serde_json::json!(21.0),
+            },
+            &w,
+        );
+        state.apply(
+            Action::SetSetting {
+                group: SettingsGroup::Theme,
+                name: "sidebar_width".into(),
+                value: serde_json::json!(321.0),
+            },
+            &w,
+        );
+        state.apply(
+            Action::SetSetting {
+                group: SettingsGroup::Colors,
+                name: "accent".into(),
+                value: serde_json::json!("#ff0000"),
+            },
+            &w,
+        );
+        // In force everywhere the moment it was said: there is one editor, and
+        // the preview is the editor.
+        assert_eq!(state.settings().font_size, 21.0);
+        assert_eq!(state.metrics().sidebar_width, 321.0);
+        assert_eq!(state.theme().accent, egui::Color32::from_rgb(255, 0, 0));
+
+        state.apply(Action::CloseSettings { keep: false }, &w);
+        assert_eq!(state.settings().font_size, was_size);
+        assert_eq!(
+            state.metrics().sidebar_width,
+            crate::user::theme::Metrics::default().sidebar_width
+        );
+        assert_eq!(
+            state.theme().accent,
+            crate::user::colors::Colors::default().accent
+        );
+        assert!(state.settings_window().is_none());
+        assert_eq!(state.windows().len(), 1);
+    }
+
+    /// And puts back *only* that. A zoom chord in the window next door while
+    /// the page is open is not the page's to take away.
+    #[test]
+    fn cancel_leaves_alone_what_another_window_changed() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::OpenSettings, &w);
+        state.apply(
+            Action::SetSetting {
+                group: SettingsGroup::Settings,
+                name: "font_size".into(),
+                value: serde_json::json!(21.0),
+            },
+            &w,
+        );
+        // Somewhere else entirely, and by a chord rather than by the page.
+        state.apply(Action::SetZoom(1.5), &w);
+
+        state.apply(Action::CloseSettings { keep: false }, &w);
+        assert_eq!(state.settings().font_size, Settings::default().font_size);
+        assert_eq!(state.settings().zoom, 1.5, "not this window's to put back");
+    }
+
+    /// Save keeps what is already in force, and is the only moment the two
+    /// settings that cannot be previewed are applied at all — which is what
+    /// asks for the restart.
+    #[test]
+    fn save_keeps_it_and_the_two_that_restart_wait_for_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.settings_read = true;
+        state.apply(Action::OpenSettings, &w);
+        state.apply(
+            Action::SetSetting {
+                group: SettingsGroup::Settings,
+                name: "tab_width".into(),
+                value: serde_json::json!(8),
+            },
+            &w,
+        );
+        let decorations = state.settings().window_decorations;
+        state.apply(
+            Action::SetSetting {
+                group: SettingsGroup::Settings,
+                name: "window_decorations".into(),
+                value: serde_json::json!(!decorations),
+            },
+            &w,
+        );
+        // Not applied, and so nothing restarted: a preview that took the
+        // window doing the previewing with it would be no preview at all.
+        assert_eq!(state.settings().window_decorations, decorations);
+        assert!(!state.should_restart);
+
+        state.apply(Action::CloseSettings { keep: true }, &w);
+        assert_eq!(state.settings().tab_width, 8);
+        assert_eq!(state.settings().window_decorations, !decorations);
+        assert!(state.should_restart);
+    }
+
+    /// Defaults puts everything back to what the editor ships with — and it is
+    /// this window's doing like any other change, so Cancel takes it back.
+    #[test]
+    fn defaults_is_undone_by_cancel_like_anything_else() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::SetZoom(1.5), &w);
+        state.apply(Action::OpenSettings, &w);
+        state.apply(Action::ResetSettings { group: None }, &w);
+        assert_eq!(state.settings().zoom, Settings::default().zoom);
+        state.apply(Action::CloseSettings { keep: false }, &w);
+        assert_eq!(state.settings().zoom, 1.5);
+    }
+
+    /// The settings window is not somewhere left to look: closing the last
+    /// window you work in is quitting whether or not it is up, and unsaved
+    /// work is never handed to a window with no tab bar.
+    #[test]
+    fn the_settings_window_is_not_a_window_to_be_left_with() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let first = state.windows()[0].id;
+        state.apply(Action::OpenSettings, &w);
+        state.apply(Action::CloseWindow(first), &w);
+        assert!(state.should_quit);
     }
 
     /// The same rule across windows. A second window is a shell, not a second
