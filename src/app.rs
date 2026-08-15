@@ -1069,10 +1069,12 @@ fn hand_to_compositor(
         height: image.height,
         scale: image.scale,
         // Where it was picked up, in the picture's own pixels, so the thing
-        // stays under the pointer exactly where the hand closed on it.
+        // stays under the pointer exactly where the hand closed on it — plus
+        // the air the picture has around it, which moved the thing that far
+        // down and right inside its own buffer.
         hotspot: (
-            (ghost.grab.x * image.scale as f32).round() as i32,
-            (ghost.grab.y * image.scale as f32).round() as i32,
+            (ghost.grab.x * image.scale as f32).round() as i32 + image.pad,
+            (ghost.grab.y * image.scale as f32).round() as i32 + image.pad,
         ),
     };
 
@@ -1085,6 +1087,13 @@ fn hand_to_compositor(
     // button goes up on X11 — because the button going up is the one thing
     // this window will not be told about. `pending_drop` is what the window it
     // lands on claims, and what `DropGaveUp` puts back if nobody does.
+    //
+    // The window it came out of first: this runs after every window has been
+    // drawn, so "the current window" is whichever was drawn last, and a tab
+    // taken out of one window would be looked up in another — reading the
+    // wrong tab, and filing the drop as having come from a window it never
+    // touched, which is then the window that refuses to take it back.
+    state.apply(Action::FocusWindow(ghost.window), workers);
     state.apply(ghost.payload.what.dropped_outside(), workers);
     state.apply(Action::Carrying(None), workers);
     // egui is still holding a drag whose release it will never see — the

@@ -439,6 +439,11 @@ pub struct Ghost {
     /// Where the pointer has hold of it, from its top-left: what the drag
     /// started on stays under the pointer, out here as much as in the row.
     pub grab: egui::Vec2,
+    /// The window it came out of. Recorded because the ghost is acted on after
+    /// every window has been drawn, when "the current window" is whichever one
+    /// happened to be drawn last — which is how a tab dragged out of the first
+    /// window was dropped as if it had come from the second.
+    pub window: crate::state::window::WindowId,
     pub shapes: Vec<egui::epaint::ClippedShape>,
     /// What it is, for the one display server that has to be told. See
     /// `GhostPayload`.
@@ -499,6 +504,7 @@ pub fn carried<T>(
             .map(|window| window.min + pointer.to_vec2()),
         size: rect.size(),
         grab: pointer - rect.min,
+        window,
         shapes: list.all_entries().cloned().collect(),
         payload,
     };

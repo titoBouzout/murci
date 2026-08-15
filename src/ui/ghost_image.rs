@@ -25,6 +25,17 @@ pub struct GhostImage {
     pub argb: Vec<u8>,
     pub width: i32,
     pub height: i32,
+    /// How many pixels of air stand around the thing on every side. egui
+    /// feathers every edge it draws — about a pixel of soft alpha *outside*
+    /// the shape — and a carried tab has a shadow that reaches past its bottom
+    /// as well. A buffer exactly the size of the tab cuts both off, and the
+    /// picture the compositor carries then has hard, slightly cropped corners
+    /// where the one inside the window has soft ones: the drawing visibly
+    /// changing at the window's edge, which is the one thing the gesture must
+    /// not do. So the buffer is bigger than the thing and the thing sits in
+    /// the middle of it — which moves where the pointer is holding it, and is
+    /// why the caller has to know.
+    pub pad: i32,
     /// How many of these pixels there are to a point, so the compositor draws
     /// the picture at the size it was meant rather than at the size it is.
     pub scale: i32,
@@ -38,6 +49,9 @@ pub struct GhostImage {
 /// ask the compositor for a buffer the size of a screen.
 pub fn render(ctx: &egui::Context, ghost: &Ghost) -> Option<GhostImage> {
     const MAX_SIDE: i32 = 4096;
+    /// Room around the thing, in points, for what egui draws outside the
+    /// rectangle it was asked for: see `GhostImage::pad`.
+    const PAD: f32 = 3.0;
 
     let points_per_pixel = ctx.pixels_per_point();
     // A Wayland buffer's scale is a whole number, so the picture is rendered
@@ -47,8 +61,9 @@ pub fn render(ctx: &egui::Context, ghost: &Ghost) -> Option<GhostImage> {
     // for a slightly different size, which costs a little sharpness on a thing
     // that is moving under the pointer anyway.
     let scale = points_per_pixel.round().max(1.0);
-    let width = (ghost.size.x * scale).round() as i32;
-    let height = (ghost.size.y * scale).round() as i32;
+    let pad = (PAD * scale).ceil() as i32;
+    let width = (ghost.size.x * scale).round() as i32 + pad * 2;
+    let height = (ghost.size.y * scale).round() as i32 + pad * 2;
     if width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE {
         return None;
     }
@@ -59,7 +74,11 @@ pub fn render(ctx: &egui::Context, ghost: &Ghost) -> Option<GhostImage> {
     // the screen it was laid out for.
     let mut tessellator = egui::epaint::Tessellator::new(
         points_per_pixel,
-        egui::epaint::TessellationOptions::default(),
+        // This context's own options, not the defaults: feathering — the width
+        // of the soft edge egui puts on everything — is one of them, and a
+        // ghost tessellated with a different answer than the tab it came out
+        // of is the drawing changing at the window's edge.
+        ctx.tessellation_options(|options| *options),
         ctx.fonts(|fonts| fonts.font_image_size()),
         Vec::new(),
     );
@@ -85,14 +104,14 @@ pub fn render(ctx: &egui::Context, ghost: &Ghost) -> Option<GhostImage> {
         if mesh.texture_id != egui::TextureId::Managed(0) {
             continue;
         }
-        let clip = clip_of(primitive.clip_rect, scale, width, height);
+        let clip = clip_of(primitive.clip_rect, scale, pad, width, height);
         for triangle in mesh.indices.chunks_exact(3) {
             let vertices = [
                 mesh.vertices[triangle[0] as usize],
                 mesh.vertices[triangle[1] as usize],
                 mesh.vertices[triangle[2] as usize],
             ];
-            fill(&mut pixels, width, &clip, &atlas, vertices, scale);
+            fill(&mut pixels, width, &clip, &atlas, vertices, scale, pad as f32);
         }
     }
 
@@ -100,17 +119,19 @@ pub fn render(ctx: &egui::Context, ghost: &Ghost) -> Option<GhostImage> {
         argb: pixels.iter().flat_map(|pixel| [pixel.b(), pixel.g(), pixel.r(), pixel.a()]).collect(),
         width,
         height,
+        pad,
         scale: scale as i32,
     })
 }
 
 /// A clip rectangle in the picture's own pixels, and never outside it.
-fn clip_of(rect: egui::Rect, scale: f32, width: i32, height: i32) -> [i32; 4] {
+fn clip_of(rect: egui::Rect, scale: f32, pad: i32, width: i32, height: i32) -> [i32; 4] {
+    let pad = pad as f32;
     [
-        (rect.min.x * scale).floor().max(0.0) as i32,
-        (rect.min.y * scale).floor().max(0.0) as i32,
-        (rect.max.x * scale).ceil().min(width as f32) as i32,
-        (rect.max.y * scale).ceil().min(height as f32) as i32,
+        (rect.min.x * scale + pad).floor().max(0.0) as i32,
+        (rect.min.y * scale + pad).floor().max(0.0) as i32,
+        (rect.max.x * scale + pad).ceil().min(width as f32) as i32,
+        (rect.max.y * scale + pad).ceil().min(height as f32) as i32,
     ]
 }
 
@@ -128,8 +149,10 @@ fn fill(
     atlas: &egui::ColorImage,
     vertices: [egui::epaint::Vertex; 3],
     scale: f32,
+    pad: f32,
 ) {
-    let at = |vertex: &egui::epaint::Vertex| (vertex.pos.x * scale, vertex.pos.y * scale);
+    let at =
+        |vertex: &egui::epaint::Vertex| (vertex.pos.x * scale + pad, vertex.pos.y * scale + pad);
     let (x0, y0) = at(&vertices[0]);
     let (x1, y1) = at(&vertices[1]);
     let (x2, y2) = at(&vertices[2]);
@@ -251,6 +274,7 @@ mod tests {
             at: None,
             size,
             grab: egui::Vec2::ZERO,
+            window: crate::state::window::WindowId(0),
             shapes: vec![egui::epaint::ClippedShape {
                 clip_rect: egui::Rect::EVERYTHING,
                 shape,
@@ -286,16 +310,21 @@ mod tests {
             ),
             size,
         );
-        assert_eq!((image.width, image.height), (40, 20));
+        // The thing plus the air around it, which is where egui's feathering
+        // and a carried tab's shadow live.
+        let pad = image.pad;
+        assert_eq!((image.width, image.height), (40 + pad * 2, 20 + pad * 2));
 
         // Inside it: the colour, opaque. Premultiplied by an alpha of 255 is
         // the colour itself, which is why this can be compared as it stands.
-        assert_eq!(pixel(&image, 20, 10), [200, 40, 60, 255]);
+        assert_eq!(pixel(&image, 20 + pad, 10 + pad), [200, 40, 60, 255]);
         // Outside it: nothing at all. A ghost is a shape on the desktop, not a
         // rectangle of window, so everything the shape does not cover has to
-        // come out fully transparent.
+        // come out fully transparent — the air included, or the tab would
+        // travel in a faint box.
         assert_eq!(pixel(&image, 2, 2), [0, 0, 0, 0]);
-        assert_eq!(pixel(&image, 37, 17), [0, 0, 0, 0]);
+        assert_eq!(pixel(&image, 37 + pad * 2, 17 + pad * 2), [0, 0, 0, 0]);
+        assert_eq!(pixel(&image, 0, 0), [0, 0, 0, 0]);
     }
 
     /// The picture is in *pixels* and the shapes are in points, so a ghost on
@@ -310,6 +339,7 @@ mod tests {
             at: None,
             size: egui::vec2(30.0, 10.0),
             grab: egui::Vec2::ZERO,
+            window: crate::state::window::WindowId(0),
             shapes: Vec::new(),
             payload: crate::ui::GhostPayload {
                 what: crate::ui::Carrying::Paths(Vec::new()),
@@ -317,8 +347,13 @@ mod tests {
             },
         };
         let image = render(&ctx, &ghost).expect("renderable");
-        assert_eq!((image.width, image.height, image.scale), (60, 20, 2));
-        assert_eq!(image.argb.len(), 60 * 20 * 4);
+        assert_eq!(image.scale, 2);
+        let pad = image.pad;
+        assert_eq!((image.width, image.height), (60 + pad * 2, 20 + pad * 2));
+        assert_eq!(image.argb.len(), (image.width * image.height * 4) as usize);
+        // And the air is measured in pixels, not in points: it is the same
+        // amount of room on either screen.
+        assert_eq!(pad, 6);
     }
 
     /// Something has gone wrong upstream: a ghost the size of a screen is a
@@ -331,6 +366,7 @@ mod tests {
             at: None,
             size: egui::vec2(100_000.0, 10.0),
             grab: egui::Vec2::ZERO,
+            window: crate::state::window::WindowId(0),
             shapes: Vec::new(),
             payload: crate::ui::GhostPayload {
                 what: crate::ui::Carrying::Paths(Vec::new()),
