@@ -469,11 +469,12 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     let page = egui::CentralPanel::no_frame()
         .frame(
+            // No margin at the right: the scrollbar belongs at the edge of the
+            // window, and a margin here would move the bar in with the words
+            // rather than keeping the words clear of the bar. What the content
+            // keeps clear of it is set inside the scroll area, below.
             egui::Frame::NONE.fill(theme.bg).inner_margin(egui::Margin {
-                // Room at the right for the scrollbar to stand in rather than
-                // over the words: a bar drawn on top of the last two letters
-                // of every line is a bar that has to be read around.
-                right: (metrics.dialog_padding.right + metrics.scrollbar_width) as i8,
+                right: 0,
                 ..metrics.dialog_padding.margin()
             }),
         )
@@ -639,7 +640,15 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
     let mut next: Marks = Vec::new();
     let mut showing: Option<String> = None;
     area.show_viewport(ui, |ui, viewport| {
-        ui.set_min_width(ui.available_width());
+        // As wide as the area, less the bar and the air the rest of the page
+        // is laid out with: the bar is drawn over the right edge of a scroll
+        // area, so this is what keeps it off the ends of the lines while
+        // itself staying at the window's edge.
+        let metrics = &state.theme().metrics;
+        let content = (ui.available_width() - metrics.scrollbar_width - metrics.dialog_padding.right)
+            .max(1.0);
+        ui.set_min_width(content);
+        ui.set_max_width(content);
         let top = ui.cursor().top();
         for file in FILES {
             // Which rows each heading covers: from the field it starts at to
@@ -791,18 +800,29 @@ fn row(
             ui.label(RichText::new(title_case(name)).size(size).color(theme.text).strong());
             ui.label(RichText::new(name).size(size * 0.9).color(theme.text_dim));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Back to what the editor ships with — only when it is not
-                // that already, so the mark says something wherever it is.
-                if default.is_some_and(|d| *d != shown)
-                    && ui
-                        .add(
-                            egui::Button::new(RichText::new(super::icon::RESET).size(
-                                metrics.icon_size,
-                            ))
-                            .frame(false),
+                // Back to what the editor ships with. On every row, whatever
+                // the row says: a mark that appears only on the settings that
+                // have been moved is a column that is empty on a fresh install
+                // and looks like a mark that belongs to something else. It is
+                // live only where there is something to undo, and says which
+                // of the two it is.
+                let moved = default.is_some_and(|d| *d != shown);
+                let restore = ui
+                    .add_enabled(
+                        moved,
+                        egui::Button::new(
+                            RichText::new(super::icon::RESET)
+                                .size(metrics.icon_size)
+                                .color(match moved {
+                                    true => theme.text,
+                                    false => theme.text_dim.gamma_multiply(0.5),
+                                }),
                         )
-                        .on_hover_text("Back to the default")
-                        .clicked()
+                        .frame(false),
+                    )
+                    .on_hover_text("Back to the default")
+                    .on_disabled_hover_text("This is the default");
+                if restore.clicked()
                     && let Some(default) = default
                 {
                     actions.push(Action::SetSetting {
