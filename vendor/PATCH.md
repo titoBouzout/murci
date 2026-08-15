@@ -1,9 +1,12 @@
 # vendor/
 
-Two dependencies of ours, and one file each says why.
+Three dependencies of ours, and one file each says why.
 
 - **`egui-winit`** — a *patch*: nine lines in one function, described below.
   Small enough that a description is the honest way to carry it.
+- **`winit`** — a *patch* too, and a bigger one: the Wayland backend gains the
+  `wl_data_device` it never had, which is the whole of drag-and-drop *into* the
+  window on Wayland. One new module and four small edits, described below.
 - **`syntect`** — a *fork*: the parser is meaningfully different, and
   `vendor/syntect/FORK.md` is its record. Not a patch file, deliberately: the
   changes are too big for one to stay readable, a stored diff drifts against a
@@ -11,17 +14,178 @@ Two dependencies of ours, and one file each says why.
   in front of you *is* the answer. Every change site is marked
   `TEXT-EDITOR FORK` so `grep` finds them all.
 
-Both are wired up with
+All three are wired up with
 
 ```toml
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
 syntect = { path = "vendor/syntect" }
+winit = { path = "vendor/winit" }
 ```
 
 which is patching rather than renaming on purpose: `eframe` reaches
-`egui-winit` and `two-face` reaches `syntect` without knowing, and a rename
-would leave each of them building the published copy beside ours.
+`egui-winit`, four crates reach `winit` and `two-face` reaches `syntect`
+without knowing, and a rename would leave each of them building the published
+copy beside ours.
+
+
+---
+
+# vendor/winit
+
+A copy of the `winit` crate with **one module added and four edits around it**,
+all in the Wayland backend. Every change site is marked `TEXT-EDITOR PATCH`, so
+`grep -rn "TEXT-EDITOR PATCH" vendor/winit` is the diff. Everything else is
+upstream 0.30.13 byte for byte.
+
+`Cargo.toml` points at it with
+
+```toml
+[patch.crates-io]
+winit = { path = "vendor/winit" }
+```
+
+so `eframe`, `egui-winit`, `glutin-winit` and `accesskit_winit` all build
+against this copy. The editor itself names `winit` for one unrelated thing —
+the `with_x11` / `with_wayland` extension traits behind `display_server` — and
+gets this copy the same way.
+
+Upstream is Apache-2.0, © The winit contributors and Pierre Krieger —
+<https://github.com/rust-windowing/winit>.
+
+## Why
+
+Upstream 0.30's Wayland backend has no `wl_data_device` in it at all —
+`grep -rn data_device` over the whole crate comes back empty. `wl_data_device`
+is how a Wayland compositor offers a drag to a client, so without it the
+compositor has nobody to offer one to: a file dragged out of Dolphin is refused
+over the window, the file manager draws the "no" cursor, and the program is
+never told a drop was attempted. `WindowEvent::HoveredFile`, `DroppedFile` and
+`HoveredFileCancelled` are documented as X11, Windows and macOS only, and on
+Wayland they are simply never sent.
+
+Nothing above the backend can work around it, and nothing above it can even
+*see* it: a drop that is refused before it reaches the program is
+indistinguishable from a drop nobody made. `ui::dropped` was correct all along
+and was never called.
+
+The workaround was `"display_server": "x11"` in `settings.json`, which runs the
+whole editor under XWayland — the drop arrives, and every window in the editor
+pays XWayland's scaling for it. That is a large price for one gesture.
+
+## The patch
+
+`sctk` — smithay-client-toolkit, which winit already depends on — implements
+the protocol in full: `DataDeviceHandler`, `DataOfferHandler`, `ReadPipe`,
+`accept`, `set_actions`, `receive`, `finish`. So this is not an implementation
+of Wayland drag-and-drop; it is the wiring upstream never wrote.
+
+1. **`src/platform_impl/linux/wayland/seat/data_device/mod.rs`** — new, and
+   the whole of the behaviour. `enter` accepts `text/uri-list`, asks for copy,
+   reads the list and pushes one `HoveredFile` per path; `leave` pushes
+   `HoveredFileCancelled`; `drop_performed` reads the list again, pushes
+   `DroppedFile` per path and then `finish`es the offer. Also an empty
+   `DataSourceHandler`, because one macro delegates the whole protocol and the
+   trait has to exist even though we never offer anything.
+
+2. **`seat/mod.rs`** — `mod data_device;`, a `data_device` field on
+   `WinitSeatState` (held alive, never read — dropping it releases the device
+   and the compositor stops offering us drops), a `set_data_device` setter,
+   taking one in `new_seat`, and `sctk::delegate_data_device!(WinitState);`.
+
+3. **`state.rs`** — a `data_device_manager_state` field bound in
+   `WinitState::new` before the seats are walked, a `dnd` field holding the
+   drag currently over one of our windows, and the same device taken for the
+   seats that already existed at startup.
+
+4. **`Cargo.toml`** (and `Cargo.toml.orig`, kept in step) — `percent-encoding`
+   added to the `wayland` feature. It was `x11`'s alone; the uri-list parser
+   needs it, and both backends now do.
+
+Reading the list happens on the event loop's own thread, so it is bounded:
+`poll` with a 500 ms deadline, and a source that never writes loses its drop
+rather than hanging the window.
+
+**Only the receiving side.** Being a drag *source* on Wayland means handing the
+compositor an icon surface to draw the thing being carried, which is a
+renderer's job rather than a backend's — so a tab dragged out of the window
+still has no ghost under Wayland, and `display_server` is still the answer to
+that one.
+
+## Updating to a new winit version
+
+The version here **must** be the exact one `eframe` resolves. If they differ,
+cargo builds both and the binary ends up with two event loops in it.
+
+1. Bump `eframe` in the root `Cargo.toml` and let it resolve:
+
+   ```sh
+   cargo update -p eframe
+   cargo tree -i winit               # says which version everything wants
+   ```
+
+2. Fetch that version's source and replace this directory with it:
+
+   ```sh
+   VERSION=0.31.0                    # whatever step 1 printed
+   cargo fetch
+   SRC=$(echo ~/.cargo/registry/src/*/winit-$VERSION)
+   rm -rf vendor/winit
+   cp -r "$SRC" vendor/winit
+   chmod -R u+w vendor/winit
+   rm -f vendor/winit/.cargo-ok vendor/winit/.cargo_vcs_info.json
+   ```
+
+3. **Check whether upstream has done it themselves first.** This patch exists
+   only because it was missing:
+
+   ```sh
+   grep -rn "data_device" vendor/winit/src/platform_impl/linux/wayland/
+   ```
+
+   Anything there means the feature has landed upstream — read what shape it
+   arrived in, and see "If upstream fixes it" below.
+
+4. Otherwise re-apply the four edits above by hand. The new module is a file
+   copy; the other three are a few lines each, and doing them by hand is how
+   you find out that `WinitState::new` or `SeatHandler` has been reshaped.
+
+5. Build and check the patch is in force:
+
+   ```sh
+   cargo build
+   cargo tree -i winit               # must show the path, not a registry version
+   cargo test the_vendored_windowing # the guard: see below
+   ```
+
+   `the_vendored_windowing_is_still_patched` (in `src/ui/mod.rs`) reads these
+   files and fails if the marker is gone, if any of the three events stopped
+   being produced, if no data device is taken per seat, if the manager is not
+   bound, or if `percent-encoding` fell out of the `wayland` feature. It is the
+   reason a forgotten re-vendor cannot reach a commit; never delete a marker to
+   make it pass.
+
+6. Then try it by hand, because no test here can drag anything: with
+   `display_server` unset (or `"wayland"`) on a Wayland session, drag a file
+   out of a file manager onto the window. It should light up as a drop target
+   while the pointer is over it, and open the file when let go. Drag a folder
+   for a new root in the sidebar, and drag several at once.
+
+## If upstream fixes it
+
+If a future `winit` implements Wayland drag-and-drop itself, delete this
+directory, the `winit` line in `[patch.crates-io]` and the
+`the_vendored_windowing_is_still_patched` test, and nothing else changes:
+`ui::dropped` reads egui's `dropped_files` and never knew where they came
+from. Upstream's own reworked API is not the same events, so read what it
+sends before deleting anything.
+
+## If you would rather not carry it
+
+Delete the directory, the `[patch.crates-io]` line and the guard test.
+Everything keeps working except dragging a file in from a file manager on
+Wayland, which goes back to being refused by the compositor — and
+`"display_server": "x11"` in `settings.json` is the workaround it was before.
 
 ---
 

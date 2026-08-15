@@ -407,21 +407,26 @@ what is active, so the same name works from a chord and from a right-click.
    to throw away what they copied. Every test that takes it is `#[ignore]`d and
    runs only when asked for by name — `make clipboard`. A new one goes the same
    way, and puts back what it can when it is done.
-5. **A patched dependency stays patched.** `vendor/` holds two, and both are
-   invisible when lost: the build succeeds, the tests pass, and Ctrl+V silently
-   stops seeing a clipboard that holds files, or a line of colouring quietly
+5. **A patched dependency stays patched.** `vendor/` holds three, and all of
+   them are invisible when lost: the build succeeds, the tests pass, and Ctrl+V
+   silently stops seeing a clipboard that holds files, or a file dragged from
+   the file manager is silently refused again, or a line of colouring quietly
    costs twice what it should. `vendor/egui-winit` is upstream with nine lines
-   changed; `vendor/syntect` is a fork of upstream's **master**, and
-   `vendor/syntect/FORK.md` says what is in it — some of it the difference
-   between an editor and an editor that hangs. Upgrading `eframe`, `egui` or
-   that crate is not done until the patch is back on the new version.
+   changed; `vendor/winit` is upstream with one module added, the
+   `wl_data_device` its Wayland backend never had; `vendor/syntect` is a fork
+   of upstream's **master**, and `vendor/syntect/FORK.md` says what is in it —
+   some of it the difference between an editor and an editor that hangs.
+   Upgrading `eframe`, `egui`, `winit` or that crate is not done until the
+   patch is back on the new version.
    - **Re-vendor and re-apply by hand**, following `vendor/PATCH.md` — which
      carries the diff, the exact commands and what to check. By hand on
      purpose: a stored patch that applies cleanly to a function upstream has
      rewritten is worse than a minute of reading it.
    - **The version must be the one `eframe` resolves** (`cargo tree -i
-     egui-winit`), or cargo builds both and the patch does nothing.
-   - **The guard is a test** — `the_vendored_backend_is_still_patched` and
+     egui-winit`, `cargo tree -i winit`), or cargo builds both and the patch
+     does nothing.
+   - **The guard is a test** — `the_vendored_backend_is_still_patched`,
+     `the_vendored_windowing_is_still_patched` and
      `the_vendored_parser_is_still_patched` fail the moment a marker is gone,
      so a re-vendor that forgets one cannot reach a commit. Never delete a
      marker to make it pass.
@@ -502,9 +507,13 @@ assets/           laid out as the user folder is, so a template and the file it
                   `make conformance`), and `extra*/`, the third-party
                   definitions, schemes and licences `bat` curates — each keyed
                   by the commit it came from
-vendor/           two dependencies of ours. `egui-winit` is a *patch* — nine
+vendor/           three dependencies of ours. `egui-winit` is a *patch* — nine
                   lines, so Ctrl+V is visible when the clipboard holds files
-                  and no text; `vendor/PATCH.md` is why. `syntect` is a *fork*
+                  and no text. `winit` is a *patch* too — one module, the
+                  `wl_data_device` its Wayland backend never had, so a file
+                  dragged out of a file manager arrives there as it does
+                  everywhere else; change sites are marked `TEXT-EDITOR PATCH`.
+                  `vendor/PATCH.md` is why, for both. `syntect` is a *fork*
                   of upstream's **master**, not a release; what it changes is
                   `vendor/syntect/FORK.md`'s to say and is deliberately not
                   listed here, since the copy that was named four of them while

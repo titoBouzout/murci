@@ -110,10 +110,8 @@ ab_glyph = "0.2.32"
 
 # The window layer eframe already runs on, named here for one thing only: the
 # `with_x11` / `with_wayland` extension traits, which eframe does not re-export.
-# `display_server` in `settings.json` picks one, because winit has no
-# drag-and-drop on Wayland and a file dragged from a file manager is refused
-# there. Must stay on the version eframe resolves, or there would be two event
-# loops in the binary.
+# `display_server` in `settings.json` picks one. Must stay on the version
+# eframe resolves, or there would be two event loops in the binary.
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = "0.30.13"
 wl-clipboard-rs = "0.9.3"
@@ -140,9 +138,15 @@ zbus = "5.18.0"
 # every line. `vendor/PATCH.md` carries the diff and how to move it forward.
 # Patched rather than renamed so that there is one `syntect` in the build and
 # it is ours, however many crates come to depend on it.
+# And `winit`, which had no `wl_data_device` in its Wayland backend at all — so
+# a file dragged out of a file manager was refused by the compositor and the
+# editor was never told a drop had been attempted. The vendored copy binds the
+# device and turns a drop into the `HoveredFile`/`DroppedFile` events every
+# other backend already sends. `vendor/PATCH.md` says what it changes.
 [patch.crates-io]
 egui-winit = { path = "vendor/egui-winit" }
 syntect = { path = "vendor/syntect" }
+winit = { path = "vendor/winit" }
 
 # The syntax set is built here rather than at startup: `build.rs` reads
 # upstream's definitions, links the set and dumps it. `dump-create` is the

@@ -118,12 +118,18 @@ fn restart() {
 
 /// Force one of the two Linux backends, when `settings.json` names one.
 ///
-/// The reason anybody would: winit has no drag-and-drop implementation for
-/// Wayland — there is no `data_device` in its Wayland backend at all — so a
-/// file dragged out of a file manager is refused by the compositor and the
-/// editor never hears that a drop was attempted. Under X11, XWayland included,
-/// the drop arrives and `ui::dropped` opens it. What it costs is XWayland's
-/// scaling, so this is a choice the user makes rather than one made for them.
+/// The reason anybody would: what a window is allowed to know about itself.
+/// Wayland never tells a client where its window is on the desktop and gives
+/// it no way to put one anywhere, so the ghost that follows the pointer while
+/// a tab is carried out of the window cannot be placed there and is not shown
+/// — `ui::Ghost::at` is `None`, and the gesture goes invisible at the edge.
+/// Under X11, XWayland included, both are ordinary and the tab stays under the
+/// pointer the whole way. What it costs is XWayland's scaling, so this is a
+/// choice the user makes rather than one made for them.
+///
+/// Dragging a file *in* from a file manager is no longer one of the reasons:
+/// `vendor/winit` binds the `wl_data_device` upstream's Wayland backend never
+/// had, so a drop arrives on both.
 #[cfg(target_os = "linux")]
 fn display_server(which: Option<&str>) -> Option<eframe::EventLoopBuilderHook> {
     use winit::platform::wayland::EventLoopBuilderExtWayland;

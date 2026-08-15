@@ -32,6 +32,6 @@
   // Whether the window wears the desktop's title bar. Off means the tab strip is the title bar, and it grows the three window buttons the title bar would have carried. Changing it restarts the editor: what a window is made of is decided when it is made.
   "window_decorations": false,
 
-  // Linux only: "wayland", "x11", or null for whatever the session runs. Say "x11" to get drag-and-drop from a file manager, which winit does not implement on Wayland. Changing it restarts the editor.
+  // Linux only: "wayland", "x11", or null for whatever the session runs. Under "x11" a tab dragged past the window's edge is still drawn under the pointer, which Wayland does not let a window do. Changing it restarts the editor.
   "display_server": null
 }

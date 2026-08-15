@@ -206,6 +206,12 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     egui::Panel::bottom(egui::Id::new(("statusbar", win)))
         .exact_size(metrics.statusbar_height)
+        // No line above it. The status line is already a band of its own
+        // colour against the page, which is what says where the text stops;
+        // egui's separator adds a second edge a pixel away from the first, and
+        // two edges read as a seam rather than a boundary. It is painted
+        // outside the panel's layout, so dropping it moves nothing inside.
+        .show_separator_line(false)
         .frame(
             egui::Frame::NONE
                 .fill(theme.chrome)
@@ -605,4 +611,63 @@ fn edges(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
         }
     }
     actions
+}
+
+#[cfg(test)]
+mod tests {
+    /// The Wayland half of `dropped`, which is a patch rather than a feature:
+    /// upstream winit's Wayland backend has no `wl_data_device` at all, so a
+    /// file dragged out of a file manager is refused by the compositor and
+    /// `HoveredFile` / `DroppedFile` never arrive. Nothing above the backend
+    /// can tell the difference between that and "nobody dropped anything", so
+    /// a re-vendor that loses the patch loses the feature in silence.
+    ///
+    /// Workflow rule 5 and `vendor/PATCH.md` are what this is guarding.
+    #[test]
+    fn the_vendored_windowing_is_still_patched() {
+        let module = include_str!(
+            "../../vendor/winit/src/platform_impl/linux/wayland/seat/data_device/mod.rs"
+        );
+        assert!(
+            module.contains("TEXT-EDITOR PATCH"),
+            "vendor/winit has been re-vendored without our patch — see \
+             vendor/PATCH.md and workflow rule 5"
+        );
+        // And the shape of it, so the marker cannot outlive what it marks. The
+        // three events are the whole point: without `DroppedFile` nothing
+        // opens, and without the other two the window never says it is a drop
+        // target — which reads as the drag being refused.
+        for event in ["HoveredFile", "HoveredFileCancelled", "DroppedFile"] {
+            assert!(
+                module.contains(&format!("WindowEvent::{event}")),
+                "the Wayland drop no longer produces {event}"
+            );
+        }
+        // The device has to be taken for each seat, and the delegate wired up,
+        // or the handlers above are code the compositor never calls.
+        let seat = include_str!("../../vendor/winit/src/platform_impl/linux/wayland/seat/mod.rs");
+        assert!(
+            seat.contains("delegate_data_device!(WinitState)")
+                && seat.contains("get_data_device(queue_handle, &seat)"),
+            "vendor/winit binds no data device: a drop is never offered to us"
+        );
+        let state = include_str!("../../vendor/winit/src/platform_impl/linux/wayland/state.rs");
+        assert!(
+            state.contains("DataDeviceManagerState::bind"),
+            "vendor/winit does not bind wl_data_device_manager"
+        );
+        // The feature the parser needs, which is `x11`'s upstream and is the
+        // one line of `Cargo.toml` the patch touches: without it a build of
+        // this crate with `wayland` and no `x11` stops compiling.
+        let manifest = include_str!("../../vendor/winit/Cargo.toml");
+        let wayland = manifest
+            .split_once("\nwayland = [")
+            .expect("winit's wayland feature has been renamed")
+            .1;
+        assert!(
+            wayland[..wayland.find(']').unwrap_or(0)].contains("percent-encoding"),
+            "winit's wayland feature no longer pulls in percent-encoding, which \
+             the uri-list parser needs"
+        );
+    }
 }

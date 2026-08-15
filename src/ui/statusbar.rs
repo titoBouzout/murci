@@ -28,7 +28,13 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let small = |text: String| egui::RichText::new(text).size(state.ui_font_size()).color(theme.text_dim);
     let pad = theme.metrics.statusbar_item_padding;
 
-    ui.horizontal(|ui| {
+    // Centred down the bar's whole height, not down whatever a row of text
+    // happens to be: `horizontal` assumes one interactive widget's height and
+    // lays the row out at the top of what is left, so the words sat centred
+    // only while `statusbar_height` minus its padding happened to equal that
+    // one number. `horizontal_centered` takes the full height first and
+    // centres in it, so the line stays centred at any height and any zoom.
+    ui.horizontal_centered(|ui| {
         // The gap is between the *texts*, and a clickable item carries padding
         // between its edge and its caption. So the padding is set here — every
         // button on the line gets exactly the one `fact` wears — and the
