@@ -404,10 +404,14 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // rather than left to draw a line nobody asked for.
         .resizable(false)
         .show_separator_line(false)
+        // The page's own padding rather than the sidebar's: this list and the
+        // page beside it are two columns of one thing, so they start at the
+        // same distance from the top of the window and their headings stand
+        // the same distance in from their own edge.
         .frame(
             egui::Frame::NONE
                 .fill(theme.sidebar)
-                .inner_margin(metrics.sidebar_padding),
+                .inner_margin(metrics.dialog_padding),
         )
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -418,8 +422,8 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     // whole of it answers a click rather than the length of
                     // its own caption.
                     ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-                        for file in FILES {
-                            category(state, ui, file);
+                        for (index, file) in FILES.iter().enumerate() {
+                            category(state, ui, file, index == 0);
                             for (field, heading) in file.sections {
                                 let id = section_id(file, field);
                                 let here = showing.as_deref() == Some(id.as_str());
@@ -511,9 +515,15 @@ fn grip(ui: &egui::Ui, win: u64, width: f32, y: egui::Rangef) {
 /// One of the four files, in the list down the left: what it is called, and
 /// the line under it saying what it is for. Not a row you can pick — the
 /// headings under it are — so it is drawn as text rather than as a button.
-fn category(state: &AppState, ui: &mut egui::Ui, file: &File) {
+fn category(state: &AppState, ui: &mut egui::Ui, file: &File, first: bool) {
     let size = state.ui_font_size();
-    ui.add_space(size * 1.6);
+    // The air belongs *between* two files, not above the first one: a list
+    // that starts lower than the page beside it is a list that looks like it
+    // was hung a little wrong. So the top of the first heading is the panel's
+    // own padding and nothing else.
+    if !first {
+        ui.add_space(size * 1.6);
+    }
     ui.label(file_heading(state, file, size * 1.25));
     ui.add_space(size * 0.4);
 }
@@ -584,8 +594,12 @@ fn entry(state: &AppState, ui: &mut egui::Ui, caption: &str, here: bool) -> egui
         true => theme.text,
         false => theme.text_dim,
     };
+    // One step in from the heading it hangs under — the same step the file
+    // tree indents a level by, which is what that number is for. The band
+    // behind it still runs the width of the list: what is indented is the
+    // word, not what answers the click.
     ui.painter().text(
-        egui::Pos2::new(rect.left() + metrics.row_indent * 2.0, rect.center().y),
+        egui::Pos2::new(rect.left() + metrics.row_indent, rect.center().y),
         egui::Align2::LEFT_CENTER,
         caption,
         egui::FontId::proportional(size * 1.1),
@@ -656,6 +670,11 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
         // available here is the page and nothing else.
         ui.set_min_width(ui.available_width());
         let top = ui.cursor().top();
+        // Whether anything has been laid out yet: the first heading on the
+        // page starts at the panel's own padding, the same distance from the
+        // top as it is from the left, and every gap after that is the space
+        // *under* the section before it.
+        let mut first = true;
         for file in FILES {
             // Which rows each heading covers: from the field it starts at to
             // the field the next one starts at. Worked out here rather than
@@ -699,7 +718,9 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
                 // was the same four words fifteen times over — the list down
                 // the left already says which file you are in.
                 if index == 0 {
-                    ui.add_space(size * 2.0);
+                    if !first {
+                        ui.add_space(size * 2.0);
+                    }
                     ui.label(file_heading(state, file, size * 1.6));
                     ui.add_space(size * 0.5);
                     rule(state, ui);
@@ -710,6 +731,7 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
                     ui.add_space(size * 1.6);
                     rule(state, ui);
                 }
+                first = false;
                 ui.add_space(size * 1.2);
                 ui.label(
                     RichText::new(*heading).strong().size(size * 1.25).color(theme.text),
