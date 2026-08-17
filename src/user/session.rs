@@ -120,6 +120,18 @@ pub struct Session {
     /// *built* with — which is why `main` reads the session rather than
     /// leaving all of it to `App::new`.
     pub geometry: Geometry,
+    /// What the compositor calls the set of windows this program had open,
+    /// where the compositor keeps such a thing (`xdg-session-management-v1`,
+    /// which KDE has and most do not yet).
+    ///
+    /// The one answer about a window here that is not the editor's own: on
+    /// Wayland a client is never told where its windows are and cannot put one
+    /// anywhere, so `Geometry`'s position is a field that is never learned and
+    /// never honoured. What the compositor stores against this string is where
+    /// each window of the session was, and it puts them back itself as they are
+    /// mapped. Handed to `winit` before the event loop exists, because the
+    /// session has to be asked for before the first window is made.
+    pub wayland_session: Option<String>,
 }
 
 /// One more window, and what it was showing — its tabs *and* its sidebar.

@@ -45,6 +45,28 @@ fn main() -> eframe::Result<()> {
     let session = user::session::Session::load();
     let geometry = session.as_ref().map(|s| s.geometry).unwrap_or_default();
 
+    // And, on Wayland, the one answer about a window that is not ours to
+    // give: where it goes. A client there is never told where its windows are
+    // and cannot put one anywhere — `with_position` below is a no-op and the
+    // compositor places the window by its own policy, which on KDE is the
+    // middle of the screen. `xdg-session-management-v1` is that display
+    // server's own answer: the compositor remembers where each window of a
+    // session was and puts it back as it is mapped, so what the editor stores
+    // is the name of the session rather than a rectangle. Before the event
+    // loop, because the session has to exist before the first window is made.
+    #[cfg(target_os = "linux")]
+    {
+        winit::platform::wayland::set_session_id(
+            session.as_ref().and_then(|s| s.wayland_session.clone()),
+        );
+        // And the window about to be made is the first one, which is what the
+        // session file's top-level fields are about. Every other window names
+        // itself in the frame loop, just before it is shown.
+        winit::platform::wayland::set_toplevel_name(Some(
+            crate::state::window::FIRST.session_name(),
+        ));
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
             .with_inner_size(geometry.size().unwrap_or([1400.0, 880.0]))
             .with_maximized(geometry.maximized)

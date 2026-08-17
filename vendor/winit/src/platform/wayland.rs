@@ -51,6 +51,44 @@ pub fn start_drag(data: Vec<DragData>, icon: Option<DragIcon>) -> Option<DragHan
     crate::platform_impl::wayland::seat::data_device::source::start_drag(data, icon)
 }
 
+/// TEXT-EDITOR PATCH: come back into the session the compositor is keeping
+/// this program's windows in, so each window is placed where it was left.
+///
+/// Called before the event loop is built — the session has to exist before the
+/// first window is made — with whatever [`session_id`] said last time, or
+/// [`None`] on a first ever run. Nothing on a compositor without
+/// `xdg_session_manager_v1`, and nothing at all off Wayland.
+///
+/// There is no other way for a window to come back where it was here: a
+/// Wayland client is never told where its windows are and cannot put one
+/// anywhere, so the position it would write down is a position it never
+/// learned. See `platform_impl/linux/wayland/types/session.rs`.
+#[cfg(wayland_platform)]
+pub fn set_session_id(id: Option<String>) {
+    crate::platform_impl::wayland::types::session::set_session_id(id);
+}
+
+/// TEXT-EDITOR PATCH: what the *next* window this process makes is called in
+/// the session, which is how the compositor knows which window's place to give
+/// it back. Set it again before each window; [`None`] leaves the next window
+/// out of the session, and it is placed as any new window is.
+///
+/// The program's to say rather than this layer's: nothing here can tell one
+/// window of a program from another, and counting them in the order they are
+/// made is wrong the first time a run makes a window the next run does not.
+#[cfg(wayland_platform)]
+pub fn set_toplevel_name(name: Option<String>) {
+    crate::platform_impl::wayland::types::session::set_toplevel_name(name);
+}
+
+/// TEXT-EDITOR PATCH: the session to ask for next time — the one restored, or
+/// the one the compositor made for this run. Store it; hand it back to
+/// [`set_session_id`] on the next start.
+#[cfg(wayland_platform)]
+pub fn session_id() -> Option<String> {
+    crate::platform_impl::wayland::types::session::session_id()
+}
+
 /// Additional methods on [`ActiveEventLoop`] that are specific to Wayland.
 pub trait ActiveEventLoopExtWayland {
     /// True if the [`ActiveEventLoop`] uses Wayland.

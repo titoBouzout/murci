@@ -729,6 +729,14 @@ impl eframe::App for App {
             {
                 builder = builder.with_position(pos);
             }
+            // What the compositor is to call this window, before the frame
+            // that makes it: a window is created inside the call below, and on
+            // Wayland the only moment its place can be asked for is before it
+            // is first committed. Set every frame rather than once, because
+            // which window is about to be made is exactly what this says and
+            // the answer is only used when there is one to make.
+            #[cfg(target_os = "linux")]
+            winit::platform::wayland::set_toplevel_name(Some(id.session_name()));
             ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
                 state.apply(Action::FocusWindow(id), workers);
                 dress(ctx, state, applied_scheme);
@@ -1034,7 +1042,17 @@ impl eframe::App for App {
         // Written here, synchronously, rather than handed to the fs worker:
         // there is no frame left to miss, and a worker racing process exit
         // would lose the file it was asked to write.
-        if let Err(err) = self.state.session().save() {
+        let mut session = self.state.session();
+        // What the compositor called this set of windows, so the next start
+        // asks for the same one back and every window is mapped where it was
+        // left. Read here rather than kept in `AppState`: it is the window
+        // layer's answer, it arrives from the compositor a moment after the
+        // program starts, and this is the only place it is wanted.
+        #[cfg(target_os = "linux")]
+        {
+            session.wayland_session = winit::platform::wayland::session_id();
+        }
+        if let Err(err) = session.save() {
             eprintln!("session: {err}");
         }
         // And where every file was, including the ones no tab holds any more.

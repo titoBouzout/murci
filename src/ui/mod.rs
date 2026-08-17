@@ -768,6 +768,42 @@ mod tests {
             "app.rs and vendor/winit disagree about what a drag of ours is called"
         );
 
+        // The other half of the patch, which is invisible in exactly the same
+        // way: without it every window comes back wherever the compositor
+        // feels like putting it — in the middle of the screen, on KDE — and
+        // nothing says so, because a session that restores its own rectangles
+        // looks like it is doing the work.
+        let session = include_str!(
+            "../../vendor/winit/src/platform_impl/linux/wayland/types/session.rs"
+        );
+        assert!(
+            session.contains("TEXT-EDITOR PATCH")
+                && session.contains("generate_client_code!")
+                && session.contains("fn restore"),
+            "vendor/winit no longer speaks xdg-session-management: no window \
+             comes back where it was left on Wayland — see vendor/PATCH.md"
+        );
+        assert!(
+            state.contains("SessionState::new(globals, queue_handle)"),
+            "vendor/winit does not bind xdg_session_manager_v1"
+        );
+        let window =
+            include_str!("../../vendor/winit/src/platform_impl/linux/wayland/window/mod.rs");
+        let asked = window.find("session.restore(window.xdg_toplevel()");
+        let committed = window.find("window.commit();");
+        assert!(
+            asked.is_some() && asked < committed,
+            "the toplevel's place is no longer asked for before the first \
+             commit, which is the only moment the protocol allows"
+        );
+        assert!(
+            platform.contains("pub fn set_session_id")
+                && platform.contains("pub fn session_id")
+                && platform.contains("pub fn set_toplevel_name"),
+            "vendor/winit no longer exposes the session id or the name of the \
+             next window, which main.rs and app.rs pass between runs"
+        );
+
         // The feature the parser needs, which is `x11`'s upstream and is the
         // one line of `Cargo.toml` the patch touches: without it a build of
         // this crate with `wayland` and no `x11` stops compiling.

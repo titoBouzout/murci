@@ -4961,6 +4961,11 @@ impl AppState {
             // The first window's, at the top level like the rest of its shape.
             // `main` reads this one before there is a window to ask.
             geometry: first.geometry,
+            // Filled in on the way out by the frame loop, which is where the
+            // window layer can be asked what the compositor called this set of
+            // windows. Nothing in `AppState` knows it, and nothing here can:
+            // it is not a fact about what was open.
+            wayland_session: None,
         }
     }
 

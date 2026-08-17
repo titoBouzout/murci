@@ -18,7 +18,7 @@ mod event_loop;
 mod output;
 pub mod seat;
 mod state;
-mod types;
+pub(crate) mod types;
 mod window;
 
 #[derive(Debug)]

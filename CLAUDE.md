@@ -412,8 +412,10 @@ what is active, so the same name works from a chord and from a right-click.
    silently stops seeing a clipboard that holds files, or a drag on Wayland
    goes back to being refused and invisible, or a line of colouring quietly
    costs twice what it should. `vendor/egui-winit` is upstream with nine lines
-   changed; `vendor/winit` is upstream with two modules added, the
-   `wl_data_device` its Wayland backend never had — both directions;
+   changed; `vendor/winit` is upstream with three modules added: the
+   `wl_data_device` its Wayland backend never had — both directions — and
+   `xdg-session-management-v1`, without which no window comes back where it
+   was left there;
    `vendor/syntect` is a fork
    of upstream's **master**, and `vendor/syntect/FORK.md` says what is in it —
    some of it the difference between an editor and an editor that hangs.
@@ -510,13 +512,17 @@ assets/           laid out as the user folder is, so a template and the file it
                   by the commit it came from
 vendor/           three dependencies of ours. `egui-winit` is a *patch* — nine
                   lines, so Ctrl+V is visible when the clipboard holds files
-                  and no text. `winit` is a *patch* too — two modules, the
+                  and no text. `winit` is a *patch* too — three modules. The
                   `wl_data_device` its Wayland backend never had: a file
                   dragged out of a file manager arrives there as it does
                   everywhere else, and a tab dragged out of the window is
                   carried by the compositor, which is the only thing on that
-                  display server that can draw it where the pointer is;
-                  change sites are marked `TEXT-EDITOR PATCH`.
+                  display server that can draw it where the pointer is. And
+                  `xdg-session-management-v1`, the compositor's own memory of
+                  where each window was, which is the only way one comes back
+                  there — a client is never told where its windows are and
+                  cannot put one anywhere.
+                  Change sites are marked `TEXT-EDITOR PATCH`.
                   `vendor/PATCH.md` is why, for both. `syntect` is a *fork*
                   of upstream's **master**, not a release; what it changes is
                   `vendor/syntect/FORK.md`'s to say and is deliberately not

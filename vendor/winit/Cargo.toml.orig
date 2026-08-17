@@ -63,6 +63,8 @@ wayland = [
     "percent-encoding",
     "wayland-client",
     "wayland-backend",
+    # TEXT-EDITOR PATCH: `xdg-session-management-v1` is generated from XML.
+    "wayland-scanner",
     "wayland-protocols",
     "wayland-protocols-plasma",
     "sctk",
@@ -259,6 +261,10 @@ calloop = "0.13.0"
 libc = "0.2.64"
 memmap2 = { version = "0.9.0", optional = true }
 percent-encoding = { version = "2.0", optional = true }
+# TEXT-EDITOR PATCH: `wayland-protocols` 0.32 ships the XML for
+# `xdg-session-management-v1` and no module for it; see
+# `platform_impl/linux/wayland/types/session.rs`.
+wayland-scanner = { version = "0.31.6", optional = true }
 rustix = { version = "0.38.4", default-features = false, features = [
     "std",
     "system",

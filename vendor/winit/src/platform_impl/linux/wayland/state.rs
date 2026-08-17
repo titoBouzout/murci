@@ -34,6 +34,8 @@ use crate::platform_impl::wayland::seat::{
     WinitPointerDataExt, WinitSeatState,
 };
 use crate::platform_impl::wayland::types::kwin_blur::KWinBlurManager;
+// TEXT-EDITOR PATCH
+use crate::platform_impl::wayland::types::session::SessionState;
 use crate::platform_impl::wayland::types::wp_fractional_scaling::FractionalScalingManager;
 use crate::platform_impl::wayland::types::wp_viewporter::ViewporterState;
 use crate::platform_impl::wayland::types::xdg_activation::XdgActivationState;
@@ -124,6 +126,11 @@ pub struct WinitState {
 
     /// KWin blur manager.
     pub kwin_blur_manager: Option<KWinBlurManager>,
+
+    /// TEXT-EDITOR PATCH: the session the compositor keeps this process's
+    /// windows in, so each one comes back where it was left. [`None`] on a
+    /// compositor without `xdg_session_manager_v1`.
+    pub session: Option<SessionState>,
 
     /// Loop handle to re-register event sources, such as keyboard repeat.
     pub loop_handle: LoopHandle<'static, Self>,
@@ -227,6 +234,11 @@ impl WinitState {
             viewporter_state,
             fractional_scaling_manager,
             kwin_blur_manager: KWinBlurManager::new(globals, queue_handle).ok(),
+            // TEXT-EDITOR PATCH: the session every window of this process is
+            // a toplevel of, where the compositor keeps one. See
+            // `types/session.rs`: it is the only way a window on Wayland comes
+            // back where the user left it.
+            session: SessionState::new(globals, queue_handle).ok(),
 
             seats,
             text_input_state: TextInputState::new(globals, queue_handle).ok(),

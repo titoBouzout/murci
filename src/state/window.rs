@@ -22,6 +22,25 @@ use crate::state::tab::Tab;
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct WindowId(pub u64);
 
+/// The window the editor starts as, and the one the platform's own window is
+/// built for before there is an `AppState` to ask.
+pub const FIRST: WindowId = WindowId(1);
+
+impl WindowId {
+    /// What the compositor calls this window, where it keeps such a thing —
+    /// `xdg-session-management-v1`, which is the only way a window comes back
+    /// where it was left on Wayland (see `main`).
+    ///
+    /// The id rather than the position in the list, because the id is what
+    /// survives a restart: a session is restored in order, so the second
+    /// window of this run is the second window of the last one, and a window
+    /// this run has that the next one does not — the settings window — takes
+    /// its own name with it rather than shifting everybody else's.
+    pub fn session_name(self) -> String {
+        format!("window-{}", self.0)
+    }
+}
+
 /// Which half of the window the user is working in — and so which half the
 /// keyboard belongs to.
 ///

@@ -34,7 +34,7 @@ copy beside ours.
 
 # vendor/winit
 
-A copy of the `winit` crate with **two modules added and a handful of edits
+A copy of the `winit` crate with **three modules added and a handful of edits
 around them**, all in the Wayland backend. Every change site is marked `TEXT-EDITOR PATCH`, so
 `grep -rn "TEXT-EDITOR PATCH" vendor/winit` is the diff. Everything else is
 upstream 0.30.13 byte for byte.
@@ -132,6 +132,35 @@ of Wayland drag-and-drop; it is the wiring upstream never wrote.
    added to the `wayland` feature. It was `x11`'s alone; the uri-list parser
    needs it, and both backends now do.
 
+8. **`types/session.rs`** — new, and the third module: the client side of
+   `xdg-session-management-v1`, generated from `protocols/`, a copy of
+   upstream's XML. `wayland-protocols` 0.32 ships that XML and no Rust module
+   for it, so the bindings are generated here exactly the way that crate
+   generates its own — hence `wayland-scanner` in the `wayland` feature, and
+   `protocols/xdg-session-management-v1.xml` beside the source.
+
+   The state is bound in `state.rs` beside every other global, and
+   `window/mod.rs` asks for each toplevel's place back **before the initial
+   commit**, which is the only moment the protocol allows and the only moment
+   a window's position can still be decided. `platform/wayland.rs` carries
+   the three functions the editor calls: `set_session_id` before the event
+   loop, `set_toplevel_name` before each window, and `session_id` on the way
+   out.
+
+   *Why:* a Wayland client is never told where its windows are and cannot put
+   one anywhere — `set_outer_position` is a documented no-op here. So a
+   program that restores its own session writes down a position it never
+   learned and asks for one nobody honours, and every window comes back
+   wherever the compositor's placement policy puts it: on KDE, the middle of
+   the screen. This protocol inverts it — the compositor remembers, per named
+   toplevel, and puts the window back as it is mapped. Measured against KWin
+   6.7 with `WAYLAND_DEBUG=1`: `get_session(session_restore, <id>)` →
+   `restored()`, `restore_toplevel(…, "window-1")` →
+   `xdg_toplevel_session_v1.restored()` → an initial `xdg_toplevel.configure`
+   carrying the size the window had last run rather than the one asked for.
+   A compositor without the global binds nothing and every line of it does
+   nothing.
+
 Reading the list, and writing the answer to a target that asks for one, both
 happen on the event loop's own thread, so both are bounded: `poll` with a
 500 ms deadline, and a peer that never reads or never writes loses its drop
@@ -196,14 +225,20 @@ cargo builds both and the binary ends up with two event loops in it.
 
    ```sh
    grep -rn "data_device" vendor/winit/src/platform_impl/linux/wayland/
+   grep -rn "session_manager" vendor/winit/src/platform_impl/linux/wayland/
    ```
 
    Anything there means the feature has landed upstream — read what shape it
-   arrived in, and see "If upstream fixes it" below.
+   arrived in, and see "If upstream fixes it" below. The same question for
+   `wayland-protocols`: if it has grown an `xdg::session_management` module,
+   use it and delete `protocols/` and the generated module in
+   `types/session.rs`.
 
-4. Otherwise re-apply the four edits above by hand. The new module is a file
-   copy; the other three are a few lines each, and doing them by hand is how
-   you find out that `WinitState::new` or `SeatHandler` has been reshaped.
+4. Otherwise re-apply the edits above by hand, and copy `protocols/` back.
+   The three new modules are file copies; the rest are a few lines each, and
+   doing them by hand is how you find out that `WinitState::new`, `SeatHandler`
+   or the order of things in `Window::new` has been reshaped — the last one
+   matters: the session request has to come before the initial commit.
 
 5. Build and check the patch is in force:
 
@@ -216,7 +251,8 @@ cargo builds both and the binary ends up with two event loops in it.
    `the_vendored_windowing_is_still_patched` (in `src/ui/mod.rs`) reads these
    files and fails if the marker is gone, if any of the three events stopped
    being produced, if no data device is taken per seat, if the manager is not
-   bound, or if `percent-encoding` fell out of the `wayland` feature. It is the
+   bound, if the session is no longer bound or asked for before the commit, or
+   if `percent-encoding` fell out of the `wayland` feature. It is the
    reason a forgotten re-vendor cannot reach a commit; never delete a marker to
    make it pass.
 
