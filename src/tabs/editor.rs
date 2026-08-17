@@ -2692,7 +2692,6 @@ fn hover_watch(
                 view: tab,
                 kind: crate::workers::lsp::Ask::Hover,
                 at: Some(at),
-                peek: false,
                 auto: true,
             });
         } else {
@@ -2871,7 +2870,6 @@ fn occurrence_watch(cx: &Ctx<'_>, ui: &egui::Ui, id: egui::Id, tab: TabId) -> Ve
                 view: tab,
                 kind: crate::workers::lsp::Ask::Occurrences,
                 at: None,
-                peek: false,
                 auto: true,
             });
         } else {

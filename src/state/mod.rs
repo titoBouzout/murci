@@ -12,6 +12,7 @@ pub mod palette;
 pub mod paths;
 pub mod popup;
 pub mod settings_page;
+pub mod shelf;
 pub mod window;
 pub mod tab;
 
@@ -22,6 +23,7 @@ use ropey::Rope;
 use slotmap::SlotMap;
 
 use crate::keymap::Keymap;
+use crate::keymap::command::Command;
 use crate::panels::{default_panels, Panel, PanelId};
 use crate::syntax::{Language, Segment};
 use crate::tabs::editor::{Chrome, EditorTab};
@@ -42,7 +44,7 @@ pub enum ClipboardJob {
     Text(String),
 }
 use crate::workers::highlight::HighlightRequest;
-use crate::workers::lsp::{Ask, Detail, Fix, Loc, LspReply, LspStatus};
+use crate::workers::lsp::{Ask, Detail, Fix, LspReply, LspStatus};
 use crate::user::settings::BinaryFiles;
 use crate::workers::fs::WatchScope;
 use crate::workers::Workers;
@@ -52,7 +54,8 @@ use document::{Band, DocId, Document, Edit, Severity};
 use history::{Carets, Transaction};
 use filetree::{FileTree, SearchState, SelectMode};
 use jumps::JUMP_LINES;
-use popup::{Job, Popup, PopupKind};
+use popup::{Popup, PopupKind};
+use shelf::Job;
 use settings_page::Group as SettingsGroup;
 use window::{Pane, Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
@@ -82,8 +85,6 @@ struct PendingAsk {
     /// Buffer version at the moment of asking. The answer describes *that*
     /// text; if the document has changed underneath, it is thrown away.
     version: u64,
-    /// Whether a location comes back as a popup rather than as a jump.
-    peek: bool,
     /// Asked by the pointer resting, not by the user: the answer appears
     /// without taking the keyboard, and leaves when the pointer does.
     auto: bool,
@@ -113,8 +114,6 @@ struct Question {
     kind: Ask,
     /// The character it is about; the caret when nothing was pointed at.
     at: Option<usize>,
-    /// Whether a location comes back as a popup rather than as a jump.
-    peek: bool,
     /// Nobody asked out loud — the pointer paused, or a letter was typed.
     auto: bool,
     detail: Detail,
@@ -127,7 +126,6 @@ impl Question {
         Question {
             kind,
             at: None,
-            peek: false,
             auto: false,
             detail: Detail::None,
             save: false,
@@ -209,15 +207,6 @@ const DROP_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 /// `settings.json`. Long enough that a zoom held down is one write.
 const SETTINGS_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// A peek whose file is still being read.
-struct PendingPeek {
-    path: PathBuf,
-    origin: TabId,
-    anchor: usize,
-    line: usize,
-    character: usize,
-}
-
 /// The shape a window promoted into the root viewport is owed, and how far
 /// through asking for it the frame loop has got.
 ///
@@ -251,6 +240,19 @@ pub struct AppState {
     /// carets, the scroll and the selection live, so two windows showing one
     /// document have two entries here and one entry in `docs`.
     pub views: HashMap<TabId, EditorView>,
+    /// The row of controls under the tab bar, per view that has one — an
+    /// install waiting to be started, a fetch that can be stopped. Keyed by the
+    /// *view* rather than by the window or the document: a shelf is about the
+    /// one thing you are reading, it survives switching tabs and comes back
+    /// with it, and it goes when that view does. Empty in the common case,
+    /// which is what makes drawing it one lookup a frame.
+    pub shelves: HashMap<TabId, shelf::Shelf>,
+    /// Which long-running jobs are in flight. One entry per *subject*, which is
+    /// the coalescing rule: a second fetch of the syntax definitions into the
+    /// same folder, or a second install of the same server, is the same work
+    /// twice and the first one is still doing it. Not read off the shelves,
+    /// because a tab can be closed while the job it was reporting carries on.
+    running_jobs: std::collections::HashSet<shelf::Job>,
     next_tab_id: u64,
 
     /// The shells. Every one of them is the same kind of thing: a window is a
@@ -474,8 +476,6 @@ pub struct AppState {
     /// moved on since is dropped — the same rule the derived layer lives by.
     asks: HashMap<u64, PendingAsk>,
     next_ask: u64,
-    /// A peek requested before its file finished loading.
-    pending_peek: Option<PendingPeek>,
     /// When we last wrote a file ourselves, and which kind of write it was.
     /// The watcher reports our own saves like anyone else's, and reloading a
     /// file we just wrote would throw away its undo history for nothing.
@@ -683,6 +683,8 @@ impl Default for AppState {
         AppState {
             docs: SlotMap::with_key(),
             views: HashMap::new(),
+            shelves: HashMap::new(),
+            running_jobs: std::collections::HashSet::new(),
             next_tab_id: 1,
             windows: vec![Window::new(WindowId(1))],
             window: WindowId(1),
@@ -728,7 +730,6 @@ impl Default for AppState {
             lsp_triggers: HashMap::new(),
             asks: HashMap::new(),
             next_ask: 1,
-            pending_peek: None,
             user_marks: HashMap::new(),
             settings: Settings::default(),
             settings_known: Settings::default(),
@@ -1141,8 +1142,8 @@ impl AppState {
     /// The document the status bar is talking about, which is the one anything
     /// the status bar offers acts on.
     ///
-    /// The focused view's, so a peeked file answers for itself while it has the
-    /// keyboard — but only when it has a file behind it: a hover reply is
+    /// The focused view's, so a file shown in a popup answers for itself while
+    /// it has the keyboard — but only when it has a file behind it: a hover reply is
     /// focused too, and "colour this hover as Perl" is a sentence about
     /// nothing. Then the tab underneath, exactly as the line itself falls back.
     pub fn reported_doc_id(&self) -> Option<DocId> {
@@ -1304,15 +1305,12 @@ impl AppState {
     }
 
     /// A path that was on its way to becoming a tab and will not be one.
-    /// Everything waiting on it has to be let go, or a peek that never lands
+    /// Everything waiting on it has to be let go, or a jump that never lands
     /// sits pending until something else happens to resolve it.
     fn abandon_open(&mut self, path: &Path) {
         self.opening.remove(path);
         self.restoring.remove(path);
         self.reopening.remove(path);
-        if self.pending_peek.as_ref().is_some_and(|p| p.path == path) {
-            self.pending_peek = None;
-        }
         if self.pending_goto.as_ref().is_some_and(|g| g.0 == path) {
             self.pending_goto = None;
         }
@@ -1421,7 +1419,7 @@ impl AppState {
             Action::ToggleSidebar => self.settings_mut().sidebar_visible = !self.settings().sidebar_visible,
             // How a view draws is the view's, so a toggle lands on the one the
             // keyboard is in and leaves every other view of that document —
-            // clones, second windows, peeks — exactly as they were. And it is
+            // clones, second windows, popups — exactly as they were. And it is
             // never written to `settings.json`: the file says what a view with
             // nothing to say looks like, and wrapping *this* file is not the
             // user saying anything about the next one. Changing the default is
@@ -2774,7 +2772,7 @@ impl AppState {
             }
             Action::Undo { tab } => self.undo_redo(tab, true, w),
             Action::Redo { tab } => self.undo_redo(tab, false, w),
-            Action::LspQuery { view, kind, at, peek, auto } => {
+            Action::LspQuery { view, kind, at, auto } => {
                 // What this kind of question needs beyond the position, worked
                 // out from the view it is about: what is selected, and how the
                 // file is indented. The command that resolved to this knows
@@ -2782,7 +2780,7 @@ impl AppState {
                 let detail = self.ask_detail(view, kind, at);
                 self.lsp_query(
                     view,
-                    Question { kind, at, peek, auto, detail, save: false },
+                    Question { kind, at, auto, detail, save: false },
                     w,
                 )
             }
@@ -2820,7 +2818,10 @@ impl AppState {
             }
             Action::OfferInstall { view } => self.offer_install(view, w),
             Action::UpdateSyntaxes => self.update_syntaxes(w),
-            Action::RunInstall { language } => self.run_install(language, w),
+            Action::RunShelf { view } => self.run_shelf(view, w),
+            Action::DismissShelf { view } => {
+                self.shelves.remove(&view);
+            }
             Action::InstallOutput { job, line } => self.append_to_job(job, &line, w),
             Action::InstallFinished { job, ok, detail } => match job {
                 Job::Server(language) => self.install_finished(language, ok, &detail, w),
@@ -3405,7 +3406,7 @@ impl AppState {
                 // it is not ours to place there.
                 self.restoring.remove(&path);
                 // Another window has it. Nothing to open here — and nothing
-                // waiting on it either, or a peek would sit pending forever.
+                // waiting on it either, or a jump would sit pending forever.
                 self.abandon_open(&path);
                 self.set_status(format!("{} is open in another window", path.display()));
             }
@@ -3476,25 +3477,7 @@ impl AppState {
                 if disk.is_none() {
                     w.fs.mark_file(path.clone());
                 }
-                // A file read to be peeked at gets a popup and no tab: peeking
-                // is exactly "show me this without taking over my screen".
-                let peeking = self
-                    .pending_peek
-                    .as_ref()
-                    .map(|p| p.path == path)
-                    .unwrap_or(false);
-                let peek_window = self
-                    .pending_peek
-                    .as_ref()
-                    .filter(|p| p.path == path)
-                    .and_then(|p| self.window_of_view(p.origin));
                 for window in asked {
-                    // The window that only wanted a look at it gets the popup
-                    // below and no tab; any other window that asked meanwhile
-                    // still gets its tab.
-                    if peeking && Some(window) == peek_window {
-                        continue;
-                    }
                     self.window = window;
                     match self.tab_of_doc(doc) {
                         Some(index) => self.win_mut().active_tab = Some(index),
@@ -3504,19 +3487,12 @@ impl AppState {
                     // once that window has the tabs to count.
                 }
                 self.settle_pending_active();
-                if let Some(window) = peek_window {
-                    self.window = window;
-                }
                 self.request_highlight(doc, w);
                 self.notify_lsp_open(doc, w);
                 // An open file follows disk whether or not the sidebar shows
                 // its folder, so its directory joins the watch set.
                 self.sync_doc_watches(w);
                 self.ask_git(&path, w);
-                if peeking {
-                    self.resolve_pending_peek(w);
-                    return;
-                }
                 self.resolve_pending_goto();
             }
             Action::GitRun { op, paths, confirmed } => {
@@ -4977,8 +4953,8 @@ impl AppState {
     /// that file and nothing else — and a tab that was open at the end is the
     /// most recent look anyone had at that file.
     ///
-    /// Tabs, not `views`: a popup is a view too, and a peek at a file is not
-    /// where you were in it.
+    /// Tabs, not `views`: a popup is a view too, and a look taken through one
+    /// is not where you were in the file.
     pub fn places(&self) -> crate::user::places::Places {
         let mut places = self.places.clone();
         for win in self.windows.iter() {
@@ -6805,9 +6781,9 @@ impl AppState {
         // next door would leave the same file open twice there for nothing.
         // Bounded by this window's tabs, and the check by the views of one
         // document.
-        // Every view this window is about to drop, popups included: a peek at
-        // the same file is one of *this* window's views, and counting it as
-        // somebody else's would leave the work behind.
+        // Every view this window is about to drop, popups included: a popup
+        // onto the same file is one of *this* window's views, and counting it
+        // as somebody else's would leave the work behind.
         let leaving: Vec<TabId> = self
             .win_by(id)
             .into_iter()
@@ -6830,7 +6806,7 @@ impl AppState {
                     return false;
                 }
                 // Every other view of it is in this window too — a clone, a
-                // peek — so the work goes with them or goes nowhere.
+                // popup — so the work goes with them or goes nowhere.
                 !self
                     .views
                     .iter()
@@ -6857,8 +6833,8 @@ impl AppState {
         // Where each of this window's tabs was looking, before they go: a
         // window closing closes every file in it, and the one route that
         // remembers a file's place — `close_tab` — is not the route taken
-        // here. Tabs only: a popup is a view too, and a peek at a file is not
-        // where you were in it.
+        // here. Tabs only: a popup is a view too, and a look taken through one
+        // is not where you were in the file.
         let remember: Vec<(PathBuf, session::ViewSession)> = self.windows[index]
             .tabs
             .iter()
@@ -7094,7 +7070,7 @@ impl AppState {
     /// cannot is dropped there rather than stepped onto.
     fn go_to_place(&mut self, place: &jumps::Place, w: &Workers) {
         // Going anywhere that is not inside the popup takes the popup down.
-        // A peek is a look at something without leaving, and this *is*
+        // A popup is a look at something without leaving, and this *is*
         // leaving — and while one is up it holds the keyboard, so a caret
         // moved into a tab underneath it would be a caret nobody is typing
         // into: the next thing noted would be the popup's place again, in
@@ -7528,7 +7504,7 @@ impl AppState {
                 self.win_mut().active_tab = Some(index);
                 return;
             }
-            // The document is here — a peek holds it, say — so the tab is a
+            // The document is here — another window holds it, say — so the tab is a
             // second view onto the one rope, never a second read of the file.
             self.open_doc_tab(doc);
             return;
@@ -7711,6 +7687,10 @@ impl AppState {
             self.close_popups_from(popup, w);
         }
         let tab = self.win_mut().tabs.remove(index);
+        // The shelf belongs to the view, so it goes when the view does. A job
+        // still running behind it keeps running and finds nothing to report
+        // into, which is the same thing closing any output tab means.
+        self.shelves.remove(&tab.id);
         let closing = self.views.remove(&tab.id);
         let doc = closing.as_ref().map(|v| v.doc);
         let view = closing.map(|v| v.session()).unwrap_or_default();
@@ -8312,8 +8292,8 @@ impl AppState {
     /// And the same for a popup: it hangs at the character it was asked
     /// about, and once that character is off the screen it has nowhere to
     /// point — `anchor_at` puts it in the corner of the view, which is a box
-    /// about a word that is no longer there. A hover, a definition, a peek:
-    /// they answer a question about a place, and scrolling is leaving it.
+    /// about a word that is no longer there. A hover, a scope name: they
+    /// answer a question about a place, and scrolling is leaving it.
     fn scrolled(&mut self, tab: TabId, moved: bool, w: &Workers) {
         if moved {
             self.close_report_of(tab);
@@ -8552,7 +8532,7 @@ impl AppState {
     /// see [`linked_place`], which is what makes a word inside an answer
     /// something that can be asked about in its turn.
     fn lsp_query(&mut self, view: TabId, ask: Question, w: &Workers) {
-        let Question { kind, at, peek, auto, detail, save } = ask;
+        let Question { kind, at, auto, detail, save } = ask;
         // A save waiting on this question has to happen whatever becomes of
         // the question: there is no server, the file is not one, the answer
         // never comes. So every way out of here goes through this.
@@ -8709,7 +8689,6 @@ impl AppState {
                 anchor: pos,
                 doc: doc_id,
                 version,
-                peek,
                 auto,
                 formatted: false,
                 save,
@@ -8787,7 +8766,6 @@ impl AppState {
             }
             LspReply::Locations(locations) => match locations.as_slice() {
                 // One place is not a list to choose from; go there.
-                [loc] if ask.peek => self.peek(ask.view, ask.anchor, loc.clone(), w),
                 [loc] => self.apply(
                     Action::RevealLocation {
                         path: loc.path.clone(),
@@ -8936,7 +8914,6 @@ impl AppState {
                 anchor: anchor.min(doc.len_chars()),
                 doc: doc_id,
                 version,
-                peek: false,
                 auto: false,
                 formatted: false,
                 save: false,
@@ -9139,9 +9116,8 @@ impl AppState {
         if rendered.text.trim().is_empty() {
             return;
         }
-        let title = ask.kind.label().to_string();
         let mut composed = Document::composed(
-            title.clone(),
+            ask.kind.label().to_string(),
             Rope::from_str(&rendered.text),
             language,
             rendered.segments,
@@ -9156,7 +9132,7 @@ impl AppState {
         // Transient whenever the typing asked for it: it must not take the
         // keyboard from the arguments being typed into, and it goes when the
         // caret leaves the call.
-        self.open_popup(ask.view, ask.anchor, title, PopupKind::Hover, view, ask.auto, w);
+        self.open_popup(ask.view, ask.anchor, PopupKind::Hover, view, ask.auto, w);
     }
 
     /// Make the changes a server asked for.
@@ -9781,7 +9757,6 @@ impl AppState {
             anchor,
             doc,
             version,
-            peek: false,
             auto,
             formatted: true,
             save: false,
@@ -9851,9 +9826,8 @@ impl AppState {
             self.nothing_to_say(&ask);
             return;
         }
-        let title = ask.kind.label().to_string();
         let mut composed = Document::composed(
-            title.clone(),
+            ask.kind.label().to_string(),
             Rope::from_str(&rendered.text),
             language,
             rendered.segments,
@@ -9878,7 +9852,7 @@ impl AppState {
         view.prefs.minimap = Some(false);
         // A hover nobody asked for stays out of the way: no keyboard, and gone
         // when the pointer moves on.
-        self.open_popup(ask.view, ask.anchor, title, PopupKind::Hover, view, ask.auto, w);
+        self.open_popup(ask.view, ask.anchor, PopupKind::Hover, view, ask.auto, w);
     }
 
     /// Rewrite every line terminator in a document, as one undoable change.
@@ -10358,7 +10332,7 @@ impl AppState {
             .unwrap_or_else(|| "scope".into());
         let text = scopes.join("\n");
         let popup_doc = self.docs.insert(Document::composed(
-            title.clone(),
+            title,
             Rope::from_str(&text),
             Language::PlainText,
             Vec::new(),
@@ -10368,7 +10342,7 @@ impl AppState {
         // where nothing breaks.
         popup_view.prefs.word_wrap = Some(false);
         popup_view.prefs.minimap = Some(false);
-        self.open_popup(view, at, title, PopupKind::Info, popup_view, false, w);
+        self.open_popup(view, at, PopupKind::Info, popup_view, false, w);
     }
 
     /// Which syntax this document has been *told* to use, if any: what somebody
@@ -10383,75 +10357,93 @@ impl AppState {
         })
     }
 
-    /// A popup onto a real file, at a place in it. The document is *the* one —
-    /// the same rope a tab of that file would show — so an edit made in the
-    /// peek is an edit to the file, and every other view of it follows along.
-    fn peek(&mut self, origin: TabId, anchor: usize, loc: Loc, w: &Workers) {
-        let path = loc.path.canonicalize().unwrap_or_else(|_| loc.path.clone());
-        let Some(doc_id) = self.doc_by_path(&path) else {
-            // Not open yet: read it, and finish when it lands.
-            self.pending_peek = Some(PendingPeek {
-                path: path.clone(),
-                origin,
-                anchor,
-                line: loc.line,
-                character: loc.character,
-            });
-            let window = self.window;
-            let waiting = self.opening.entry(path.clone()).or_default();
-            let first = waiting.is_empty();
-            if !waiting.contains(&window) {
-                waiting.push(window);
-            }
-            if first {
-                w.ipc.claim(path);
-            }
-            return;
-        };
-        let Some(doc) = self.docs.get(doc_id) else {
-            return;
-        };
-        let name = doc.title();
-        let pos = doc.char_of_lsp(loc.line, loc.character);
-        let mut view = self.new_view(doc_id);
-        view.set_cursor(pos, false);
-        // A line or two of context above the target, and no follow-the-caret
-        // scroll on the first frame — the popup is already looking at it.
-        view.scroll_y = loc.line.saturating_sub(2) as f32;
-        view.follow_cursor = false;
-        view.center_cursor = false;
-        let title = format!("{name}:{}", loc.line + 1);
-        self.open_popup(origin, anchor, title, PopupKind::Peek(path), view, false, w);
+    // ---- jobs that report into a tab ---------------------------------------
+
+    /// The tab a job is reporting into, if it still has one.
+    ///
+    /// By the shelf, which is what says what a tab is *about*: the document
+    /// under it is only output. Bounded by the shelves there are, which is at
+    /// most one per open tab and in practice none.
+    fn job_view(&self, job: shelf::Job) -> Option<TabId> {
+        self.shelves
+            .iter()
+            .find(|(_, s)| s.job() == job)
+            .map(|(id, _)| *id)
     }
 
-    fn resolve_pending_peek(&mut self, w: &Workers) {
-        let Some(peek) = self.pending_peek.take() else {
-            return;
+    /// Open a tab holding a job's output, with the shelf that says what can be
+    /// done about it — or, when that job already has a tab, put the new output
+    /// in the one that exists and bring it to the front.
+    ///
+    /// One tab per job, for the reason there is one buffer per file: two tabs
+    /// reporting the same install would be two accounts of one thing, and a
+    /// reply would have to pick between them. Asking again refills the buffer
+    /// exactly as re-running a git command does — the answer is new, the place
+    /// you read it is not.
+    fn open_job_tab(&mut self, document: Document, shelf: shelf::Shelf, w: &Workers) {
+        let doc = match self.job_view(shelf.job()).and_then(|view| {
+            self.views.get(&view).map(|v| v.doc).map(|doc| (view, doc))
+        }) {
+            Some((view, doc)) => {
+                if let Some(existing) = self.docs.get_mut(doc) {
+                    existing.text = document.text;
+                    existing.segments = document.segments;
+                    existing.label = document.label;
+                    existing.version += 1;
+                    existing.dirty_from = 0;
+                    // The output that was there described the last run. There
+                    // is nothing in here anybody typed, so there is nothing to
+                    // undo back to.
+                    existing.history.forget();
+                    existing.highlights.stale();
+                }
+                for view in self.views.values_mut().filter(|v| v.doc == doc) {
+                    view.clamp(0);
+                }
+                self.focus_view(view);
+                doc
+            }
+            None => {
+                let doc = self.docs.insert(document);
+                self.open_doc_tab(doc);
+                doc
+            }
         };
-        self.peek(
-            peek.origin,
-            peek.anchor,
-            Loc {
-                path: peek.path,
-                line: peek.line,
-                character: peek.character,
-            },
-            w,
-        );
+        // Whichever tab it landed in — the one just opened is the active one,
+        // and so is the one just brought to the front.
+        if let Some(view) = self.win().active_tab.and_then(|i| self.win().tabs.get(i)).map(|t| t.id)
+        {
+            self.shelves.insert(view, shelf);
+        }
+        self.request_highlight(doc, w);
+    }
+
+    /// Bring the tab showing a view to the front, in whichever window has it.
+    fn focus_view(&mut self, view: TabId) {
+        let found = self.windows.iter().find_map(|win| {
+            win.tabs
+                .iter()
+                .position(|tab| tab.id == view)
+                .map(|index| (win.id, index))
+        });
+        if let Some((window, index)) = found {
+            self.window = window;
+            self.win_mut().active_tab = Some(index);
+        }
     }
 
     // ---- offering to install a missing server ------------------------------
 
-    /// A popup saying which servers were looked for, and the exact command
-    /// that would install one. Nothing is run by opening this — the command is
-    /// there to be read first, which is the whole point of showing it.
+    /// A tab saying which servers were looked for, and the exact command that
+    /// would install one, with the offer to run it on the shelf above.
+    /// Nothing is run by opening this — the command is there to be read first,
+    /// which is the whole point of showing it.
     fn offer_install(&mut self, view: TabId, w: &Workers) {
         let Some(language) = self.views.get(&view).and_then(|v| {
             self.docs.get(v.doc).map(|d| d.language)
         }) else {
             return;
         };
-        let anchor = self.views.get(&view).map(|v| v.cursor()).unwrap_or(0);
         let servers = crate::workers::lsp::candidates(language);
         if servers.is_empty() {
             self.set_status(format!("no language server exists for {}", language.name()));
@@ -10493,7 +10485,7 @@ impl AppState {
                     end_line: after,
                     language: Language::Bash,
                 });
-                text.push_str("\nPress Enter, or the Install button, to run it. Nothing else on\nthis machine is touched, and removing that folder undoes it.\n");
+                text.push_str("\nPress Install above to run it. Nothing else on this machine is\ntouched, and removing that folder undoes it.\n");
                 segments.push(Segment {
                     start_line: after,
                     end_line: text.lines().count(),
@@ -10513,78 +10505,112 @@ impl AppState {
             }
         }
 
-        let title = format!("{}: no language server", language.name());
-        let doc = self.docs.insert(Document::composed(
-            title.clone(),
+        let document = Document::composed(
+            format!("{}: no language server", language.name()),
             Rope::from_str(&text),
             Language::Markdown,
             segments,
-        ));
-        let editor = self.new_view(doc);
-        self.open_popup(
-            view,
-            anchor,
-            title,
-            PopupKind::Install {
-                language,
-                plan,
-                running: false,
-            },
-            editor,
-            false,
-            w,
         );
+        let shelf = self.install_shelf(language, plan, None);
+        self.open_job_tab(document, shelf, w);
     }
 
-    /// Run what the popup showed. The plan comes from the popup itself, so
-    /// what runs is what was on screen.
-    fn run_install(&mut self, language: Language, w: &Workers) {
-        let Some((window, index)) = self.popup_at(|p| {
-            matches!(&p.kind, PopupKind::Install { language: l, .. } if *l == language)
-        }) else {
-            return;
+    /// What the install shelf says, at each of the three moments it has: the
+    /// offer, the run, and how it ended. One place, so the three cannot drift
+    /// into three different sentences about the same thing.
+    ///
+    /// `outcome` is `None` while nothing has been tried. The plan travels
+    /// through all three because it is what the run button runs, and it is the
+    /// one the document is showing.
+    fn install_shelf(
+        &self,
+        language: Language,
+        plan: Option<crate::workers::lsp::Plan>,
+        outcome: Option<bool>,
+    ) -> shelf::Shelf {
+        let running = plan.is_some() && outcome.is_none() && self.installing(language);
+        let message = match (outcome, &plan) {
+            (Some(true), _) => format!("installed the {} language server", language.name()),
+            (Some(false), _) => format!("the {} install failed", language.name()),
+            (None, _) if running => format!("installing the {} language server…", language.name()),
+            (None, Some(plan)) => format!("nothing runs until you say so: {}", plan.command),
+            (None, None) => format!("no {} server can be installed from here", language.name()),
         };
-        // The popup reporting the install is wherever it was opened, which is
-        // not necessarily where the user is now.
-        let Some(popups) = self.win_by_mut(window).map(|w| &mut w.popups) else {
-            return;
-        };
-        let plan = match &mut popups[index].kind {
-            PopupKind::Install { plan, running, .. } => {
-                let Some(plan) = plan else { return };
-                if *running {
-                    return;
-                }
-                *running = true;
-                plan.clone()
+        // A run offered while one is going would be the same install twice
+        // into the same folder; a run offered after one succeeded would be it
+        // for a third time. What is left after a failure is the retry, which
+        // is the one case where pressing it again is the point.
+        let offer = plan.is_some() && !running && outcome != Some(true);
+        let mut buttons = Vec::new();
+        if offer {
+            let caption = match outcome {
+                Some(false) => "Try Again",
+                _ => "Install",
+            };
+            let mut button = shelf::Button::new(caption, Command::RunShelf);
+            if let Some(plan) = &plan {
+                button = button.hinted(format!("into {}", plan.root.display()));
             }
-            _ => return,
+            buttons.push(button);
+        }
+        shelf::Shelf {
+            kind: shelf::Kind::Job {
+                job: shelf::Job::Server(language),
+                plan,
+            },
+            message,
+            buttons,
+            busy: running,
+        }
+    }
+
+    /// Whether an install of this language is running: the shelf that would
+    /// know is the one being rebuilt, so the answer comes from the job list.
+    fn installing(&self, language: Language) -> bool {
+        self.running_jobs.contains(&shelf::Job::Server(language))
+    }
+
+    /// Run what the shelf on this view is offering.
+    ///
+    /// The plan comes from the shelf, so what runs is what the tab under it
+    /// showed. Pressing it twice runs it once: the shelf that offered it is
+    /// replaced by the one that says it is running, and that one has no button.
+    fn run_shelf(&mut self, view: TabId, w: &Workers) {
+        let Some(shelf) = self.shelves.get(&view) else {
+            return;
         };
-        popups[index].title = format!("{}: installing…", language.name());
-        self.set_status(format!("installing {}", plan.command));
-        crate::workers::install::run(&w.actions, language, plan);
+        if shelf.busy {
+            return;
+        }
+        match shelf.job() {
+            shelf::Job::Server(language) => {
+                let Some(plan) = shelf.plan().cloned() else {
+                    return;
+                };
+                self.running_jobs.insert(shelf::Job::Server(language));
+                let shelf = self.install_shelf(language, Some(plan.clone()), None);
+                self.shelves.insert(view, shelf);
+                self.set_status(format!("installing {}", plan.command));
+                crate::workers::install::run(&w.actions, language, plan);
+            }
+            shelf::Job::Syntaxes => self.update_syntaxes(w),
+        }
     }
 
     /// The install ended. On success the server is retried straight away —
     /// the whole point was to make it work now, not after a restart.
     fn install_finished(&mut self, language: Language, ok: bool, detail: &str, w: &Workers) {
+        self.running_jobs.remove(&shelf::Job::Server(language));
         let note = if ok {
             "\ndone — starting the server".to_string()
         } else {
             format!("\nfailed: {detail}")
         };
-        self.append_to_job(Job::Server(language), &note, w);
-        if let Some(popup) = self.win_mut().popups.iter_mut().find(
-            |p| matches!(&p.kind, PopupKind::Install { language: l, .. } if *l == language),
-        ) {
-            popup.title = format!(
-                "{}: {}",
-                language.name(),
-                if ok { "installed" } else { "install failed" }
-            );
-            if let PopupKind::Install { running, .. } = &mut popup.kind {
-                *running = false;
-            }
+        self.append_to_job(shelf::Job::Server(language), &note, w);
+        if let Some(view) = self.job_view(shelf::Job::Server(language)) {
+            let plan = self.shelves.get(&view).and_then(|s| s.plan().cloned());
+            let shelf = self.install_shelf(language, plan, Some(ok));
+            self.shelves.insert(view, shelf);
         }
         self.set_status(if ok {
             format!("installed the {} language server", language.name())
@@ -10622,15 +10648,10 @@ impl AppState {
             self.set_status("no config directory");
             return;
         };
-        if self.win().popups.iter().any(|p| p.job() == Some(Job::Syntaxes)) {
+        if self.running_jobs.contains(&shelf::Job::Syntaxes) {
             self.set_status("already updating syntaxes");
             return;
         }
-        let (origin, anchor) = match (self.focus(), self.focused_view()) {
-            (Some(view), Some(editor)) => (view, editor.cursor()),
-            _ => return,
-        };
-        let title = "Sublime syntaxes".to_string();
         let text = format!(
             "# Updating syntax definitions\n\nInto {}\nLayered over the built-in set, so what lands here wins.\n",
             dir.display(),
@@ -10640,46 +10661,58 @@ impl AppState {
             end_line: text.lines().count(),
             language: Language::Markdown,
         }];
-        let doc = self.docs.insert(Document::composed(
-            title.clone(),
+        let document = Document::composed(
+            "Sublime syntaxes".to_string(),
             Rope::from_str(&text),
             Language::Markdown,
             segments,
-        ));
-        let editor = self.new_view(doc);
-        self.open_popup(
-            origin,
-            anchor,
-            title,
-            PopupKind::Syntaxes { running: true },
-            editor,
-            false,
-            w,
         );
+        self.running_jobs.insert(shelf::Job::Syntaxes);
+        let shelf = self.syntaxes_shelf(None);
+        self.open_job_tab(document, shelf, w);
         self.set_status("updating syntax definitions");
         crate::workers::syntaxes::run(&w.actions, dir, self.settings().syntax_source.clone());
+    }
+
+    /// What the syntax shelf says while it runs, and after it has.
+    fn syntaxes_shelf(&self, outcome: Option<bool>) -> shelf::Shelf {
+        let running = self.running_jobs.contains(&shelf::Job::Syntaxes);
+        let message = match outcome {
+            None if running => "fetching — a restart is not needed".to_string(),
+            None => "nothing is being fetched".to_string(),
+            Some(true) => "updated — every open file has been coloured again".to_string(),
+            Some(false) => "the update failed".to_string(),
+        };
+        shelf::Shelf {
+            kind: shelf::Kind::Job {
+                job: shelf::Job::Syntaxes,
+                plan: None,
+            },
+            message,
+            // Only once it has stopped: asking again mid-fetch is the same
+            // fetch into the same folder.
+            buttons: match running {
+                true => Vec::new(),
+                false => vec![shelf::Button::new("Fetch Again", Command::RunShelf)],
+            },
+            busy: running,
+        }
     }
 
     /// The fetch ended. On success the colourer re-reads the folder and every
     /// open document is coloured again — the point was to see the new
     /// definitions now, not after a restart.
     fn syntaxes_finished(&mut self, ok: bool, detail: &str, w: &Workers) {
+        self.running_jobs.remove(&shelf::Job::Syntaxes);
         let note = if ok {
             format!("\ndone — {detail}")
         } else {
             format!("\nfailed: {detail}")
         };
-        self.append_to_job(Job::Syntaxes, &note, w);
-        if let Some(popup) = self.win_mut().popups.iter_mut().find(|p| {
-            matches!(p.kind, PopupKind::Syntaxes { .. })
-        }) {
-            popup.title = format!(
-                "Sublime syntaxes: {}",
-                if ok { "updated" } else { "update failed" }
-            );
-            if let PopupKind::Syntaxes { running } = &mut popup.kind {
-                *running = false;
-            }
+        self.append_to_job(shelf::Job::Syntaxes, &note, w);
+        if let Some(view) = self.job_view(shelf::Job::Syntaxes) {
+            let shelf = self.syntaxes_shelf(Some(ok));
+            self.shelves.insert(view, shelf);
         }
         self.set_status(if ok {
             format!("syntax definitions updated — {detail}")
@@ -10703,12 +10736,12 @@ impl AppState {
         }
     }
 
-    /// Append a line to the popup a job is reporting into, if it is still up.
+    /// Append a line to the tab a job is reporting into, if it is still open.
     ///
     /// The document is read-only to the *user*; this is the program writing
     /// what it is doing into it, which is the only reason it exists.
-    fn append_to_job(&mut self, job: Job, line: &str, w: &Workers) {
-        let Some(id) = self.all_popups().find(|p| p.job() == Some(job)).map(|p| p.id) else {
+    fn append_to_job(&mut self, job: shelf::Job, line: &str, w: &Workers) {
+        let Some(id) = self.job_view(job) else {
             return;
         };
         let Some(view) = self.views.get(&id) else {
@@ -10753,7 +10786,6 @@ impl AppState {
         &mut self,
         origin: TabId,
         anchor: usize,
-        title: String,
         kind: PopupKind,
         view: EditorView,
         transient: bool,
@@ -10771,21 +10803,13 @@ impl AppState {
         let id = self.next_tab();
         let doc = view.doc;
         self.views.insert(id, view);
-        // A peek is a file, and a file's line numbers are worth having; text
-        // we composed is not, and numbering it would only number our own
-        // paragraphs. Neither is worth a minimap at this size.
-        let chrome = match kind {
-            PopupKind::Peek(_) => Chrome {
-                gutter: true,
-                minimap: false,
-            },
-            _ => Chrome::BARE,
-        };
+        // Text we composed is not worth numbering — the numbers would be our
+        // own paragraphs — and nothing at this size is worth a minimap.
+        let chrome = Chrome::BARE;
         self.win_mut().popups.push(Popup {
             id,
             origin,
             anchor,
-            title,
             content: Box::new(EditorTab { doc, chrome }),
             kind,
             transient,
@@ -18338,7 +18362,7 @@ mod tests {
     /// The carets in a transaction are one view's — the view that made the
     /// edit. Handing them to whichever view happens to press Ctrl+Z moved that
     /// view's caret to wherever somebody else was typing, in a split, a second
-    /// window or a peek popup on the same file.
+    /// window or a popup onto the same file.
     #[test]
     fn undoing_someone_elses_edit_leaves_your_own_carets_alone() {
         let (mut state, w, tab) = with_a_file();
@@ -20208,7 +20232,6 @@ mod tests {
                 anchor: 1,
                 doc,
                 version: state.docs[doc].version,
-                peek: false,
                 auto: true,
                 formatted: true,
                 save: false,
@@ -21211,7 +21234,7 @@ mod tests {
         ));
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
-        let request = ask(&mut state, tab, Ask::Hover, false);
+        let request = ask(&mut state, tab, Ask::Hover);
         state.apply(
             Action::LspReply { request, reply: LspReply::Hover("what it is".into()) },
             &w,
@@ -21525,50 +21548,6 @@ mod tests {
             "the line we were on, where it is now"
         );
         assert_eq!(state.views[&tab].cursor(), line(&state, 110));
-    }
-
-    /// Going back while a peek is up takes the peek down. A peek is a look at
-    /// something without leaving, and going back is leaving — and while one is
-    /// up it holds the keyboard, so a caret moved into the tab underneath it
-    /// would be a caret nobody is typing into.
-    #[test]
-    fn going_back_from_a_peek_takes_the_peek_down() {
-        let (mut state, w, tab) = with_a_file();
-        let doc = state.views[&tab].doc;
-        state.docs[doc].text = Rope::from_str(&"line\n".repeat(200));
-        let here = state.docs[doc].path.clone().unwrap();
-        let line = |state: &AppState, n: usize| state.docs[doc].line_range(n).0;
-
-        // Two places in the file, so there is somewhere to go back to.
-        state.apply(Action::GotoLine { tab, line: 10 }, &w);
-        state.apply(Action::GotoLine { tab, line: 150 }, &w);
-
-        // And a peek at a third, which takes the keyboard.
-        let one = ask(&mut state, tab, Ask::Definition, true);
-        state.apply(
-            Action::LspReply {
-                request: one,
-                reply: LspReply::Locations(vec![Loc { path: here, line: 80, character: 0 }]),
-            },
-            &w,
-        );
-        assert_eq!(state.win().popups.len(), 1, "peeking");
-
-        state.apply(
-            Action::Navigate { back: true, across_files: false, edits: false },
-            &w,
-        );
-        assert!(state.win().popups.is_empty(), "and no longer peeking");
-        assert_eq!(
-            state.views[&tab].carets().len(),
-            1,
-            "arriving is a place, not an arrangement of carets"
-        );
-        assert_eq!(
-            state.views[&tab].cursor(),
-            line(&state, 150),
-            "back in the file, where the keyboard now is"
-        );
     }
 
     /// An afternoon's work, walked. The pieces are tested one at a time
@@ -21997,7 +21976,6 @@ fn main() { pri
                 anchor: at,
                 doc,
                 version: state.docs[doc].version,
-                peek: false,
                 auto: true,
                 formatted: true,
                 save: false,
@@ -22015,7 +21993,7 @@ fn main() { pri
         let doc = state.views[&tab].doc;
 
         // What `prepareRename` said: the run `main` on the first line.
-        let request = ask(&mut state, tab, Ask::Naming, false);
+        let request = ask(&mut state, tab, Ask::Naming);
         state.apply(
             Action::LspReply {
                 request,
@@ -22044,7 +22022,7 @@ fn main() { pri
         assert!(matches!(submit, Action::LspRenameTo { .. }));
 
         // And what the server answers is applied to the buffer, as one step.
-        let request = ask(&mut state, tab, Ask::Rename, false);
+        let request = ask(&mut state, tab, Ask::Rename);
         let edit = |line, from, to, text: &str| {
             (
                 crate::workers::lsp::Span {
@@ -22081,7 +22059,7 @@ fn main() { pri
     #[test]
     fn a_server_with_no_prepare_rename_still_opens_the_field() {
         let (mut state, w, tab) = with_a_file();
-        let request = ask(&mut state, tab, Ask::Naming, false);
+        let request = ask(&mut state, tab, Ask::Naming);
         state.apply(
             Action::LspReply {
                 request,
@@ -22104,7 +22082,7 @@ fn main() { pri
     #[test]
     fn code_actions_are_a_list_whose_rows_are_the_offers_numbers() {
         let (mut state, w, tab) = with_a_file();
-        let request = ask(&mut state, tab, Ask::Actions, false);
+        let request = ask(&mut state, tab, Ask::Actions);
         let offer = |title: &str, kind: &str, preferred| crate::workers::lsp::CodeAction {
             title: title.to_string(),
             kind: kind.to_string(),
@@ -22185,7 +22163,7 @@ fn main() { pri
         assert!(!state.asks.values().any(|ask| ask.save), "nothing was asked");
     }
 
-    fn ask(state: &mut AppState, view: TabId, kind: Ask, peek: bool) -> u64 {
+    fn ask(state: &mut AppState, view: TabId, kind: Ask) -> u64 {
         let doc = state.views[&view].doc;
         let version = state.docs[doc].version;
         let request = state.next_ask;
@@ -22198,7 +22176,6 @@ fn main() { pri
                 anchor: 3,
                 doc,
                 version,
-                peek,
                 auto: false,
                 // The tests hand a reply straight in; the formatter round trip
                 // is a worker, and not what any of them are about.
@@ -22215,7 +22192,7 @@ fn main() { pri
     #[test]
     fn a_hover_reply_opens_a_popup_that_is_an_editor() {
         let (mut state, w, tab) = with_a_file();
-        let request = ask(&mut state, tab, Ask::Hover, false);
+        let request = ask(&mut state, tab, Ask::Hover);
         state.apply(
             Action::LspReply {
                 request,
@@ -22247,7 +22224,7 @@ fn main() { pri
     #[test]
     fn a_reply_about_an_edited_document_is_dropped() {
         let (mut state, w, tab) = with_a_file();
-        let request = ask(&mut state, tab, Ask::Hover, false);
+        let request = ask(&mut state, tab, Ask::Hover);
         state.apply(
             Action::Edit {
                 tab,
@@ -22275,7 +22252,7 @@ fn main() { pri
         let (mut state, w, tab) = with_a_file();
         let docs_before = state.docs.len();
 
-        let first = ask(&mut state, tab, Ask::Hover, false);
+        let first = ask(&mut state, tab, Ask::Hover);
         state.apply(
             Action::LspReply {
                 request: first,
@@ -22285,7 +22262,7 @@ fn main() { pri
         );
         let inner_origin = state.win().popups[0].id;
         // A hover asked from inside the popup: the chain grows.
-        let nested = ask(&mut state, inner_origin, Ask::Hover, false);
+        let nested = ask(&mut state, inner_origin, Ask::Hover);
         state.apply(
             Action::LspReply {
                 request: nested,
@@ -22297,7 +22274,7 @@ fn main() { pri
         assert_eq!(state.docs.len(), docs_before + 2);
 
         // Asking the tab again replaces both.
-        let again = ask(&mut state, tab, Ask::Hover, false);
+        let again = ask(&mut state, tab, Ask::Hover);
         state.apply(
             Action::LspReply {
                 request: again,
@@ -22431,7 +22408,7 @@ fn main() { pri
     #[test]
     fn a_popup_draws_over_the_editor_and_escape_takes_it_down() {
         let (mut state, w, tab) = with_a_file();
-        let request = ask(&mut state, tab, Ask::Hover, false);
+        let request = ask(&mut state, tab, Ask::Hover);
         state.apply(
             Action::LspReply {
                 request,
@@ -22618,31 +22595,30 @@ fn main() { pri
                 view: tab,
                 kind: Ask::Hover,
                 at: None,
-                peek: false,
                 auto: false,
             },
             &w,
         );
 
-        let popup = state.win().popups.first().expect("no offer");
-        let plan = match &popup.kind {
-            PopupKind::Install {
-                language,
-                plan,
-                running,
-            } => {
-                assert_eq!(*language, Language::Rust);
-                assert!(!*running, "nothing may run before it is asked for");
-                plan.clone().expect("rust-analyzer can be installed")
-            }
-            _ => panic!("expected an install offer"),
-        };
+        // A tab, not a box over the text: the offer is about the file being
+        // read, not about the word the caret happens to be on.
+        assert!(state.win().popups.is_empty(), "an offer is a tab and a shelf");
+        let view = state.win().tabs[state.win().active_tab.unwrap()].id;
+        let shelf = state.shelves.get(&view).expect("no offer");
+        assert_eq!(shelf.job(), shelf::Job::Server(Language::Rust));
+        assert!(!shelf.busy, "nothing may run before it is asked for");
+        let plan = shelf.plan().cloned().expect("rust-analyzer can be installed");
         assert_eq!(
             plan.steps[0].argv,
             ["rustup", "component", "add", "rust-analyzer"]
         );
+        // And the way to run it is on the shelf, as a command like any other.
+        assert!(shelf
+            .buttons
+            .iter()
+            .any(|b| b.command == crate::keymap::command::Command::RunShelf));
 
-        let doc = &state.docs[state.views[&popup.id].doc];
+        let doc = &state.docs[state.views[&view].doc];
         let text = doc.text.to_string();
         // Every candidate is named, and the command that would run is in the
         // document verbatim — what is on screen is what runs.
@@ -22653,24 +22629,69 @@ fn main() { pri
             "the command should read as shell"
         );
 
-        // It draws, chrome and all, and nothing runs from drawing it.
-        let (actions, ctx) = render_with(&state, Vec::new());
-        assert!(!actions.iter().any(|a| matches!(a, Action::RunInstall { .. })));
-        assert!(
-            ctx.memory(|m| m.area_rect(egui::Id::new(("popup", popup.id))))
-                .is_some(),
-            "the offer was not drawn"
+        // It draws, shelf and all, and nothing runs from drawing it.
+        let (actions, _ctx) = render_with(&state, Vec::new());
+        assert!(!actions.iter().any(|a| matches!(a, Action::RunShelf { .. })));
+    }
+
+    /// The shelf is the tab's, and it survives being left and come back to:
+    /// it is keyed by the view, so switching tabs draws the other tab's answer
+    /// (or none) and switching back finds this one exactly as it was.
+    ///
+    /// And it goes when the tab does — a row of controls about a tab nobody
+    /// has any more is a row about nothing.
+    #[test]
+    fn a_shelf_belongs_to_its_tab_and_goes_with_it() {
+        let (mut state, w, tab) = with_a_file();
+        state.apply(Action::OfferInstall { view: tab }, &w);
+        let offer = state.win().tabs[state.win().active_tab.unwrap()].id;
+        assert_ne!(offer, tab, "the offer is a tab of its own");
+        assert!(state.shelves.contains_key(&offer));
+        assert!(!state.shelves.contains_key(&tab), "the file being read has nothing to offer");
+
+        // Drawn over the tab it is about, and not over the other one.
+        assert_eq!(crate::ui::shelf::of_active(&state), Some(offer));
+        state.apply(Action::SelectTab(0), &w);
+        assert_eq!(crate::ui::shelf::of_active(&state), None);
+        state.apply(Action::SelectTab(1), &w);
+        assert_eq!(crate::ui::shelf::of_active(&state), Some(offer));
+
+        // Pressing what it offers runs the plan the tab is showing, once: the
+        // shelf that offered it is replaced by the one that says it is running,
+        // and that one has nothing to press.
+        state.apply(Action::RunShelf { view: offer }, &w);
+        let shelf = state.shelves.get(&offer).expect("the shelf stayed");
+        assert!(shelf.busy);
+        assert!(shelf.buttons.is_empty(), "a running install offers nothing to run");
+        assert!(state.running_jobs.contains(&shelf::Job::Server(Language::Rust)));
+
+        // The output has somewhere to land, and the failure leaves a retry.
+        state.apply(
+            Action::InstallFinished {
+                job: shelf::Job::Server(Language::Rust),
+                ok: false,
+                detail: "no rustup".into(),
+            },
+            &w,
         );
+        let shelf = state.shelves.get(&offer).expect("the shelf stayed");
+        assert!(!shelf.busy);
+        assert_eq!(shelf.buttons.len(), 1, "a failed install can be tried again");
+        assert!(!state.running_jobs.contains(&shelf::Job::Server(Language::Rust)));
+
+        // And it is the tab's: closing the tab takes it with it.
+        state.apply(Action::CloseTab(1), &w);
+        assert!(state.shelves.is_empty());
     }
 
     /// Output lands in the same document, and a successful install re-announces
     /// the open files — the point was to make it work now.
     #[test]
-    fn install_output_streams_into_the_popup_and_success_retries_the_server() {
+    fn install_output_streams_into_the_tab_and_success_retries_the_server() {
         let (mut state, w, tab) = with_a_file();
         state.apply(Action::OfferInstall { view: tab }, &w);
-        let popup = state.win().popups[0].id;
-        let doc = state.views[&popup].doc;
+        let offer = state.win().tabs[state.win().active_tab.unwrap()].id;
+        let doc = state.views[&offer].doc;
 
         state.apply(
             Action::InstallOutput {
@@ -22754,7 +22775,7 @@ fn main() { pri
         let (mut state, w, tab) = with_a_file();
         for at in 0..6 {
             state.apply(
-                Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(at), peek: false, auto: true },
+                Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(at), auto: true },
                 &w,
             );
         }
@@ -22764,7 +22785,7 @@ fn main() { pri
         // asking where something is defined does not call off asking what it
         // is.
         state.apply(
-            Action::LspQuery { view: tab, kind: Ask::Definition, at: Some(3), peek: false, auto: false },
+            Action::LspQuery { view: tab, kind: Ask::Definition, at: Some(3), auto: false },
             &w,
         );
         assert_eq!(state.asks.len(), 2);
@@ -22854,7 +22875,7 @@ fn main() { pri
         );
 
         state.apply(
-            Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(1), peek: false, auto: true },
+            Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(1), auto: true },
             &workers,
         );
         let popup = state.win().popups.last().expect("the complaint opened no popup");
@@ -22865,7 +22886,7 @@ fn main() { pri
         // A word with nothing said about it still has nothing to show.
         state.apply(Action::ClosePopupsOf { view: tab }, &workers);
         state.apply(
-            Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(9), peek: false, auto: true },
+            Action::LspQuery { view: tab, kind: Ask::Hover, at: Some(9), auto: true },
             &workers,
         );
         assert!(state.win().popups.is_empty());
@@ -22894,7 +22915,7 @@ fn main() { pri
 
         // The linked word: a question, filed and waiting for an answer.
         state.apply(
-            Action::LspQuery { view, kind: Ask::Hover, at: Some(at + 3), peek: false, auto: false },
+            Action::LspQuery { view, kind: Ask::Hover, at: Some(at + 3), auto: false },
             &w,
         );
         assert_eq!(state.asks.len(), 1, "the linked word was not asked about");
@@ -22905,13 +22926,13 @@ fn main() { pri
         // only when somebody actually asked.
         state.set_status("");
         state.apply(
-            Action::LspQuery { view, kind: Ask::Hover, at: Some(1), peek: false, auto: true },
+            Action::LspQuery { view, kind: Ask::Hover, at: Some(1), auto: true },
             &w,
         );
         assert_eq!(state.asks.len(), 1);
         assert_eq!(state.win().status, "");
         state.apply(
-            Action::LspQuery { view, kind: Ask::Hover, at: Some(1), peek: false, auto: false },
+            Action::LspQuery { view, kind: Ask::Hover, at: Some(1), auto: false },
             &w,
         );
         assert!(state.win().status.starts_with("no file"));
@@ -22984,7 +23005,6 @@ fn main() { pri
                 anchor,
                 doc,
                 version: state.docs[doc].version,
-                peek: false,
                 auto: true,
                 formatted: true,
                 save: false,
@@ -23109,7 +23129,6 @@ fn main() { pri
                 anchor: inside,
                 doc,
                 version: state.docs[doc].version,
-                peek: false,
                 auto: true,
                 formatted: true,
                 save: false,
@@ -23190,7 +23209,6 @@ fn main() { pri
                     anchor,
                     doc,
                     version: state.docs[doc].version,
-                    peek: false,
                     auto: true,
                     formatted: true,
                     save: false,
@@ -23275,7 +23293,7 @@ fn main() { pri
     #[test]
     fn a_hover_nobody_asked_for_does_not_take_the_keyboard() {
         let (mut state, w, tab) = with_a_file();
-        let request = ask(&mut state, tab, Ask::Hover, false);
+        let request = ask(&mut state, tab, Ask::Hover);
         if let Some(ask) = state.asks.get_mut(&request) {
             ask.auto = true;
         }
@@ -23324,33 +23342,30 @@ fn main() { pri
                 view: tab,
                 kind: Ask::Hover,
                 at: Some(3),
-                peek: false,
                 auto: true,
             },
             &w,
         );
-        assert!(state.win().popups.is_empty());
+        assert!(state.shelves.is_empty(), "nobody asked for an offer");
         // Asking for it deliberately still does.
         state.apply(
             Action::LspQuery {
                 view: tab,
                 kind: Ask::Hover,
                 at: Some(3),
-                peek: false,
                 auto: false,
             },
             &w,
         );
-        assert_eq!(state.win().popups.len(), 1);
+        assert_eq!(state.shelves.len(), 1);
     }
 
-    /// Several places is a list to choose from, one place is a jump — and with
-    /// `peek`, one place is a popup onto the real file.
+    /// Several places is a list to choose from; one place is a jump.
     #[test]
-    fn locations_become_a_list_a_jump_or_a_peek() {
+    fn locations_become_a_list_or_a_jump() {
         let (mut state, w, tab) = with_a_file();
         let here = state.docs[state.views[&tab].doc].path.clone().unwrap();
-        let loc = |line: usize| Loc {
+        let loc = |line: usize| crate::workers::lsp::Loc {
             path: here.clone(),
             line,
             character: 0,
@@ -23358,7 +23373,7 @@ fn main() { pri
 
         // Where a name is used goes to the palette — a list to pick from —
         // with a row per place.
-        let used = ask(&mut state, tab, Ask::References, false);
+        let used = ask(&mut state, tab, Ask::References);
         state.apply(
             Action::LspReply {
                 request: used,
@@ -23376,7 +23391,7 @@ fn main() { pri
         // what implements a name is the same shape of answer as where it is
         // used, so it is read in the same list rather than in a popup of its
         // own.
-        let many = ask(&mut state, tab, Ask::Implementation, false);
+        let many = ask(&mut state, tab, Ask::Implementation);
         state.apply(
             Action::LspReply {
                 request: many,
@@ -23390,8 +23405,9 @@ fn main() { pri
         assert!(state.win().popups.is_empty(), "a list to pick from is the palette, not a popup");
         state.apply(Action::ClosePalette, &w);
 
-        // One place, peeked: a live view onto the same document, not a copy.
-        let one = ask(&mut state, tab, Ask::Definition, true);
+        // One place is not a list to choose from: go there, in the tab that
+        // asked, with nothing put up over it.
+        let one = ask(&mut state, tab, Ask::Definition);
         state.apply(
             Action::LspReply {
                 request: one,
@@ -23399,12 +23415,9 @@ fn main() { pri
             },
             &w,
         );
-        assert!(matches!(state.win().popups[0].kind, PopupKind::Peek(_)));
-        assert_eq!(
-            state.views[&state.win().popups[0].id].doc,
-            state.views[&tab].doc,
-            "a peek shows the document itself, not a second copy of it"
-        );
+        assert!(state.win().popups.is_empty(), "one place is a jump, not a box over the text");
+        assert!(state.win().palette.is_none());
+        assert_eq!(state.docs[state.views[&tab].doc].line_of(state.views[&tab].cursor()), 0);
     }
 
     /// Closing a tab with changes in it does not close it: the question goes

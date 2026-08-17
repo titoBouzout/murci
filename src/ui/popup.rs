@@ -1,8 +1,8 @@
 //! Popups: the editor, in a window that is not a tab.
 //!
-//! This file is chrome and geometry only — a frame, a title, a close button —
-//! because the inside of a popup is [`TabContent::ui`], the same call the
-//! central panel makes for a tab. Which is why selection, multi-caret,
+//! This file is chrome and geometry only — a border, and the row of things a
+//! hover offers to ask next — because the inside of a popup is
+//! [`TabContent::ui`], the same call the central panel makes for a tab. Which is why selection, multi-caret,
 //! highlighting, the wheel, the context menu and popups-within-popups all work
 //! in here without a line of their own.
 
@@ -79,12 +79,11 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     };
     let m = state.metrics().clone();
     let pad = m.popup_padding;
-    let title_h = row_h + 8.0;
-    // Hover text carries no title bar: it says what is under the pointer, and
-    // a strip saying "hover" over the top of that is a label on a label. The
-    // ones you can *do* something with — open a location, run an install, keep
-    // a peek — keep theirs, because that is where the doing lives.
-    let titled = !matches!(popup.kind, PopupKind::Info | PopupKind::Hover);
+    // No title bar on any of them, and none to add: a popup answers a question
+    // about the word it hangs off, and a strip saying "hover" over the top of
+    // the answer is a label on a label. The things you *do* about a tab are
+    // done on the shelf under the tab bar (`ui::shelf`), which is where a
+    // popup you could press a button in went.
     // A bare view fills the box and pays for the air around its own text (see
     // `inset` in `tabs::editor`), so the frame leaves it no margin: the strip
     // behind a complaint, the current line's wash and a selection all run to
@@ -100,7 +99,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         true => 0.0,
         false => ask_button_h + m.popup_padding.vertical(),
     };
-    let chrome_h = if titled { title_h } else { 0.0 } + ask_h;
+    let chrome_h = ask_h;
     // Room for the gutter and a little air, then clamped both ways. A popup
     // dragged by its corner keeps what it was dragged to instead: measuring it
     // again would undo the drag every frame.
@@ -141,7 +140,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
             buttons + pad.left * asks.len() as f32 + pad.right
         }
     };
-    let floor = if titled { m.popup_min_width } else { m.popup_min_width_bare }.max(ask_w);
+    let floor = m.popup_min_width.max(ask_w);
 
     // How wide the box is, and how tall — in that order, because how tall it is
     // is a question about how wide it is.
@@ -219,16 +218,10 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         .clamp(screen.top(), (screen.bottom() - size.y).max(screen.top()));
     pos.x = pos.x.min(screen.right() - size.x - m.popup_margin).max(screen.left());
 
-    // A titled popup is one you do things in — open a location, run an
-    // install, keep a peek — so it says when it is the one the keyboard is in,
-    // by the colour of its border. A hover does not: it is an answer being
-    // read, it takes the keyboard for a moment because the pointer is over it,
-    // and ringing it in the accent for that puts a mark on the screen about
-    // nothing the reader is deciding.
-    let border = match focused && titled {
-        true => theme.accent,
-        false => theme.border,
-    };
+    // Never the accent: a popup is an answer being read, it takes the keyboard
+    // for a moment because the pointer is over it, and ringing it for that puts
+    // a mark on the screen about nothing the reader is deciding.
+    let border = theme.border;
     egui::Area::new(Id::new(("popup", popup.id)))
         .order(Order::Foreground)
         .fixed_pos(pos)
@@ -236,8 +229,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
         .show(ui.ctx(), |ui| {
             // The body is the editor's own background, padding included: the
             // padding is air around the text, and air of a different colour
-            // than the text sits on is a border nobody asked for. The title
-            // bar paints its own chrome over the top of it.
+            // than the text sits on is a border nobody asked for.
             egui::Frame::NONE
                 .fill(theme.bg)
                 .stroke(Stroke::new(theme.metrics.border, border))
@@ -252,19 +244,12 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                     ui.set_min_size(size);
                     ui.set_max_size(size);
                     ui.vertical(|ui| {
-                        // Nothing between the strips: a title bar, the text and
-                        // the row of asks are three bands of one box, and
-                        // egui's default gap would show as a hairline of page
-                        // between them — as well as making the box taller than
-                        // it was measured to be.
+                        // Nothing between the strips: the text and the row of
+                        // asks are two bands of one box, and egui's default gap
+                        // would show as a hairline of page between them — as
+                        // well as making the box taller than it was measured to
+                        // be.
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        // The title bar goes edge to edge — it is chrome, and
-                        // chrome inset from the border reads as floating. The
-                        // padding is around the *text*, which is what it is
-                        // for.
-                        if titled {
-                            actions.extend(title_bar(cx, ui, popup, title_h));
-                        }
                         let margin = match bare {
                             true => egui::Margin::ZERO,
                             false => pad.margin(),
@@ -298,25 +283,6 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                 });
             actions.extend(resize_grip(ui, popup, size, m.grip));
         });
-
-    // Enter runs the install the popup is showing — the same command the
-    // button runs, and the same one the document has on screen.
-    if focused
-        && let PopupKind::Install {
-            language,
-            plan: Some(_),
-            running: false,
-        } = &popup.kind
-    {
-        let pressed = ui
-            .ctx()
-            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        if pressed {
-            actions.push(Action::RunInstall {
-                language: *language,
-            });
-        }
-    }
 
     actions
 }
@@ -466,7 +432,6 @@ fn ask_bar(
                     view: popup.origin,
                     kind: *ask,
                     at: Some(popup.anchor),
-                    peek: false,
                     auto: false,
                 });
             }
@@ -516,94 +481,6 @@ fn resize_grip(ui: &egui::Ui, popup: &Popup, size: Vec2, grip_width: f32) -> Vec
             w: size.x + response.drag_delta().x,
         });
     }
-    actions
-}
-
-fn title_bar(cx: &Ctx<'_>, ui: &mut egui::Ui, popup: &Popup, height: f32) -> Vec<Action> {
-    // The chrome's one size — the title, the close button and the two buttons
-    // a popup can carry are all captions, and a caption is a caption wherever
-    // it is drawn. The code inside the popup is the editor's font and grows
-    // with it; the bar around it is the application — see
-    // `Metrics::ui_font_size`.
-    let size = cx.state.ui_font_size();
-    let mut actions = Vec::new();
-    let theme = cx.state.theme();
-    let hint = match &popup.kind {
-        // A peek is a view onto the real file, so it says so: what is typed in
-        // there is typed into the file.
-        PopupKind::Peek(_) => Some("live"),
-        PopupKind::Install { running: true, .. } => Some("running"),
-        PopupKind::Install { .. } => Some("nothing runs until you say so"),
-        PopupKind::Syntaxes { running: true } => Some("fetching"),
-        PopupKind::Syntaxes { .. } => Some("restart not needed"),
-        PopupKind::Info | PopupKind::Hover => None,
-    };
-    ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
-        ui.painter().rect_filled(ui.max_rect(), 0.0, theme.chrome);
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(&popup.title)
-                    .size(size)
-                    .color(theme.text_dim),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(egui::Button::new(egui::RichText::new(super::icon::CLOSE).size(size)).frame(false))
-                    .clicked()
-                {
-                    actions.push(Action::ClosePopup);
-                }
-                // The button that runs the command the document is showing.
-                // Absent when there is nothing we can run, so the popup never
-                // offers something it cannot do.
-                if let PopupKind::Install {
-                    language,
-                    plan: Some(plan),
-                    running,
-                } = &popup.kind
-                {
-                    let label = if *running { "installing…" } else { "install" };
-                    let response = ui.add_enabled(
-                        !*running,
-                        egui::Button::new(egui::RichText::new(label).size(size)),
-                    );
-                    super::tooltip::on(cx.state, &response, format!("into {}", plan.root.display()));
-                    if response.clicked() {
-                        actions.push(Action::RunInstall {
-                            language: *language,
-                        });
-                    }
-                }
-                // A peek can be promoted to a tab, which is the one thing a
-                // popup cannot do by being one.
-                if let PopupKind::Peek(path) = &popup.kind {
-                    let response = ui
-                        .add(egui::Button::new(egui::RichText::new("open").size(size)).frame(false));
-                    super::tooltip::on(cx.state, &response, path.display().to_string());
-                    if response.clicked() {
-                        actions.push(Action::OpenPath(path.clone()));
-                        actions.push(Action::CloseAllPopups);
-                    }
-                }
-                if let Some(hint) = hint {
-                    ui.label(
-                        egui::RichText::new(hint)
-                            .size(size)
-                            .color(theme.text_dim),
-                    );
-                }
-            });
-        });
-    });
-    let line = ui.min_rect().bottom();
-    ui.painter().line_segment(
-        [
-            Pos2::new(ui.min_rect().left(), line),
-            Pos2::new(ui.min_rect().right(), line),
-        ],
-        Stroke::new(1.0, theme.border),
-    );
     actions
 }
 

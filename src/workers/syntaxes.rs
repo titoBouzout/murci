@@ -32,7 +32,7 @@ use crossbeam_channel::Sender;
 use syntect::parsing::SyntaxDefinition;
 
 use crate::state::action::Action;
-use crate::state::popup::Job;
+use crate::state::shelf::Job;
 
 /// Where the definitions come from unless `syntax_source` says otherwise:
 /// Sublime Text's own default packages, and the same archive `build.rs`

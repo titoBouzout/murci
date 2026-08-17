@@ -205,6 +205,15 @@ pub struct Metrics {
     pub row_icon_gap: f32,
     pub row_rounding: f32,
 
+    // ---- the shelf, under the tab bar ------------------------------------
+    pub shelf_height: f32,
+    pub shelf_padding: Edges,
+    /// Gap between two things on the shelf, measured between their texts, so
+    /// the row keeps the status line's rhythm — the sentence, then the buttons.
+    pub shelf_gap: f32,
+    /// Air inside one of its buttons, around the caption.
+    pub shelf_item_padding: f32,
+
     // ---- the status bar --------------------------------------------------
     pub statusbar_height: f32,
     pub statusbar_padding: Edges,
@@ -276,7 +285,6 @@ pub struct Metrics {
     /// chrome around readable text. One with no bar has nothing to be wide
     /// enough for, so it is as wide as the words in it and no wider.
     pub popup_min_width: f32,
-    pub popup_min_width_bare: f32,
     /// Air between a popup and the edge of the screen it is nearest.
     pub popup_margin: f32,
     pub palette_width: f32,
@@ -398,6 +406,10 @@ impl Default for Metrics {
             row_icon_gap: 4.0,
             row_rounding: 3.0,
 
+            shelf_height: 28.0,
+            shelf_padding: Edges::symmetric(2.0, 8.0),
+            shelf_gap: 10.0,
+            shelf_item_padding: 8.0,
             statusbar_height: 22.0,
             statusbar_padding: Edges::symmetric(2.0, 8.0),
             statusbar_gap: 12.0,
@@ -418,8 +430,7 @@ impl Default for Metrics {
             popup_fade: 16.0,
             popup_width: None,
             popup_max_width: 760.0,
-            popup_min_width: 260.0,
-            popup_min_width_bare: 80.0,
+            popup_min_width: 80.0,
             popup_margin: 4.0,
             palette_width: 560.0,
             palette_icon_width: 16.0,
@@ -569,6 +580,12 @@ impl Metrics {
         self.tab_max_width = self.tab_max_width.max(self.tab_min_width).clamp(20.0, 900.0);
         self.tab_rounding = self.tab_rounding.clamp(0.0, 20.0);
         self.tabbar_grip = self.tabbar_grip.clamp(0.0, 400.0);
+        // The shelf takes its height off the document, so it is bounded the
+        // way the two bars around it are.
+        self.shelf_height = self.shelf_height.clamp(16.0, 120.0);
+        self.shelf_padding = edges(self.shelf_padding);
+        self.shelf_gap = self.shelf_gap.clamp(0.0, 40.0);
+        self.shelf_item_padding = self.shelf_item_padding.clamp(0.0, 40.0);
         // A grip nobody can hit is an edge nobody can drag, and one the width
         // of the sidebar is an edge you cannot click past.
         self.grip = self.grip.clamp(1.0, 40.0);
@@ -578,8 +595,7 @@ impl Metrics {
         // read out of the corner of the eye at these sizes or not at all.
         self.minimap_row = self.minimap_row.clamp(1.0, 20.0);
         self.minimap_column = self.minimap_column.clamp(0.5, 12.0);
-        self.popup_min_width = self.popup_min_width.clamp(40.0, 2400.0);
-        self.popup_min_width_bare = self.popup_min_width_bare.clamp(20.0, self.popup_min_width);
+        self.popup_min_width = self.popup_min_width.clamp(20.0, 2400.0);
         self.popup_max_width = self.popup_max_width.clamp(self.popup_min_width, 4000.0);
         self.popup_margin = self.popup_margin.clamp(0.0, 200.0);
         self.palette_icon_width = self.palette_icon_width.clamp(0.0, 120.0);
@@ -688,6 +704,10 @@ pub const DOCS: &[(&str, &str)] = &[
     ("row_indent", "How far one level of nesting moves a row to the right — half a row's icon by default."),
     ("row_icon_gap", "Gap between a row's icon and its caption."),
     ("row_rounding", "Corner radius of a row's highlight."),
+    ("shelf_height", "Height of the shelf: the row of controls under the tab bar, over the tab it is about. It is there only when that tab has something to offer — an install to run, a fetch to watch."),
+    ("shelf_padding", "Air between the shelf's edge and what is on it."),
+    ("shelf_gap", "Gap between two things on the shelf, measured between their texts."),
+    ("shelf_item_padding", "Air inside one of the shelf's buttons, around its caption."),
     ("statusbar_height", "Height of the status line."),
     ("statusbar_padding", "Air between the status line's edge and its text."),
     ("statusbar_gap", "Gap between two things in the status line, measured between their texts."),
@@ -706,8 +726,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("popup_fade", "How tall the fade is where a popup's text runs on under the row of buttons along the bottom — the page's own colour, solid where it meets the row and gone by the top of the strip. Drawn only while there is text below to scroll to, so it never lies over the last line of an answer. 0 leaves the text cut off square."),
     ("popup_width", "The widest a popup may open, in points. null until one is dragged by its edge. There is no height: a popup is as tall as its answer, or as tall as the screen leaves room for, and scrolls past that."),
     ("popup_max_width", "The widest a popup opens when nothing has been dragged, in points. A popup is a glance at something, not a second window: past this it wraps, exactly as a tab does."),
-    ("popup_min_width", "The narrowest a popup with a title bar may be, in points: a caption and a close button need room, or the chrome is unreadable around readable text."),
-    ("popup_min_width_bare", "The same for one with no title bar, which has nothing to be wide enough for and is as wide as the words in it."),
+    ("popup_min_width", "The narrowest a popup may be, in points. A popup has nothing to be wide enough for but the words in it, so this is a floor rather than a size."),
     ("popup_margin", "Air between a popup and the edge of the screen it is nearest, in points."),
     ("palette_width", "How wide the command palette opens."),
     ("palette_rows", "How many rows of it are on screen at once."),
@@ -748,6 +767,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("tabbar_height", "Tabs"),
     ("icon_button", "Icon Buttons"),
     ("sidebar_width", "Sidebar"),
+    ("shelf_height", "The Shelf"),
     ("statusbar_height", "Status Line"),
     ("editor_padding", "The Editor"),
     ("scrollbar_width", "Scrollbar and Minimap"),

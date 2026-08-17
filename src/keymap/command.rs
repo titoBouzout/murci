@@ -418,10 +418,10 @@ pub enum Command {
     // ---- language server ---------------------------------------------------
     /// Ask what is under the caret and show the answer in a popup.
     Hover,
-    /// Where a symbol is defined, typed, implemented, declared, or used. With
-    /// `peek`, the answer opens in a popup over the text instead of taking a
-    /// tab; without it, one result is a jump and several are a list.
-    Goto { kind: Ask, peek: bool },
+    /// Where a symbol is defined, typed, implemented, declared, or used. One
+    /// result is a jump; several are a list, and a list to pick from is the
+    /// palette.
+    Goto { kind: Ask },
     /// Look up what is selected — or the word that was clicked — in whatever
     /// `web_search` in `settings.json` names.
     SearchWeb,
@@ -466,10 +466,18 @@ pub enum Command {
     /// language server. What is selected when something is, the whole file
     /// when nothing is.
     Format,
-    /// Offer to install the language server for what is being edited: a popup
-    /// naming what was looked for and what would be run.
+    /// Offer to install the language server for what is being edited: a tab
+    /// naming what was looked for and what would be run, with the offer to run
+    /// it on the shelf above.
     InstallLanguageServer,
     UpdateSyntaxes,
+    /// Run what the shelf under the tab bar is offering — the install it is
+    /// showing the plan for, the fetch it has just finished. A command rather
+    /// than a press on that button alone, so it is bindable and findable by
+    /// name like everything else (see "everything is a command" in CLAUDE.md).
+    RunShelf,
+    /// Put that shelf away. Whatever it was reporting carries on.
+    DismissShelf,
 
     /// Show the command palette: every command by name, fuzzily searched. It
     /// is the menu bar's replacement, so it is how a command with no chord is
@@ -782,52 +790,23 @@ impl Command {
             ("Format".into(), Command::Format),
             (
                 "Go to Definition".into(),
-                Command::Goto {
-                    kind: Ask::Definition,
-                    peek: false,
-                },
-            ),
-            (
-                "Peek Definition".into(),
-                Command::Goto {
-                    kind: Ask::Definition,
-                    peek: true,
-                },
+                Command::Goto { kind: Ask::Definition },
             ),
             (
                 "Go to Type Definition".into(),
-                Command::Goto {
-                    kind: Ask::TypeDefinition,
-                    peek: false,
-                },
-            ),
-            (
-                "Peek Type Definition".into(),
-                Command::Goto {
-                    kind: Ask::TypeDefinition,
-                    peek: true,
-                },
+                Command::Goto { kind: Ask::TypeDefinition },
             ),
             (
                 "Go to Implementation".into(),
-                Command::Goto {
-                    kind: Ask::Implementation,
-                    peek: false,
-                },
+                Command::Goto { kind: Ask::Implementation },
             ),
             (
                 "Go to Declaration".into(),
-                Command::Goto {
-                    kind: Ask::Declaration,
-                    peek: false,
-                },
+                Command::Goto { kind: Ask::Declaration },
             ),
             (
                 "Find References".into(),
-                Command::Goto {
-                    kind: Ask::References,
-                    peek: false,
-                },
+                Command::Goto { kind: Ask::References },
             ),
             (
                 "Install Language Server…".into(),
@@ -837,6 +816,11 @@ impl Command {
                 "Update Sublime Syntaxes…".into(),
                 Command::UpdateSyntaxes,
             ),
+            (
+                "Run What the Shelf Offers".into(),
+                Command::RunShelf,
+            ),
+            ("Dismiss the Shelf".into(), Command::DismissShelf),
             ("Search the Web".into(), Command::SearchWeb),
             ("Toggle Sidebar".into(), Command::ToggleSidebar),
             ("Toggle Minimap".into(), Command::ToggleMinimap),
@@ -1274,47 +1258,21 @@ impl Command {
                 },
             ),
 
-            // Every position query is the same command with a different name,
-            // and `"args": { "peek": true }` is what makes it a popup.
+            // Every position query is the same command with a different name.
             "hover" | "show_hover" | "show_type" => Command::Hover,
             "signature_help" | "show_signature" => Command::SignatureHelp,
             "rename_symbol" | "rename_at_caret" => Command::RenameSymbol,
             "code_actions" | "code_action" | "quick_fix" => Command::CodeActions,
             "format" | "format_document" | "format_selection" => Command::Format,
-            "goto_definition" | "go_to_definition" => Command::Goto {
-                kind: Ask::Definition,
-                peek: flag("peek")?,
-            },
-            "peek_definition" => Command::Goto {
-                kind: Ask::Definition,
-                peek: true,
-            },
-            "goto_type_definition" | "go_to_type" | "goto_type" => Command::Goto {
-                kind: Ask::TypeDefinition,
-                peek: flag("peek")?,
-            },
-            "peek_type_definition" | "peek_type" => Command::Goto {
-                kind: Ask::TypeDefinition,
-                peek: true,
-            },
-            "goto_implementation" | "go_to_implementation" => Command::Goto {
-                kind: Ask::Implementation,
-                peek: flag("peek")?,
-            },
-            "peek_implementation" => Command::Goto {
-                kind: Ask::Implementation,
-                peek: true,
-            },
-            "goto_declaration" | "go_to_declaration" => Command::Goto {
-                kind: Ask::Declaration,
-                peek: flag("peek")?,
-            },
-            "find_references" | "goto_references" | "references" => Command::Goto {
-                kind: Ask::References,
-                peek: flag("peek")?,
-            },
+            "goto_definition" | "go_to_definition" => Command::Goto { kind: Ask::Definition },
+            "goto_type_definition" | "go_to_type" | "goto_type" => Command::Goto { kind: Ask::TypeDefinition },
+            "goto_implementation" | "go_to_implementation" => Command::Goto { kind: Ask::Implementation },
+            "goto_declaration" | "go_to_declaration" => Command::Goto { kind: Ask::Declaration },
+            "find_references" | "goto_references" | "references" => Command::Goto { kind: Ask::References },
             "install_language_server" | "install_lsp" => Command::InstallLanguageServer,
             "update_syntaxes" | "update_syntax_definitions" => Command::UpdateSyntaxes,
+            "run_shelf" | "run_what_the_shelf_offers" => Command::RunShelf,
+            "dismiss_shelf" | "close_shelf" => Command::DismissShelf,
             "search_web" | "search_the_web" | "web_search" => Command::SearchWeb,
             "complete" | "autocomplete" | "show_completions" => Command::Complete,
             "completion_next" | "next_completion" => Command::CompletionMove { by: 1 },
@@ -1933,7 +1891,6 @@ impl Command {
                     view: view?,
                     kind: Ask::Symbols,
                     at: None,
-                    peek: false,
                     auto: false,
                 },
             },
@@ -2062,21 +2019,18 @@ impl Command {
                 view: view?,
                 kind: Ask::Hover,
                 at: at(),
-                peek: false,
                 auto: false,
             },
-            Command::Goto { kind, peek } => Action::LspQuery {
+            Command::Goto { kind } => Action::LspQuery {
                 view: view?,
                 kind: *kind,
                 at: at(),
-                peek: *peek,
                 auto: false,
             },
             Command::Complete => Action::LspQuery {
                 view: view?,
                 kind: Ask::Complete,
                 at: at(),
-                peek: false,
                 auto: false,
             },
             // The four that are the same shape as the rest: a question about
@@ -2087,28 +2041,24 @@ impl Command {
                 view: view?,
                 kind: Ask::Signature,
                 at: at(),
-                peek: false,
                 auto: false,
             },
             Command::RenameSymbol => Action::LspQuery {
                 view: view?,
                 kind: Ask::Naming,
                 at: at(),
-                peek: false,
                 auto: false,
             },
             Command::CodeActions => Action::LspQuery {
                 view: view?,
                 kind: Ask::Actions,
                 at: at(),
-                peek: false,
                 auto: false,
             },
             Command::Format => Action::LspQuery {
                 view: view?,
                 kind: Ask::Format,
                 at: at(),
-                peek: false,
                 auto: false,
             },
             // All three are nothing to do without a list, and that is the
@@ -2130,6 +2080,11 @@ impl Command {
             }
             Command::InstallLanguageServer => Action::OfferInstall { view: view? },
             Command::UpdateSyntaxes => Action::UpdateSyntaxes,
+            // The shelf is the tab's, so these mean the tab pointed at and
+            // fall back to the active one — never the view the keyboard is in,
+            // which may be a popup over it.
+            Command::RunShelf => Action::RunShelf { view: shelved(state, tab)? },
+            Command::DismissShelf => Action::DismissShelf { view: shelved(state, tab)? },
             // Nothing to close means nothing to do, which leaves Escape for
             // whoever else wants it — the extra carets, or a menu.
             Command::ClosePopup { all } => {
@@ -2231,6 +2186,15 @@ impl Command {
 }
 
 /// Several things on the clipboard are several lines.
+/// The tab a shelf command means: the one pointed at, when it has a shelf.
+///
+/// `None` when it has none, which is what makes the two shelf commands mean
+/// nothing while there is nothing under the tab bar — a chord bound to one of
+/// them stays with whatever else wants it, exactly as an unbound chord does.
+fn shelved(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
+    tab.filter(|id| state.shelves.contains_key(id))
+}
+
 fn join(parts: impl Iterator<Item = String>) -> String {
     parts.collect::<Vec<_>>().join("\n")
 }

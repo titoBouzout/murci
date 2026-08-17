@@ -14,7 +14,6 @@
   { "keys": "ctrl+forward", "command": "navigate_forward", "args": { "across_files": true } },
 
   { "keys": "ctrl+shift+click", "command": "goto_definition" },
-  { "keys": "ctrl+shift+doubleclick", "command": "peek_definition" },
 
   { "keys": "ctrl+wheelup", "command": "adjust_zoom", "args": { "delta": 0.1 } },
   { "keys": "ctrl+wheeldown", "command": "adjust_zoom", "args": { "delta": -0.1 } },

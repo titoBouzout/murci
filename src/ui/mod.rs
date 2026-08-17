@@ -10,6 +10,7 @@ pub mod palette;
 pub mod popup;
 pub mod report;
 pub mod settings;
+pub mod shelf;
 pub mod sidebar;
 pub mod statusbar;
 pub mod tabbar;
@@ -294,6 +295,28 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     if !sidebar_first {
         actions.extend(sidebar::ui(state, ui));
+    }
+
+    // Between the tabs and the text, because it is about the tab and acts on
+    // what is under it: an install waiting to be started, a fetch to watch.
+    // Only when the tab in front has one, which is nearly never — a window
+    // with no shelf pays one lookup a frame and the document keeps every pixel
+    // it has.
+    if let Some(view) = shelf::of_active(state) {
+        egui::Panel::top(egui::Id::new(("shelf", win)))
+            .exact_size(metrics.shelf_height)
+            // Its own hairline, painted inside the band: egui's is drawn with
+            // the parent's painter, past the panel's edge, and lands over the
+            // first line of the document.
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme.chrome)
+                    .inner_margin(metrics.shelf_padding.margin()),
+            )
+            .show(ui, |ui| {
+                actions.extend(shelf::ui(state, ui, view));
+            });
     }
 
     let document_area = egui::CentralPanel::no_frame()

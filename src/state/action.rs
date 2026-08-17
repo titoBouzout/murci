@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::panels::PanelId;
 use crate::state::document::{Correction, DocId, Diagnostic, Severity};
 use crate::state::filetree::{DirListing, SearchHit, SelectMode};
-use crate::state::popup::Job;
+use crate::state::shelf::Job;
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
 use crate::workers::lsp::{Ask, LspReply, LspStatus};
@@ -516,12 +516,11 @@ pub enum Action {
     Redo { tab: TabId },
     /// Ask the language server about a position: hover text, or where a
     /// definition lives. `at` is the character that was pointed at, and the
-    /// caret when nothing was. With `peek`, the answer opens in a popup
-    /// instead of taking over a tab.
+    /// caret when nothing was.
     /// `auto` marks a question nobody asked out loud — the pointer paused on a
     /// word — whose answer appears without taking the keyboard and goes away
     /// on its own.
-    LspQuery { view: TabId, kind: Ask, at: Option<usize>, peek: bool, auto: bool },
+    LspQuery { view: TabId, kind: Ask, at: Option<usize>, auto: bool },
     /// A hover reply with its fenced code run through the formatter that
     /// language already has — the same markdown when nothing was installed or
     /// nothing changed. The popup for `request` is waiting on this: it is
@@ -554,10 +553,15 @@ pub enum Action {
     /// popup saying what is missing and exactly what would be run.
     OfferInstall { view: TabId },
     /// Fetch the current Sublime syntax definitions into the user's folder and
-    /// reload the colourer with them. Reports into a popup of its own.
+    /// reload the colourer with them. Reports into a tab of its own.
     UpdateSyntaxes,
-    /// Run it. Only ever reached from the popup that showed the command.
-    RunInstall { language: Language },
+    /// Run what the shelf on this view is offering — the install whose plan is
+    /// on the screen above it, the fetch it is reporting. What runs is what the
+    /// shelf holds, so it is what was read first.
+    RunShelf { view: TabId },
+    /// Put the shelf away. The job behind it, if there is one, carries on: this
+    /// is about the row of controls, not about the work.
+    DismissShelf { view: TabId },
     /// A line the installer printed, and how it ended.
     InstallOutput { job: Job, line: String },
     InstallFinished { job: Job, ok: bool, detail: String },

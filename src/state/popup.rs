@@ -6,15 +6,17 @@
 //! not a tab. That is the whole design: there is no second editor.
 //!
 //! Popups hang off the view that opened them (`origin`) at the character they
-//! were asked about (`anchor`), which makes them a chain: a hover opened from a
-//! peeked file opens off *that* view, and the render pass walks down it.
-
-use std::path::PathBuf;
+//! were asked about (`anchor`), which makes them a chain: a hover opened from
+//! inside another one opens off *that* view, and the render pass walks down it.
+//!
+//! Everything a popup used to carry that was about the *tab* rather than about
+//! a word — an install to confirm, a fetch to watch — is a
+//! [`crate::state::shelf::Shelf`] now: a row under the tab bar, over an
+//! ordinary tab holding the output. What is left here is the two answers that
+//! are genuinely about a place in the text.
 
 use crate::state::tab::TabId;
-use crate::syntax::Language;
 use crate::tabs::TabContent;
-use crate::workers::lsp::Plan;
 
 pub struct Popup {
     /// Its own view id, exactly as a tab has one.
@@ -23,7 +25,6 @@ pub struct Popup {
     pub origin: TabId,
     /// Character index in the origin view's document: where it points.
     pub anchor: usize,
-    pub title: String,
     pub content: Box<dyn TabContent>,
     pub kind: PopupKind,
     /// Opened by the pointer resting on a word rather than by asking.
@@ -126,32 +127,6 @@ pub struct SymbolMark {
     pub version: u64,
 }
 
-/// What a long-running job that reports into a popup is *about*.
-///
-/// One vocabulary so there is one streaming path: `install.rs` and
-/// `syntaxes.rs` both report `InstallOutput`/`InstallFinished`, and the state
-/// layer finds the popup they belong to by matching this.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum Job {
-    /// Installing the language server for a language.
-    Server(Language),
-    /// Refreshing the user's folder of Sublime syntax definitions.
-    Syntaxes,
-}
-
-impl Popup {
-    /// The long-running job this popup is reporting on, if any. One place that
-    /// knows the mapping, so a reply finds its popup without every caller
-    /// re-deriving it.
-    pub fn job(&self) -> Option<Job> {
-        match &self.kind {
-            PopupKind::Install { language, .. } => Some(Job::Server(*language)),
-            PopupKind::Syntaxes { .. } => Some(Job::Syntaxes),
-            _ => None,
-        }
-    }
-}
-
 pub enum PopupKind {
     /// What a language server said about the word under the pointer, composed
     /// out of its markdown. Untitled like `Info` — the words are the answer and
@@ -161,20 +136,4 @@ pub enum PopupKind {
     Hover,
     /// Composed text: a message, a scope name. Read-only.
     Info,
-    /// A live view onto a real document — the same rope the tab would show, so
-    /// an edit made in here is an edit to the file.
-    Peek(PathBuf),
-    /// An offer to install a missing language server. The plan is the one
-    /// shown in the document: what is on screen is what runs, exactly. `None`
-    /// when there is nothing we can safely run, and the popup says so.
-    Install {
-        language: Language,
-        plan: Option<Plan>,
-        running: bool,
-    },
-    /// Fetching syntax definitions into the user's folder. No plan to confirm:
-    /// the command is the confirmation — unlike the install offer, which
-    /// appears unprompted from a diagnostic or the status bar, this one only
-    /// exists because somebody asked for it by name.
-    Syntaxes { running: bool },
 }

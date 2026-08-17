@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 use crossbeam_channel::Sender;
 
 use crate::state::action::Action;
-use crate::state::popup::Job;
+use crate::state::shelf::Job;
 use crate::syntax::Language;
 use crate::workers::lsp::{Plan, PlanStep};
 

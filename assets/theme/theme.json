@@ -77,6 +77,18 @@
   // Corner radius of a row's highlight.
   "row_rounding": 3.0,
 
+  // Height of the shelf: the row of controls under the tab bar, over the tab it is about. It is there only when that tab has something to offer — an install to run, a fetch to watch.
+  "shelf_height": 28.0,
+
+  // Air between the shelf's edge and what is on it.
+  "shelf_padding": [2.0,8.0,2.0,8.0],
+
+  // Gap between two things on the shelf, measured between their texts.
+  "shelf_gap": 10.0,
+
+  // Air inside one of the shelf's buttons, around its caption.
+  "shelf_item_padding": 8.0,
+
   // Height of the status line.
   "statusbar_height": 22.0,
 
@@ -131,11 +143,8 @@
   // The widest a popup opens when nothing has been dragged, in points. A popup is a glance at something, not a second window: past this it wraps, exactly as a tab does.
   "popup_max_width": 760.0,
 
-  // The narrowest a popup with a title bar may be, in points: a caption and a close button need room, or the chrome is unreadable around readable text.
-  "popup_min_width": 260.0,
-
-  // The same for one with no title bar, which has nothing to be wide enough for and is as wide as the words in it.
-  "popup_min_width_bare": 80.0,
+  // The narrowest a popup may be, in points. A popup has nothing to be wide enough for but the words in it, so this is a floor rather than a size.
+  "popup_min_width": 80.0,
 
   // Air between a popup and the edge of the screen it is nearest, in points.
   "popup_margin": 4.0,
