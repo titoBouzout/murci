@@ -30,9 +30,12 @@
 //! *this window* moved. See `state::settings_page`.
 //!
 //! **A search narrows both columns at once.** The box at the top of the list
-//! is matched against what a row is called, the name the file spells it with
-//! and the line saying what it does — every word of it, in any order — and a
-//! heading that matches keeps everything under it. A section nothing matched
+//! matches every word of what is typed, in any order: fuzzily against what a
+//! row is called — the palette's own scorer, so "wrdwrp" finds Word Wrap —
+//! and as a plain word against the line saying what it does, because any three
+//! letters are a subsequence of a sentence and fuzzy there would match
+//! everything. A heading is a name too, and one that matches keeps everything
+//! under it. A section nothing matched
 //! is not on the page and not in the list either, so the list never names a
 //! part the page is not showing. Escape clears the search before it closes the
 //! window.
@@ -253,16 +256,33 @@ fn section_docs(file: &File, index: usize) -> &'static [(&'static str, &'static 
     &file.docs[start..end]
 }
 
-/// Whether a search is looking for this: every word of it has to appear
-/// somewhere in the row — the caption it is read as, the name the file spells
-/// it with, or the line saying what it does. Words rather than the whole
-/// phrase, so "wrap column" finds `wrap_column` and "sidebar colour" finds the
-/// colour of the sidebar without the two having to be typed in the order the
-/// text happens to run.
+/// Whether one word of a search is looking for this: fuzzily in what it is
+/// *called*, plainly in what it *does*.
+///
+/// The name is matched by the palette's own scorer — `ui::palette::score`, the
+/// same subsequence match the command palette finds "sav as" with — so
+/// "wrdwrp" and "wwrap" still find Word Wrap, and a letter missed on the way
+/// past does not empty the page. What a row is called is a couple of words
+/// long, which is the length a subsequence match says something about.
+///
+/// The line saying what it does is matched literally, and deliberately: it is
+/// a sentence, and any three letters are a subsequence of a sentence — fuzzy
+/// there would leave most of the page matching most of what is typed, which is
+/// not a search. So the description answers to the word, and the name answers
+/// to the shape of it.
+fn hits(word: &str, name: &str, doc: &str) -> bool {
+    super::palette::score(word, &format!("{} {name}", title_case(name))).is_some()
+        || doc.to_lowercase().contains(word)
+}
+
+/// Whether a search is looking for this row: every word of it, each in the
+/// name or in the description. Words rather than the whole phrase, so "wrap
+/// long" finds `word_wrap` and "sidebar colour" finds the colour of the
+/// sidebar without the two having to be typed in the order the text happens to
+/// run.
 fn wanted_by(needle: &str, row: &(&str, &str)) -> bool {
     let (name, doc) = row;
-    let hay = format!("{} {} {}", title_case(name), name, doc).to_lowercase();
-    needle.split_whitespace().all(|word| hay.contains(word))
+    needle.split_whitespace().all(|word| hits(word, name, doc))
 }
 
 /// Which sections of a file a search leaves, and which of their rows: the
@@ -284,8 +304,12 @@ fn shown(
     let mut out = Vec::new();
     for index in 0..file.sections.len() {
         let (_, heading) = file.sections[index];
-        let all = heading.to_lowercase();
-        let whole = !needle.is_empty() && needle.split_whitespace().all(|word| all.contains(word));
+        // A heading is a name too, and is matched as one: "mnmp" finds the
+        // minimap's section as it finds the minimap's settings.
+        let whole = !needle.is_empty()
+            && needle
+                .split_whitespace()
+                .all(|word| super::palette::score(word, heading).is_some());
         let rows: Vec<_> = section_docs(file, index)
             .iter()
             .filter(|row| match values.get(row.0) {
@@ -550,12 +574,27 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
             // be a field half the installs do not have. Here it is above the
             // thing it is about, in both.
             let mut typed = needle(ui.ctx(), win);
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut typed)
-                    .desired_width(f32::INFINITY)
-                    .font(egui::FontId::proportional(state.ui_font_size()))
-                    .hint_text("Search settings"),
-            );
+            // A step above the rows it filters, and no ring around it. The
+            // ring says which of several places the keyboard is in, and this
+            // window has one place to type — a line drawn round the whole
+            // field would be telling the user what they already know. The same
+            // argument the palette's field makes, and the same three strokes
+            // turned off to make it.
+            let edit = ui
+                .scope(|ui| {
+                    let visuals = ui.visuals_mut();
+                    visuals.selection.stroke = egui::Stroke::NONE;
+                    visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+                    visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+                    visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+                    ui.add(
+                        egui::TextEdit::singleline(&mut typed)
+                            .desired_width(f32::INFINITY)
+                            .font(egui::FontId::proportional(state.ui_font_size() * 1.15))
+                            .hint_text("Search settings"),
+                    )
+                })
+                .inner;
             // The keyboard starts here, once, on the frame the window opens:
             // there is nothing else in it to type into, and a window whose
             // search has to be clicked before it will take a word is a window
@@ -1311,54 +1350,38 @@ fn color(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
 mod tests {
     use super::*;
 
-    /// What a search leaves: the rows that name it, the whole of a section
-    /// whose heading names it, and nothing at all for a word no file has —
-    /// which is the case the page has a sentence for rather than a blank.
+    /// What a search leaves: the row that is named, however it is spelled on
+    /// the way past, the whole of a section whose heading is named, and
+    /// nothing at all for a word no file has — which is the case the page has
+    /// a sentence for rather than a blank.
     #[test]
     fn a_search_leaves_what_it_names() {
         let of = |group| defaults(group).clone();
         let values = [of(Group::Settings), of(Group::Theme), of(Group::Colors)];
-        let all = |needle: &str| -> Vec<(&'static str, &'static str)> {
+        let all = |needle: &str| -> Vec<&'static str> {
             FILES
                 .iter()
                 .flat_map(|file| shown(file, needle, live(&values, file.group)))
                 .flat_map(|(_, rows)| rows)
-                .copied()
+                .map(|(name, _)| *name)
                 .collect()
         };
         // Everything, when nothing is asked for.
         assert!(all("").len() > 100);
-        // A word out of a name, and one out of a description: both find rows,
-        // and every row they find is about the word.
-        for needle in ["wrap", "blink"] {
-            let rows = all(needle);
-            assert!(!rows.is_empty(), "{needle} found nothing");
-            for (name, doc) in rows {
-                assert!(
-                    format!("{name} {doc}").to_lowercase().contains(needle)
-                        // Or the heading it is under is what matched, which
-                        // keeps the section whole.
-                        || FILES.iter().any(|file| {
-                            file.sections.iter().any(|(_, heading)| {
-                                heading.to_lowercase().contains(needle)
-                                    && section_docs(
-                                        file,
-                                        file.sections
-                                            .iter()
-                                            .position(|(_, h)| h == heading)
-                                            .unwrap(),
-                                    )
-                                    .iter()
-                                    .any(|(row, _)| *row == name)
-                            })
-                        }),
-                    "{name} is not about {needle}"
-                );
-            }
+        // Spelled out, spelled short, and spelled with a letter missed: the
+        // palette's own scorer answers for the name, so all three find it.
+        for needle in ["wrap", "wordwrap", "wrdwrp"] {
+            assert!(all(needle).contains(&"word_wrap"), "{needle} lost word_wrap");
         }
+        // A word that is only in the line saying what it does, which is
+        // matched as a word and not as a shape.
+        assert!(all("blink").contains(&"caret_blink_ms"));
         // Two words, in neither the order nor the place they are written:
         // "long" is in the description and "wrap" in the name.
-        assert!(!all("wrap long").is_empty());
+        assert!(all("wrap long").contains(&"word_wrap"));
+        // A heading keeps what is under it: asking for the minimap gets its
+        // settings, including the ones that do not spell it.
+        assert!(all("minimap").len() > 1);
         // And a word nothing is called.
         assert!(all("xyzzy").is_empty());
     }
