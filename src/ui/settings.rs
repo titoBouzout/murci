@@ -29,9 +29,19 @@
 //! preference the editor changes at runtime, and Cancel puts back the answers
 //! *this window* moved. See `state::settings_page`.
 //!
+//! **A search narrows both columns at once.** The box at the top of the list
+//! is matched against what a row is called, the name the file spells it with
+//! and the line saying what it does — every word of it, in any order — and a
+//! heading that matches keeps everything under it. A section nothing matched
+//! is not on the page and not in the list either, so the list never names a
+//! part the page is not showing. Escape clears the search before it closes the
+//! window.
+//!
 //! Cost is what is on screen: the sections whose rectangles the scroll area is
 //! not showing are skipped and their height left as a gap, so a page of a
-//! hundred and sixty rows lays out the dozen you are looking at.
+//! hundred and sixty rows lays out the dozen you are looking at. The heights
+//! are remembered with the search they were measured under, because a search
+//! changes what a section holds.
 
 use egui::{Id, RichText};
 use serde_json::Value;
@@ -220,23 +230,131 @@ fn key(win: u64, what: &str) -> Id {
 /// on screen.
 type Marks = Vec<(String, f32, f32)>;
 
+/// What the search box holds, which is the only thing that decides what the
+/// list and the page are showing. In egui's memory with the rest of this
+/// window's shape: a search is about the window it was typed in, and the
+/// window next door is looking for something else — or for nothing.
+fn needle(ctx: &egui::Context, win: u64) -> String {
+    ctx.data(|d| d.get_temp::<String>(key(win, "filter"))).unwrap_or_default()
+}
+
+/// The rows one heading covers: from the field it starts at to the field the
+/// next heading starts at. Worked out rather than written down, so the
+/// sections table stays one line per heading and cannot fall out of step with
+/// the order of the file.
+fn section_docs(file: &File, index: usize) -> &'static [(&'static str, &'static str)] {
+    let at = file.sections[index].0;
+    let start = file.docs.iter().position(|(name, _)| *name == at).unwrap_or(0);
+    let end = file
+        .sections
+        .get(index + 1)
+        .and_then(|(next, _)| file.docs.iter().position(|(name, _)| name == next))
+        .unwrap_or(file.docs.len());
+    &file.docs[start..end]
+}
+
+/// Whether a search is looking for this: every word of it has to appear
+/// somewhere in the row — the caption it is read as, the name the file spells
+/// it with, or the line saying what it does. Words rather than the whole
+/// phrase, so "wrap column" finds `wrap_column` and "sidebar colour" finds the
+/// colour of the sidebar without the two having to be typed in the order the
+/// text happens to run.
+fn wanted_by(needle: &str, row: &(&str, &str)) -> bool {
+    let (name, doc) = row;
+    let hay = format!("{} {} {}", title_case(name), name, doc).to_lowercase();
+    needle.split_whitespace().all(|word| hay.contains(word))
+}
+
+/// Which sections of a file a search leaves, and which of their rows: the
+/// index of the heading, and the rows under it that are still to be drawn.
+///
+/// A heading that matches keeps everything under it — asking for "Minimap"
+/// means the minimap, not the two of its settings that happen to spell it —
+/// and otherwise the rows answer for themselves. A section nothing matched is
+/// not in the list at all, and neither is a file none of whose sections are.
+///
+/// Bounded by the tables, which are a hundred and sixty rows compiled in, not
+/// by anything the user has: this runs twice a frame in one window and touches
+/// no allocation the search box is empty for.
+fn shown(
+    file: &File,
+    needle: &str,
+    values: &Value,
+) -> Vec<(usize, Vec<&'static (&'static str, &'static str)>)> {
+    let mut out = Vec::new();
+    for index in 0..file.sections.len() {
+        let (_, heading) = file.sections[index];
+        let all = heading.to_lowercase();
+        let whole = !needle.is_empty() && needle.split_whitespace().all(|word| all.contains(word));
+        let rows: Vec<_> = section_docs(file, index)
+            .iter()
+            .filter(|row| match values.get(row.0) {
+                // A value the page has no widget for is not a row, so it is
+                // not something a search can land on either.
+                Some(value) => !matches!(kind(file.group, row.0, value), Kind::Skip),
+                None => false,
+            })
+            .filter(|row| needle.is_empty() || whole || wanted_by(needle, row))
+            .collect();
+        if !rows.is_empty() {
+            out.push((index, rows));
+        }
+    }
+    out
+}
+
+/// What the four files say right now. Three serialisations of three small
+/// structs, once per frame in one window — and it is what lets every row be
+/// built from the tables rather than written out by hand.
+fn live_values(state: &AppState) -> [Value; 3] {
+    [
+        serde_json::to_value(state.settings()).unwrap_or_default(),
+        serde_json::to_value(state.metrics()).unwrap_or_default(),
+        serde_json::to_value(&state.theme().colors).unwrap_or_default(),
+    ]
+}
+
+fn live(values: &[Value; 3], group: Group) -> &Value {
+    match group {
+        Group::Settings => &values[0],
+        Group::Theme => &values[1],
+        Group::Colors => &values[2],
+    }
+}
+
 pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
     let metrics = &theme.metrics;
     let win = state.win().id.0;
 
+    // What is being searched for, which decides what the list and the page are
+    // showing. Read before anything is drawn, because both of them are built
+    // from it.
+    let mut search = needle(ui.ctx(), win).to_lowercase();
+
     // Escape closes the window, which asks before throwing anything away —
     // `close_window` is the judge of that, here as everywhere else. Not while
     // that question is up: Escape is the dialog's own then, and taking it
     // first would be the window asking itself the same thing again for as
     // long as the key was pressed.
+    //
+    // While a search is on it clears the search instead: the window is showing
+    // a part of itself, and the key that says "never mind" means the narrowing
+    // first and the window after — the same order Escape is answered in
+    // anywhere else something is open on top of something else.
     if state.win().dialog.is_none()
         && ui
             .ctx()
             .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
-        actions.push(Action::CloseWindow(state.win().id));
+        match search.is_empty() {
+            true => actions.push(Action::CloseWindow(state.win().id)),
+            false => {
+                search.clear();
+                ui.ctx().data_mut(|d| d.remove_temp::<String>(key(win, "filter")));
+            }
+        }
     }
 
     // Zoom, from whatever `keymap.json` and `mousemap.json` bind it to —
@@ -393,9 +511,20 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
 
     // The list. Every heading in the four files, under the file it is in, and
     // a click on one scrolls the page to it.
-    let marks: Marks = ui.ctx().data(|d| d.get_temp(key(win, "marks"))).unwrap_or_default();
+    //
+    // The heights are remembered with the search they were laid out under: a
+    // search changes which rows a section holds, so a height measured before
+    // it is a height of something else, and skipping a section by it would
+    // leave a gap where the rows are.
+    let marks: Marks = ui
+        .ctx()
+        .data(|d| d.get_temp::<(String, Marks)>(key(win, "marks")))
+        .filter(|(was, _)| *was == search)
+        .map(|(_, marks)| marks)
+        .unwrap_or_default();
     let showing: Option<String> = ui.ctx().data(|d| d.get_temp(key(win, "showing")));
     let width = list_width(state, ui.ctx(), win);
+    let values = live_values(state);
     egui::Panel::left(Id::new(("settings-list", win)))
         .exact_size(width)
         // Fixed, and no rule down its edge: the list has a colour of its own,
@@ -415,6 +544,39 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         )
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            // The box you narrow all of it with, at the top of the list it
+            // narrows — not in the title bar, which the desktop draws unless
+            // the editor was told to draw its own, so a field up there would
+            // be a field half the installs do not have. Here it is above the
+            // thing it is about, in both.
+            let mut typed = needle(ui.ctx(), win);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut typed)
+                    .desired_width(f32::INFINITY)
+                    .font(egui::FontId::proportional(state.ui_font_size()))
+                    .hint_text("Search settings"),
+            );
+            // The keyboard starts here, once, on the frame the window opens:
+            // there is nothing else in it to type into, and a window whose
+            // search has to be clicked before it will take a word is a window
+            // that made you find it first. Once only — after that the focus is
+            // wherever the user put it.
+            if !ui.ctx().data(|d| d.get_temp::<bool>(key(win, "greeted")).unwrap_or(false)) {
+                ui.ctx().data_mut(|d| d.insert_temp(key(win, "greeted"), true));
+                edit.request_focus();
+            }
+            if edit.changed() {
+                ui.ctx().data_mut(|d| d.insert_temp(key(win, "filter"), typed));
+                // And the page goes back to the top: what it was scrolled to
+                // was a distance down a page that no longer exists, and every
+                // keystroke makes a different one. The heading the list was
+                // asked for goes with it, for the same reason.
+                ui.ctx().data_mut(|d| {
+                    d.remove_temp::<String>(key(win, "wanted"));
+                    d.insert_temp(key(win, "top"), true);
+                });
+            }
+            ui.add_space(metrics.dialog_padding.top);
             egui::ScrollArea::vertical()
                 .id_salt(("settings-list-scroll", win))
                 .show(ui, |ui| {
@@ -427,9 +589,20 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                     // the width of the list because `entry` allocates that
                     // width itself.
                     ui.vertical(|ui| {
-                        for (index, file) in FILES.iter().enumerate() {
-                            category(state, ui, file, index == 0);
-                            for (field, heading) in file.sections {
+                        // Only the headings a search left, and only the files
+                        // that still have one: a list naming sections the page
+                        // beside it is not showing is a list that scrolls to
+                        // nowhere.
+                        let mut first = true;
+                        for file in FILES {
+                            let sections = shown(file, &search, live(&values, file.group));
+                            if sections.is_empty() {
+                                continue;
+                            }
+                            category(state, ui, file, first);
+                            first = false;
+                            for (index, _) in sections {
+                                let (field, heading) = file.sections[index];
                                 let id = section_id(file, field);
                                 let here = showing.as_deref() == Some(id.as_str());
                                 if entry(state, ui, heading, here).clicked() {
@@ -454,7 +627,7 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
                 ..metrics.dialog_padding.margin()
             }),
         )
-        .show(ui, |ui| actions.extend(page(state, ui, win, &marks)));
+        .show(ui, |ui| actions.extend(page(state, ui, win, &marks, &search, &values)));
 
     // The edge between the list and the page, dragged like the sidebar's — the
     // same strip of pointer, the same cursor, drawing nothing, because the two
@@ -620,34 +793,35 @@ fn section_id(file: &File, field: &str) -> String {
 }
 
 /// The page itself: four files, one after the other, each under its headings.
-fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Action> {
+fn page(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    win: u64,
+    marks: &Marks,
+    search: &str,
+    values: &[Value; 3],
+) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
 
-    // What the four files say right now. Three serialisations of three small
-    // structs, once per frame in one window — and it is what lets every row be
-    // built from the tables rather than written out by hand.
-    let values = [
-        serde_json::to_value(state.settings()).unwrap_or_default(),
-        serde_json::to_value(state.metrics()).unwrap_or_default(),
-        serde_json::to_value(&state.theme().colors).unwrap_or_default(),
-    ];
-    let live = |group: Group| match group {
-        Group::Settings => &values[0],
-        Group::Theme => &values[1],
-        Group::Colors => &values[2],
-    };
-
     // Where the list asked to be taken. Resolvable only once the page has been
     // laid out once — before that nothing knows where anything is — so it
-    // waits in memory rather than being lost.
+    // waits in memory rather than being lost. A search that has just changed
+    // takes it back to the top instead, whatever it was on.
     let wanted: Option<String> = ui.ctx().data(|d| d.get_temp(key(win, "wanted")));
-    let offset = wanted
-        .as_ref()
-        .and_then(|id| marks.iter().find(|(name, _, _)| name == id))
-        .map(|(_, top, _)| *top);
+    let retyped: bool = ui.ctx().data(|d| d.get_temp(key(win, "top"))).unwrap_or(false);
+    let offset = match retyped {
+        true => Some(0.0),
+        false => wanted
+            .as_ref()
+            .and_then(|id| marks.iter().find(|(name, _, _)| name == id))
+            .map(|(_, top, _)| *top),
+    };
     if offset.is_some() {
-        ui.ctx().data_mut(|d| d.remove_temp::<String>(key(win, "wanted")));
+        ui.ctx().data_mut(|d| {
+            d.remove_temp::<String>(key(win, "wanted"));
+            d.remove_temp::<bool>(key(win, "top"));
+        });
     }
 
     // The bar stands *beside* the page rather than over it.
@@ -680,18 +854,23 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
         // top as it is from the left, and every gap after that is the space
         // *under* the section before it.
         let mut first = true;
+        // Nothing at all matched: say so where the rows would have been,
+        // rather than leaving a blank page that reads like a window that has
+        // not finished loading.
+        if FILES.iter().all(|file| shown(file, search, live(values, file.group)).is_empty()) {
+            ui.label(
+                RichText::new(format!("Nothing here is called \u{201c}{search}\u{201d}"))
+                    .size(state.ui_font_size())
+                    .color(theme.text_dim),
+            );
+        }
         for file in FILES {
-            // Which rows each heading covers: from the field it starts at to
-            // the field the next one starts at. Worked out here rather than
-            // written down, so the sections table stays one line per heading
-            // and cannot fall out of step with the order of the file.
-            for (index, (at, heading)) in file.sections.iter().enumerate() {
-                let start = file.docs.iter().position(|(name, _)| name == at).unwrap_or(0);
-                let end = file
-                    .sections
-                    .get(index + 1)
-                    .and_then(|(next, _)| file.docs.iter().position(|(name, _)| name == next))
-                    .unwrap_or(file.docs.len());
+            // Only the sections a search left, and only the rows under them it
+            // left — which is the whole of what the search does to the page.
+            for (nth, (index, rows)) in
+                shown(file, search, live(values, file.group)).into_iter().enumerate()
+            {
+                let (at, heading) = file.sections[index];
                 let id = section_id(file, at);
                 let y = ui.cursor().top() - top;
                 // Which heading the list points at: the last one that starts
@@ -721,8 +900,10 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
                 // starts: a title, what it is for, and a rule under the pair.
                 // Every heading used to carry the file's name under it, which
                 // was the same four words fifteen times over — the list down
-                // the left already says which file you are in.
-                if index == 0 {
+                // the left already says which file you are in. Where the file
+                // starts is the first section a search left it, not the first
+                // it has.
+                if nth == 0 {
                     if !first {
                         ui.add_space(size * 2.0);
                     }
@@ -739,11 +920,11 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
                 first = false;
                 ui.add_space(size * 1.2);
                 ui.label(
-                    RichText::new(*heading).strong().size(size * 1.25).color(theme.text),
+                    RichText::new(heading).strong().size(size * 1.25).color(theme.text),
                 );
                 ui.add_space(size * 0.8);
-                for (name, doc) in &file.docs[start..end] {
-                    actions.extend(row(state, ui, file, name, doc, live(file.group)));
+                for (name, doc) in rows {
+                    actions.extend(row(state, ui, file, name, doc, live(values, file.group)));
                 }
             }
             // A section's height is where the next one starts, and the last
@@ -753,7 +934,7 @@ fn page(state: &AppState, ui: &mut egui::Ui, win: u64, marks: &Marks) -> Vec<Act
         }
     });
     ui.ctx().data_mut(|d| {
-        d.insert_temp(key(win, "marks"), next);
+        d.insert_temp(key(win, "marks"), (search.to_string(), next));
         if let Some(showing) = showing {
             d.insert_temp(key(win, "showing"), showing);
         }
@@ -1129,6 +1310,58 @@ fn color(state: &AppState, ui: &mut egui::Ui, value: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a search leaves: the rows that name it, the whole of a section
+    /// whose heading names it, and nothing at all for a word no file has —
+    /// which is the case the page has a sentence for rather than a blank.
+    #[test]
+    fn a_search_leaves_what_it_names() {
+        let of = |group| defaults(group).clone();
+        let values = [of(Group::Settings), of(Group::Theme), of(Group::Colors)];
+        let all = |needle: &str| -> Vec<(&'static str, &'static str)> {
+            FILES
+                .iter()
+                .flat_map(|file| shown(file, needle, live(&values, file.group)))
+                .flat_map(|(_, rows)| rows)
+                .copied()
+                .collect()
+        };
+        // Everything, when nothing is asked for.
+        assert!(all("").len() > 100);
+        // A word out of a name, and one out of a description: both find rows,
+        // and every row they find is about the word.
+        for needle in ["wrap", "blink"] {
+            let rows = all(needle);
+            assert!(!rows.is_empty(), "{needle} found nothing");
+            for (name, doc) in rows {
+                assert!(
+                    format!("{name} {doc}").to_lowercase().contains(needle)
+                        // Or the heading it is under is what matched, which
+                        // keeps the section whole.
+                        || FILES.iter().any(|file| {
+                            file.sections.iter().any(|(_, heading)| {
+                                heading.to_lowercase().contains(needle)
+                                    && section_docs(
+                                        file,
+                                        file.sections
+                                            .iter()
+                                            .position(|(_, h)| h == heading)
+                                            .unwrap(),
+                                    )
+                                    .iter()
+                                    .any(|(row, _)| *row == name)
+                            })
+                        }),
+                    "{name} is not about {needle}"
+                );
+            }
+        }
+        // Two words, in neither the order nor the place they are written:
+        // "long" is in the description and "wrap" in the name.
+        assert!(!all("wrap long").is_empty());
+        // And a word nothing is called.
+        assert!(all("xyzzy").is_empty());
+    }
 
     /// Every setting in the four files is either drawn or deliberately left
     /// out — and the ones left out are named here, so a preference added
