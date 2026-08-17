@@ -366,7 +366,7 @@ impl FromStr for ScopeSelectors {
 
     /// Parses a series of selectors separated by commas or pipes
     ///
-    /// TEXT-EDITOR FORK: and `&`, and `( … )`. See [`SelectorExpr`] for the
+    /// TEXT-EDITOR FORK: and `&`, and `( … )`. See `SelectorExpr` for the
     /// grammar and where its precedence comes from.
     fn from_str(s: &str) -> Result<ScopeSelectors, ParseScopeError> {
         Ok(ScopeSelectors {

@@ -1,7 +1,7 @@
 # vendor/syntect — our fork
 
 A copy of upstream `syntect` at **master, `4aa7803`** — *not* a release; the
-last one is 5.3.0 — with **thirty-six changes** — all in `src/parsing/` bar two: a
+last one is 5.3.0 — with **thirty-seven changes** — all in `src/parsing/` bar two: a
 five-line addition to `src/dumps.rs`, and the selector grammar in
 `src/highlighting/selector.rs`. Everything else is upstream byte for
 byte, minus `examples/`, `tests/`, `benches/`, `testdata/` and their
@@ -24,7 +24,7 @@ files simply come out coloured worse or a line costs twice what it should.
 
 **What the fork is, in one sentence, because the copy of this list in
 `CLAUDE.md` went stale and will again:** upstream's **master**, not a release,
-with the changes below — thirty-six of them at the last count, of which three
+with the changes below — thirty-seven of them at the last count, of which three
 are the difference between an editor and an editor that hangs or falls over, one
 is what a line of colouring costs, and the rest are what a definition is supposed
 to produce.
@@ -1666,8 +1666,9 @@ metadata, read once per document.
 
 **What the keys mean was measured, not read.** The reference gives each of them
 a sentence and never says what a language that does not mention one gets, which
-is the only question that matters when every file that carries them is turning
-something *off*. `tools/sublime-oracle/`'s `indentation` probe presses Return in
+is the only question that matters when most of the files carrying them are
+turning something *off* — all five `indentParens`, six of the nine
+`indentSquareBrackets`, nine of the twelve `preserveIndent`. `tools/sublime-oracle/`'s `indentation` probe presses Return in
 ST at the end of `foo(a,` and `x = [1,` in nine languages and reindents a flat
 block in five, and the answer turned out to be a file: ST's **`Default` package
 ships a `.tmPreferences` scoped to bare `source`** carrying
@@ -2443,7 +2444,7 @@ above carries a corpus number and a probe rather than a passing suite.
    vendor/syntect` swept several hundred fingerprint files into a commit.
 2. Add back to its `Cargo.toml`: `memchr` and `aho-corasick` as optional
    dependencies, both in the `parsing` feature.
-3. Re-apply the thirty-six changes **by hand**, reading them out of this file. By
+3. Re-apply the thirty-seven changes **by hand**, reading them out of this file. By
    hand on purpose: a stored patch that applies cleanly to a function upstream
    has rewritten is worse than a quarter of an hour of reading it.
 4. `cargo test`, which runs `the_vendored_parser_is_still_patched` and — because

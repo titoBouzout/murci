@@ -2065,6 +2065,9 @@ mod tests {
             include_str!("../../vendor/syntect/src/parsing/syntax_set.rs"),
             include_str!("../../vendor/syntect/src/parsing/syntax_definition.rs"),
             include_str!("../../vendor/syntect/src/parsing/yaml_load.rs"),
+            include_str!("../../vendor/syntect/src/parsing/metadata.rs"),
+            include_str!("../../vendor/syntect/src/parsing/scope.rs"),
+            include_str!("../../vendor/syntect/src/highlighting/selector.rs"),
             include_str!("../../vendor/syntect/src/dumps.rs"),
         ]
         .iter()

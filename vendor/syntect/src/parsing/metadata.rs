@@ -55,7 +55,8 @@ pub struct MetadataItems {
     pub decrease_indent_pattern: Option<Regex>,
     pub bracket_indent_next_line_pattern: Option<Regex>,
     pub disable_indent_next_line_pattern: Option<Regex>,
-    // The key in a `.tmPreferences` file is `unIndentedLinePattern`, with a
+    // TEXT-EDITOR FORK: the key in a `.tmPreferences` file is
+    // `unIndentedLinePattern`, with a
     // capital I — Sublime spells this one that way and no other. `camelCase`
     // over the field name gives `unindentedLinePattern`, so the key was dropped
     // in silence: the file still deserialises because `KEYS_WE_USE` has the
@@ -65,24 +66,27 @@ pub struct MetadataItems {
     #[serde(rename = "unIndentedLinePattern")]
     pub unindented_line_pattern: Option<Regex>,
     pub indent_parens: Option<bool>,
-    // Four keys Sublime writes and `KEYS_WE_USE` used to drop before anything
-    // here could read them. `indentParens` was the odd one out: readable all
-    // along and simply never asked for.
+    // TEXT-EDITOR FORK: four keys Sublime writes and `KEYS_WE_USE` used to drop
+    // before anything here could read them. `indentParens` was the odd one out:
+    // readable all along and simply never asked for.
     //
     // The two flags are the other half of the indent patterns. A pattern says
     // "a line that looks like this opens a block"; these say "an unclosed
     // bracket at the end of a line does", which no pattern can express without
     // counting. Nine files carry `indentSquareBrackets` and five
-    // `indentParens`, and every one of them is turning the behaviour *off* for
-    // a language whose own patterns already say when a bracket matters — which
-    // only means something once the default is readable too.
+    // `indentParens`; all five of the latter and six of the former turn the
+    // behaviour *off* for a language whose own patterns already say when a
+    // bracket matters, and the three that turn it on (C++, JSON, Racket) are
+    // saying a bracket is all there is — which only means something once the
+    // default is readable too.
     //
     // `preserveIndent` and `indentOnPaste` are about text that arrives in a
     // block rather than being typed: whether a reindent may touch the
     // indentation the text came with. Sublime's own `Default` package scopes
-    // `preserveIndent: true` to `comment`, and the twelve files that set it
-    // are heredocs and block comments saying the same thing — leave what is
-    // inside me alone.
+    // `preserveIndent: true` to `comment`, and of the twelve files that set it
+    // the three saying `true` are block comments and a heredoc saying the same
+    // thing — leave what is inside me alone — while the other nine say `false`
+    // at the language's own scope, taking that default back for code.
     pub indent_square_brackets: Option<bool>,
     pub preserve_indent: Option<bool>,
     /// `simple` is the only value Sublime's own packages use.
