@@ -552,6 +552,14 @@ fn geometry(ctx: &egui::Context, state: &mut AppState, workers: &Workers, id: Wi
             i.viewport_rect(),
         )
     });
+    // While this window is being put back into the shape it had before it was
+    // promoted into the root viewport, what the window manager reports is the
+    // shape it is being taken *out* of — the closed window's. Reading that back
+    // would be the editor writing down the very rectangle it is in the middle
+    // of undoing.
+    if state.should_place.is_some_and(|place| place.window == id) {
+        return;
+    }
     let Some(win) = state.win_by(id) else { return };
     let mut geometry = win.geometry;
     geometry.maximized = maximized;
@@ -893,46 +901,61 @@ impl eframe::App for App {
 
         // A window that has just been promoted into the root viewport, wearing
         // the shape of the window that closed. It is the one place the editor
-        // resizes a window the user did not ask it to resize, and it is here to
-        // *undo* one: the root's window is winit's, it cannot be hidden, and so
-        // the survivor is drawn in the frame the closed window left behind —
-        // maximized, if that is how the window that went was. Its own geometry
-        // is what it had a frame ago, in the child window it was living in, so
-        // this is the shape the user made it and not a shape anything guessed.
+        // resizes a window nobody asked it to resize, and it is here to *undo*
+        // one: the root's window is winit's, it cannot be hidden, and so the
+        // survivor is drawn in the frame the closed window left behind —
+        // maximized, if that is how the window that went was.
         //
-        // Un-maximize first: a maximized window is not resized, and asking for
-        // a size while it is one is a request the window manager drops. The
-        // rectangle is only sent when there is one — Wayland tells no client
-        // where its windows are, so there `geometry` never learned a position
-        // and the compositor places this one as it sees fit.
+        // In two steps, and the second one is why this is a field rather than
+        // a `take()`. A maximized window is not resized, so the state has to
+        // be asked for first and the rectangle sent only once the window
+        // manager says it has been given up: on Wayland the un-maximize comes
+        // back as a configure a frame or two later, carrying a size of the
+        // compositor's choosing, and a size sent in the same breath as the
+        // un-maximize is overwritten before the window ever wears it.
         //
-        // Nothing suppresses the geometry readback while this is in flight: for
-        // the frame or two before the window manager answers, the survivor's
-        // geometry is read back as the shape it is being taken *out* of, and
-        // the frame the change lands on records the shape asked for here. It
-        // costs an exit inside those two frames writing down a maximized
-        // window, and buys no state that can disagree with the window manager.
-        if let Some(id) = state.should_place.take() {
-            if let Some(geometry) = state.win_by(id).map(|win| win.geometry) {
-                let viewport = viewport_of(state, id);
+        // The position is sent where there is one to send. Wayland tells no
+        // client where its windows are and honours no request to move one, so
+        // there this window is placed by the compositor whatever we say.
+        if let Some(mut place) = state.should_place {
+            let viewport = viewport_of(state, place.window);
+            let now = ctx
+                .input_for(viewport, |i| i.viewport().maximized)
+                .unwrap_or(false);
+            if !place.asked {
                 ctx.send_viewport_cmd_to(
                     viewport,
-                    egui::ViewportCommand::Maximized(geometry.maximized),
+                    egui::ViewportCommand::Maximized(place.geometry.maximized),
                 );
-                if !geometry.maximized {
-                    if let Some(size) = geometry.size() {
+                place.asked = true;
+                state.should_place = Some(place);
+                ctx.request_repaint();
+            } else if now == place.geometry.maximized {
+                if !place.geometry.maximized {
+                    if let Some(size) = place.geometry.size() {
                         ctx.send_viewport_cmd_to(
                             viewport,
                             egui::ViewportCommand::InnerSize(size.into()),
                         );
                     }
-                    if let Some(pos) = geometry.pos() {
+                    if let Some(pos) = place.geometry.pos() {
                         ctx.send_viewport_cmd_to(
                             viewport,
                             egui::ViewportCommand::OuterPosition(pos.into()),
                         );
                     }
                 }
+                state.should_place = None;
+            } else if std::time::Instant::now() >= place.until {
+                // The window manager is not going to answer. Stop waiting, and
+                // let the geometry be read back from whatever it has decided.
+                state.should_place = None;
+            } else {
+                // Nothing else is due to happen until the window manager
+                // answers, and its answer arrives as an event that repaints
+                // the window it is about — but this is the frame loop of a
+                // window that may be idle, so ask.
+                ctx.request_repaint();
             }
         }
 

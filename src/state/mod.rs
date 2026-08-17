@@ -218,6 +218,30 @@ struct PendingPeek {
     character: usize,
 }
 
+/// The shape a window promoted into the root viewport is owed, and how far
+/// through asking for it the frame loop has got.
+///
+/// Two steps, because the window manager answers in its own time and a window
+/// that is still maximized is not resized: the state is asked for first, and
+/// the rectangle only once the window manager says the window is out of it.
+/// On Wayland the un-maximize arrives as a configure a frame or two later
+/// carrying a size of the compositor's choosing, so a size sent in the same
+/// breath as the un-maximize is a size that is overwritten before it is ever
+/// worn — which is a small window taking on nearly the shape of the maximized
+/// one that closed.
+///
+/// `until` is the end of it either way: a window manager that refuses to
+/// un-maximize (a tiling one, a rule of the user's) must not leave the editor
+/// waiting to write down where its window is.
+#[derive(Clone, Copy, Debug)]
+pub struct Placing {
+    pub window: WindowId,
+    pub geometry: crate::user::session::Geometry,
+    /// Whether the state — maximized or not — has been asked for yet.
+    pub asked: bool,
+    pub until: std::time::Instant,
+}
+
 pub struct AppState {
     /// One map for the whole program, not one per window: that is what makes a
     /// file open in two windows one rope rather than two, and it is why windows
@@ -385,8 +409,8 @@ pub struct AppState {
     /// the viewport, which is the window manager's own, and flips that.
     pub should_minimize: Option<WindowId>,
     pub should_maximize: Option<WindowId>,
-    /// A window that has just been promoted into the root viewport, and has to
-    /// be given its own shape back.
+    /// A window that has just been promoted into the root viewport, and the
+    /// shape it is owed.
     ///
     /// The root's window is the one winit made at startup, and it cannot be
     /// hidden: when the window drawn in it closes, another is drawn in it
@@ -394,9 +418,8 @@ pub struct AppState {
     /// window's size and place. Without this the survivor would be resized by
     /// the closing of a window next to it, which is the one thing a window is
     /// never allowed to do to another: it is a maximized window closing and
-    /// leaving the one behind it maximized. So the frame loop sends this
-    /// window's own geometry to the root, once, on the frame it takes over.
-    pub should_place: Option<WindowId>,
+    /// leaving the one behind it maximized.
+    pub should_place: Option<Placing>,
 
     /// Where the editor was in every file it has been in lately, read once at
     /// start and written once on the way out. `Window::closed` is a list of
@@ -6864,8 +6887,15 @@ impl AppState {
             // And it is that window's shape, not the one the root window
             // happens to be wearing: the survivor is about to be drawn in a
             // frame the user sized for the window that has gone. The frame
-            // loop is the only place that can say so to the window manager.
-            self.should_place = Some(to);
+            // loop is the only place that can say so to the window manager,
+            // and it is the shape read back from the window it is living in
+            // this very frame — the one the user made it.
+            self.should_place = self.win_by(to).map(|win| Placing {
+                window: to,
+                geometry: win.geometry,
+                asked: false,
+                until: std::time::Instant::now() + std::time::Duration::from_secs(2),
+            });
         }
         // The project this window was working in may be nobody's now: a server
         // rooted where no window is and no open file came from is a subprocess
@@ -19640,7 +19670,7 @@ mod tests {
         // the one that closed: a window is never resized by a window next to
         // it going away, and taking over the root is the only moment one
         // could be.
-        assert_eq!(state.should_place.take(), Some(second));
+        assert_eq!(state.should_place.take().map(|p| p.window), Some(second));
 
         // And the last one is the editor: there is nowhere left to look.
         state.apply(Action::CloseWindow(second), &w);
