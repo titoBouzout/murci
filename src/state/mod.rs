@@ -385,6 +385,18 @@ pub struct AppState {
     /// the viewport, which is the window manager's own, and flips that.
     pub should_minimize: Option<WindowId>,
     pub should_maximize: Option<WindowId>,
+    /// A window that has just been promoted into the root viewport, and has to
+    /// be given its own shape back.
+    ///
+    /// The root's window is the one winit made at startup, and it cannot be
+    /// hidden: when the window drawn in it closes, another is drawn in it
+    /// instead (`close_window`) — in a frame that is still the *closed*
+    /// window's size and place. Without this the survivor would be resized by
+    /// the closing of a window next to it, which is the one thing a window is
+    /// never allowed to do to another: it is a maximized window closing and
+    /// leaving the one behind it maximized. So the frame loop sends this
+    /// window's own geometry to the root, once, on the frame it takes over.
+    pub should_place: Option<WindowId>,
 
     /// Where the editor was in every file it has been in lately, read once at
     /// start and written once on the way out. `Window::closed` is a list of
@@ -679,6 +691,7 @@ impl Default for AppState {
             should_fullscreen: None,
             should_minimize: None,
             should_maximize: None,
+            should_place: None,
             places: crate::user::places::Places::default(),
             opening: HashMap::new(),
             git_asks: HashSet::new(),
@@ -6848,6 +6861,11 @@ impl AppState {
         // it that window's size and title on the frame it takes over.
         if self.root == id {
             self.root = to;
+            // And it is that window's shape, not the one the root window
+            // happens to be wearing: the survivor is about to be drawn in a
+            // frame the user sized for the window that has gone. The frame
+            // loop is the only place that can say so to the window manager.
+            self.should_place = Some(to);
         }
         // The project this window was working in may be nobody's now: a server
         // rooted where no window is and no open file came from is a subprocess
@@ -19618,6 +19636,11 @@ mod tests {
         assert_eq!(state.windows().len(), 1);
         assert_eq!(state.win().id, second);
         assert_eq!(state.root_window(), second);
+        // And it is drawn at its own size in that window, not at the size of
+        // the one that closed: a window is never resized by a window next to
+        // it going away, and taking over the root is the only moment one
+        // could be.
+        assert_eq!(state.should_place.take(), Some(second));
 
         // And the last one is the editor: there is nowhere left to look.
         state.apply(Action::CloseWindow(second), &w);

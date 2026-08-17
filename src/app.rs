@@ -891,6 +891,51 @@ impl eframe::App for App {
             ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Maximized(!now));
         }
 
+        // A window that has just been promoted into the root viewport, wearing
+        // the shape of the window that closed. It is the one place the editor
+        // resizes a window the user did not ask it to resize, and it is here to
+        // *undo* one: the root's window is winit's, it cannot be hidden, and so
+        // the survivor is drawn in the frame the closed window left behind —
+        // maximized, if that is how the window that went was. Its own geometry
+        // is what it had a frame ago, in the child window it was living in, so
+        // this is the shape the user made it and not a shape anything guessed.
+        //
+        // Un-maximize first: a maximized window is not resized, and asking for
+        // a size while it is one is a request the window manager drops. The
+        // rectangle is only sent when there is one — Wayland tells no client
+        // where its windows are, so there `geometry` never learned a position
+        // and the compositor places this one as it sees fit.
+        //
+        // Nothing suppresses the geometry readback while this is in flight: for
+        // the frame or two before the window manager answers, the survivor's
+        // geometry is read back as the shape it is being taken *out* of, and
+        // the frame the change lands on records the shape asked for here. It
+        // costs an exit inside those two frames writing down a maximized
+        // window, and buys no state that can disagree with the window manager.
+        if let Some(id) = state.should_place.take() {
+            if let Some(geometry) = state.win_by(id).map(|win| win.geometry) {
+                let viewport = viewport_of(state, id);
+                ctx.send_viewport_cmd_to(
+                    viewport,
+                    egui::ViewportCommand::Maximized(geometry.maximized),
+                );
+                if !geometry.maximized {
+                    if let Some(size) = geometry.size() {
+                        ctx.send_viewport_cmd_to(
+                            viewport,
+                            egui::ViewportCommand::InnerSize(size.into()),
+                        );
+                    }
+                    if let Some(pos) = geometry.pos() {
+                        ctx.send_viewport_cmd_to(
+                            viewport,
+                            egui::ViewportCommand::OuterPosition(pos.into()),
+                        );
+                    }
+                }
+            }
+        }
+
         // Another process sent us a file one of our windows already holds.
         // Showing it is not enough if the user is looking somewhere else — or
         // has the window minimized, which is what a file manager's double
