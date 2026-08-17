@@ -95,8 +95,8 @@ impl Grouping {
 /// Whose carets a transaction carries, which is the whole of who may have them
 /// back.
 ///
-/// A document can be open in several views — a split, a second window, a peek
-/// popup — and the carets in a transaction are *one* view's. Handing them to
+/// A document can be open in several views — a split, a second window, a
+/// second tab onto it — and the carets in a transaction are *one* view's. Handing them to
 /// whichever view happened to press Ctrl+Z moved that view's caret to wherever
 /// somebody else was typing.
 #[derive(Clone, Debug)]

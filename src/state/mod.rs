@@ -10397,8 +10397,17 @@ impl AppState {
                     existing.history.forget();
                     existing.highlights.stale();
                 }
+                // Back to the top, not merely clamped. A git re-run keeps
+                // where you were reading because the answer is the same
+                // question asked again; this buffer is a *different* text —
+                // the offer, twenty lines of it, where three hundred lines of
+                // the last run's output used to be — and a view left scrolled
+                // past the end of it shows a blank tab that nothing arrives to
+                // correct.
                 for view in self.views.values_mut().filter(|v| v.doc == doc) {
                     view.clamp(0);
+                    view.scroll_y = 0.0;
+                    view.scroll_row = 0;
                 }
                 self.focus_view(view);
                 doc
@@ -10419,6 +10428,11 @@ impl AppState {
     }
 
     /// Bring the tab showing a view to the front, in whichever window has it.
+    ///
+    /// And raise that window when it is not this one: a job answered in the
+    /// window that already had the tab, with nothing said in the window that
+    /// asked, is a command that looks like it did nothing — its output *and*
+    /// its status line are over there.
     fn focus_view(&mut self, view: TabId) {
         let found = self.windows.iter().find_map(|win| {
             win.tabs
@@ -10427,6 +10441,9 @@ impl AppState {
                 .map(|index| (win.id, index))
         });
         if let Some((window, index)) = found {
+            if window != self.window {
+                self.should_raise = Some(window);
+            }
             self.window = window;
             self.win_mut().active_tab = Some(index);
         }
@@ -10439,9 +10456,19 @@ impl AppState {
     /// Nothing is run by opening this — the command is there to be read first,
     /// which is the whole point of showing it.
     fn offer_install(&mut self, view: TabId, w: &Workers) {
-        let Some(language) = self.views.get(&view).and_then(|v| {
-            self.docs.get(v.doc).map(|d| d.language)
-        }) else {
+        // The language of the *file*, which is not always the view the
+        // keyboard is in: an offer already on screen is a composed document
+        // with no file behind it, and "install a Markdown server" is a sentence
+        // about the offer rather than about anything anybody is editing. The
+        // same fallback the status line reports through, and for the same
+        // reason — see `reported_doc_id`.
+        let doc = self
+            .views
+            .get(&view)
+            .map(|v| v.doc)
+            .filter(|d| self.docs.get(*d).is_some_and(|d| d.path.is_some()))
+            .or_else(|| self.reported_doc_id());
+        let Some(language) = doc.and_then(|d| self.docs.get(d)).map(|d| d.language) else {
             return;
         };
         let servers = crate::workers::lsp::candidates(language);
@@ -10579,7 +10606,13 @@ impl AppState {
         let Some(shelf) = self.shelves.get(&view) else {
             return;
         };
-        if shelf.busy {
+        // The buttons *are* the offer, so a shelf with none is offering
+        // nothing — one that is already running, and one whose install
+        // succeeded. This is the guard for both, and it is what makes the
+        // command mean exactly what the row on screen says: reached from the
+        // palette rather than by pressing a button, it still cannot do
+        // something the shelf is not offering.
+        if shelf.buttons.is_empty() {
             return;
         }
         match shelf.job() {
@@ -10891,6 +10924,12 @@ impl AppState {
         let Some(view) = self.views.remove(&id) else {
             return;
         };
+        // The shelf is the view's, so it goes with it — here as well as in
+        // `close_tab`, because a window closing drops its tabs through this
+        // route and never through that one. A shelf left behind would be an
+        // entry keyed by a view nobody has, which is what makes `job_view`
+        // point at nothing for the rest of the session.
+        self.shelves.remove(&id);
         self.settle_trails(id, view.doc);
         // A report points into a view. The view going means the report is
         // about nothing, in whichever window was showing it.
@@ -22658,12 +22697,17 @@ fn main() { pri
 
         // Pressing what it offers runs the plan the tab is showing, once: the
         // shelf that offered it is replaced by the one that says it is running,
-        // and that one has nothing to press.
+        // and that one has nothing to press — from the palette either, which
+        // is the only other way in.
         state.apply(Action::RunShelf { view: offer }, &w);
         let shelf = state.shelves.get(&offer).expect("the shelf stayed");
         assert!(shelf.busy);
         assert!(shelf.buttons.is_empty(), "a running install offers nothing to run");
         assert!(state.running_jobs.contains(&shelf::Job::Server(Language::Rust)));
+        // And asking again while it runs is the same install into the same
+        // folder: the shelf is offering nothing, so nothing happens.
+        state.apply(Action::RunShelf { view: offer }, &w);
+        assert!(state.shelves.get(&offer).is_some_and(|s| s.busy));
 
         // The output has somewhere to land, and the failure leaves a retry.
         state.apply(

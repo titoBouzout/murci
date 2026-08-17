@@ -2229,7 +2229,8 @@ fn draw(
     // *showing*. Cut, Paste, Toggle Comment and the rest are twenty entries
     // that would all mean nothing there, and a menu of things that do nothing
     // is worse than the two that do: take a copy of these words, or go and look
-    // them up. A peek is a real file and keeps the editor's own.
+    // them up. A file is a file wherever it is shown, and keeps the editor's
+    // own menu.
     let menu = match doc.read_only {
         true => crate::user::menus::MenuId::Widget,
         false => crate::user::menus::MenuId::Editor,

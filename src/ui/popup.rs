@@ -84,11 +84,13 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
     // the answer is a label on a label. The things you *do* about a tab are
     // done on the shelf under the tab bar (`ui::shelf`), which is where a
     // popup you could press a button in went.
+    //
     // A bare view fills the box and pays for the air around its own text (see
     // `inset` in `tabs::editor`), so the frame leaves it no margin: the strip
     // behind a complaint, the current line's wash and a selection all run to
-    // the border, and only the words are inset. A peek is a real editor with a
-    // gutter, and keeps the margin a frame gives it.
+    // the border, and only the words are inset. A view that draws chrome of its
+    // own keeps the margin a frame gives it, and says so through `chrome()`
+    // rather than being guessed at here.
     let bare = popup.content.chrome().is_bare();
     // What a hover offers to ask next, along the bottom.
     let asks = asks_for(state, popup);

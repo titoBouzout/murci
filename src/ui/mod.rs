@@ -305,9 +305,12 @@ pub fn render(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
     if let Some(view) = shelf::of_active(state) {
         egui::Panel::top(egui::Id::new(("shelf", win)))
             .exact_size(metrics.shelf_height)
-            // Its own hairline, painted inside the band: egui's is drawn with
-            // the parent's painter, past the panel's edge, and lands over the
-            // first line of the document.
+            // No hairline. The band is its own colour against the page, which
+            // is what says where the text stops; egui's separator is drawn
+            // with the *parent's* painter, past the panel's edge, so it lands
+            // over the first line of the document — and would be a second edge
+            // a pixel from the first anyway. The status line goes the same way,
+            // for the same reason.
             .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
