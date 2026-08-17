@@ -748,7 +748,7 @@ the gate that does, which is what workflow rule 4 already asks for.
   interface has to draw something in the colour of a kind of code — an icon
   beside a completion — it names a *scope*, and the scope goes in
   `user::syntax_colors::NAMED`.
-- **A language:** usually nothing — 334 `.sublime-syntax` definitions ship in
+- **A language:** usually nothing — 335 `.sublime-syntax` definitions ship in
   one set built at compile time (Sublime's own over `two-face`'s), and a file
   finds its own by extension or first line. Add a row to `Language` in
   `src/syntax/mod.rs` only when it also needs an LSP id or a menu entry, with a
