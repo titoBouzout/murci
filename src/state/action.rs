@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use crate::panels::PanelId;
 use crate::state::document::{Correction, DocId, Diagnostic, Severity};
 use crate::state::filetree::{DirListing, SearchHit, SelectMode};
-use crate::state::shelf::Job;
+use crate::state::shelf::{self, Job};
 use crate::state::tab::{EditOp, FoldOp, Motion, Occurrence, TabId};
 use crate::syntax::{HighlightMap, Language};
 use crate::workers::lsp::{Ask, LspReply, LspStatus};
@@ -559,6 +559,15 @@ pub enum Action {
     /// on the screen above it, the fetch it is reporting. What runs is what the
     /// shelf holds, so it is what was read first.
     RunShelf { view: TabId },
+    /// What is typed in the shelf's field. The field is the one place the
+    /// query lives, so this is what changes it — nothing runs until the shelf
+    /// is asked to (`RunShelf`), which is what Enter and the Search button do.
+    SetShelfQuery { view: TabId, text: String },
+    /// How that field's words are matched: plainly, as a regex, or fuzzily.
+    SetShelfMode { view: TabId, mode: shelf::Match },
+    /// The field has the keyboard now, so it stops asking for it — otherwise
+    /// it would take back every click that lands anywhere else in the window.
+    ShelfFieldFocused { view: TabId },
     /// Put the shelf away. The job behind it, if there is one, carries on: this
     /// is about the row of controls, not about the work.
     DismissShelf { view: TabId },
@@ -700,10 +709,15 @@ pub enum Action {
     SetSearchQuery(String),
     SetSearchReplacement(String),
     ToggleSearchCase,
-    /// Show the search panel, scoped to a folder (or the workspace), in either
-    /// contents or file-name mode.
-    StartSearch { scope: Option<PathBuf>, names: bool },
+    /// Show the search panel, scoped to a folder (or the workspace). Contents:
+    /// what a file is *called* is the find-files tab, which is a different
+    /// question with a different answer and no replacement.
+    StartSearch { scope: Option<PathBuf> },
     RunSearch,
+    /// Open — or come back to — the tab that answers "which files are called
+    /// something like this", scoped to a folder or to the workspace. The
+    /// question is the shelf above it; the answer is the document under it.
+    FindFilesNamed { scope: Option<PathBuf> },
     /// Rewrite every match in the current scope, on the fs worker.
     ReplaceAll,
 
@@ -763,6 +777,10 @@ pub enum Action {
     RaiseWindow,
     FsChanged(Vec<PathBuf>),
     SearchResults { generation: u64, hits: Vec<SearchHit>, done: bool, truncated: bool },
+    /// Paths whose name matched, relative to the folder walked, in walk order.
+    /// `generation` is which run they belong to: an answer to a question that
+    /// has been retyped is dropped rather than appended under the new one.
+    FilesNamed { generation: u64, paths: Vec<String>, done: bool, truncated: bool },
     /// Colours for a window of lines, and the name of the Sublime syntax they
     /// came out of — `None` for a composed document, which is several.
     ///

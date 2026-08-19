@@ -18,14 +18,11 @@ use crate::state::action::Action;
 use crate::state::AppState;
 use crate::state::tab::TabId;
 
-/// The shelf of the tab in front, if it has one.
+/// The shelf of the tab in front, if it has one. `AppState`'s answer, because
+/// the commands aimed at the shelf need the same one and there is only room for
+/// one idea of which row is on screen.
 pub fn of_active(state: &AppState) -> Option<TabId> {
-    let view = state
-        .win()
-        .active_tab
-        .and_then(|i| state.win().tabs.get(i))
-        .map(|tab| tab.id)?;
-    state.shelves.contains_key(&view).then_some(view)
+    state.active_shelf()
 }
 
 pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
@@ -81,9 +78,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
             // left to right is reading the shelf's order — the one you are
             // most likely to want first.
             for button in shelf.buttons.iter().rev() {
-                let response = ui.add(egui::Button::new(
-                    egui::RichText::new(&button.caption).size(size).color(theme.text),
-                ));
+                let response = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new(&button.caption).size(size).color(theme.text),
+                    )
+                    // A button that says which of several answers is in force
+                    // is drawn as the one in force — the match modes. egui
+                    // paints a selected button in the accent, which is what
+                    // every other "this is the one" in the editor is drawn in.
+                    .selected(button.on),
+                );
                 if let Some(hint) = &button.hint {
                     super::tooltip::on(state, &response, hint.clone());
                 }
@@ -106,11 +110,51 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
         egui::pos2(right.response.rect.left() - metrics.shelf_gap, room.max.y),
     );
     if left.width() > 0.0 {
-        ui.scope_builder(
+        let inner = ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(left)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
+                let mut actions = Vec::new();
+                // The field first, where the eye lands and where the caret is
+                // going: what is typed is the question, and the sentence after
+                // it is what came back.
+                if let Some(field) = &shelf.field {
+                    // The widget edits a scratch copy and the shelf keeps the
+                    // answer, exactly as every other field in the editor does:
+                    // state is changed by an action or it is not changed.
+                    let mut text = field.text.clone();
+                    let width = metrics.shelf_field_width.min(ui.available_width());
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .desired_width(width)
+                            .font(egui::FontId::proportional(size))
+                            .hint_text(
+                                egui::RichText::new(&field.hint).size(size).color(theme.text_dim),
+                            ),
+                    );
+                    if text != field.text {
+                        actions.push(Action::SetShelfQuery { view, text });
+                    }
+                    // The keyboard, on the frame the row goes up and not
+                    // after: a shelf that grabbed it whenever it was drawn
+                    // would take back every click that landed in the document
+                    // under it.
+                    if field.grab {
+                        if !edit.has_focus() {
+                            edit.request_focus();
+                        }
+                        actions.push(Action::ShelfFieldFocused { view });
+                    }
+                    // Enter is the search, and the caret stays where it is —
+                    // egui takes the focus off a single-line field when Enter
+                    // is pressed in it, and a field you have to click back
+                    // into to try again is a field that answered once.
+                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        edit.request_focus();
+                        press(state, &Command::RunShelf, &mut actions);
+                    }
+                }
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(&shelf.message).size(size).color(match shelf.busy {
@@ -126,8 +170,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
                     // ours on top of it.
                     .truncate(),
                 );
+                actions
             },
         );
+        actions.extend(inner.inner);
     }
 
     actions

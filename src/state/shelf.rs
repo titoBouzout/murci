@@ -24,12 +24,16 @@
 //! - **`busy` is the one place "a job is running" is written down**, so the
 //!   frame knows to say so without every kind carrying a `running` flag of its
 //!   own — which is what the two popups this replaced both did, separately.
+//!   A walk answering the find-files field says it there too, for the same
+//!   reason: there is one answer to "is something happening behind this row".
 //!
-//! It takes no keyboard: the caret stays in the text, and the shelf is
-//! something you glance at rather than something you are now in. A shelf that
-//! wants something *typed* — find and replace is the one coming — grows a
-//! field here, and that is the point at which it also has to say what has the
-//! keyboard.
+//! A shelf with nothing to type in takes no keyboard: the caret stays in the
+//! text, and the row is something you glance at rather than something you are
+//! now in. One with a [`Field`] — find files named is the first — takes it the
+//! frame it goes up (`Field::grab`) and holds it while it is focused, which
+//! costs nothing anywhere else: egui says which widget has the keyboard, and
+//! `Keymap::dispatch_for` already leaves bare keys to a focused text field
+//! while keeping the chorded ones.
 //!
 //! Cost is the shelf: one row and the words on it. Nothing here walks tabs,
 //! documents or matches.
@@ -52,6 +56,87 @@ pub enum Kind {
     /// there is nothing we could safely run, and then there is no run button
     /// either: a shelf never offers something it cannot do.
     Job { job: Job, plan: Option<Plan> },
+    /// Files whose path matches what is typed in the field. The tab under it
+    /// is the answer — one path a line — and the row is the question.
+    Files(Files),
+}
+
+/// The question a find-files shelf is asking.
+///
+/// What is *typed* is not here: it is `Shelf::field`, because the field is the
+/// shelf's and every shelf that grows one will want it read the same way. This
+/// is everything else about the search — how the words are matched, where it
+/// starts, and which run the answers on screen belong to.
+pub struct Files {
+    pub mode: Match,
+    /// The folder walked. `None` means the window's workspace, resolved at the
+    /// moment the search runs rather than remembered here: a shelf opened from
+    /// a right-clicked folder is about *that* folder for as long as it is up.
+    pub root: Option<std::path::PathBuf>,
+    /// Bumped per run, so answers from a query that has been superseded are
+    /// dropped rather than appended under the new one. Same reason
+    /// `SearchState` has one, and it is per shelf because the tab is.
+    pub generation: u64,
+    /// How many paths have arrived for this run, and whether the walk stopped
+    /// at the ceiling rather than at the end of the tree.
+    pub found: usize,
+    pub truncated: bool,
+}
+
+/// How a query is matched against a path.
+///
+/// Case is deliberately not a fourth mode: `Plain` and `Fuzzy` are always
+/// case-insensitive, because a name half-remembered is remembered without its
+/// capitals, and `Regex` is exactly what was written — `(?i)` is a thing
+/// somebody reaching for a regex already knows.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Match {
+    /// The query appears in the path, as written.
+    Plain,
+    /// The query is an Oniguruma pattern, searched for in the path.
+    Regex,
+    /// The query's characters appear in the path in that order, with anything
+    /// between them — how a file finder is usually typed at.
+    Fuzzy,
+}
+
+impl Match {
+    pub fn caption(self) -> &'static str {
+        match self {
+            Match::Plain => "Plain",
+            Match::Regex => "Regex",
+            Match::Fuzzy => "Fuzzy",
+        }
+    }
+
+    /// In the order they are offered, which is the order they are drawn.
+    pub const ALL: [Match; 3] = [Match::Plain, Match::Regex, Match::Fuzzy];
+}
+
+/// What a shelf is about, as a key: one shelf per subject, so asking again
+/// finds the tab that is already answering rather than opening a second one.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Subject {
+    Job(Job),
+    /// One find-files tab, however many times it is asked for. A second would
+    /// be a second answer to the same question, and the reply from the worker
+    /// would have to pick between them.
+    Files,
+}
+
+/// Somewhere to type on the shelf.
+///
+/// A shelf with one of these has the keyboard, which is the thing the row was
+/// built without: while it is focused, bare keys are the field's and chorded
+/// ones are still the editor's (`Keymap::dispatch_for` asks egui whether a
+/// text field is focused, and this is a text field).
+pub struct Field {
+    pub text: String,
+    pub hint: String,
+    /// Take the keyboard. Set when the shelf goes up and cleared the frame the
+    /// field has it, so asking for the shelf again puts the caret back in it
+    /// without the field stealing every click that lands anywhere else.
+    pub grab: bool,
 }
 
 /// What a long-running job that reports into a tab is *about*.
@@ -82,6 +167,10 @@ pub struct Button {
     /// What the pointer is told about it, when the caption cannot say
     /// everything — where an install would land, say.
     pub hint: Option<String>,
+    /// Drawn as the one in force. For a button that says which of several
+    /// answers is the current one — the match modes — rather than one that
+    /// does something.
+    pub on: bool,
 }
 
 impl Button {
@@ -90,7 +179,13 @@ impl Button {
             caption: caption.into(),
             command,
             hint: None,
+            on: false,
         }
+    }
+
+    pub fn on(mut self, on: bool) -> Button {
+        self.on = on;
+        self
     }
 
     pub fn hinted(mut self, hint: impl Into<String>) -> Button {
@@ -102,6 +197,8 @@ impl Button {
 /// A row of controls about one view.
 pub struct Shelf {
     pub kind: Kind,
+    /// What can be typed on the row, when anything can.
+    pub field: Option<Field>,
     /// The sentence on the left: what this is about, in the present tense.
     pub message: String,
     /// In the order they are drawn, the one you are most likely to want first.
@@ -113,11 +210,20 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    /// The job this shelf is reporting on. One place that knows the mapping, so
-    /// a reply finds its shelf without every caller re-deriving it.
-    pub fn job(&self) -> Job {
+    /// What this shelf is about. One place that knows the mapping, so a reply
+    /// finds its shelf without every caller re-deriving it.
+    pub fn subject(&self) -> Subject {
         match &self.kind {
-            Kind::Job { job, .. } => *job,
+            Kind::Job { job, .. } => Subject::Job(*job),
+            Kind::Files(_) => Subject::Files,
+        }
+    }
+
+    /// The job this shelf is reporting on, when it is reporting on one.
+    pub fn job(&self) -> Option<Job> {
+        match &self.kind {
+            Kind::Job { job, .. } => Some(*job),
+            Kind::Files(_) => None,
         }
     }
 
@@ -125,6 +231,20 @@ impl Shelf {
     pub fn plan(&self) -> Option<&Plan> {
         match &self.kind {
             Kind::Job { plan, .. } => plan.as_ref(),
+            Kind::Files(_) => None,
         }
+    }
+
+    /// The find-files question this shelf is asking, when that is what it is.
+    pub fn files(&self) -> Option<&Files> {
+        match &self.kind {
+            Kind::Files(files) => Some(files),
+            _ => None,
+        }
+    }
+
+    /// What is typed in its field, empty when it has none.
+    pub fn query(&self) -> &str {
+        self.field.as_ref().map(|f| f.text.as_str()).unwrap_or("")
     }
 }

@@ -957,8 +957,6 @@ pub struct SearchState {
     pub replacement: String,
     /// The folder searched, when it is not the whole workspace.
     pub scope: Option<PathBuf>,
-    /// Match file names instead of file contents.
-    pub names: bool,
     pub case_sensitive: bool,
     pub running: bool,
     /// Bumped per search so replies from a superseded query can be dropped.

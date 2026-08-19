@@ -213,6 +213,11 @@ pub struct Metrics {
     pub shelf_gap: f32,
     /// Air inside one of its buttons, around the caption.
     pub shelf_item_padding: f32,
+    /// How wide the field is on a shelf that has one — find files named is the
+    /// one. A ceiling rather than a width: the row never gives it more than
+    /// what is left after the buttons, so a narrow window shrinks the field
+    /// instead of pushing them off the end.
+    pub shelf_field_width: f32,
 
     // ---- the status bar --------------------------------------------------
     pub statusbar_height: f32,
@@ -410,6 +415,7 @@ impl Default for Metrics {
             shelf_padding: Edges::symmetric(2.0, 8.0),
             shelf_gap: 10.0,
             shelf_item_padding: 8.0,
+            shelf_field_width: 320.0,
             statusbar_height: 22.0,
             statusbar_padding: Edges::symmetric(2.0, 8.0),
             statusbar_gap: 12.0,
@@ -586,6 +592,7 @@ impl Metrics {
         self.shelf_padding = edges(self.shelf_padding);
         self.shelf_gap = self.shelf_gap.clamp(0.0, 40.0);
         self.shelf_item_padding = self.shelf_item_padding.clamp(0.0, 40.0);
+        self.shelf_field_width = self.shelf_field_width.clamp(60.0, 900.0);
         // A grip nobody can hit is an edge nobody can drag, and one the width
         // of the sidebar is an edge you cannot click past.
         self.grip = self.grip.clamp(1.0, 40.0);
@@ -708,6 +715,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("shelf_padding", "Air between the shelf's edge and what is on it."),
     ("shelf_gap", "Gap between two things on the shelf, measured between their texts."),
     ("shelf_item_padding", "Air inside one of the shelf's buttons, around its caption."),
+    ("shelf_field_width", "How wide the field is on a shelf that has one to type in — find files named. Never wider than the room the buttons leave."),
     ("statusbar_height", "Height of the status line."),
     ("statusbar_padding", "Air between the status line's edge and its text."),
     ("statusbar_gap", "Gap between two things in the status line, measured between their texts."),

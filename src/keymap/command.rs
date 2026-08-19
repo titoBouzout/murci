@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::panels::PanelId;
 use crate::state::action::{Action, ClipOp, Side};
 use crate::state::filetree::SelectMode;
+use crate::state::shelf;
 use crate::state::document::Severity;
 use crate::state::tab::{Case, EditOp, Occurrence, TabId, Transform};
 use crate::state::AppState;
@@ -263,7 +264,15 @@ pub enum Command {
     SidebarSide(Side),
     RefreshTree,
     /// Show the search panel, scoped to the target folder.
-    Find { names: bool },
+    Find,
+    /// Open the tab that lists the files called something, scoped to the
+    /// target folder. A tab and not a panel: the answer is a document, one
+    /// path a line, and the question is the row above it.
+    FindFilesNamed,
+    /// How the find-files field matches what is in it. About the shelf on
+    /// screen, so it means nothing when there is not one — like every other
+    /// shelf command.
+    ShelfMode(shelf::Match),
     ReplaceAll,
 
     // ---- zoom ------------------------------------------------------------
@@ -753,8 +762,8 @@ impl Command {
                 "Go to Last Edit".into(),
                 Command::Navigate { back: true, across_files: false, edits: true },
             ),
-            ("Find and Replace…".into(), Command::Find { names: false }),
-            ("Find Files Named…".into(), Command::Find { names: true }),
+            ("Find and Replace…".into(), Command::Find),
+            ("Find Files Named…".into(), Command::FindFilesNamed),
             ("Replace All".into(), Command::ReplaceAll),
             (
                 "Line Endings: LF (Linux)".into(),
@@ -1133,8 +1142,14 @@ impl Command {
                 other => return Err(format!("unknown caret style `{other}`")),
             }),
             "toggle_word_wrap" | "word_wrap" => Command::ToggleWordWrap,
-            "find" | "find_and_replace" | "find_replace" => Command::Find { names: false },
-            "find_files_named" | "find_files" => Command::Find { names: true },
+            "find" | "find_and_replace" | "find_replace" => Command::Find,
+            "find_files_named" | "find_files" => Command::FindFilesNamed,
+            "shelf_mode" | "find_files_mode" => Command::ShelfMode(match string("mode")?.as_str() {
+                "plain" | "substring" | "text" => shelf::Match::Plain,
+                "regex" | "regexp" => shelf::Match::Regex,
+                "fuzzy" => shelf::Match::Fuzzy,
+                other => return Err(format!("unknown match mode `{other}`")),
+            }),
             "replace_all" => Command::ReplaceAll,
             "show_panel" => Command::ShowPanel(match string("panel")?.as_str() {
                 "files" | "filetree" | "explorer" => PanelId::Files,
@@ -1713,14 +1728,29 @@ impl Command {
             Command::RefreshTree => Action::RefreshTree,
             // Scoped to the folder that was right-clicked, and to the whole
             // workspace when the chord was pressed with nothing under it.
-            Command::Find { names } => Action::StartSearch {
+            Command::Find => Action::StartSearch {
                 // One scope, so the first of a selection — searching several
                 // unrelated folders at once is a different feature.
                 scope: match target {
                     Target::Paths(paths) => paths.first().cloned(),
                     _ => None,
                 },
-                names: *names,
+            },
+            Command::FindFilesNamed => Action::FindFilesNamed {
+                scope: match target {
+                    Target::Paths(paths) => paths.first().cloned(),
+                    _ => None,
+                },
+            },
+            // Aimed at the shelf that is up, whichever tab is in front — not
+            // at the tab this command was resolved against, which for a chord
+            // is the same thing and for a right-click on a tab is not: a match
+            // mode is about the row you can see, and there is one of those.
+            Command::ShelfMode(mode) => Action::SetShelfMode {
+                view: state.active_shelf().filter(|view| {
+                    state.shelves.get(view).is_some_and(|shelf| shelf.files().is_some())
+                })?,
+                mode: *mode,
             },
             Command::ReplaceAll => Action::ReplaceAll,
 

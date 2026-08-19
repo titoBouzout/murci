@@ -89,6 +89,9 @@
   // Air inside one of the shelf's buttons, around its caption.
   "shelf_item_padding": 8.0,
 
+  // How wide the field is on a shelf that has one to type in — find files named. Never wider than the room the buttons leave.
+  "shelf_field_width": 320.0,
+
   // Height of the status line.
   "statusbar_height": 22.0,
 

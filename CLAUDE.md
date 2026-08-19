@@ -475,8 +475,8 @@ src/
   git/            what git can be asked, per repository: the Git menu's vocabulary
   user/           the user folder: settings, keymap, menus, session
   ui/             command palette, tab bar, sidebar host, status bar, theme
-  panels/         Panel trait + registry: filetree, search, diagnostics
-  tabs/           TabContent trait + registry: editor, welcome
+  panels/         Panel trait + registry: filetree, search
+  tabs/           TabContent trait + registry: editor
   workers/        fs walk/watch, syntax highlight, LSP client, git, desktop
   syntax/         language registry, .sublime-syntax set, scope -> color,
                   and `desugar.rs`, shared with `build.rs`
