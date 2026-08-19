@@ -155,7 +155,12 @@ pub enum FsRequest {
     /// calls, which is why it rides the tree thread rather than queueing behind
     /// a 200 MB read: the user pressed a key and is waiting for a tab.
     Resolve {
-        specs: Vec<crate::state::paths::Spec>,
+        /// One group per name the user asked to open, each group the ways of
+        /// reading that name in the order they deserve to be tried: the whole
+        /// line first, then the part of it that was actually selected. The
+        /// first that is really there wins and the rest are never looked at,
+        /// so the fallback costs nothing when the first answer is right.
+        specs: Vec<Vec<crate::state::paths::Spec>>,
         bases: Vec<PathBuf>,
         /// Suffixes to try when the name as written is not there — how an
         /// import that leaves the extension off is followed.
@@ -301,7 +306,7 @@ impl FsHandle {
     /// whole set, so a chord with eight carets is one action rather than eight.
     pub fn resolve(
         &self,
-        specs: Vec<crate::state::paths::Spec>,
+        specs: Vec<Vec<crate::state::paths::Spec>>,
         bases: Vec<PathBuf>,
         extensions: Vec<String>,
     ) {
@@ -2254,21 +2259,35 @@ mod tests {
 /// `metadata` calls in the worst case, on a worker, once per keystroke that
 /// asked for it. Nothing is walked and no directory is read.
 fn resolved(
-    specs: Vec<crate::state::paths::Spec>,
+    specs: Vec<Vec<crate::state::paths::Spec>>,
     bases: &[PathBuf],
     extensions: &[String],
 ) -> Action {
     let mut found = Vec::new();
     let mut missed = Vec::new();
-    for spec in specs {
-        match find(&spec, bases, extensions) {
-            Some((path, dir)) => found.push(crate::state::action::Resolved {
+    for group in specs {
+        // The first reading of this name that is really there. A group is two
+        // entries at most and the second is only reached when the first is not
+        // a file, so a name that resolves costs exactly what it always did.
+        let hit = group
+            .iter()
+            .find_map(|spec| find(spec, bases, extensions).map(|found| (spec, found)));
+        match hit {
+            Some((spec, (path, dir))) => found.push(crate::state::action::Resolved {
                 path,
                 dir,
                 line: spec.line,
                 col: spec.col,
             }),
-            None => missed.push(spec.text),
+            // Reported as the narrowest reading — what the user actually
+            // pointed at. The whole line is tried first because it is more
+            // often the name, but saying "no such file: <a line of code>" back
+            // to somebody who selected one word in it is not an answer.
+            None => {
+                if let Some(spec) = group.into_iter().next_back() {
+                    missed.push(spec.text);
+                }
+            }
         }
     }
     Action::PathsResolved { found, missed }
@@ -2358,6 +2377,44 @@ mod resolve_tests {
         assert_eq!(at("nowhere/at/all.js"), None);
         // A name that already has a suffix is not hunted for with another one.
         assert_eq!(at("util.md"), None);
+
+        let _ = delete::dir_all(&root);
+    }
+
+    /// A name is asked for in the readings the caller ranked, and the first one
+    /// that is really there answers. The whole line goes first because a listed
+    /// path is usually a whole line; the part that was selected is what a line
+    /// of code comes down to, and is what the miss is reported as.
+    #[test]
+    fn the_first_reading_that_is_really_there_wins() {
+        let root = std::env::temp_dir().join(format!("te-resolve-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("util.js"), "").unwrap();
+        let bases = vec![root.clone()];
+
+        // The whole line is the file: the fallback is never looked at.
+        let action = resolved(vec![vec![spec("util.js"), spec("util")]], &bases, &[]);
+        let Action::PathsResolved { found, missed } = action else { panic!("resolved") };
+        assert_eq!(found.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), vec![root.join("util.js")]);
+        assert!(missed.is_empty());
+
+        // The whole line is a line of code, and the selection inside it is the
+        // file. Same group, second reading.
+        let action = resolved(
+            vec![vec![spec("import x from util.js"), spec("util.js")]],
+            &bases,
+            &[],
+        );
+        let Action::PathsResolved { found, missed } = action else { panic!("resolved") };
+        assert_eq!(found.len(), 1);
+        assert!(missed.is_empty());
+
+        // Neither is there: the miss is what the user pointed at.
+        let action = resolved(vec![vec![spec("a line of prose"), spec("prose")]], &bases, &[]);
+        let Action::PathsResolved { found, missed } = action else { panic!("resolved") };
+        assert!(found.is_empty());
+        assert_eq!(missed, vec!["prose".to_string()]);
 
         let _ = delete::dir_all(&root);
     }

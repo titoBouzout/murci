@@ -387,6 +387,11 @@ pub enum Command {
     /// Open whatever every caret is standing on: the file name, folder or URL
     /// written in the text there. Multi-caret, so a list of names selected
     /// down a column opens all of them.
+    ///
+    /// A selection is read as a list, a name per line, and each line is tried
+    /// whole before the part of it that was selected — so selecting a block of
+    /// paths opens the block, and a selection that stops halfway through one
+    /// still opens the file. `AppState::open_under_cursors` says why.
     OpenUnderCursor,
 
     /// Open the link the pointer is on with whatever the desktop opens links

@@ -62,6 +62,20 @@ pub fn file_uri(url: &str) -> Option<Spec> {
     url.starts_with("file://").then(|| spec(url)).flatten()
 }
 
+/// A whole run of text read as one name — a line of a selection, or a line of
+/// a list of paths — rather than the path-shaped run inside it.
+///
+/// What `alt+d` asks first of every line it was given: a file listed on a line
+/// of its own is that line, spaces trimmed, `:42:5` split off like anywhere
+/// else. It is asked *before* the run around the caret because a name can hold
+/// the characters [`bare`] stops at — a folder with a comma in it, a file in
+/// quotes — and the line already says where the name ends. When it is not a
+/// file, the caller falls back to the run, which is what a line of code needs.
+pub fn whole(line: &str) -> Option<Spec> {
+    let text = line.trim();
+    (!text.is_empty()).then(|| spec(text)).flatten()
+}
+
 /// The path-like run of text around a column of one line.
 ///
 /// `col` is a character index into `line`; a caret sitting just past the end of
@@ -447,6 +461,30 @@ mod tests {
                 PathBuf::from("/p/src/ui/src/main.rs"),
                 PathBuf::from("/p/src/main.rs"),
             ]
+        );
+    }
+
+    /// A line of a list is a name as it stands: spaces around it are the
+    /// listing's, `:42` is still a place, and a name with a comma or a space
+    /// in it survives — which is the whole reason a line is read before the
+    /// run inside it.
+    #[test]
+    fn a_whole_line_is_a_name() {
+        assert_eq!(whole("  src/main.rs  ").map(|s| s.text).as_deref(), Some("src/main.rs"));
+        assert_eq!(
+            whole("src/main.rs:42:5"),
+            Some(Spec { text: "src/main.rs".into(), line: Some(42), col: Some(5) })
+        );
+        assert_eq!(
+            whole("notes/one, two.md").map(|s| s.text).as_deref(),
+            Some("notes/one, two.md")
+        );
+        assert_eq!(whole("   ").map(|s| s.text), None);
+        // A line of code is not a name — nothing here says so, the filesystem
+        // does, which is why the caller has the run inside it to fall back to.
+        assert_eq!(
+            at("import x from \"./util.js\";", 20).map(|s| s.text).as_deref(),
+            Some("./util.js")
         );
     }
 }

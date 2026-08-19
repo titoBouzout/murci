@@ -1882,7 +1882,22 @@ fn draw(
     // click that opened it.
     let mut clicked_mark: Option<Action> = None;
     if let Some(pos) = response.interact_pointer_pos().filter(|_| !on_rail) {
-        let on_text = pos.x >= rect.left() + gutter_w;
+        // Where the button went *down*, not where the pointer has got to since.
+        // egui only decides a press is a drag once it has moved past
+        // `max_click_dist` — six points, which is most of a character — and it
+        // reports `drag_started` on a frame whose pointer position is already
+        // that far along, and further still if the hand was quick. Placing the
+        // caret from that is why a selection begun on the `t` of `thing` came
+        // out as `hing`: the anchor was dropped wherever the drag had reached
+        // by the time egui called it one, so it looked like the pointer had to
+        // be held well to the left of a letter to catch it.
+        //
+        // `press_origin` is cleared on release, and on that frame the position
+        // reported *is* the release — which for a click is within the same six
+        // points of where it began, or egui would not have called it a click.
+        // So the fallback is the ordinary click and costs nothing.
+        let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+        let on_text = press.x >= rect.left() + gutter_w;
         {
             // Over the gutter a click means the start of the line pressed on,
             // and over the text the character pressed on. Either way it is one
@@ -1892,10 +1907,10 @@ fn draw(
             let target = if on_text {
                 // A selection dragged out over the rail keeps selecting: the
                 // pointer is clamped back into the text rather than ignored.
-                let pos = Pos2::new(pos.x.min(text_right - 1.0), pos.y);
+                let pos = Pos2::new(press.x.min(text_right - 1.0), press.y);
                 layout.char_at(&m, pos)
             } else {
-                doc.line_range(layout.line_at(&m, pos)).0
+                doc.line_range(layout.line_at(&m, press)).0
             };
             let modifiers = ui.input(|i| i.modifiers);
 
@@ -2069,7 +2084,7 @@ fn draw(
             // an index the mark does not cover. A hover asks with `char_under`
             // for the same reason, and the two have to agree about which word
             // was pointed at.
-            let under = layout.char_under(&m, pos);
+            let under = layout.char_under(&m, press);
             if on_text && !opened && response.clicked_by(egui::PointerButton::Primary) {
                 if let Some(at) = under.filter(|at| doc.correction_at(*at).is_some()) {
                     clicked_mark = Some(Action::ShowReport {

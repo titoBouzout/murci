@@ -7387,43 +7387,98 @@ impl AppState {
     /// Everything the carets are standing on, handed to the worker that can
     /// say what it is.
     ///
-    /// One name per caret, from the line that caret is in — so this is bounded
-    /// by the carets and the length of their lines, never by the document. A
-    /// selection is taken as written, because somebody who selected a path
-    /// means that path and nothing around it; without one the run of
-    /// path-shaped characters around the caret is read. A web address goes
-    /// straight to the desktop: it is not a file and there is nothing to look
-    /// for.
+    /// Without a selection it is one name per caret, from the line that caret
+    /// is in — bounded by the carets and the length of their lines, never by
+    /// the document.
+    ///
+    /// A selection is a *list*: one name per line of it, so a block of paths
+    /// pasted out of a build log, a `git status` or a search result opens as a
+    /// block of tabs. Each of those lines is asked twice over — the whole line
+    /// first, then only the part of it that was selected — because a selection
+    /// that stops halfway through a name is the usual way of pointing at the
+    /// line it is in, and a name is far more often the whole line than a piece
+    /// of one. Which of the two is really there is the filesystem's answer and
+    /// so is the worker's, in one go; nothing here touches the disk.
+    ///
+    /// A web address goes straight to the desktop: it is not a file and there
+    /// is nothing to look for.
     fn open_under_cursors(&mut self, view: TabId, w: &Workers) {
         use crate::state::paths;
 
         let Some(doc) = self.doc_of(view) else { return };
         let Some(v) = self.views.get(&view) else { return };
         let len = doc.len_chars();
-        let mut specs: Vec<paths::Spec> = Vec::new();
+        // One group per name, each group the readings of it to try in order.
+        let mut specs: Vec<Vec<paths::Spec>> = Vec::new();
         let mut urls: Vec<String> = Vec::new();
+        let mut over = false;
+        // What a selection may cost, in lines. A selection is the user's own
+        // bound and is usually a handful of paths — but Ctrl+A is a selection
+        // too, and every line of it would be a name to look for in every base
+        // folder. So the walk stops here and says it did, rather than turning
+        // one keystroke into a hundred thousand `metadata` calls.
+        const LINES: usize = 200;
         for caret in v.carets() {
             let (from, to) = caret.range();
             let (from, to) = (from.min(len), to.min(len));
-            let spec = if to > from {
-                paths::spec_at(&doc.text.slice(from..to).to_string(), 0)
+            // One name, in the readings to try for it. A web address is the
+            // desktop's whichever reading found it and never goes to the
+            // worker; a reading that repeats the one before it — a line
+            // selected whole, where the part *is* the line — is one question,
+            // and so is a name two carets are both standing on.
+            let mut name = |readings: Vec<paths::Spec>| {
+                let mut group: Vec<paths::Spec> = Vec::new();
+                for spec in readings {
+                    if paths::is_url(&spec.text) {
+                        if !urls.contains(&spec.text) {
+                            urls.push(spec.text);
+                        }
+                        continue;
+                    }
+                    if group.last() != Some(&spec) {
+                        group.push(spec);
+                    }
+                }
+                if !group.is_empty() && !specs.contains(&group) {
+                    specs.push(group);
+                }
+            };
+            if to > from {
+                let first = doc.text.char_to_line(from);
+                // `to` is exclusive: a selection that ends at the start of a
+                // line has not taken anything from it.
+                let last = doc.text.char_to_line(to.saturating_sub(1));
+                if last - first + 1 > LINES {
+                    over = true;
+                }
+                for line in first..=last.min(first + LINES.saturating_sub(1)) {
+                    let (start, end) = doc.line_range(line);
+                    let whole = doc.text.slice(start..end).to_string();
+                    // The part of this line the selection actually covers,
+                    // which on every line but the two ends is all of it.
+                    let (a, b) = (from.max(start), to.min(end));
+                    let part = doc.text.slice(a.min(b)..b).to_string();
+                    // The line as one name first, then the run inside the
+                    // part that was selected: the fallback the doc comment
+                    // above argues for, and the order the worker tries them in.
+                    let readings: Vec<paths::Spec> = [paths::whole(&whole), paths::spec_at(&part, 0)]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    name(readings);
+                }
             } else {
                 let line = doc.text.char_to_line(from);
                 // The line without its terminator, and where the caret is in
                 // it: one line of text, whatever the document's length.
                 let (start, end) = doc.line_range(line);
-                paths::spec_at(
+                let spec = paths::spec_at(
                     &doc.text.slice(start..end).to_string(),
                     from.saturating_sub(start),
-                )
-            };
-            let Some(spec) = spec else { continue };
-            if paths::is_url(&spec.text) {
-                if !urls.contains(&spec.text) {
-                    urls.push(spec.text);
+                );
+                if let Some(spec) = spec {
+                    name(vec![spec]);
                 }
-            } else if !specs.contains(&spec) {
-                specs.push(spec);
             }
         }
         for url in urls {
@@ -7446,8 +7501,13 @@ impl AppState {
             self.set_status("nothing under the cursor to open");
             return;
         }
-        for spec in specs.iter_mut() {
-            self.git_plain_spec(view, spec);
+        if over {
+            self.set_status(format!("opening the first {LINES} lines of the selection"));
+        }
+        for group in specs.iter_mut() {
+            for spec in group.iter_mut() {
+                self.git_plain_spec(view, spec);
+            }
         }
         let bases = self.link_bases(view);
         w.fs.resolve(specs, bases, self.import_extensions(view));
@@ -7510,7 +7570,7 @@ impl AppState {
             Some((_, _, crate::state::document::LinkTarget::Path(mut spec))) => {
                 self.git_plain_spec(view, &mut spec);
                 let bases = self.link_bases(view);
-                w.fs.resolve(vec![spec], bases, self.import_extensions(view));
+                w.fs.resolve(vec![vec![spec]], bases, self.import_extensions(view));
             }
             None => self.set_status("nothing under the pointer to open"),
         }
