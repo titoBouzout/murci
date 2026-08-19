@@ -12354,14 +12354,25 @@ impl AppState {
         // that has not looked says the name it was given.
         const CARETS: usize = 64;
         const LINES: usize = 2_000;
-        let carets = view.carets();
-        if carets.len() > CARETS {
+        if view.carets().len() > CARETS {
             return None;
         }
+        // The blocks of lines the toggle will act on, not the carets: two
+        // carets in one block are one block there too, and a block ending in a
+        // fold reaches through it. Asked the same way here or the caption
+        // answers about lines the edit is not about — a folded body that is
+        // still plain under a head line that is commented.
+        let carets = line_blocks(
+            doc,
+            &view.folds,
+            view.carets(),
+            &EditOp::ToggleComment,
+            false,
+        );
         let len = doc.text.len_chars();
         let mut budget = LINES;
         let mut shape: Option<CommentShape> = None;
-        for caret in carets {
+        for caret in &carets {
             let (start, end) = caret.range();
             let first = doc.text.char_to_line(start.min(len));
             let last = doc.text.char_to_line(end.min(len));
@@ -14546,8 +14557,12 @@ fn apply_at_carets(
     // each caret takes its own line back. Anything else — one line, or a count
     // that does not line up — goes in whole at every caret, which is what
     // pasting a block into a column is for.
+    // Laid out or not: `paste_indents` makes every paste the indenting kind,
+    // and a paste that is one line per caret is a column coming home whichever
+    // it is — each caret takes its own line, and one line has no block shape to
+    // lay out anyway.
     let split: Option<Vec<&str>> = match op {
-        EditOp::Paste(text) if targets.len() > 1 => {
+        EditOp::Paste(text) | EditOp::PasteIndented(text) if targets.len() > 1 => {
             let parts: Vec<&str> = text.split('\n').collect();
             (parts.len() == targets.len()).then_some(parts)
         }
@@ -16208,6 +16223,32 @@ mod tests {
         let (text, _) =
             at_carets_of("--[[ a ]]\n", &[(0, 0)], EditOp::ToggleComment, Some(lua));
         assert_eq!(text, "-- a\n", "the block was not swapped for the line marker");
+    }
+
+    /// A paste of one line per caret is a column coming home, and it stays one
+    /// with `paste_indents` on — which turns every paste into the laid-out
+    /// kind, and would otherwise have handed each caret the whole clipboard.
+    #[test]
+    fn a_line_per_caret_is_still_a_line_per_caret_when_pastes_indent() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        assert!(state.settings().paste_indents, "the preference is on by default");
+        let doc = state
+            .docs
+            .insert(Document::new(None, Rope::from_str("a\nb\n")));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let view = state.views.get_mut(&tab).unwrap();
+        view.set_carets(vec![
+            Caret { anchor: 0, cursor: 0, goal_col: None, primary: true },
+            Caret { anchor: 2, cursor: 2, goal_col: None, primary: false },
+        ]);
+        state.apply(Action::Edit { tab, op: EditOp::Paste("x\ny".into()) }, &w);
+        assert_eq!(
+            state.docs[doc].text.to_string(),
+            "xa\nyb\n",
+            "each caret did not take its own line"
+        );
     }
 
     /// The caption on the two menu rows says what those rows are about to do,
