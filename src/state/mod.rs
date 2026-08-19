@@ -2828,7 +2828,7 @@ impl AppState {
                 let Some(ask) = self.asks.remove(&request) else {
                     return;
                 };
-                self.open_hover(ask, markdown, w);
+                self.show_answer(ask, markdown, w);
             }
             Action::ClosePopup => self.close_popup(w),
             Action::CloseAllPopups => self.close_popups_from(0, w),
@@ -9023,34 +9023,7 @@ impl AppState {
             return;
         }
         match reply {
-            LspReply::Hover(markdown) => {
-                // The formatter first, when there is fenced code for it to
-                // reach and one installed to reach it: a popup that opened on
-                // the unformatted text and reflowed a moment later is read
-                // twice, and composing the document twice to do it is work
-                // nobody sees the first half of. The ask goes back in the book
-                // to be answered when the reply lands.
-                let fenced = self.lsp_settings.format_code && markdown.contains("```");
-                if fenced && !ask.formatted {
-                    let language = self
-                        .docs
-                        .get(ask.doc)
-                        .map(|d| d.language)
-                        .unwrap_or_default();
-                    crate::workers::format::compose(
-                        &w.actions,
-                        request,
-                        markdown,
-                        language,
-                        self.lsp_settings.popup_code_width,
-                    );
-                    let mut ask = ask;
-                    ask.formatted = true;
-                    self.asks.insert(request, ask);
-                    return;
-                }
-                self.open_hover(ask, markdown, w);
-            }
+            LspReply::Hover(markdown) => self.answer(request, ask, markdown, w),
             LspReply::Locations(locations) => match locations.as_slice() {
                 // One place is not a list to choose from; go there.
                 [loc] => self.apply(
@@ -9104,7 +9077,10 @@ impl AppState {
                 }
                 self.win_mut().palette = Some(palette);
             }
-            LspReply::Signature(signature) => self.open_signature(&ask, signature, w),
+            LspReply::Signature(signature) => {
+                let markdown = self.signature_markdown(&ask, signature);
+                self.answer(request, ask, markdown, w)
+            }
             // A rename's answer, a formatter's, or a fix's: all three are a
             // list of changes to make, and there is one place that makes them.
             LspReply::Edits(fixes) => {
@@ -9371,21 +9347,24 @@ impl AppState {
         self.win_mut().palette = Some(palette::Palette::rename(view, at, name));
     }
 
-    /// Show the call the caret is inside, and which argument it is at.
+    /// What the popup for the call the caret is inside says, as markdown.
     ///
-    /// The same popup a hover is — composed markdown, wrapped, no gutter —
-    /// because it is the same kind of thing: something the server said about
-    /// where you are standing. The signature goes in a fenced block so it is
-    /// coloured by its own grammar, the active argument on the line under it
-    /// so that it can be marked at all (nothing inside a fence can be), and
-    /// whatever is said about that argument below that.
-    fn open_signature(&mut self, ask: &PendingAsk, signature: crate::workers::lsp::Signature, w: &Workers) {
+    /// Markdown because a hover is markdown, and this is the same kind of
+    /// thing said about the same place: it goes through the same formatter and
+    /// is composed into the same kind of popup. The signature goes in a fenced
+    /// block so it is coloured by its own grammar, the active argument on the
+    /// line under it so that it can be marked at all (nothing inside a fence
+    /// can be), and whatever is said about that argument below that.
+    fn signature_markdown(&self, ask: &PendingAsk, signature: crate::workers::lsp::Signature) -> String {
         let language = self.docs.get(ask.doc).map(|d| d.language).unwrap_or_default();
         let mut markdown = String::new();
         if signature.count > 1 {
             markdown.push_str(&format!("{} of {}\n\n", signature.index + 1, signature.count));
         }
         markdown.push_str(&format!("```{}\n{}\n```\n", language.lsp_id(), signature.label));
+        // The argument is cut out of the label here, before the formatter is
+        // handed the block: the offsets the server sent are about the line it
+        // sent, and that line is about to be broken across several.
         if let Some((from, to)) = signature.active {
             let argument: String = signature.label.chars().take(to).skip(from).collect();
             if !argument.trim().is_empty() {
@@ -9395,6 +9374,13 @@ impl AppState {
         if !signature.doc.trim().is_empty() {
             markdown.push_str(&format!("\n{}\n", signature.doc.trim()));
         }
+        markdown
+    }
+
+    /// The popup a signature is shown in, once there is nothing left to do to
+    /// the markdown.
+    fn open_signature(&mut self, ask: &PendingAsk, markdown: String, w: &Workers) {
+        let language = self.docs.get(ask.doc).map(|d| d.language).unwrap_or_default();
         let rendered = crate::syntax::markdown::render(
             &markdown,
             language,
@@ -10052,13 +10038,6 @@ impl AppState {
         true
     }
 
-    /// Build the popup a hover answer becomes.
-    ///
-    /// Reached twice over: once from the language server's reply, and once more
-    /// from the formatter when there was fenced code worth handing it. The
-    /// guards run here rather than at either caller, because the document can
-    /// have moved on while the formatter was running just as easily as while
-    /// the server was thinking.
     /// Nothing came back about the word under the pointer.
     ///
     /// Said only when the user asked. A hover the *pointer* asked for is one
@@ -10071,6 +10050,58 @@ impl AppState {
         }
     }
 
+    /// What a server said, on its way to a popup: the formatter first, then
+    /// the popup.
+    ///
+    /// The formatter runs when there is fenced code for it to reach and one
+    /// installed to reach it. A popup that opened on the unformatted text and
+    /// reflowed a moment later is read twice, and composing the document twice
+    /// to do it is work nobody sees the first half of — so the ask goes back in
+    /// the book and is answered when the formatter's reply lands.
+    ///
+    /// Both kinds of answer come through here. A hover and a signature are the
+    /// same thing said about the same place, one of them a paragraph longer,
+    /// and a signature left out of this was a signature nobody wrapped: the
+    /// one place in the editor where a server's 200-character line arrived
+    /// broken at spaces.
+    fn answer(&mut self, request: u64, ask: PendingAsk, markdown: String, w: &Workers) {
+        let fenced = self.lsp_settings.format_code && markdown.contains("```");
+        if fenced && !ask.formatted {
+            let language = self
+                .docs
+                .get(ask.doc)
+                .map(|d| d.language)
+                .unwrap_or_default();
+            crate::workers::format::compose(
+                &w.actions,
+                request,
+                markdown,
+                language,
+                self.lsp_settings.popup_code_width,
+            );
+            let mut ask = ask;
+            ask.formatted = true;
+            self.asks.insert(request, ask);
+            return;
+        }
+        self.show_answer(ask, markdown, w);
+    }
+
+    /// The popup itself, of whichever kind was asked for.
+    fn show_answer(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
+        match ask.kind {
+            Ask::Signature => self.open_signature(&ask, markdown, w),
+            _ => self.open_hover(ask, markdown, w),
+        }
+    }
+
+    /// Build the popup a hover answer becomes.
+    ///
+    /// Reached twice over: once from the language server's reply, and once more
+    /// from the formatter when there was fenced code worth handing it. The
+    /// guards run here rather than at either caller, because the document can
+    /// have moved on while the formatter was running just as easily as while
+    /// the server was thinking.
     fn open_hover(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
         if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
             return;

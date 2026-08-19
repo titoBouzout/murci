@@ -22,8 +22,10 @@
 //! back together. Types are where the information is, and where the wrapping
 //! is worth the most.
 
+use std::collections::VecDeque;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use crossbeam_channel::Sender;
 
@@ -59,6 +61,22 @@ const MAX_FRAGMENT_LINES: usize = 4;
 /// this it is a program, and every guess about a program is a subprocess spent
 /// finding out that it was one.
 const MAX_TALL_LINES: usize = 24;
+
+/// Answers kept from blocks already formatted, newest last. A memo, never a
+/// record of the session: past [`MEMO`] entries the oldest goes.
+///
+/// Signature help is what makes it worth having. It is asked again on every
+/// keystroke inside the call, and the code in the answer is the same every
+/// time — what moves is the argument being marked, which is prose outside the
+/// fence. Without this, typing five arguments is five subprocesses that all
+/// arrive at the same three lines, each of them a popup kept waiting.
+static ANSWERS: Mutex<VecDeque<(Key, Option<String>)>> = Mutex::new(VecDeque::new());
+/// Blocks remembered. Small on purpose: what it is for is the same question
+/// asked again while the caret has not left, not a cache of the afternoon.
+const MEMO: usize = 32;
+/// What makes two questions the same one: the code, the grammar it is in, and
+/// the width it is being broken to.
+type Key = (Language, String, usize);
 
 /// Format the fenced code in a hover reply and hand it back.
 ///
@@ -213,11 +231,29 @@ fn formatters(language: Language, width: usize) -> Vec<Vec<String>> {
     }
 }
 
-/// Hand the code to the first formatter that is installed. `None` when none
-/// are, when it failed, or when it had nothing to say — a formatter that
-/// errors on a fragment (which a hover signature often is) leaves the
-/// fragment alone.
+/// Hand the code to the first formatter that is installed, and remember what
+/// it said. `None` when none are, when it failed, or when it had nothing to
+/// say — a formatter that errors on a fragment (which a hover signature often
+/// is) leaves the fragment alone, and that answer is remembered too, since
+/// asking again would fail again at the price of another subprocess.
 fn run(language: Language, code: &str, width: usize) -> Option<String> {
+    let key: Key = (language, code.to_string(), width);
+    if let Ok(answers) = ANSWERS.lock()
+        && let Some((_, answer)) = answers.iter().find(|(k, _)| *k == key) {
+            return answer.clone();
+        }
+    let answer = format_block(language, code, width);
+    if let Ok(mut answers) = ANSWERS.lock() {
+        answers.push_back((key, answer.clone()));
+        while answers.len() > MEMO {
+            answers.pop_front();
+        }
+    }
+    answer
+}
+
+/// The formatting itself, on a block nothing has been asked about yet.
+fn format_block(language: Language, code: &str, width: usize) -> Option<String> {
     // Nothing in here is wider than the popup, so there is nothing to break.
     // The point of this is the wrapping, not the tidying — a server's own
     // spacing is not ours to correct — and a formatter is a subprocess the
@@ -324,6 +360,63 @@ fn fragment(code: &str, width: usize) -> Option<String> {
 fn declaration(code: &str, width: usize) -> Option<String> {
     let (tag, rest) = split_tag(code);
     let rest = rest.trim();
+    // The type arguments a call was instantiated with are not a declaration's
+    // type parameters, and half of them will not parse as one. They come off
+    // here and go back in front of the same bracket afterwards, which is
+    // always on the first line: a formatter breaks a call inside its
+    // brackets, never in the name in front of them.
+    let Some((without, generics)) = split_head_generics(rest) else {
+        return Some(join(tag, &body(rest, width)?));
+    };
+    let text = body(&without, width)?;
+    let open = text.find('(')?;
+    Some(join(tag, &format!("{}{generics}{}", &text[..open], &text[open..])))
+}
+
+/// `querySelectorAll<"div">(selectors: "div"): X` -> the same line without the
+/// `<"div">`, and the `<"div">`.
+///
+/// A server prints a call with the type *arguments* it was instantiated with,
+/// where a declaration carries type *parameters*. Some of them happen to read
+/// as a parameter list — `<any>` and `<number>` are names, and parse — but a
+/// string, a tuple or a literal type where a name has to be is a syntax error,
+/// and a formatter refuses the whole line over it. So they are never sent:
+/// nothing about them is being wrapped anyway.
+///
+/// `None` when the head does not end in one, which is most lines: a plain
+/// `Array<number>.reduce(…)` has its brackets around the *receiver* and its
+/// name after them, and that is a name a parser is happy with.
+fn split_head_generics(code: &str) -> Option<(String, &str)> {
+    let open = code.find('(')?;
+    let head = &code[..open];
+    if !head.ends_with('>') {
+        return None;
+    }
+    // Backwards, because the list closes at the end and may hold lists of its
+    // own: `Map<string, Array<number>>` closes twice before its own bracket.
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i, c) in head.char_indices().rev() {
+        match c {
+            '>' => depth += 1,
+            '<' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    start = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let start = start?;
+    // Nothing in front of them is not a call — `<T>(a: A): B` is a bare
+    // signature, and its brackets are the only thing a name would be found by.
+    (start > 0).then(|| (format!("{}{}", &head[..start], &code[open..]), &head[start..]))
+}
+
+/// The fragment with a server's type arguments already out of the way.
+fn body(rest: &str, width: usize) -> Option<String> {
     // The tag was the only thing in the way: `function f(…): void` is a
     // declaration and parses on its own, it just cannot have `(alias)` in
     // front of it. Tried only when the line opens like a declaration, because
@@ -334,11 +427,11 @@ fn declaration(code: &str, width: usize) -> Option<String> {
         .any(|word| rest.strip_prefix(word).is_some_and(|r| r.starts_with(' ')))
         && let Some(text) = attempt(Language::TypeScript, rest, width) {
             let text = unsemicolon(rest, text);
-            return Some(join(tag, text.trim_end()));
+            return Some(text.trim_end().to_string());
         }
     if let Some((name, ty)) = split_annotation(rest) {
         let text = format_type(ty, width)?;
-        return Some(join(tag, &format!("{name}: {}", text.trim_end())));
+        return Some(format!("{name}: {}", text.trim_end()));
     }
     // Not a name and a type but a call: `Root.dispose(a: A): void`. Its own
     // name makes it a function declaration, which is a thing that parses, and
@@ -347,12 +440,12 @@ fn declaration(code: &str, width: usize) -> Option<String> {
         let text = attempt(Language::TypeScript, &format!("function {signature}"), width)?;
         let text = unsemicolon(signature, text);
         let text = text.trim_end().strip_prefix("function ")?;
-        return Some(join(tag, &format!("{qualifier}{text}")));
+        return Some(format!("{qualifier}{text}"));
     }
     // Neither: a type on its own, which is what a server answers with when
     // there is no name to give it.
     let text = format_type(rest, width)?;
-    Some(join(tag, text.trim_end()))
+    Some(text.trim_end().to_string())
 }
 
 /// Put a server's tag back in front of what was formatted without it.
@@ -503,6 +596,14 @@ fn unsemicolon(before: &str, after: String) -> String {
 }
 
 /// One pass through whichever of a language's formatters is installed.
+///
+/// The list is what to *find*, not what to try: a formatter that started and
+/// said no has answered — the fragment is not one it will parse, and the next
+/// name on the list is the same program reached another way, which will refuse
+/// it in the same words a second later. Only a program that is not there is
+/// worth moving past, and `npx` behind `prettier` is exactly that case. Every
+/// one of these is a subprocess the popup is waiting on, and half of what is
+/// handed over here is expected to be refused.
 fn attempt(language: Language, code: &str, width: usize) -> Option<String> {
     for argv in formatters(language, width) {
         let (program, args) = argv.split_first()?;
@@ -512,6 +613,7 @@ fn attempt(language: Language, code: &str, width: usize) -> Option<String> {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn();
+        // Not installed: the next way of reaching it, if there is one.
         let Ok(mut child) = child else { continue };
         if let Some(stdin) = child.stdin.as_mut() {
             let _ = stdin.write_all(code.as_bytes());
@@ -521,13 +623,10 @@ fn attempt(language: Language, code: &str, width: usize) -> Option<String> {
             continue;
         };
         if !output.status.success() {
-            continue;
+            return None;
         }
         let text = String::from_utf8(output.stdout).ok()?;
-        if text.trim().is_empty() {
-            continue;
-        }
-        return Some(text);
+        return (!text.trim().is_empty()).then_some(text);
     }
     None
 }
@@ -661,6 +760,89 @@ mod tests {
         // the width the popup asked for.
         assert!(out.lines().count() > 3, "{out}");
         assert!(out.lines().all(|l| l.chars().count() <= 62), "{out}");
+    }
+
+    /// The type arguments a server prints where a declaration carries type
+    /// parameters. They come off the name before the formatter sees the line,
+    /// because half of them are not names and it would refuse the whole line
+    /// over them.
+    #[test]
+    fn instantiated_type_arguments_come_off_the_name() {
+        assert_eq!(
+            split_head_generics(r#"ParentNode.querySelectorAll<"div">(selectors: "div"): X"#),
+            Some((
+                r#"ParentNode.querySelectorAll(selectors: "div"): X"#.to_string(),
+                r#"<"div">"#
+            ))
+        );
+        // Nested, and closing twice before the bracket that ends the head.
+        assert_eq!(
+            split_head_generics("f<Map<string, number>>(a: A): B"),
+            Some(("f(a: A): B".to_string(), "<Map<string, number>>"))
+        );
+        // The receiver's brackets are not the call's: `Array<number>.reduce`
+        // is a name a parser is already happy with.
+        assert_eq!(split_head_generics("Array<number>.reduce(a: A): B"), None);
+        // A construct signature has them, and no name at all in front.
+        assert_eq!(
+            split_head_generics("new <string, number>(iterable?: I) => Map<string, number>"),
+            Some((
+                "new (iterable?: I) => Map<string, number>".to_string(),
+                "<string, number>"
+            ))
+        );
+        // Nothing in front of them: leaving it alone is always allowed.
+        assert_eq!(split_head_generics("<T>(a: A): B"), None);
+    }
+
+    /// The shapes `typescript-language-server` actually answers with, as
+    /// captured from it: a type argument that is a literal, a tuple, or a
+    /// construct signature's list. Every one of these used to arrive
+    /// unformatted, because the line it was in would not parse.
+    #[test]
+    fn real_instantiated_signatures_come_back_wrapped() {
+        if attempt(Language::TypeScript, "const x: number", 60).is_none() {
+            eprintln!("no prettier; skipped");
+            return;
+        }
+        // A string literal where a type parameter's name would be.
+        let literal = r#"(method) ParentNode.querySelectorAll<"div">(selectors: "div", andAnother: "span"): NodeListOf<HTMLDivElement>"#;
+        let out = run(Language::TypeScript, literal, 60).unwrap();
+        assert!(
+            out.starts_with(r#"(method) ParentNode.querySelectorAll<"div">("#),
+            "{out}"
+        );
+        assert!(out.lines().count() > 1, "{out}");
+        // A tuple, with the server's footnote after it.
+        let tuple = "(method) PromiseConstructor.all<[]>(values: [], andAnotherArgument: SomethingLong): Promise<[]> (+1 overload)";
+        let out = run(Language::TypeScript, tuple, 60).unwrap();
+        assert!(out.starts_with("(method) PromiseConstructor.all<[]>("), "{out}");
+        assert!(out.trim_end().ends_with("(+1 overload)"), "{out}");
+        // A construct signature: no name, its own brackets, and an arrow for
+        // the return type rather than a colon.
+        let ctor = "new <string, number>(iterable?: Iterable<readonly [string, number]> | null | undefined) => Map<string, number>";
+        let out = run(Language::TypeScript, ctor, 60).unwrap();
+        assert!(out.starts_with("new <string, number>("), "{out}");
+        assert!(out.trim_end().ends_with("=> Map<string, number>"), "{out}");
+        assert!(out.lines().count() > 1, "{out}");
+    }
+
+    /// A block already formatted is not formatted again: the answer is kept,
+    /// which is what stops signature help from spending a subprocess on every
+    /// keystroke inside the same call.
+    #[test]
+    fn an_answer_is_kept_for_the_next_time_it_is_asked() {
+        let code = "(method) Memo.remembered(argument: SomethingWithAVeryLongName, second: AlsoLong): void";
+        let first = run(Language::TypeScript, code, 60);
+        let kept = ANSWERS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|((language, block, width), _)| {
+                *language == Language::TypeScript && block == code && *width == 60
+            });
+        assert!(kept, "the answer was not remembered");
+        assert_eq!(run(Language::TypeScript, code, 60), first);
     }
 
     /// A language nobody has a formatter for has nothing run for it.
