@@ -11,10 +11,15 @@
 //! `keymap.json` like everything else.
 //!
 //! Cost is the rows on screen. `show_rows` builds those and no others, so a
-//! two-thousand-row answer from rust-analyzer draws the ten that are visible;
-//! the widest row is measured over the same ten, so the box neither walks the
-//! answer nor jumps about as the list is scrolled — a name longer than the box
-//! is cut with an ellipsis rather than wrapped, because a name is one word.
+//! two-thousand-row answer from rust-analyzer draws the ten that are visible,
+//! and the widest row is measured over the same ten — the box never walks the
+//! answer to find out how wide it should be. What it does keep is a high-water
+//! mark: having grown to fit a name, it does not give the width back when that
+//! name scrolls away, so a wheel through a long list widens the box a few times
+//! and then leaves it alone instead of breathing in and out under the pointer.
+//! The mark belongs to the filtered list, so the next keystroke measures a new
+//! one from nothing. A name longer than the box is cut with an ellipsis rather
+//! than wrapped, because a name is one word.
 
 use egui::{Id, Order, Pos2, Stroke, Vec2};
 
@@ -105,6 +110,25 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
             detail_w = detail_w.max(measure(&item.detail, &mono));
         }
     }
+    // Wider is remembered, never given back. Rows are measured as they come on
+    // screen, so the only way the box can learn of a longer name is to be
+    // scrolled to it — and one that shrank again on scrolling past would twitch
+    // at every notch of the wheel, which is movement the eye follows for
+    // nothing. The mark is filed under the list it was measured over: a
+    // keystroke refilters, and a narrower list is measured afresh rather than
+    // held open at the width the wider one earned.
+    let mark = base.with("widths");
+    let list = (session.version, session.at, session.shown.len());
+    type Mark = ((u64, usize, usize), f32, f32);
+    if let Some((was, label, detail)) = ui.ctx().data(|d| d.get_temp::<Mark>(mark))
+        && was == list
+    {
+        label_w = label_w.max(label);
+        detail_w = detail_w.max(detail);
+    }
+    ui.ctx()
+        .data_mut(|d| d.insert_temp::<Mark>(mark, (list, label_w, detail_w)));
+
     let inner = m.completion_padding.horizontal() * 2.0;
     let wanted = icon_w + label_w + if detail_w > 0.0 { gap + detail_w } else { 0.0 };
     let width =
