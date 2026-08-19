@@ -533,14 +533,9 @@ fn lsp(
     // read is not an honest one.
 
     if let Some(items) = doc.diagnostics.get() {
-        let errors = items
-            .iter()
-            .filter(|d| d.severity == Severity::Error)
-            .count();
-        let warnings = items
-            .iter()
-            .filter(|d| d.severity == Severity::Warning)
-            .count();
+        // Counted when the server answered, not here: this is drawn every
+        // frame and the numbers only move when the list does.
+        let (errors, warnings) = (items.errors, items.warnings);
         if errors + warnings > 0 {
             // Each count is the way to the thing it counts: a click puts the
             // caret on the next one of that severity and wraps at the end of

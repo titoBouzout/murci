@@ -1137,14 +1137,27 @@ impl AppState {
     /// and worked out on the way to painting one rather than kept anywhere —
     /// so there is no second copy of a name to go stale when a tab opens,
     /// closes, or is retargeted onto another path.
+    /// What this file is called on its tab in the window being drawn.
+    ///
+    /// Read from what `sync_tab_labels` worked out; a path no tab holds — a
+    /// popup showing a file, a window title asked for between passes — is
+    /// worked out here, which is the same answer at the cost of asking.
     pub fn tab_label(&self, path: &Path) -> String {
+        match self.win().labels.get(path) {
+            Some(label) => label.clone(),
+            None => self.tab_label_now(self.win(), path),
+        }
+    }
+
+    /// The shortest tail of `path` that no *other* file open in `win` shares.
+    fn tab_label_now(&self, win: &Window, path: &Path) -> String {
         let depth = path.components().count();
         for take in 1..=depth {
             // Another *view of the same file* is not a clash: two tabs on one
             // path are one buffer by the fourth rule, and no amount of folder
             // above them would ever tell them apart. Everything else with the
             // same tail is.
-            let mine = self.win().tabs.iter().all(|tab| {
+            let mine = win.tabs.iter().all(|tab| {
                 self.doc_of(tab.id)
                     .and_then(|doc| doc.path.as_deref())
                     .is_none_or(|other| other == path || !filetree::tail_eq(other, path, take))
@@ -4255,7 +4268,7 @@ impl AppState {
                         // doubt, as it always has: for those, the newest
                         // publish is the best answer there is.
                         let version = version.unwrap_or(doc.version);
-                        doc.diagnostics.accept(version, items);
+                        doc.diagnostics.accept(version, items.into());
                     }
             }
             Action::Corrections { doc, version, items } => {
@@ -4420,7 +4433,7 @@ impl AppState {
                         // rules here do not allow: they would be marks against
                         // text nobody has looked at since, and the replacement
                         // will say what it thinks as soon as it has read it.
-                        doc.diagnostics.accept(doc.version, Vec::new());
+                        doc.diagnostics.accept(doc.version, Vec::new().into());
                     }
                 }
                 if reopen {
@@ -11790,6 +11803,45 @@ impl AppState {
     ///
     /// A view with nothing folded — which is nearly all of them, nearly all
     /// the time — costs one `is_empty`.
+    /// Work out what each window's tabs are called, if the files open in it
+    /// have changed.
+    ///
+    /// A label is about *the other tabs*, so one of them is not a question
+    /// that can be answered on its own — which is why asking per tab, as the
+    /// tab bar did twice a frame, was quadratic in the tabs and walked a path
+    /// per comparison. The key is a hash of the paths rather than a revision
+    /// on the side, because a tab opened, closed, moved between windows or
+    /// renamed under one has to count, including from code written later:
+    /// what a label is made of is what says whether it moved.
+    pub fn sync_tab_labels(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let mut wanted: Vec<(WindowId, u64, Vec<std::path::PathBuf>)> = Vec::new();
+        for win in self.windows.iter() {
+            let paths: Vec<std::path::PathBuf> = win
+                .tabs
+                .iter()
+                .filter_map(|tab| self.doc_of(tab.id)?.path.clone())
+                .collect();
+            let mut hasher = rustc_hash::FxHasher::default();
+            paths.hash(&mut hasher);
+            let key = hasher.finish();
+            if win.labels_from != key {
+                wanted.push((win.id, key, paths));
+            }
+        }
+        for (id, key, paths) in wanted {
+            let Some(win) = self.win_by(id) else { continue };
+            let labels: std::collections::HashMap<std::path::PathBuf, String> = paths
+                .iter()
+                .map(|path| (path.clone(), self.tab_label_now(win, path)))
+                .collect();
+            if let Some(win) = self.win_by_mut(id) {
+                win.labels = labels;
+                win.labels_from = key;
+            }
+        }
+    }
+
     /// Flatten each window's rows again if the shape they are of has moved.
     ///
     /// Here, before a pass, for the same reason `sync_folds` is: what is drawn
@@ -15966,7 +16018,8 @@ mod tests {
                 severity: Severity::Warning,
                 message: "value is never read".into(),
                 source: Some("rustc".into()),
-            }],
+            }]
+            .into(),
         );
         // Under the word it marks.
         let (markdown, severities) = diagnostics_markdown(&doc, 5);
@@ -17667,6 +17720,34 @@ mod tests {
         };
         assert_eq!(title(&state, "/p/src/index.js"), "p/src/index.js");
         assert_eq!(title(&state, "/p/main.rs"), "main.rs");
+
+        // And it is worked out where the files open here change, not per tab
+        // per frame: after a sync every tab's name is in the window, the same
+        // name working it out from scratch gives, and syncing again with
+        // nothing moved leaves it exactly as it was.
+        state.sync_tab_labels();
+        let from = state.win().labels_from;
+        assert_ne!(from, 0, "the paths open here say what the names were made of");
+        for path in ["/p/src/index.js", "/other/src/index.js", "/p/main.rs"] {
+            let path = PathBuf::from(path);
+            let win = state.win();
+            assert_eq!(
+                win.labels.get(&path),
+                Some(&state.tab_label_now(win, &path)),
+                "{}",
+                path.display()
+            );
+        }
+        state.sync_tab_labels();
+        assert_eq!(state.win().labels_from, from, "nothing opened, nothing worked out");
+
+        // A file arriving is: `main.rs` has company now and both say where
+        // they are, on the frame it opens.
+        open(&mut state, "/other/main.rs");
+        state.sync_tab_labels();
+        assert_ne!(state.win().labels_from, from, "the files open here moved");
+        assert_eq!(state.tab_label(Path::new("/p/main.rs")), "p/main.rs");
+        assert_eq!(state.tab_label(Path::new("/other/main.rs")), "other/main.rs");
     }
 
     /// The branch is a fact about the folder a file is in: asked once however
@@ -20429,7 +20510,8 @@ mod tests {
                         message: "consider importing it".into(),
                         source: None,
                     },
-                ],
+                ]
+                .into(),
             );
             doc
         };
@@ -21356,7 +21438,8 @@ mod tests {
                 at(1, Severity::Warning),
                 at(2, Severity::Error),
                 at(6, Severity::Error),
-            ],
+            ]
+            .into(),
         );
         let line_of = |state: &AppState| state.docs[doc].line_of(state.views[&tab].cursor());
 
@@ -21411,7 +21494,7 @@ mod tests {
             source: None,
         };
         let mut document = Document::new(None, state.docs[doc].text.clone());
-        document.diagnostics.accept(0, vec![at(0), at(2), at(2), at(6)]);
+        document.diagnostics.accept(0, vec![at(0), at(2), at(2), at(6)].into());
         let lines = |from, to| {
             document
                 .diagnostics_in(from..to)

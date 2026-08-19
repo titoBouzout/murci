@@ -357,6 +357,38 @@ pub struct Diagnostic {
     pub source: Option<String>,
 }
 
+/// What the server has said about a file, and the two numbers the status bar
+/// puts on the screen.
+///
+/// The counts are here rather than worked out where they are drawn because the
+/// status bar drew them every frame: two passes over every complaint in the
+/// file, sixty times a second, for two numbers that change only when the
+/// server says something new. Built together with the list, from the list, so
+/// there is no arrangement in which they disagree with it.
+#[derive(Debug, Default)]
+pub struct Diagnostics {
+    items: Vec<Diagnostic>,
+    pub errors: usize,
+    pub warnings: usize,
+}
+
+impl From<Vec<Diagnostic>> for Diagnostics {
+    fn from(items: Vec<Diagnostic>) -> Diagnostics {
+        Diagnostics {
+            errors: items.iter().filter(|d| d.severity == Severity::Error).count(),
+            warnings: items.iter().filter(|d| d.severity == Severity::Warning).count(),
+            items,
+        }
+    }
+}
+
+impl std::ops::Deref for Diagnostics {
+    type Target = [Diagnostic];
+    fn deref(&self) -> &[Diagnostic] {
+        &self.items
+    }
+}
+
 /// One splice, as the language server counts: the range it replaced in the
 /// text *the server had*, and what went there instead.
 ///
@@ -448,7 +480,7 @@ pub struct Document {
     /// before sending, and everything here relies on it: the gutter marks are
     /// found by binary search over the lines on screen (`diagnostics_in`), and
     /// the worst on a line is the first of the ones on it.
-    pub diagnostics: Derived<Vec<Diagnostic>>,
+    pub diagnostics: Derived<Diagnostics>,
     /// What the prose checker says about the prose on screen. Windowed the way
     /// the highlights are — it is computed *from* them — so it describes the
     /// same span of lines the colours do, and is dropped the moment the text
@@ -1151,6 +1183,34 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
+
+    /// The two numbers the status bar shows are counted where the list is
+    /// built, not where they are drawn: the bar used to walk every complaint
+    /// in the file twice per frame for them.
+    #[test]
+    fn the_counts_are_built_with_the_list() {
+        let at = |severity| Diagnostic {
+            line: 0,
+            start_u16: 0,
+            end_line: 0,
+            end_u16: 1,
+            severity,
+            message: String::new(),
+            source: None,
+        };
+        let items = Diagnostics::from(vec![
+            at(Severity::Error),
+            at(Severity::Warning),
+            at(Severity::Error),
+            at(Severity::Hint),
+        ]);
+        assert_eq!(items.errors, 2);
+        assert_eq!(items.warnings, 1);
+        // And it is still the list, for everything that reads it as one.
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[3].severity, Severity::Hint);
+        assert_eq!(Diagnostics::default().errors, 0);
+    }
     use super::*;
 
     fn doc(text: &str) -> Document {

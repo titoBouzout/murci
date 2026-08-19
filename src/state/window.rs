@@ -73,6 +73,24 @@ pub const NAME: &str = "murci";
 pub struct Window {
     pub id: WindowId,
     pub tabs: Vec<Tab>,
+    /// What each file open here is called on its tab: the shortest tail of its
+    /// path that no other tab in this window shares, worked out for all of
+    /// them at once.
+    ///
+    /// Derived from the paths this window has open, and kept here because that
+    /// is what it is about — the same file is `main.rs` in one window and
+    /// `src/main.rs` in another that also has a `tests/main.rs` open.
+    ///
+    /// It has to be worked out against every other tab, so asking per tab is
+    /// quadratic in the tabs — and the tab bar asks twice per tab per frame,
+    /// once to measure and once to paint. Now it is asked when the paths
+    /// change, and read the rest of the time.
+    pub labels: std::collections::HashMap<std::path::PathBuf, String>,
+    /// What those labels were worked out from: every tab's path, in order. A
+    /// hash rather than a revision because it cannot be forgotten — a tab
+    /// opened, closed, moved or renamed anywhere in the program changes it,
+    /// including in code written after this.
+    pub labels_from: u64,
     pub active_tab: Option<usize>,
     /// The popup chain, innermost last. The last one is what has the keyboard.
     /// Per window because a popup hangs off a view, and a view is in a window.
@@ -219,6 +237,8 @@ impl Window {
         Window {
             id,
             tabs: Vec::new(),
+            labels: std::collections::HashMap::new(),
+            labels_from: 0,
             active_tab: None,
             popups: Vec::new(),
             tree: FileTree::default(),

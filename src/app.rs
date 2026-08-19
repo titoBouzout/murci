@@ -658,6 +658,7 @@ impl eframe::App for App {
         scrolling(&ctx, state);
         modifiers(&ctx, state, workers);
         state.sync_tree_rows();
+        state.sync_tab_labels();
         let mut actions = ui::render(state, ui);
         // The window manager's close button on the root. It closes that
         // *window*, like every other close button — not the editor — unless it
@@ -745,6 +746,7 @@ impl eframe::App for App {
                 scrolling(ctx, state);
                 modifiers(ctx, state, workers);
                 state.sync_tree_rows();
+                state.sync_tab_labels();
                 let mut actions = Vec::new();
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(state.theme().bg))
