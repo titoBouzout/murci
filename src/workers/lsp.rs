@@ -1127,6 +1127,20 @@ struct Server {
     /// decided when they go rather than assumed when they were asked.
     queued_queries: Vec<(i64, Ask, Detail, Value)>,
     open: HashMap<PathBuf, u64>,
+    /// The files in `open` that *we* opened to answer a question, oldest
+    /// first, rather than because somebody is looking at them.
+    ///
+    /// A server answers about the files it has been told about and about no
+    /// others: ask `typescript-language-server` what a type in `lib.dom.d.ts`
+    /// is, and if nobody has that file open it answers null — which is
+    /// indistinguishable from "there is nothing there", and is silent because
+    /// it is the pointer that asked. So a question about a file the server has
+    /// never heard of announces it first (`borrow`).
+    ///
+    /// Bounded, and closed again oldest-first: a session's worth of
+    /// declarations followed one after another must not end with a hundred
+    /// files held open in a server on this editor's behalf.
+    borrowed: std::collections::VecDeque<PathBuf>,
     pending: Pending,
     /// What the server said it can do, from its `initialize` reply. Empty
     /// until then, which is why nothing that reads it happens before.
@@ -1313,6 +1327,11 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // be given the text itself.
                         pending.remove(&path);
                         let Some(server) = ensure(&mut servers, language, root, &self_tx, &actions, &tuning) else { continue };
+                        // If we were holding it open to answer a question, give
+                        // it back first: what follows is the same file with a
+                        // rope behind it, and two `didOpen`s for one file is a
+                        // thing no server is promised.
+                        give_back(server, &path);
                         // Including any held back for it: this is the file,
                         // and edits to the version before it are not.
                         server.held.remove(&path);
@@ -1417,6 +1436,15 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             });
                             continue;
                         };
+                        // A question about a file it has never been told about
+                        // is a question about nothing, and the nothing comes
+                        // back as an empty answer: this is where a declaration
+                        // in a `.d.ts` nobody has open stops being unanswerable.
+                        // `workspace/symbol` is the exception — it names a file
+                        // only to say which server to ask.
+                        if kind != Ask::Named && !server.open.contains_key(&path) {
+                            borrow(server, &path);
+                        }
                         // A question it said it does not answer is a round trip
                         // to be told so. Only once it has said — before that
                         // the question waits with the rest.
@@ -2080,6 +2108,66 @@ fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
     !matches!(caps.get(field), Some(Value::Bool(false)))
 }
 
+/// How many files a server may be holding open on our account.
+const BORROWED: usize = 8;
+
+/// And how big one of them may be. A declaration file is a few hundred
+/// kilobytes; anything past this is not a file a question was meant to be
+/// answered from, and reading it would cost more than the answer is worth.
+const MAX_BORROW: usize = 8 * 1024 * 1024;
+
+/// Tell the server about a file nobody here has open, so that it can answer a
+/// question about it.
+///
+/// This is what makes "where is this type declared" answerable at all: the
+/// declaration is in a `.d.ts` in `node_modules`, nobody is looking at it, and
+/// a server answers about the files it has been told about and no others.
+///
+/// The file's own `languageId`, not the asking language's — a `.d.ts` reached
+/// from a JavaScript file is TypeScript, whichever server the question goes
+/// to. Version zero: it is what is on disk, and nobody here is editing it.
+fn borrow(server: &mut Server, path: &Path) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    if text.len() > MAX_BORROW {
+        return;
+    }
+    let params = json!({
+        "textDocument": {
+            "uri": file_uri(path),
+            "languageId": open_id(Language::from_path(path)),
+            "version": 0,
+            "text": text,
+        }
+    });
+    send_notification(server, "textDocument/didOpen", params);
+    server.open.insert(path.to_path_buf(), 0);
+    server.borrowed.push_back(path.to_path_buf());
+    while server.borrowed.len() > BORROWED {
+        let Some(old) = server.borrowed.pop_front() else { break };
+        server.open.remove(&old);
+        server.diagnostics.remove(&old);
+        send_notification(server, "textDocument/didClose", json!({
+            "textDocument": { "uri": file_uri(&old) }
+        }));
+    }
+}
+
+/// Give one back, because the editor is about to open it properly. Two
+/// `didOpen`s for one file is a thing no server is promised, and the second
+/// one carries a rope somebody is editing rather than what is on disk.
+fn give_back(server: &mut Server, path: &Path) {
+    let Some(at) = server.borrowed.iter().position(|held| held == path) else {
+        return;
+    };
+    server.borrowed.remove(at);
+    server.open.remove(path);
+    send_notification(server, "textDocument/didClose", json!({
+        "textDocument": { "uri": file_uri(path) }
+    }));
+}
+
 fn send_notification(server: &mut Server, method: &str, params: Value) {
     let msg = json!({ "jsonrpc": "2.0", "method": method, "params": params });
     if server.initialized {
@@ -2414,6 +2502,7 @@ fn ensure<'a>(
             held: HashMap::new(),
             queued_queries: Vec::new(),
             open: HashMap::new(),
+            borrowed: std::collections::VecDeque::new(),
             pending,
             caps: Value::Null,
             incremental: false,
@@ -3955,6 +4044,59 @@ while True:
                 doc.text.to_string().trim_end(),
                 "the server's file drifted from the editor's"
             ),
+            other => panic!("expected the file back, got {other:?}"),
+        }
+        handle.shutdown();
+    }
+
+    /// A question about a file nobody has open is answerable: the worker tells
+    /// the server about it first, out of what is on disk.
+    ///
+    /// This is the whole of "what is this type" once the answer leads out of
+    /// the file being read — the declaration is in a `.d.ts` in a folder
+    /// nobody has opened, and a server answers about the files it has been
+    /// told about and no others. Its silence looks exactly like "there is
+    /// nothing there", which is what made this fail without a sound.
+    #[test]
+    fn a_question_about_a_file_nobody_has_open_announces_it_first() {
+        if Command::new("python3").arg("-V").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("text-editor-lsp-borrow");
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("echo-server.py");
+        std::fs::write(&script, ECHO_SERVER).expect("write echo server");
+        // Yaml: the other two end-to-end tests have Toml and Lua, and all
+        // three run at once in one process, where an environment is shared.
+        unsafe {
+            std::env::set_var(
+                "TEXTEDITOR_LSP_YAML",
+                format!("python3 {}", script.display()),
+            );
+        }
+        let path = dir.join("nobody-has-this-open.yaml");
+        std::fs::write(&path, "borrowed: true\n").expect("write the file");
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let handle = spawn(tx);
+        // Straight to the question: no `did_open`, because nothing here is
+        // showing that file. The echo server answers a hover with the text it
+        // was given, so the answer *is* whether it was given any.
+        handle.query(9, Ask::Hover, path, Language::Yaml, None, 0, 0, Detail::None);
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let reply = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!left.is_zero(), "no reply from the server");
+            match rx.recv_timeout(left) {
+                Ok(Action::LspReply { request: 9, reply }) => break reply,
+                Ok(_) => continue,
+                Err(_) => panic!("no reply from the server"),
+            }
+        };
+        match reply {
+            LspReply::Hover(theirs) => {
+                assert_eq!(theirs.trim_end(), "borrowed: true", "it was never told")
+            }
             other => panic!("expected the file back, got {other:?}"),
         }
         handle.shutdown();

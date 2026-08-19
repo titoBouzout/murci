@@ -61,25 +61,6 @@ use window::{Pane, Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 use filetree::Place;
 
-/// What kind of thing a server answered with, for the status line.
-fn reply_name(reply: &LspReply) -> &'static str {
-    match reply {
-        LspReply::Hover(_) => "hover",
-        LspReply::Locations(_) => "locations",
-        LspReply::Ranges(_) => "ranges",
-        LspReply::Symbols(_) => "symbols",
-        LspReply::Named(_) => "names",
-        LspReply::Completions { .. } => "completions",
-        LspReply::Edits(_) => "edits",
-        LspReply::Actions(_) => "actions",
-        LspReply::Signature(_) => "signature",
-        LspReply::Naming { .. } => "naming",
-        LspReply::Done => "done",
-        LspReply::Empty => "empty",
-        LspReply::Failed(_) => "failed",
-    }
-}
-
 /// A word in an answer being chased to a position in a real file.
 ///
 /// A language server's answer is markdown, and what this editor makes of it is
@@ -9232,9 +9213,6 @@ impl AppState {
         // text this editor wrote: there is no declaration behind a word in one
         // of those and nothing under it to ask about.
         let Some(from) = self.popup_asked(view) else {
-            if self.all_popups().any(|p| p.id == view) {
-                self.set_status("chase: this popup does not remember its question");
-            }
             return false;
         };
         let separators = self.settings().word_separators.clone();
@@ -9251,7 +9229,6 @@ impl AppState {
         if !word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
             return false;
         }
-        self.set_status(format!("chase: {word} — asking about {}:{}", from.path.display(), from.line + 1));
         // The same popup asked about a second word: whatever was in flight
         // about the first is an answer nobody is waiting for now, and one that
         // arrived would open a box pointing at the word before it.
@@ -9321,14 +9298,7 @@ impl AppState {
             // declaration, and which column it is in is a read of the file.
             (Ask::Definition, LspReply::Locations(locations)) => {
                 match locations.into_iter().next() {
-                    Some(loc) => {
-                        self.set_status(format!(
-                            "chase: declared in {}:{}",
-                            loc.path.display(),
-                            loc.line + 1
-                        ));
-                        self.locate_word(loc, chase, w)
-                    }
+                    Some(loc) => self.locate_word(loc, chase, w),
                     None => self.chase_by_name(chase, w),
                 }
             }
@@ -9336,10 +9306,7 @@ impl AppState {
             // that would not say where the answer came from. The name may
             // still be something the project declares, which is another
             // question entirely and the last one asked.
-            (Ask::Definition, reply) => {
-                self.set_status(format!("chase: no declaration ({})", reply_name(&reply)));
-                self.chase_by_name(chase, w)
-            }
+            (Ask::Definition, _) => self.chase_by_name(chase, w),
             (Ask::Named, LspReply::Named(named)) => {
                 // A query matches loosely: `Element` answers for `DOMElement`
                 // too. The one that *is* the word is the answer, and where
@@ -10577,33 +10544,9 @@ impl AppState {
     /// throws away whatever the status line was actually saying — a save, a
     /// search count — every time the pointer comes to rest anywhere.
     fn nothing_to_say(&mut self, ask: &PendingAsk) {
-        // Temporary, with the chase trace: an empty answer says *what was
-        // asked*, since that is the message left standing and the question
-        // scrolled past a moment before it.
-        let asked = match &ask.asked {
-            Some(at) => {
-                let doc = self.doc_by_path(&at.path).and_then(|id| self.docs.get(id));
-                let here = match doc {
-                    Some(doc) if doc.lsp_open => format!(
-                        "open here on {} in {:?}",
-                        doc.language.name(),
-                        doc.lsp_root
-                    ),
-                    Some(_) => "open here, not announced".to_string(),
-                    None => "not open here".to_string(),
-                };
-                format!(
-                    " about {}:{}:{} asked of {} in {:?} — {here}",
-                    at.path.display(),
-                    at.line + 1,
-                    at.character,
-                    at.language.name(),
-                    at.root,
-                )
-            }
-            None => String::new(),
-        };
-        self.set_status(format!("no {}{asked}", ask.kind.label()));
+        if !ask.auto {
+            self.set_status(format!("no {}", ask.kind.label()));
+        }
     }
 
     /// What a server said, on its way to a popup: the formatter first, then
@@ -10713,7 +10656,6 @@ impl AppState {
             .and_then(|view| self.docs.get(view.doc))
             .is_some_and(|doc| doc.text == rendered.text);
         if same {
-            self.set_status("chase: the same answer again, so no second box");
             return;
         }
         let mut composed = Document::composed(
