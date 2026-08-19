@@ -9481,19 +9481,7 @@ impl AppState {
         // worked out again from the path a level further down.
         let sent = popup::Asked { language, root, ..at };
         let (path, line, character) = (sent.path.clone(), sent.line, sent.character);
-        self.set_status(format!(
-            "chase: {} {}:{}:{} to {} in {} ({})",
-            kind.label(),
-            path.display(),
-            line + 1,
-            character,
-            language.name(),
-            sent.root.as_deref().map(|r| r.display().to_string()).unwrap_or("nowhere".into()),
-            match target {
-                Some(_) => "open here",
-                None => "not open here",
-            },
-        ));
+
         let request = self.file_ask(kind, &sent, about, auto);
         w.lsp.query(request, kind, path, language, sent.root.clone(), line, character, Detail::None);
     }
@@ -10589,11 +10577,33 @@ impl AppState {
     /// throws away whatever the status line was actually saying — a save, a
     /// search count — every time the pointer comes to rest anywhere.
     fn nothing_to_say(&mut self, ask: &PendingAsk) {
-        if !ask.auto {
-            self.set_status(format!("no {}", ask.kind.label()));
-        } else {
-            self.set_status(format!("{}: the server said nothing", ask.kind.label()));
-        }
+        // Temporary, with the chase trace: an empty answer says *what was
+        // asked*, since that is the message left standing and the question
+        // scrolled past a moment before it.
+        let asked = match &ask.asked {
+            Some(at) => {
+                let doc = self.doc_by_path(&at.path).and_then(|id| self.docs.get(id));
+                let here = match doc {
+                    Some(doc) if doc.lsp_open => format!(
+                        "open here on {} in {:?}",
+                        doc.language.name(),
+                        doc.lsp_root
+                    ),
+                    Some(_) => "open here, not announced".to_string(),
+                    None => "not open here".to_string(),
+                };
+                format!(
+                    " about {}:{}:{} asked of {} in {:?} — {here}",
+                    at.path.display(),
+                    at.line + 1,
+                    at.character,
+                    at.language.name(),
+                    at.root,
+                )
+            }
+            None => String::new(),
+        };
+        self.set_status(format!("no {}{asked}", ask.kind.label()));
     }
 
     /// What a server said, on its way to a popup: the formatter first, then
