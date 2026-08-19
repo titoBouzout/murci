@@ -425,6 +425,11 @@ pub enum Action {
     /// The answer to that, carrying the run and the version it was asked
     /// about: a reply about text that has since been edited is dropped.
     LinkProbed { view: TabId, start: usize, end: usize, version: u64, found: bool },
+    /// Where a word turned out to be written in a declaration, or `None` when
+    /// it is not there after all — the filesystem's half of chasing a name in
+    /// a language server's answer to a real position, which the state started
+    /// by asking where the answer came from.
+    WordLocated { request: u64, path: PathBuf, at: Option<(usize, usize)> },
     OpenFileDialog,
     OpenFolderDialog,
     /// Pick a folder to *add* to the sidebar, leaving the roots already there.

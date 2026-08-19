@@ -199,6 +199,20 @@ pub enum FsRequest {
     /// path and one small read — never a `git` subprocess, and never anything
     /// proportional to the repository.
     GitHead(PathBuf),
+    /// Where a word is written in a file, starting at a line: the read half
+    /// of chasing a name in a language server's answer to a real position.
+    ///
+    /// An answer is composed text with no file behind it, so a word in it has
+    /// no position to ask a server about. What it does have is a *declaration*
+    /// the server named, and this reads the window of lines at it looking for
+    /// the word — bounded by [`LOCATE_LINES`], because a declaration is a few
+    /// lines and the file it is in may be a megabyte of type definitions.
+    Locate {
+        request: u64,
+        path: PathBuf,
+        from: usize,
+        word: String,
+    },
     /// The undo histories kept from last time. One bounded read, one decode
     /// and one `stat` per entry, asked for by the first undo in a tab whose
     /// stack is empty — never at startup, and never twice.
@@ -346,6 +360,12 @@ impl FsHandle {
     /// Down `io`: it is a read of a file that may be megabytes, and the user
     /// pressing Ctrl+Z can wait for it far more happily than an expanding
     /// folder can wait behind it.
+    /// Look for `word` in the lines at `from` in a file nobody has open. Down
+    /// `io`: it is a read, and the pointer resting on a word can wait behind a
+    /// save far more happily than a save can wait behind it.
+    pub fn locate(&self, request: u64, path: PathBuf, from: usize, word: String) {
+        let _ = self.io.send(FsRequest::Locate { request, path, from, word });
+    }
     pub fn undo_history(&self) {
         let _ = self.io.send(FsRequest::UndoHistory);
     }
@@ -822,6 +842,12 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                         }
                     }
                 }
+                FsRequest::Locate { request, path, from, word } => {
+                    let at = read_window(&path, from).and_then(|window| {
+                        word_place(&window, &word).map(|(down, col)| (from + down, col))
+                    });
+                    let _ = actions.send(Action::WordLocated { request, path, at });
+                }
                 FsRequest::UndoHistory => {
                     // Read here and asked nothing else: whether an entry still
                     // describes its file is answered by the mark the buffer
@@ -1153,6 +1179,54 @@ fn list_dir(dir: &Path) -> DirListing {
         entries,
         error: None,
     }
+}
+
+/// How many lines at a declaration are read looking for a word in it.
+///
+/// A declaration is its own line and the few that continue it — a signature
+/// broken over its parameters, a class header with its type arguments under
+/// it. Past that the file has moved on to the next thing, and a name found
+/// down there is a different declaration's, not this one's.
+pub const LOCATE_LINES: usize = 64;
+
+/// The window of lines at `from`, as one string. `None` when the file cannot
+/// be read or is not text.
+///
+/// Bounded twice over: [`LOCATE_LINES`] lines, and each of them held only long
+/// enough to be pushed — so a 40 MB `lib.dom.d.ts` costs a sequential read up
+/// to the line asked about and never a rope of it.
+fn read_window(path: &Path, from: usize) -> Option<String> {
+    use std::io::BufRead;
+    let file = std::fs::File::open(path).ok()?;
+    let mut window = String::new();
+    for line in std::io::BufReader::new(file).lines().skip(from).take(LOCATE_LINES) {
+        let Ok(line) = line else { return None };
+        window.push_str(&line);
+        window.push('\n');
+    }
+    Some(window)
+}
+
+/// Where a word is written in a window of lines: how far down it is, and the
+/// UTF-16 column it starts at — which is what a language server is asked in.
+///
+/// A whole word, never a run inside a longer name: `Element` must not match
+/// the `Element` in `DOMElement`, or the chase lands on a type nobody pointed
+/// at. The first occurrence wins, and the window starts at the declaration, so
+/// that is the nearest one to what the answer was composed from.
+pub fn word_place(window: &str, word: &str) -> Option<(usize, usize)> {
+    let boundary = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    for (down, line) in window.lines().enumerate() {
+        for (byte, _) in line.match_indices(word) {
+            let before = line[..byte].chars().next_back();
+            let after = line[byte + word.len()..].chars().next();
+            if boundary(before) && boundary(after) {
+                let column = line[..byte].chars().map(char::len_utf16).sum();
+                return Some((down, column));
+            }
+        }
+    }
+    None
 }
 
 /// The file's text, or `None` when it has none: a binary.
@@ -2415,5 +2489,19 @@ mod resolve_tests {
         assert_eq!(missed, vec!["prose".to_string()]);
 
         let _ = delete::dir_all(&root);
+    }
+
+    /// The word in a declaration is the word, not a run inside a longer name —
+    /// and the column is counted the way a language server counts, in UTF-16.
+    #[test]
+    fn a_word_in_a_declaration_is_a_whole_word() {
+        let window = "class DOMElementList {}\ninterface DOMElement {\n";
+        assert_eq!(word_place(window, "DOMElement"), Some((1, 10)));
+        assert_eq!(word_place(window, "DOMElementList"), Some((0, 6)));
+        assert_eq!(word_place(window, "Element"), None);
+        assert_eq!(word_place(window, "nothing"), None);
+        // An emoji is two of the units a server counts in, and the column
+        // after it says so.
+        assert_eq!(word_place("// 🙂 fn thing()", "thing"), Some((0, 9)));
     }
 }

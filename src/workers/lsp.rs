@@ -402,6 +402,14 @@ pub enum Ask {
     /// here that is not about a position: it asks about the whole document, so
     /// there is nothing to point at and the position sent with it is ignored.
     Symbols,
+    /// What the *project* declares under a name (`workspace/symbol`). The
+    /// other question here that is not about a position — it is about a word,
+    /// which is why it carries one in its [`Detail`] — and the only one asked
+    /// about something the user never pointed at: a type written inside an
+    /// answer, which is text this editor composed and has no file behind it.
+    /// A query matches loosely, so the answer comes back with the names the
+    /// server matched and the caller keeps the one it asked for.
+    Named,
     /// Where else in *this file* the thing at the caret appears
     /// (`textDocument/documentHighlight`). Not `References`, which is the same
     /// question asked of the whole project and answered with a list to walk:
@@ -461,7 +469,8 @@ pub enum Ask {
 pub enum Detail {
     #[default]
     None,
-    /// What a rename renames to.
+    /// A name: what a rename renames to, and what a `workspace/symbol` query
+    /// is looking for.
     Name(String),
     /// The run a code action is offered for: what is selected, or the line the
     /// caret is on when nothing is.
@@ -485,6 +494,7 @@ impl Ask {
             Ask::Declaration => "textDocument/declaration",
             Ask::References => "textDocument/references",
             Ask::Symbols => "textDocument/documentSymbol",
+            Ask::Named => "workspace/symbol",
             Ask::Occurrences => "textDocument/documentHighlight",
             Ask::Complete => "textDocument/completion",
             Ask::Signature => "textDocument/signatureHelp",
@@ -513,6 +523,7 @@ impl Ask {
             Ask::Declaration => "declaration",
             Ask::References => "references",
             Ask::Symbols => "symbols",
+            Ask::Named => "symbol",
             Ask::Occurrences => "occurrences",
             Ask::Complete => "completions",
             Ask::Signature => "signature",
@@ -712,6 +723,12 @@ pub enum LspReply {
     /// Runs of text in the file that was asked about, and only that file:
     /// what `textDocument/documentHighlight` answers.
     Ranges(Vec<Span>),
+    /// What the project declares under a name, in the order the server ranked
+    /// it: the name as the server spells it, and where it is. Two things
+    /// rather than a [`Loc`], because a `workspace/symbol` query matches
+    /// loosely — `Element` answers for `DOMElement` too — and the caller is
+    /// looking for the word it asked about, not the server's best guess.
+    Named(Vec<(String, Loc)>),
     /// What a file declares, in the order the server listed it — which is the
     /// order they appear in the file for every server worth using.
     Symbols(Vec<Symbol>),
@@ -1858,6 +1875,9 @@ fn query_params(
         // About the file rather than a position: a `position` here would be a
         // field the protocol does not define.
         (Ask::Symbols, _) => json!({ "textDocument": uri }),
+        // About a word rather than a file at all: the only question here that
+        // names neither.
+        (Ask::Named, Detail::Name(query)) => json!({ "query": query }),
         (Ask::References, _) => json!({
             "textDocument": uri,
             "position": at,
@@ -1960,6 +1980,7 @@ fn provides(caps: &Value, kind: Ask, detail: &Detail) -> bool {
         Ask::Declaration => "declarationProvider",
         Ask::References => "referencesProvider",
         Ask::Symbols => "documentSymbolProvider",
+        Ask::Named => "workspaceSymbolProvider",
         Ask::Occurrences => "documentHighlightProvider",
         Ask::Complete => "completionProvider",
         Ask::Signature => "signatureHelpProvider",
@@ -2446,6 +2467,13 @@ fn read_loop(
                                 Some(text) => LspReply::Hover(text),
                                 None => LspReply::Empty,
                             },
+                            Ask::Named => {
+                                let named = parse_named(result);
+                                match named.is_empty() {
+                                    true => LspReply::Empty,
+                                    false => LspReply::Named(named),
+                                }
+                            }
                             Ask::Symbols => {
                                 let symbols = parse_symbols(result);
                                 match symbols.is_empty() {
@@ -3151,6 +3179,52 @@ fn markup_text(value: &Value) -> String {
             .to_string(),
         _ => String::new(),
     }
+}
+
+/// What `workspace/symbol` answered: a name and where it is written, in the
+/// order the server ranked them.
+///
+/// Both shapes the protocol allows — a `SymbolInformation` with a whole
+/// `location`, and a `WorkspaceSymbol` whose location may be a bare `uri` with
+/// no range, which is the server saying "ask me to resolve it". A bare one is
+/// kept, pointing at the top of the file: the caller is chasing a *name* and
+/// the file it is declared in is most of the answer.
+fn parse_named(result: &Value) -> Vec<(String, Loc)> {
+    let Some(items) = result.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(name) = item.get("name").and_then(|n| n.as_str()) else {
+            continue;
+        };
+        let Some(location) = item.get("location") else {
+            continue;
+        };
+        let Some(path) = location
+            .get("uri")
+            .and_then(|u| u.as_str())
+            .and_then(uri_to_path)
+        else {
+            continue;
+        };
+        let start = location.get("range").and_then(|r| r.get("start"));
+        out.push((
+            name.to_string(),
+            Loc {
+                path,
+                line: start
+                    .and_then(|s| s.get("line"))
+                    .and_then(|l| l.as_u64())
+                    .unwrap_or(0) as usize,
+                character: start
+                    .and_then(|s| s.get("character"))
+                    .and_then(|c| c.as_u64())
+                    .unwrap_or(0) as usize,
+            },
+        ));
+    }
+    out
 }
 
 fn parse_locations(result: &Value) -> Vec<Loc> {

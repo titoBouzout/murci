@@ -61,6 +61,49 @@ use window::{Pane, Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 use filetree::Place;
 
+/// A word in an answer being chased to a position in a real file.
+///
+/// A language server's answer is markdown, and what this editor makes of it is
+/// a *composed* document: text with no file behind it, so a word written in it
+/// has nothing to ask a server about. Where a server linked the word, the link
+/// says where it was declared and that is the end of it (`linked_place`). The
+/// rest of the time — a type named inside a signature, which is most of what a
+/// reader wants to ask about next — nothing in the answer says where that name
+/// lives, and finding out is two questions:
+///
+/// 1. Where did this answer come from? `Definition` about the word the popup
+///    is *about*, in the real file it hangs off, gives the declaration it was
+///    composed out of — and the name is written there, in a file on disk.
+/// 2. Failing that, what does the project declare under this name?
+///    `workspace/symbol`, which finds a type nobody's declaration mentions but
+///    knows nothing about a parameter.
+///
+/// Carried through both because neither answer is about the popup: it says
+/// where to hang the one that comes back, and what version of what text it was
+/// asked about, so an answer arriving after the pointer moved on is dropped
+/// like any other.
+#[derive(Clone)]
+struct Chase {
+    /// The word under the pointer, as the answer spells it.
+    word: String,
+    /// The view showing the answer and the character in it: where the popup
+    /// carrying what comes back will hang.
+    view: TabId,
+    anchor: usize,
+    /// That view's composed document, and the version of it the word was read
+    /// from. Composed text is never edited, so this only ever says whether the
+    /// popup is still the one that was pointed at.
+    doc: DocId,
+    version: u64,
+    /// The real file the answer is about — whose server is being asked, and
+    /// whose project the name is looked for in.
+    origin: DocId,
+    /// The pointer asked, so nothing is said on the status line and the answer
+    /// takes no keyboard. Always true today; carried rather than assumed,
+    /// because a chord asking the same question would want it false.
+    auto: bool,
+}
+
 /// Why a file on disk carries our fingerprints — the two are not the same
 /// question when the watcher reports it back.
 ///
@@ -73,7 +116,6 @@ use filetree::Place;
 /// rule), but a *tab* open on it is now a frame behind the disk, and a tab
 /// that does not know it has been overwritten will write its stale text back
 /// over the change on the next save.
-#[derive(Clone, Copy, PartialEq, Eq)]
 /// A query in flight: what it was about, and what to do with the answer.
 struct PendingAsk {
     kind: Ask,
@@ -101,6 +143,10 @@ struct PendingAsk {
     /// being about text that has moved on, the question being superseded or
     /// let go of. Ctrl+S means the file is written, whatever the server does.
     save: bool,
+    /// This question is a step of a [`Chase`], not something to show: its
+    /// answer says where to ask the next one, and only the last of them
+    /// becomes a popup.
+    chase: Option<Chase>,
 }
 
 /// One question, as the state puts it: which of them, where, and whatever else
@@ -118,6 +164,9 @@ struct Question {
     auto: bool,
     detail: Detail,
     save: bool,
+    /// Set only by [`AppState::chase_word`]: this is a step towards a position
+    /// rather than a question anybody asked.
+    chase: Option<Chase>,
 }
 
 impl Question {
@@ -129,6 +178,7 @@ impl Question {
             auto: false,
             detail: Detail::None,
             save: false,
+            chase: None,
         }
     }
 }
@@ -506,6 +556,11 @@ pub struct AppState {
     /// document and version they were asked about. A reply whose document has
     /// moved on since is dropped — the same rule the derived layer lives by.
     asks: HashMap<u64, PendingAsk>,
+    /// The words being chased to a position, by the id of the question in
+    /// flight about them — the filesystem's half, which is not a language
+    /// server query and so is not in `asks`. Bounded the same way: only the
+    /// newest few can still be about a popup that is up.
+    chases: HashMap<u64, Chase>,
     next_ask: u64,
     /// When we last wrote a file ourselves, and which kind of write it was.
     /// The watcher reports our own saves like anyone else's, and reloading a
@@ -768,6 +823,7 @@ impl Default for AppState {
             close_after_save: HashMap::new(),
             lsp_triggers: HashMap::new(),
             asks: HashMap::new(),
+            chases: HashMap::new(),
             next_ask: 1,
             user_marks: HashMap::new(),
             settings: Settings::default(),
@@ -2313,6 +2369,18 @@ impl AppState {
                         probe.found = Some(found);
                     }
             }
+            Action::WordLocated { request, path, at } => {
+                let Some(chase) = self.chases.remove(&request) else {
+                    return;
+                };
+                match at {
+                    Some((line, character)) => self.hover_at(chase, path, line, character, w),
+                    // The declaration does not mention the word after all, so
+                    // it came from somewhere else in the project — which is
+                    // the other question.
+                    None => self.chase_by_name(chase, w),
+                }
+            }
             Action::PathsResolved { found, missed } => {
                 // Say what did not resolve rather than letting a typo look
                 // like the key did nothing — and say it first, so that a
@@ -2818,7 +2886,7 @@ impl AppState {
                 let detail = self.ask_detail(view, kind, at);
                 self.lsp_query(
                     view,
-                    Question { kind, at, auto, detail, save: false },
+                    Question { kind, at, auto, detail, save: false, chase: None },
                     w,
                 )
             }
@@ -8819,7 +8887,7 @@ impl AppState {
     /// see [`linked_place`], which is what makes a word inside an answer
     /// something that can be asked about in its turn.
     fn lsp_query(&mut self, view: TabId, ask: Question, w: &Workers) {
-        let Question { kind, at, auto, detail, save } = ask;
+        let Question { kind, at, auto, detail, save, chase } = ask;
         // A save waiting on this question has to happen whatever becomes of
         // the question: there is no server, the file is not one, the answer
         // never comes. So every way out of here goes through this.
@@ -8896,6 +8964,13 @@ impl AppState {
             give_up(self, w);
             if quiet {
                 return nothing_here(self);
+            }
+            // A word in an answer that links nowhere is not nothing to ask
+            // about. The answer was composed out of a declaration in a real
+            // file, and the word is written there: `chase_word` goes and finds
+            // out where, which is a question of its own and comes back as one.
+            if kind == Ask::Hover && self.chase_word(view, pos, auto, w) {
+                return;
             }
             if self.complain_at(view, pos, auto, w) {
                 return;
@@ -8979,6 +9054,7 @@ impl AppState {
                 auto,
                 formatted: false,
                 save,
+                chase,
             },
         );
         // A server that never answers must not leave a growing map behind.
@@ -9004,6 +9080,247 @@ impl AppState {
         }
     }
 
+    /// Chase the word under the pointer in an answer to a position in a real
+    /// file. `true` when a question is on its way and the caller is done.
+    ///
+    /// See [`Chase`] for why this exists at all. It is started here — where a
+    /// query has just found that the document it was asked about is composed
+    /// text with no file behind it — and only for a hover, which is the one
+    /// question a pointer asks.
+    fn chase_word(&mut self, view: TabId, at: usize, auto: bool, w: &Workers) -> bool {
+        // Only in a server's own answer. A scope name, an install report and
+        // the rest of the composed popups are text this editor wrote, and
+        // there is no declaration behind a word in one of those.
+        let Some((origin, question)) = self
+            .all_popups()
+            .find(|p| p.id == view)
+            .filter(|p| matches!(p.kind, PopupKind::Hover))
+            .map(|p| (p.origin, p.anchor))
+        else {
+            return false;
+        };
+        let separators = self.settings().word_separators.clone();
+        let Some(doc_id) = self.views.get(&view).map(|v| v.doc) else {
+            return false;
+        };
+        let Some(doc) = self.docs.get(doc_id) else {
+            return false;
+        };
+        let (start, end) = word_at(&doc.text, at.min(doc.len_chars()), &separators);
+        let word = doc.text.slice(start..end).to_string();
+        let version = doc.version;
+        // A name, not a number and not the punctuation between two of them.
+        if !word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            return false;
+        }
+        // And only where there is somebody to ask: the answer's own file is
+        // what carries the server and the project the name is looked for in.
+        let Some(origin_doc) = self.views.get(&origin).map(|v| v.doc) else {
+            return false;
+        };
+        let answerable = self.docs.get(origin_doc).is_some_and(|d| {
+            d.path.is_some() && crate::workers::lsp::spec_for(d.language).is_some()
+        });
+        if !answerable {
+            return false;
+        }
+        // The same popup asked about a second word: whatever was in flight
+        // about the first is an answer nobody is waiting for now, and one that
+        // arrived would open a box pointing at the word before it.
+        let stale: Vec<u64> = self
+            .asks
+            .iter()
+            .filter(|(_, a)| {
+                a.view == view || a.chase.as_ref().is_some_and(|c| c.view == view)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale {
+            self.asks.remove(&id);
+            w.lsp.cancel(id);
+        }
+        self.chases.retain(|_, c| c.view != view);
+        let chase = Chase {
+            word,
+            view,
+            anchor: start,
+            doc: doc_id,
+            version,
+            origin: origin_doc,
+            auto,
+        };
+        // Where the answer came from, asked of the real file at the word the
+        // popup is about — never at the word under the pointer, which is a
+        // position in text this editor composed.
+        self.lsp_query(
+            origin,
+            Question {
+                kind: Ask::Definition,
+                at: Some(question),
+                auto: true,
+                detail: Detail::None,
+                save: false,
+                chase: Some(chase),
+            },
+            w,
+        );
+        true
+    }
+
+    /// One step of a chase came back. Nothing here is shown: each answer says
+    /// where to ask the next question, and the popup is made by the hover at
+    /// the end of it.
+    fn chased(&mut self, ask: PendingAsk, reply: LspReply, w: &Workers) {
+        let Some(chase) = ask.chase else { return };
+        // The popup this would hang off has gone — the pointer moved on while
+        // the server was thinking — or it is showing a different answer now.
+        // Either way there is nowhere to put this and nobody waiting for it.
+        if !self.views.contains_key(&chase.view) {
+            return;
+        }
+        if self.docs.get(chase.doc).map(|d| d.version) != Some(chase.version) {
+            return;
+        }
+        match (ask.kind, reply) {
+            // Where the answer was composed from. The name is written in that
+            // declaration, and which column it is in is a read of the file.
+            (Ask::Definition, LspReply::Locations(locations)) => {
+                match locations.into_iter().next() {
+                    Some(loc) => self.locate_word(loc, chase, w),
+                    None => self.chase_by_name(chase, w),
+                }
+            }
+            // A word whose own declaration says nothing about it — or a server
+            // that would not say where the answer came from. The name may
+            // still be something the project declares, which is another
+            // question entirely and the last one asked.
+            (Ask::Definition, _) => self.chase_by_name(chase, w),
+            (Ask::Named, LspReply::Named(named)) => {
+                // A query matches loosely: `Element` answers for `DOMElement`
+                // too. The one that *is* the word is the answer, and where
+                // there is none the chase is simply over.
+                let found = named.into_iter().find(|(name, _)| *name == chase.word);
+                if let Some((_, loc)) = found {
+                    self.hover_at(chase, loc.path, loc.line, loc.character, w);
+                }
+            }
+            // Nothing under that name anywhere. The pointer asked, so nothing
+            // is said about it — not on the status line, not in a box.
+            _ => {}
+        }
+    }
+
+    /// Find the word in the declaration the answer came from, and hover there.
+    ///
+    /// The file may be one this editor has open, and then the buffer is what
+    /// the server was told about and the disk may be a keystroke behind it —
+    /// so the rope answers when there is one, and the filesystem worker reads
+    /// the window of lines when there is not.
+    fn locate_word(&mut self, loc: crate::workers::lsp::Loc, chase: Chase, w: &Workers) {
+        let open = self.doc_by_path(&loc.path).and_then(|id| self.docs.get(id));
+        if let Some(doc) = open {
+            let lines = doc.text.len_lines();
+            let from = loc.line.min(lines);
+            let to = (from + crate::workers::fs::LOCATE_LINES).min(lines);
+            let window = doc.text.slice(doc.text.line_to_char(from)..doc.text.line_to_char(to));
+            let place = crate::workers::fs::word_place(&window.to_string(), &chase.word);
+            match place {
+                Some((down, character)) => {
+                    self.hover_at(chase, loc.path, from + down, character, w)
+                }
+                None => self.chase_by_name(chase, w),
+            }
+            return;
+        }
+        let request = self.next_ask;
+        self.next_ask += 1;
+        // A read that never comes back must not leave a growing map behind,
+        // and only the newest few can still be about a popup that is up.
+        self.chases.retain(|id, _| id + 32 > request);
+        let word = chase.word.clone();
+        self.chases.insert(request, chase);
+        w.fs.locate(request, loc.path, loc.line, word);
+    }
+
+    /// What the project declares under this name, when the declaration the
+    /// answer came from did not mention it.
+    ///
+    /// Asked of the answer's own file, because that is what says which server
+    /// and which project: a name in a TypeScript answer is looked for in the
+    /// TypeScript project the file belongs to.
+    fn chase_by_name(&mut self, chase: Chase, w: &Workers) {
+        let Some(origin) = self.docs.get(chase.origin) else {
+            return;
+        };
+        let Some(path) = origin.path.clone() else {
+            return;
+        };
+        let (language, version) = (origin.language, origin.version);
+        if crate::workers::lsp::spec_for(language).is_none() {
+            return;
+        }
+        let root = self.query_root(chase.origin, &path);
+        let request = self.next_ask;
+        self.next_ask += 1;
+        let word = chase.word.clone();
+        self.asks.insert(
+            request,
+            PendingAsk {
+                kind: Ask::Named,
+                view: chase.view,
+                anchor: chase.anchor,
+                doc: chase.origin,
+                version,
+                auto: chase.auto,
+                formatted: false,
+                save: false,
+                chase: Some(chase),
+            },
+        );
+        // No position: the question is about a word, and the file is only
+        // there to say whose server is being asked.
+        w.lsp.query(request, Ask::Named, path, language, root, 0, 0, Detail::Name(word));
+    }
+
+    /// The end of a chase: hover at the position it found, and hang the answer
+    /// off the word in the popup that was pointed at.
+    ///
+    /// The one query that does not go through [`AppState::lsp_query`], because
+    /// there is no view at this position — it is a place in a file that may
+    /// not be open, found by asking rather than by pointing, which is exactly
+    /// what the popup is about to say.
+    fn hover_at(
+        &mut self,
+        chase: Chase,
+        path: PathBuf,
+        line: usize,
+        character: usize,
+        w: &Workers,
+    ) {
+        let language = Language::from_path(&path);
+        if crate::workers::lsp::spec_for(language).is_none() {
+            return;
+        }
+        let root = self.query_root(chase.origin, &path);
+        let request = self.next_ask;
+        self.next_ask += 1;
+        self.asks.insert(
+            request,
+            PendingAsk {
+                kind: Ask::Hover,
+                view: chase.view,
+                anchor: chase.anchor,
+                doc: chase.doc,
+                version: chase.version,
+                auto: chase.auto,
+                formatted: false,
+                save: false,
+                chase: None,
+            },
+        );
+        w.lsp.query(request, Ask::Hover, path, language, root, line, character, Detail::None);
+    }
+
     /// What a server said, if it is still about the text that was asked about.
     fn lsp_reply(&mut self, request: u64, reply: LspReply, w: &Workers) {
         let Some(ask) = self.asks.remove(&request) else {
@@ -9021,6 +9338,11 @@ impl AppState {
         }
         if !self.views.contains_key(&ask.view) {
             return;
+        }
+        // A step of a chase is not an answer to show: it says where to ask the
+        // next question, and only the hover at the end of it becomes a popup.
+        if ask.chase.is_some() {
+            return self.chased(ask, reply, w);
         }
         match reply {
             LspReply::Hover(markdown) => self.answer(request, ask, markdown, w),
@@ -9063,6 +9385,10 @@ impl AppState {
                     self.win_mut().palette = Some(palette);
                 }
             }
+            // Nothing but a chase ever asks the project for a name, and a
+            // chase is answered above. One that lands here belongs to a
+            // question that has since been let go of.
+            LspReply::Named(_) => {}
             LspReply::Completions { items, incomplete } => {
                 self.open_completions(&ask, items, incomplete)
             }
@@ -9180,6 +9506,7 @@ impl AppState {
                 auto: false,
                 formatted: false,
                 save: false,
+                chase: None,
             },
         );
         let root = self.query_root(doc_id, &path);
@@ -10033,6 +10360,7 @@ impl AppState {
             auto,
             formatted: true,
             save: false,
+            chase: None,
         };
         self.open_hover(ask, String::new(), w);
         true
@@ -21842,6 +22170,7 @@ mod tests {
                 auto: true,
                 formatted: true,
                 save: false,
+                chase: None,
             },
         );
         state.apply(
@@ -23645,6 +23974,7 @@ fn main() { pri
                 auto: true,
                 formatted: true,
                 save: false,
+                chase: None,
             },
         );
         request
@@ -23845,6 +24175,7 @@ fn main() { pri
                 // is a worker, and not what any of them are about.
                 formatted: true,
                 save: false,
+                chase: None,
             },
         );
         request
@@ -23881,6 +24212,157 @@ fn main() { pri
         assert_eq!(doc.segments[1].language, Language::Markdown);
         // And it is not a tab.
         assert_eq!(state.win().tabs.len(), 1);
+    }
+
+    /// A hover popup showing an answer, and the word in it to point at next.
+    fn with_an_answer(markdown: &str, word: &str) -> (AppState, Workers, TabId, TabId, usize) {
+        let (mut state, w, tab) = with_a_file();
+        let request = ask(&mut state, tab, Ask::Hover);
+        state.apply(
+            Action::LspReply { request, reply: LspReply::Hover(markdown.into()) },
+            &w,
+        );
+        let popup = state.win().popups[0].id;
+        let doc = state.views[&popup].doc;
+        let at = state.docs[doc].text.to_string().find(word).unwrap();
+        (state, w, tab, popup, at)
+    }
+
+    /// The question in flight of this kind, and what it is chasing.
+    fn chasing(state: &AppState, kind: Ask) -> (u64, Chase) {
+        let (id, ask) = state
+            .asks
+            .iter()
+            .find(|(_, ask)| ask.kind == kind)
+            .unwrap_or_else(|| panic!("no {} question was asked", kind.label()));
+        (*id, ask.chase.clone().expect("it is a step of a chase"))
+    }
+
+    /// A type named inside an answer has no position — the answer is text this
+    /// editor composed — so pointing at it is chased to where that name is
+    /// really written: where did this answer come from, and where in *that*
+    /// file is the word.
+    #[test]
+    fn a_word_in_an_answer_is_chased_to_where_it_is_written() {
+        let (mut state, w, tab, popup, at) =
+            with_an_answer("```rust
+fn main(el: DOMElement)
+```", "DOMElement");
+
+        // The pointer resting on the type, inside the popup.
+        state.apply(
+            Action::LspQuery { view: popup, kind: Ask::Hover, at: Some(at + 3), auto: true },
+            &w,
+        );
+        // Not "no file": the question became where the answer came from, asked
+        // of the real file at the word the popup is about — never at the
+        // position under the pointer, which is a place in composed text.
+        let (request, chase) = chasing(&state, Ask::Definition);
+        assert_eq!(state.asks[&request].view, tab);
+        assert_eq!(state.asks[&request].anchor, 3);
+        assert_eq!(chase.word, "DOMElement");
+        assert_eq!((chase.view, chase.anchor), (popup, at));
+
+        // The declaration it was composed out of, in a file nobody has open:
+        // the word is looked for in the lines at it, which is a read.
+        let declared = PathBuf::from("/tmp/does-not-need-to-exist-either.rs");
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Locations(vec![crate::workers::lsp::Loc {
+                    path: declared.clone(),
+                    line: 41,
+                    character: 3,
+                }]),
+            },
+            &w,
+        );
+        assert!(!state.asks.values().any(|a| a.kind == Ask::Definition));
+        let (read, chase) = state.chases.iter().next().expect("the file is being read");
+        assert_eq!(chase.word, "DOMElement");
+        let read = *read;
+
+        // And where it turned out to be written is what is hovered — with the
+        // answer set to hang off the word in the popup that was pointed at,
+        // not off anything in the file it was found in.
+        state.apply(
+            Action::WordLocated { request: read, path: declared, at: Some((43, 9)) },
+            &w,
+        );
+        assert!(state.chases.is_empty());
+        let hover = state
+            .asks
+            .values()
+            .find(|a| a.kind == Ask::Hover)
+            .expect("a hover at the declaration");
+        assert_eq!((hover.view, hover.anchor), (popup, at));
+        assert!(hover.auto, "the pointer asked, so the answer takes no keyboard");
+    }
+
+    /// A name the declaration does not mention is not the end of it: the
+    /// project is asked what it declares under that name. A query matches
+    /// loosely, so the one that *is* the word is the one taken.
+    #[test]
+    fn a_word_no_declaration_mentions_is_asked_of_the_project() {
+        let (mut state, w, _tab, popup, at) =
+            with_an_answer("```rust
+fn main(el: DOMElement)
+```", "DOMElement");
+        state.apply(
+            Action::LspQuery { view: popup, kind: Ask::Hover, at: Some(at + 3), auto: true },
+            &w,
+        );
+        let (request, _) = chasing(&state, Ask::Definition);
+
+        // A server that will not say where the answer came from.
+        state.apply(Action::LspReply { request, reply: LspReply::Empty }, &w);
+        let (request, chase) = chasing(&state, Ask::Named);
+        assert_eq!(chase.word, "DOMElement");
+
+        let loc = |name: &str| crate::workers::lsp::Loc {
+            path: PathBuf::from(format!("/tmp/{name}.rs")),
+            line: 0,
+            character: 0,
+        };
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Named(vec![
+                    ("DOMElementList".into(), loc("list")),
+                    ("DOMElement".into(), loc("element")),
+                ]),
+            },
+            &w,
+        );
+        let hover = state
+            .asks
+            .values()
+            .find(|a| a.kind == Ask::Hover)
+            .expect("a hover at what the project declares under that name");
+        assert_eq!((hover.view, hover.anchor), (popup, at));
+    }
+
+    /// Only a server's own answer is chased. The composed popups this editor
+    /// writes itself — a scope name, a report — have no declaration behind a
+    /// word in them, and a chase from one would be a question about nothing.
+    #[test]
+    fn a_word_this_editor_wrote_is_not_chased() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.docs.insert(Document::composed(
+            "scope".into(),
+            Rope::from_str("source.rust meta.function.rust\n"),
+            Language::Markdown,
+            Vec::new(),
+        ));
+        let view = state.new_view(doc);
+        state.open_popup(tab, 3, PopupKind::Info, view, true, &w);
+        let popup = state.win().popups[0].id;
+        state.apply(
+            Action::LspQuery { view: popup, kind: Ask::Hover, at: Some(3), auto: true },
+            &w,
+        );
+        assert!(state.asks.is_empty(), "nothing to chase, so nothing was asked");
+        assert!(state.chases.is_empty());
     }
 
     /// Lazy, never stale: an answer about text that has been edited since is
@@ -24966,6 +25448,7 @@ fn main() { pri
                 auto: true,
                 formatted: true,
                 save: false,
+                chase: None,
             },
         );
         state.apply(
@@ -25090,6 +25573,7 @@ fn main() { pri
                 auto: true,
                 formatted: true,
                 save: false,
+                chase: None,
             },
         );
         state.apply(
@@ -25170,6 +25654,7 @@ fn main() { pri
                     auto: true,
                     formatted: true,
                     save: false,
+                    chase: None,
                 },
             );
             state.apply(
