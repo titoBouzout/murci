@@ -488,6 +488,8 @@ pub enum Command {
     /// than a press on that button alone, so it is bindable and findable by
     /// name like everything else (see "everything is a command" in CLAUDE.md).
     RunShelf,
+    /// Stop what the shelf is waiting on, keeping what it has said so far.
+    StopShelf,
     /// Put that shelf away. Whatever it was reporting carries on.
     DismissShelf,
 
@@ -832,6 +834,7 @@ impl Command {
                 "Run What the Shelf Offers".into(),
                 Command::RunShelf,
             ),
+            ("Stop What the Shelf Is Waiting On".into(), Command::StopShelf),
             ("Dismiss the Shelf".into(), Command::DismissShelf),
             ("Search the Web".into(), Command::SearchWeb),
             ("Toggle Sidebar".into(), Command::ToggleSidebar),
@@ -1291,6 +1294,7 @@ impl Command {
             "install_language_server" | "install_lsp" => Command::InstallLanguageServer,
             "update_syntaxes" | "update_syntax_definitions" => Command::UpdateSyntaxes,
             "run_shelf" | "run_what_the_shelf_offers" => Command::RunShelf,
+            "stop_shelf" | "cancel_shelf" => Command::StopShelf,
             "dismiss_shelf" | "close_shelf" => Command::DismissShelf,
             "search_web" | "search_the_web" | "web_search" => Command::SearchWeb,
             "complete" | "autocomplete" | "show_completions" => Command::Complete,
@@ -1740,10 +1744,15 @@ impl Command {
                     _ => None,
                 },
             },
+            // Every folder that was picked, not the first of them: two rows
+            // in the sidebar are two places to look, and looking in both is
+            // one question with one answer — which is exactly the tab this
+            // opens. (`Find` above takes one, because a *content* search that
+            // replaces across two unrelated trees is a different feature.)
             Command::FindFilesNamed => Action::FindFilesNamed {
-                scope: match target {
-                    Target::Paths(paths) => paths.first().cloned(),
-                    _ => None,
+                scopes: match target {
+                    Target::Paths(paths) => paths.clone(),
+                    _ => Vec::new(),
                 },
             },
             // Aimed at the shelf that is up, whichever tab is in front — not
@@ -2117,6 +2126,7 @@ impl Command {
             // fall back to the active one — never the view the keyboard is in,
             // which may be a popup over it.
             Command::RunShelf => Action::RunShelf { view: shelved(state, tab)? },
+            Command::StopShelf => Action::StopShelf { view: files_shelf(state)? },
             Command::DismissShelf => Action::DismissShelf { view: shelved(state, tab)? },
             // Nothing to close means nothing to do, which leaves Escape for
             // whoever else wants it — the extra carets, or a menu.

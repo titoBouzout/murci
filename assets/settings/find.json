@@ -1,0 +1,4 @@
+{
+  // Names that Find Files Named walks past, folders and files alike — for example ["node_modules", "dist", ".git"]. A name, not a path, so it applies wherever it turns up; `*` stands for anything. Empty means nothing is skipped, and the shelf says when something was.
+  "find_named_patterns_ignore": []
+}

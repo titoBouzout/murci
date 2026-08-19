@@ -483,7 +483,8 @@ src/
 assets/           laid out as the user folder is, so a template and the file it
                   becomes are at the same path under a different root
   settings/       settings.json (the app) and editor.json (the code),
-                  language-tool.json (+ -ignore.json), lsp.json, git.json
+                  language-tool.json (+ -ignore.json), lsp.json, git.json,
+                  find.json
   theme/          theme.json (the geometry) and colors.json (the interface's
                   colours, which follow the syntax scheme unless pinned)
   syntaxes-colors/  the README: where .tmTheme schemes are dropped in
@@ -599,8 +600,9 @@ which side the sidebar is on, the pointer, the desktop) and `editor.json` the
 one struct behind two files, both a window's the same way. `language-tool.json`
 is how prose is checked, `lsp.json` what the language server is asked —
 including how long the pointer rests on a word before it is asked at all —
-`git.json` the argv the Git menu runs, one list of words per operation, and
-`session.json` only what was open.
+`git.json` the argv the Git menu runs, one list of words per operation,
+`find.json` the names a find-files walk goes past, and `session.json` only what
+was open.
 
 **Every file here is JSON with comments**, read through `user::jsonc` — `//`,
 `/* … */` and a trailing comma. `settings.json`, `editor.json` and `theme.json`

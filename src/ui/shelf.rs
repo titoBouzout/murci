@@ -34,11 +34,16 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     let metrics = &theme.metrics;
     let pad = metrics.shelf_item_padding;
 
-    // The status line's arrangement, for the reason given there: the gap
-    // belongs between the texts, so a button's own padding is subtracted from
-    // it and two buttons stand as far apart as two words do.
+    // One gap, everywhere on the row: between the field and the tick box,
+    // between the tick box and the buttons, between two buttons, and before
+    // the sentence at the end. Measured between the *boxes* rather than
+    // between the texts, which is what the status line does — the difference
+    // is that a status line is words with an occasional button among them,
+    // while this row is a form, and in a form the boxes are what the eye
+    // spaces. Taking the padding out of the gap made the buttons of a shelf
+    // touch each other at the default numbers.
     ui.spacing_mut().button_padding.x = pad;
-    ui.spacing_mut().item_spacing.x = (metrics.shelf_gap - pad * 2.0).max(0.0);
+    ui.spacing_mut().item_spacing.x = metrics.shelf_gap;
 
     // Dismissing goes down first and at the very end of the row, where the
     // close button of everything else in this editor already is — and it is the
@@ -85,10 +90,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
                 actions.extend(field(state, ui, view, shelf));
-                // The field carries its own margin, so one item padding here
-                // puts the first caption a shelf gap from the text in it —
-                // the same measure as between two buttons.
-                ui.add_space(pad);
                 actions.extend(buttons(state, ui, shelf, true));
                 message(state, ui, shelf);
             },

@@ -570,6 +570,9 @@ pub enum Action {
     /// The field has the keyboard now, so it stops asking for it — otherwise
     /// it would take back every click that lands anywhere else in the window.
     ShelfFieldFocused { view: TabId },
+    /// Call off the walk the shelf is waiting on. What it found stays: it is a
+    /// true answer to the question, just not the whole of it.
+    StopShelf { view: TabId },
     /// Put the shelf away. The job behind it, if there is one, carries on: this
     /// is about the row of controls, not about the work.
     DismissShelf { view: TabId },
@@ -719,7 +722,7 @@ pub enum Action {
     /// Open — or come back to — the tab that answers "which files are called
     /// something like this", scoped to a folder or to the workspace. The
     /// question is the shelf above it; the answer is the document under it.
-    FindFilesNamed { scope: Option<PathBuf> },
+    FindFilesNamed { scopes: Vec<PathBuf> },
     /// Rewrite every match in the current scope, on the fs worker.
     ReplaceAll,
 
@@ -782,7 +785,7 @@ pub enum Action {
     /// Paths whose name matched, relative to the folder walked, in walk order.
     /// `generation` is which run they belong to: an answer to a question that
     /// has been retyped is dropped rather than appended under the new one.
-    FilesNamed { generation: u64, paths: Vec<String>, done: bool, truncated: bool },
+    FilesNamed { generation: u64, paths: Vec<String>, done: bool },
     /// Colours for a window of lines, and the name of the Sublime syntax they
     /// came out of — `None` for a composed document, which is several.
     ///

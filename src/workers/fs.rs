@@ -138,13 +138,17 @@ pub enum FsRequest {
     /// string compare per entry: no file is opened, which is what lets it
     /// answer over a tree a content search would still be reading.
     FindFiles {
-        root: PathBuf,
+        roots: Vec<PathBuf>,
         query: String,
         mode: Match,
         case: bool,
+        /// Names to walk past, from `find.json`. A copy, taken when the search
+        /// was asked for: a file edited mid-walk is the next question's answer
+        /// rather than this one changing shape half way through.
+        ignore: Vec<String>,
         generation: u64,
-        /// The question being asked now. The walk stops the moment this is not
-        /// the generation it is answering.
+        /// The question the shelf is waiting for. The walk stops the moment
+        /// this is not the generation it was sent with.
         asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
     },
     /// Where the names under the carets actually are. A handful of `metadata`
@@ -204,13 +208,6 @@ pub enum FsRequest {
 pub struct FsHandle {
     tree: Sender<FsRequest>,
     io: Sender<FsRequest>,
-    /// Which find-files question is the one being asked. Written here the
-    /// moment a new one is, and read by the walk between entries — so asking
-    /// again *stops* the walk that is out there rather than leaving it to
-    /// finish a question nobody is asking any more. Dropping its answers by
-    /// generation (`Action::FilesNamed`) is the other half: it is what keeps
-    /// the list right in the moments between the ask and the stop.
-    finding: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl FsHandle {
@@ -275,25 +272,29 @@ impl FsHandle {
             generation,
         });
     }
+    /// `asked` is the shelf's own: it holds the generation that shelf is
+    /// waiting for, and the walk stops the moment it is not the one it was sent
+    /// with. One per search rather than one for the worker, because there is a
+    /// tab per search and two of them may be walking at once.
+    #[allow(clippy::too_many_arguments)]
     pub fn find_files(
         &self,
-        root: PathBuf,
+        roots: Vec<PathBuf>,
         query: String,
         mode: Match,
         case: bool,
+        ignore: Vec<String>,
         generation: u64,
+        asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
     ) {
-        // Before the request goes anywhere: the walk still running reads this
-        // between entries and stops on the next one.
-        self.finding
-            .store(generation, std::sync::atomic::Ordering::Relaxed);
         let _ = self.io.send(FsRequest::FindFiles {
-            root,
+            roots,
             query,
             mode,
             case,
+            ignore,
             generation,
-            asked: self.finding.clone(),
+            asked,
         });
     }
     /// Resolve the names pulled out from under the carets. One reply for the
@@ -383,11 +384,7 @@ pub fn spawn(actions: Sender<Action>) -> FsHandle {
         .name("fs-io".into())
         .spawn(move || run_io(io_rx, actions))
         .expect("spawn fs io worker");
-    FsHandle {
-        tree,
-        io,
-        finding: std::sync::Arc::default(),
-    }
+    FsHandle { tree, io }
 }
 
 /// Whether a watcher event means the file or directory actually changed.
@@ -992,10 +989,11 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     });
                 }
                 FsRequest::FindFiles {
-                    root,
+                    roots,
                     query,
                     mode,
                     case,
+                    ignore,
                     generation,
                     asked,
                 } => {
@@ -1004,7 +1002,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     // user's.
                     let actions = actions.clone();
                     std::thread::spawn(move || {
-                        find_files(&root, &query, mode, case, generation, &asked, actions)
+                        find_files(&roots, &query, mode, case, &ignore, generation, &asked, actions)
                     });
                 }
                 // Never sent down this channel: it rides the tree thread, which
@@ -1329,33 +1327,38 @@ fn search(root: &Path, query: &str, case_sensitive: bool, generation: u64, actio
     });
 }
 
-/// How many paths a find-files answer stops at.
+/// Which files under `roots` match, one path per answer.
 ///
-/// The tab under the shelf is a document, and a document of every path in a
-/// large repository is a long list nobody scrolls to the end of. The ceiling
-/// is said on the row — "2000+" — so a query that hit it reads as a query to
-/// narrow rather than as the whole answer.
-const MAX_PATHS: usize = 2000;
-
-/// Which files under `root` match, one path per answer.
+/// What is *matched* is the path relative to the root it was found under, and
+/// what comes back is the path in full. Two different jobs, on purpose: the
+/// folder somebody chose to search is not part of what they are searching for
+/// — a query of `src` must not match every file in the world because the
+/// project happens to live in `/home/me/src` — while a line in the answer is a
+/// file, and a file is where it is.
 ///
-/// What is *matched* is the path relative to `root` and what comes back is the
-/// path in full. Two different jobs, on purpose: the folder somebody chose to
-/// search is not part of what they are searching for — a query of `src` must
-/// not match every file in the world because the project happens to live in
-/// `/home/me/src` — while a line in the answer is a file, and a file is where
-/// it is. Directories are not offered: this answers "which file", and a folder
-/// is not one.
+/// Several roots because several rows in the sidebar can be picked, and one
+/// walk each rather than one walker over all of them: each entry's name is then
+/// relative to the root it came from without having to work out which that was.
+/// Directories are not offered: this answers "which file", and a folder is not
+/// one.
+///
+/// **Nothing is capped.** A count that stopped at a ceiling is a count that
+/// answers a different question from the one asked, and the answer is a
+/// document — the editor draws the lines that are on screen whether there are
+/// thirty of them or thirty thousand. What keeps a walk from being long is
+/// `find.json`, which is the user saying where not to look.
 ///
 /// Batched, and in walk order. Ranking the fuzzy hits would mean holding the
 /// whole answer to sort it, so the first line could not be read until the last
 /// file had been looked at; the walk arrives as it is found and the list is in
 /// the order the tree is laid out in, which is an order the user already knows.
+#[allow(clippy::too_many_arguments)]
 fn find_files(
-    root: &Path,
+    roots: &[PathBuf],
     query: &str,
     mode: Match,
     case: bool,
+    ignore: &[String],
     generation: u64,
     asked: &std::sync::atomic::AtomicU64,
     actions: Sender<Action>,
@@ -1370,48 +1373,58 @@ fn find_files(
                 generation,
                 paths: Vec::new(),
                 done: true,
-                truncated: false,
             });
             return;
         }
     };
-    let mut total = 0usize;
+    // One list, shared by the walker of each root — `filter_entry` wants
+    // something it can own, and `ignore` walks a directory on threads of its
+    // own.
+    let skip = std::sync::Arc::new(crate::user::find::Find {
+        find_named_patterns_ignore: ignore.to_vec(),
+    });
     let mut batch: Vec<String> = Vec::new();
-    let mut truncated = false;
 
-    for result in WalkBuilder::new(root).hidden(false).build() {
-        // Between entries, which is where a walk can be stopped without
-        // leaving a directory half read: the question has been asked again, so
-        // this answer is nobody's. Nothing is sent — the shelf is already
-        // showing the new generation and would drop it.
-        if asked.load(std::sync::atomic::Ordering::Relaxed) != generation {
-            return;
-        }
-        let Ok(entry) = result else { continue };
-        if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-            continue;
-        }
-        let path = entry.path();
-        if !matcher.matches(&path.strip_prefix(root).unwrap_or(path).to_string_lossy()) {
-            continue;
-        }
-        batch.push(path.to_string_lossy().into_owned());
-        total += 1;
-        if total >= MAX_PATHS {
-            truncated = true;
-            break;
-        }
-        if batch.len() >= 200
-            && actions
-                .send(Action::FilesNamed {
-                    generation,
-                    paths: std::mem::take(&mut batch),
-                    done: false,
-                    truncated: false,
-                })
-                .is_err()
-        {
-            return;
+    for root in roots {
+        // `filter_entry` prunes rather than filters: a folder refused here is
+        // not descended into at all, which is the whole point of naming
+        // `node_modules` — skipping its files one by one would still have read
+        // every directory in it.
+        let walk = WalkBuilder::new(root)
+            .hidden(false)
+            .filter_entry({
+                let skip = skip.clone();
+                move |entry| !skip.skips(&entry.file_name().to_string_lossy())
+            })
+            .build();
+        for result in walk {
+            // Between entries, which is where a walk can be stopped without
+            // leaving a directory half read: the question has been asked again,
+            // or called off. Nothing is sent — the shelf has moved on and would
+            // drop it.
+            if asked.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                return;
+            }
+            let Ok(entry) = result else { continue };
+            if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                continue;
+            }
+            let path = entry.path();
+            if !matcher.matches(&path.strip_prefix(root).unwrap_or(path).to_string_lossy()) {
+                continue;
+            }
+            batch.push(path.to_string_lossy().into_owned());
+            if batch.len() >= 200
+                && actions
+                    .send(Action::FilesNamed {
+                        generation,
+                        paths: std::mem::take(&mut batch),
+                        done: false,
+                    })
+                    .is_err()
+            {
+                return;
+            }
         }
     }
 
@@ -1419,7 +1432,6 @@ fn find_files(
         generation,
         paths: batch,
         done: true,
-        truncated,
     });
 }
 
@@ -1691,7 +1703,8 @@ mod tests {
         // Asking the question that is current: the answer comes back, in full
         // paths, and matched against what is *under* the root — the folder
         // being searched is not part of what is searched for.
-        find_files(&root, "rs", Match::Plain, false, 7, &AtomicU64::new(7), tx.clone());
+        let roots = [root.clone()];
+        find_files(&roots, "rs", Match::Plain, false, &[], 7, &AtomicU64::new(7), tx.clone());
         let mut found: Vec<String> = Vec::new();
         while let Ok(Action::FilesNamed { paths, done, .. }) = rx.try_recv() {
             found.extend(paths);
@@ -1705,8 +1718,30 @@ mod tests {
 
         // And one that has been superseded: not a word, not even the "done"
         // that would tell the shelf a walk had finished.
-        find_files(&root, "rs", Match::Plain, false, 7, &AtomicU64::new(8), tx);
+        find_files(&roots, "rs", Match::Plain, false, &[], 7, &AtomicU64::new(8), tx.clone());
         assert!(rx.try_recv().is_err(), "a superseded walk answered anyway");
+
+        // And a name the user said to walk past is walked past — the folder
+        // with it, so nothing inside is read either.
+        find_files(
+            &roots,
+            "rs",
+            Match::Plain,
+            false,
+            &["deep".to_string()],
+            9,
+            &AtomicU64::new(9),
+            tx,
+        );
+        let mut left: Vec<String> = Vec::new();
+        while let Ok(Action::FilesNamed { paths, done, .. }) = rx.try_recv() {
+            left.extend(paths);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert!(!left.iter().any(|p| p.contains("three.rs")), "{left:?}");
         let _ = delete::dir_all(&root);
     }
 

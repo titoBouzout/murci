@@ -77,18 +77,25 @@ pub struct Files {
     /// Whether the capitals in the query have to be the capitals in the path.
     /// Off by default: a name half remembered is remembered without them.
     pub case: bool,
-    /// The folder walked. `None` means the window's workspace, resolved at the
-    /// moment the search runs rather than remembered here: a shelf opened from
-    /// a right-clicked folder is about *that* folder for as long as it is up.
-    pub root: Option<std::path::PathBuf>,
-    /// Bumped per run, so answers from a query that has been superseded are
-    /// dropped rather than appended under the new one. Same reason
-    /// `SearchState` has one, and it is per shelf because the tab is.
+    /// The folders walked, in the order they were picked — several, because
+    /// several rows in the sidebar can be picked and "search these two" is one
+    /// question with one answer. Empty means the window's workspace, resolved
+    /// at the moment the search runs rather than remembered here.
+    pub roots: Vec<std::path::PathBuf>,
+    /// Bumped per run, and unique across the editor: answers carry it, and it
+    /// is what finds the tab an answer belongs to now that there is a tab per
+    /// search rather than one for all of them.
     pub generation: u64,
-    /// How many paths have arrived for this run, and whether the walk stopped
-    /// at the ceiling rather than at the end of the tree.
+    /// How many paths have arrived for this run.
     pub found: usize,
-    pub truncated: bool,
+    /// Which question the walk behind this shelf should still be answering.
+    ///
+    /// The one thing here shared with a worker, and it is a number: the walk
+    /// reads it between entries and stops the moment it is not the generation
+    /// it was sent with. That is what Stop does, and what asking again does —
+    /// dropping late answers by generation is the net underneath, for the
+    /// moments between the two.
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// How a query is matched against a path.
@@ -119,17 +126,6 @@ impl Match {
 
     /// In the order they are offered, which is the order they are drawn.
     pub const ALL: [Match; 3] = [Match::Plain, Match::Regex, Match::Fuzzy];
-}
-
-/// What a shelf is about, as a key: one shelf per subject, so asking again
-/// finds the tab that is already answering rather than opening a second one.
-#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
-pub enum Subject {
-    Job(Job),
-    /// One find-files tab, however many times it is asked for. A second would
-    /// be a second answer to the same question, and the reply from the worker
-    /// would have to pick between them.
-    Files,
 }
 
 /// Somewhere to type on the shelf.
@@ -246,16 +242,9 @@ pub struct Shelf {
 }
 
 impl Shelf {
-    /// What this shelf is about. One place that knows the mapping, so a reply
-    /// finds its shelf without every caller re-deriving it.
-    pub fn subject(&self) -> Subject {
-        match &self.kind {
-            Kind::Job { job, .. } => Subject::Job(*job),
-            Kind::Files(_) => Subject::Files,
-        }
-    }
-
-    /// The job this shelf is reporting on, when it is reporting on one.
+    /// The job this shelf is reporting on, when it is reporting on one. One
+    /// place that knows the mapping, so a reply finds its shelf without every
+    /// caller re-deriving it.
     pub fn job(&self) -> Option<Job> {
         match &self.kind {
             Kind::Job { job, .. } => Some(*job),

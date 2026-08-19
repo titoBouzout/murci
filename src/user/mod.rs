@@ -20,6 +20,7 @@
 //! from the UI thread — dispatch through the fs worker or a one-shot thread.
 
 pub mod colors;
+pub mod find;
 pub mod folders;
 pub mod git;
 pub mod jsonc;
@@ -106,6 +107,7 @@ const TEMPLATES: &[(&str, &str)] = &[
     (language_tool::LANGUAGE_TOOL, language_tool::DEFAULT_LANGUAGE_TOOL),
     (lsp::LSP, lsp::DEFAULT_LSP),
     (git::GIT, git::DEFAULT_GIT),
+    (find::FIND, find::DEFAULT_FIND),
     (KEYMAP, DEFAULT_KEYMAP),
     (MOUSEMAP, DEFAULT_MOUSEMAP),
     (KEYMAP_TREE, DEFAULT_KEYMAP_TREE),
@@ -438,6 +440,12 @@ pub fn git_settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join(git::GIT))
 }
 
+/// What a find-files walk leaves out. Watched and never written, like
+/// `git.json`.
+pub fn find_settings_path() -> Option<PathBuf> {
+    dir().map(|d| d.join(find::FIND))
+}
+
 /// The colours of the interface. Watched like the rest, and written back when
 /// the settings window picks one — see `colors::Colors::save`.
 pub fn colors_path() -> Option<PathBuf> {
@@ -496,6 +504,8 @@ pub enum UserFile {
     Lsp,
     /// `git.json`: the argv the Git menu runs.
     Git,
+    /// `find.json`: what a search walks past.
+    Find,
     /// `folders.json`: the workspaces on offer.
     Folders,
 }
@@ -544,6 +554,9 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     }
     if is(git_settings_path()) {
         return Some(UserFile::Git);
+    }
+    if is(find_settings_path()) {
+        return Some(UserFile::Find);
     }
     if folders::is_folders_file(path) {
         return Some(UserFile::Folders);
@@ -686,6 +699,7 @@ mod tests {
             (MOUSEMAP_TREE, Some(UserFile::Keymap)),
             (lsp::LSP, Some(UserFile::Lsp)),
             (git::GIT, Some(UserFile::Git)),
+            (find::FIND, Some(UserFile::Find)),
             (language_tool::LANGUAGE_TOOL, Some(UserFile::LanguageTool)),
             (language_tool::IGNORED_WORDS, Some(UserFile::LanguageTool)),
             ("menus/tab.json", Some(UserFile::Menus)),
