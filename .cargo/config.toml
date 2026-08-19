@@ -1,0 +1,25 @@
+# How much of the machine a build is allowed to take.
+#
+# Measured on this machine — 16 cores, 16 GB, ~5 GB of it already in use by
+# what the machine is actually for — a cold `cargo build --release` at cargo's
+# default of one job per core peaked at **6.6 GB of rustc processes at once**
+# and sat above 4 GB for a fifth of the run. That is the out-of-memory: not one
+# enormous compile, but sixteen dependency compiles standing on each other. The
+# largest single rustc in that run was 2.5 GB (this crate, under LTO), and no
+# split into more crates changes that arithmetic — it only adds more units to
+# run in parallel.
+#
+# Six jobs holds the concurrent peak near that single-process figure, which is
+# the floor for any build of this crate. Cold builds cost some wall time for
+# it; an incremental one, which is one or two crates, is not affected at all.
+# `cargo build -j16` overrides it for a machine with the memory to spare.
+[build]
+jobs = 6
+
+# The other memory spike is the link: GNU `ld` on a 25-30 MB binary with thin
+# LTO behind it. `mold` does the same job in a fraction of the memory and time.
+# It is not installed here (`dnf install mold` on Fedora); uncomment once it is,
+# and note that changing rustflags rebuilds everything once.
+#
+# [target.x86_64-unknown-linux-gnu]
+# rustflags = ["-C", "link-arg=-fuse-ld=mold"]

@@ -15,6 +15,25 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# The debug profile is a *check* profile: `make check` and the tests run under
+# it and nobody runs the binary it produces — the editor the user runs is the
+# release build `make install` puts in place. So it pays for line numbers in a
+# backtrace and nothing else.
+#
+# Full debuginfo for this crate and all 300-odd dependencies is what made
+# `target/debug` 63 GB, and it is carried through codegen and then copied again
+# by the linker, which is memory and time spent on symbols nothing reads.
+# `line-tables-only` keeps a panic pointing at file and line; dependencies get
+# nothing, since a backtrace through `egui` is not what a failure here is
+# about. `unpacked` leaves what is left in the object files instead of copying
+# it into the binary.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+[profile.dev.package."*"]
+debug = 0
+
 [dependencies]
 crossbeam-channel = "0.5.16"
 # `glow` — OpenGL — rather than eframe's default renderer, which is `wgpu`,

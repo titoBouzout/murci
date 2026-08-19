@@ -41,8 +41,17 @@ build:
 run: build
 	$(TARGET) .
 
+# Clippy alone, because clippy *is* a build: it type-checks and lints every
+# target — the binary, the tests, the build script. Running `cargo build` first
+# compiled the whole crate a second time under a different fingerprint, for a
+# debug binary nobody runs (the editor the user runs is the release build
+# `make install` puts in place), and doubled what a check costs in time and in
+# memory.
+#
+# Its diagnostics go to stderr, so they are no longer thrown away: a warning is
+# the thing this target exists to show (workflow rule 4).
 check:
-	$(CARGO) build && $(CARGO) clippy --all-targets 2>/dev/null || true
+	$(CARGO) clippy --all-targets
 	@$(MAKE) --no-print-directory syntax-if-touched
 
 # Cut, copy and paste against the *real* clipboard: what a file manager puts

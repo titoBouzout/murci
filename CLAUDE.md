@@ -400,8 +400,10 @@ what is active, so the same name works from a chord and from a right-click.
    to split them out. Don't leave work uncommitted at the end of a task.
 3. **Change the template, say what changed, and stop** — see the eleventh rule.
    `<install>/user/` is not ours to write.
-4. Build must be clean — no warnings introduced. `make check` runs a debug build
-   plus clippy.
+4. Build must be clean — no warnings introduced. `make check` runs clippy over
+   every target, which type-checks the binary, the tests and the build script;
+   it does not link a debug binary, because nobody runs one — what the user
+   runs is the release build `make install` puts in place.
    **Neither `make check` nor `cargo test` may touch the clipboard.** The
    clipboard is the user's, they are using it, and a test run is not a reason
    to throw away what they copied. Every test that takes it is `#[ignore]`d and
@@ -796,7 +798,7 @@ the gate that does, which is what workflow rule 4 already asks for.
 ```sh
 make            # release build
 make run        # build, then open this folder in the editor
-make check      # debug build + clippy, and the syntax tests if you have
+make check      # clippy over every target, and the syntax tests if you have
                 # touched anything they are about
 make syntax-tests   # the syntax tests, which `cargo test` no longer runs
 make bench      # what a line of colouring costs, in microseconds
