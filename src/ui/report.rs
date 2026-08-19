@@ -131,7 +131,8 @@ pub fn show(
                     if measuring {
                         ui.set_opacity(0.0);
                     }
-                    first_button = rows(state, ui, view, at, correction, &mut actions);
+                    first_button =
+                        rows(state, ui, view, at, correction, &report.scopes, &mut actions);
                 });
         })
         .response;
@@ -160,12 +161,24 @@ pub fn show(
     // A click anywhere else is the user going back to what they were doing.
     // Not a press *inside* it — the buttons are in there — and not the click
     // that opened it, which egui reports on the frame the area first exists.
+    //
+    // "Inside" includes the scope menu, which hangs *outside* the box by the
+    // nature of a menu: a press on one of its rows, on its scroll bar or on
+    // the air between two of them is a press inside this report as far as the
+    // user is concerned, and taking the box down under it would take the menu
+    // with it. Its rect comes from the same area the menu was just drawn in,
+    // this frame, under the id it is given below.
+    let at_pointer = ui
+        .ctx()
+        .pointer_interact_pos()
+        .unwrap_or(Pos2::new(f32::MIN, f32::MIN));
+    let in_menu = ui
+        .ctx()
+        .memory(|m| m.area_rect(scopes_menu_id(view, at)))
+        .is_some_and(|rect| rect.contains(at_pointer));
     let clicked_out = ui.ctx().input(|i| i.pointer.any_pressed())
-        && !response.rect.contains(
-            ui.ctx()
-                .pointer_interact_pos()
-                .unwrap_or(Pos2::new(f32::MIN, f32::MIN)),
-        );
+        && !response.rect.contains(at_pointer)
+        && !in_menu;
     if clicked_out {
         actions.push(Action::CloseReport);
     }
@@ -182,6 +195,7 @@ fn rows(
     view: crate::state::tab::TabId,
     at: usize,
     correction: &Correction,
+    scopes: &[String],
     actions: &mut Vec<Action>,
 ) -> Option<Rect> {
     let theme = state.theme();
@@ -235,16 +249,23 @@ fn rows(
     // to wrap, so the widths of the captions are what decides it and not the
     // font the reader happens to be using.
     ui.horizontal(|ui| {
-        if button(ui, DISABLE[0], state).clicked() {
+        let rule = button(ui, DISABLE[0], state);
+        // Which rule, by the id that goes into `disabled_rules`. It is on the
+        // row above as well, in among the category — but that row is what the
+        // complaint *is*, and this is what the button is about to write down,
+        // so it is said again where the hand is: a button that silences
+        // something the user has to go and read off another line is a button
+        // pressed by guess.
+        crate::ui::tooltip::on(state, &rule, disabling(correction));
+        if rule.clicked() {
             actions.push(Action::IgnoreRule { view, at });
         }
         // Said in words, because "scope" is the one of the three that does not
         // say what it is about: the word and the rule are on screen above, the
-        // kind of text is not. Not *named* — the name is the innermost scope
-        // at this character, which is a question for the colourer and is asked
-        // on the click; the status line says what was written the moment it is
-        // written, and `language-tool.json` is where it comes back out. What
-        // the tooltip owes the user before the click is the width of it: this
+        // kind of text is not. So it does not write anything by itself — it
+        // opens the stack at that character and lets the user say *which* of
+        // it they mean, from the whole of it down to one term. What the
+        // tooltip owes them before the click is the width of the answer: this
         // is text of this kind anywhere, not this word and not this file.
         let scope = button(ui, DISABLE[1], state);
         crate::ui::tooltip::on(
@@ -252,9 +273,7 @@ fn rows(
             &scope,
             "stop checking text of this kind, in this file and every other",
         );
-        if scope.clicked() {
-            actions.push(Action::SkipScope { view, at });
-        }
+        scopes_menu(state, &scope, view, at, scopes, actions);
         // And the widest of all: not this file, ever. Beside the others
         // because it is the same question — "stop telling me about this" —
         // asked about the thing the user is actually looking at.
@@ -417,6 +436,119 @@ pub const DISABLE: [&str; 3] = ["Disable Rule", "Disable Scope", "Disable File"]
 /// suggestions instead.
 pub const IGNORE: &str = "Ignore";
 
+/// What "Disable Rule" is about to write down, for the tooltip on it. The id
+/// is what goes into `disabled_rules` and what has to be deleted from it to
+/// hear from the rule again, so it is the whole of what the tooltip has to
+/// say; a server that named no rule gets a sentence saying so rather than a
+/// button that promises something it cannot do.
+fn disabling(correction: &Correction) -> String {
+    match correction.rule.trim().is_empty() {
+        false => format!(
+            "never run {} again, in this file and every other",
+            correction.rule.trim()
+        ),
+        true => "the server did not say which rule this was".to_string(),
+    }
+}
+
+/// The area the scope menu is drawn in. Named here because two places need it:
+/// the menu itself, and the click that would otherwise close the report out
+/// from under it.
+fn scopes_menu_id(view: crate::state::tab::TabId, at: usize) -> egui::Id {
+    egui::Id::new(("report_scopes", view, at))
+}
+
+/// "Disable Scope", which asks *which* scope.
+///
+/// The stack at that character is several answers at once — `source.js`,
+/// `meta.import.js`, `comment.line.double-slash.js` — and they are not the
+/// same size: one silences every comment in every JavaScript file, another
+/// only the text inside an import. The button used to pick for the user
+/// ([`crate::syntax::sublime::prose_skip_term`]), which is a good guess and
+/// still the second row here, but a guess written into their settings without
+/// being shown to them. So the terms are on screen and the click is theirs.
+///
+/// In order of how much they silence, narrowest first:
+///
+/// - **the whole stack**, as a descendant selector — exactly this kind of text
+///   in exactly this place, and nothing else;
+/// - **the kind of text, without the language it happened to be in** — a doc
+///   comment is a doc comment in C too;
+/// - **one term of the stack**, innermost first, out to the file's own scope,
+///   which is the whole language.
+///
+/// A term already in `skip_scopes` is a row that says so and does nothing:
+/// adding it twice is not an answer, and a tick you can press is a promise of
+/// an "off" that is not on offer here — `language-tool.json` is where one
+/// comes back out.
+fn scopes_menu(
+    state: &AppState,
+    button: &egui::Response,
+    view: crate::state::tab::TabId,
+    at: usize,
+    scopes: &[String],
+    actions: &mut Vec<Action>,
+) {
+    let mut picked: Option<String> = None;
+    egui::Popup::menu(button)
+        .id(scopes_menu_id(view, at))
+        .show(|ui| {
+            crate::ui::menu::scrolled(state, ui, |ui| {
+                // The colourer is asked when the box opens, so by the time a
+                // hand has reached this button the answer is nearly always
+                // here. Nearly: say what is missing rather than draw an empty
+                // menu, and the next click has it.
+                if scopes.is_empty() {
+                    crate::ui::menu::note(state, ui, "asking what this text is…");
+                    return;
+                }
+                for (index, term) in choices(scopes).into_iter().enumerate() {
+                    // The whole stack stands apart from the terms it is made
+                    // of: it is one answer about this exact place, and they
+                    // are answers about a kind of text wherever it turns up.
+                    if index == 1 {
+                        ui.separator();
+                    }
+                    if state.language_tool.skips_scope(&term) {
+                        crate::ui::menu::note(state, ui, &format!("{term} — already skipped"));
+                        continue;
+                    }
+                    if crate::ui::menu::item(state, ui, crate::ui::menu::Mark::None, &term).clicked()
+                    {
+                        ui.close();
+                        picked = Some(term);
+                    }
+                }
+            });
+        });
+    if let Some(term) = picked {
+        actions.push(Action::SkipScopeTerm { term });
+    }
+}
+
+/// The terms the menu offers, in the order it offers them, each once.
+///
+/// Built from the stack as it was read, so what is on screen is what is
+/// written down. The stack is outermost first, and this reads it the other way
+/// — the innermost scope is what the word actually *is*, and the file's own
+/// scope, which silences the language, is the last thing anybody wants.
+fn choices(scopes: &[String]) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    let mut add = |term: String| {
+        if !term.trim().is_empty() && !terms.contains(&term) {
+            terms.push(term);
+        }
+    };
+    add(scopes.join(" "));
+    if let Some(kind) = crate::syntax::sublime::prose_skip_term(scopes) {
+        add(kind.to_string());
+    }
+    for scope in scopes.iter().rev() {
+        add(scope.clone());
+    }
+    terms
+}
+
 /// How wide the box wants to be inside its frame: the widest row in it.
 ///
 /// Every row is measured, not just the buttons, because the box is sized to
@@ -498,4 +630,35 @@ fn answer(
         true => button.fill(state.theme().accent.gamma_multiply(0.55)),
         false => button,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choices;
+
+    /// What "Disable Scope" offers, in the order it offers it: the whole
+    /// place first, then the kind of text with the language taken off, then
+    /// the terms the stack is made of from the inside out — each of them once,
+    /// however many ways it could be arrived at.
+    #[test]
+    fn the_menu_offers_the_stack_narrowest_first() {
+        let stack: Vec<String> = ["source.js.embedded.html", "meta.import.js", "comment.line.double-slash.js"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            choices(&stack),
+            vec![
+                "source.js.embedded.html meta.import.js comment.line.double-slash.js",
+                "comment.line.double-slash",
+                "comment.line.double-slash.js",
+                "meta.import.js",
+                "source.js.embedded.html",
+            ]
+        );
+
+        // A stack of one is one answer: the whole of it and the term are the
+        // same string, and a menu does not offer the same thing twice.
+        assert_eq!(choices(&["text.plain".to_string()]), vec!["text.plain"]);
+    }
 }

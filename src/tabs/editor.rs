@@ -1680,7 +1680,7 @@ fn draw(
     // view underneath stops being hovered — which would mean a report opened
     // under the cursor leaves the wheel doing nothing at all. It scrolls the
     // text instead, and the scroll takes the report with it.
-    let (_, over_report) = report_here(state, ui, tab);
+    let over_report = report_here(state, ui, tab);
     if response.hovered() || over_report {
         // The wheel events themselves, not egui's smoothed delta: smoothing
         // spreads one notch over several frames and leaves the view parked on
@@ -2335,13 +2335,13 @@ fn draw(
         actions.extend(crate::ui::completion::show(state, ui, tab, anchor, row_h));
     }
 
-    if let Some(report) = state.win().report.filter(|r| r.view == tab) {
+    if let Some(report) = state.win().report.as_ref().filter(|r| r.view == tab) {
         if let Some(correction) = doc.correction_at(report.at) {
             let caret = layout
                 .caret(&m, report.at.min(doc.len_chars()))
                 .map(|(index, x)| (x, top + index as f32 * row_h - frac * row_h));
             let anchor = crate::ui::popup::anchor_at(rect, gutter_w, caret, row_h);
-            actions.extend(crate::ui::report::show(state, ui, &report, correction, anchor));
+            actions.extend(crate::ui::report::show(state, ui, report, correction, anchor));
         }
     }
     actions.extend(clicked_mark);
@@ -2497,27 +2497,25 @@ struct Rest {
     asked: Option<(usize, usize)>,
 }
 
-/// The report this view is showing, and whether the pointer is inside it.
+/// Whether the pointer is inside the report this view is showing.
 ///
 /// Its rect is last frame's, out of egui's memory, which is what it is for a
 /// popup too: the box is drawn after the view it hangs off, so this frame's
 /// rect does not exist yet, and one frame late is right — it keeps the box
 /// from being dismissed by the pointer moving *onto* it.
-fn report_here(
-    state: &crate::state::AppState,
-    ui: &egui::Ui,
-    tab: TabId,
-) -> (Option<crate::state::popup::Report>, bool) {
-    let report = state.win().report.filter(|r| r.view == tab);
-    let inside = report
+fn report_here(state: &crate::state::AppState, ui: &egui::Ui, tab: TabId) -> bool {
+    state
+        .win()
+        .report
+        .as_ref()
+        .filter(|r| r.view == tab)
         .and_then(|r| {
             ui.ctx()
                 .memory(|mem| mem.area_rect(egui::Id::new(("report", r.view, r.at))))
         })
         .zip(ui.ctx().pointer_latest_pos())
         .map(|(rect, pos)| rect.contains(pos))
-        .unwrap_or(false);
-    (report, inside)
+        .unwrap_or(false)
 }
 
 /// When the pointer stopped being over the thing a transient popup answers
@@ -2580,7 +2578,7 @@ fn hover_watch(
     // a box floating over the text is a layer above, and asking the server
     // about the word underneath it while somebody is reading a complaint
     // about that word would put a second box over the first.
-    let (_, over_report) = report_here(state, ui, tab);
+    let over_report = report_here(state, ui, tab);
 
     // Is the pointer inside what this view already opened? Its rect is last
     // frame's — a popup is drawn after the view it hangs off — and one frame

@@ -4240,6 +4240,9 @@ impl AppState {
                 crate::state::action::ScopeAsk::SkipProse => {
                     self.skip_prose_scope(doc, version, &scopes, w)
                 }
+                crate::state::action::ScopeAsk::ProseScopes => {
+                    self.hold_scopes(doc, version, view, at, scopes)
+                }
             },
             Action::Diagnostics { path, version, items } => {
                 if let Some(id) = self.doc_by_path(&path) {
@@ -4271,8 +4274,18 @@ impl AppState {
                     if let Some(window) = self.window_of_view(view) {
                         self.window = window;
                     }
-                    self.win_mut().report =
-                        Some(crate::state::popup::Report { view, at, pointer });
+                    self.win_mut().report = Some(crate::state::popup::Report {
+                        view,
+                        at,
+                        scopes: Vec::new(),
+                        pointer,
+                    });
+                    // And what the word is standing inside of, asked now
+                    // rather than on the click: "Disable Scope" offers the
+                    // terms by name, and a menu is filled on the frame the
+                    // click opens it. One request per box opened — never one
+                    // per mark on screen.
+                    self.ask_scope(view, Some(at), crate::state::action::ScopeAsk::ProseScopes, w);
                 }
             }
             Action::CloseReport => self.win_mut().report = None,
@@ -4360,6 +4373,19 @@ impl AppState {
             Action::SkipScope { view, at } => {
                 self.win_mut().report = None;
                 self.ask_scope(view, Some(at), crate::state::action::ScopeAsk::SkipProse, w);
+            }
+            // The same answer, said by the user instead of worked out for
+            // them: a term they read in the menu and chose. Nothing to check
+            // it against and nothing to wait for — the stack it came out of
+            // was drawn on screen, and what is being written down is what was
+            // clicked.
+            Action::SkipScopeTerm { term } => {
+                self.win_mut().report = None;
+                let mut config = (*self.language_tool).clone();
+                config.skip_scope(&term);
+                self.set_language_tool(config, w);
+                self.save_language_tool(w);
+                self.set_status(format!("not checking {term}"));
             }
             Action::LspStatusChanged { language, status } => {
                 self.lsp.insert(language, status);
@@ -8532,7 +8558,7 @@ impl AppState {
     /// wherever the text under it moves.
     fn close_report_of(&mut self, tab: TabId) {
         for window in self.windows.iter_mut() {
-            if window.report.is_some_and(|r| r.view == tab) {
+            if window.report.as_ref().is_some_and(|r| r.view == tab) {
                 window.report = None;
             }
         }
@@ -8545,6 +8571,7 @@ impl AppState {
         for window in self.windows.iter_mut() {
             if window
                 .report
+                .as_ref()
                 .is_some_and(|r| views.get(&r.view).is_some_and(|v| v.doc == doc))
             {
                 window.report = None;
@@ -10514,6 +10541,26 @@ impl AppState {
         self.set_status(format!("not checking {scope}"));
     }
 
+    /// The third answer: hand the stack to the report that asked for it, which
+    /// is what its "Disable Scope" menu is built from.
+    ///
+    /// Only the report that is still about that character in that view gets it
+    /// — the box may have been answered, dismissed or replaced by another in
+    /// the frames the colourer took — and only while the document is the one
+    /// the stack was read from, per every other derived thing here.
+    fn hold_scopes(&mut self, doc: DocId, version: u64, view: TabId, at: usize, scopes: Vec<String>) {
+        if self.docs.get(doc).is_none_or(|d| d.version != version) {
+            return;
+        }
+        for window in self.windows.iter_mut() {
+            if let Some(report) = window.report.as_mut().filter(|r| r.view == view && r.at == at)
+            {
+                report.scopes = scopes;
+                return;
+            }
+        }
+    }
+
     /// The answer, in a popup at the character it was asked about — innermost
     /// scope last, the order a `.sublime-syntax` writes them in and the order a
     /// colour scheme's selectors are read in.
@@ -11503,7 +11550,7 @@ impl AppState {
         // A report points into a view. The view going means the report is
         // about nothing, in whichever window was showing it.
         for window in self.windows.iter_mut() {
-            if window.report.is_some_and(|r| r.view == id) {
+            if window.report.as_ref().is_some_and(|r| r.view == id) {
                 window.report = None;
             }
             // And so does a list of what could be typed into it. It draws
@@ -21439,7 +21486,7 @@ mod tests {
             }],
         );
         state.apply(ask(4), &w);
-        assert_eq!(state.win().report.map(|r| r.at), Some(4));
+        assert_eq!(state.win().report.as_ref().map(|r| r.at), Some(4));
 
         // Escape is `close_popup`, and the report is the innermost thing up.
         let close = Command::ClosePopup { all: false }
@@ -21969,6 +22016,65 @@ mod tests {
         assert_eq!(
             left.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
             ["fn"],
+        );
+    }
+
+    /// The stack the colourer answers with is held by the report that asked
+    /// for it, and the term the user picks out of it is the term written into
+    /// `skip_scopes` — not one worked out from the stack behind their back.
+    #[test]
+    fn the_scope_menu_writes_the_term_that_was_picked() {
+        let (mut state, w, tab) = with_a_file();
+        let doc = state.views[&tab].doc;
+        let version = state.docs[doc].version;
+        state.docs[doc].corrections.accept(
+            version,
+            vec![crate::state::document::Correction {
+                line: 0,
+                start_u16: 3,
+                end_u16: 7,
+                end_line: 0,
+                message: String::new(),
+                short: String::new(),
+                replacements: Vec::new(),
+                rule: "MORFOLOGIK_RULE_EN_US".into(),
+                category: "TYPOS".into(),
+                misspelling: true,
+                text: "main".into(),
+                language: "en-US".into(),
+            }],
+        );
+        state.apply(Action::ShowReport { view: tab, at: 4, pointer: None }, &w);
+        assert!(state.win().report.is_some(), "a report about a mark");
+
+        // What the colourer would answer, which the report holds so its menu
+        // can be filled on the frame the click opens it.
+        state.apply(
+            Action::ScopeAt {
+                doc,
+                version,
+                view: tab,
+                at: 4,
+                syntax: None,
+                scopes: vec!["source.rust".into(), "comment.line.documentation.rust".into()],
+                ask: crate::state::action::ScopeAsk::ProseScopes,
+            },
+            &w,
+        );
+        assert_eq!(
+            state.win().report.as_ref().map(|r| r.scopes.len()),
+            Some(2),
+            "the stack is with the report that asked",
+        );
+
+        state.apply(
+            Action::SkipScopeTerm { term: "comment.line.documentation".into() },
+            &w,
+        );
+        assert!(state.win().report.is_none(), "answered, so the box goes");
+        assert!(
+            state.language_tool.skips_scope("comment.line.documentation"),
+            "the term that was clicked, written as it was read",
         );
     }
 

@@ -63,10 +63,21 @@ pub struct Popup {
 /// coming to *rest* on a mark too, and then it had to take itself away again
 /// when the pointer wandered off; a box of buttons that appears because you
 /// paused while reading is one that has to be dodged.
-#[derive(Copy, Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Report {
     pub view: TabId,
     pub at: usize,
+    /// What the colourer says that character is standing inside of, outermost
+    /// first — empty until it answers, which is a request sent when the box
+    /// opens and an answer a frame or two later.
+    ///
+    /// Held rather than asked for on the click, which is the one thing a scope
+    /// stack must not normally be: a stack describes the text as it was. It is
+    /// safe here because an edit under the box takes the box down with it, so
+    /// the stack cannot outlive the word it is about — and it has to be here,
+    /// because "Disable Scope" offers the terms *by name* and a menu cannot be
+    /// filled a frame after the click that opened it.
+    pub scopes: Vec<String>,
     /// Where the pointer was when it opened, in screen points.
     ///
     /// The box is placed *around* this: the first suggestion ends up centred

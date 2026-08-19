@@ -56,6 +56,12 @@ pub enum ScopeAsk {
     /// the report opened — the stack describes the text as it was, and text
     /// typed over since is text this answer says nothing about.
     SkipProse,
+    /// Hand the stack to the report that is open on that word, so its "Disable
+    /// Scope" button can offer the terms it is made of by name. Asked when the
+    /// report opens, which is the one case where holding the stack is safe:
+    /// an edit under the box takes the box down (`close_report_of_doc`), so a
+    /// held stack cannot outlive the text it describes.
+    ProseScopes,
 }
 
 /// A clipboard operation to ask the backend for.
@@ -889,6 +895,12 @@ pub enum Action {
     /// Stop checking this kind of text — the scope the correction was found
     /// in, added to `skip_scopes`.
     SkipScope { view: TabId, at: usize },
+    /// The same, for a term the user picked out of the stack by name in the
+    /// report's "Disable Scope" menu. No `Command` for it, for the reason
+    /// `ApplyCorrection` has none: the term is not a name anybody could bind a
+    /// key to — it is one row of a list built from the text under the pointer,
+    /// and it exists only while that list is on screen.
+    SkipScopeTerm { term: String },
     // ---- git ---------------------------------------------------------------
     /// Do something to the repositories the selection touches. `confirmed`
     /// marks the second arrival of one that asks first — the dialog's button
