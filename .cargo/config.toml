@@ -17,9 +17,13 @@
 jobs = 6
 
 # The other memory spike is the link: GNU `ld` on a 25-30 MB binary with thin
-# LTO behind it. `mold` does the same job in a fraction of the memory and time.
-# It is not installed here (`dnf install mold` on Fedora); uncomment once it is,
-# and note that changing rustflags rebuilds everything once.
+# LTO behind it, single-threaded and holding the whole thing at once. `mold` is
+# the same link done in parallel and in a fraction of the memory, and it is a
+# drop-in — the only thing said to rustc is which linker to hand the objects
+# to.
 #
-# [target.x86_64-unknown-linux-gnu]
-# rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+# It has to be installed on the machine (`dnf install mold` on Fedora); a build
+# fails outright if it is missing, which is the honest failure — silently
+# falling back would mean the memory figures here stop being true.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
