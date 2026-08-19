@@ -43,14 +43,50 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
     let view_h = (shown as f32 * pitch - ui.spacing().item_spacing.y).max(0.0);
     let content_h = (session.shown.len() as f32 * pitch - ui.spacing().item_spacing.y).max(0.0);
 
-    // How wide the box wants to be: the widest of the rows that can be seen,
-    // never of the rows there are. Which rows those are is the *pick*, not the
-    // scroll offset — the offset is last frame's and would make the width a
-    // frame late, while the pick is what the keyboard just moved.
-    let first = session
-        .selected
-        .saturating_sub(shown.saturating_sub(1))
-        .min(session.shown.len().saturating_sub(shown));
+    // The mark of what kind of thing a row is costs a column; a list read as a
+    // list of words does without it and starts the names at the edge.
+    let icons = state.settings().completion_icons;
+    let icon_w = match icons {
+        true => m.completion_icon_width + 4.0,
+        false => 0.0,
+    };
+    let gap = m.item_spacing * 2.0;
+
+    // Where the list is scrolled to, decided here rather than inside the
+    // scroll area, because the width and the two columns are measured over the
+    // rows that offset shows. The pick leads on the frame it moved — it is
+    // what the keyboard just did, while the stored offset is last frame's —
+    // and the wheel leads on every other frame, so scrolling to a name wider
+    // than the box widens the box instead of painting the name past its edge.
+    let base = Id::new(("completion", state.win().id.0));
+    let at = base.with("scroll");
+    let drawn_for = base.with("pick");
+    let pick = (session.selected, session.shown.len());
+    let moved = ui.ctx().data(|d| d.get_temp::<(usize, usize)>(drawn_for)) != Some(pick);
+    let max_off = (content_h - view_h).max(0.0);
+    let stored = ui.ctx().data(|d| d.get_temp::<f32>(at)).unwrap_or(0.0);
+    let offset = match moved {
+        true => {
+            let mut offset = stored;
+            let top = session.selected as f32 * pitch;
+            if top < offset {
+                offset = top;
+            } else if top + row_height > offset + view_h {
+                offset = top + row_height - view_h;
+            }
+            offset
+        }
+        false => stored,
+    }
+    .clamp(0.0, max_off);
+    // Everything the box shows, the partly visible row at either end included.
+    let first = (offset / pitch).floor().max(0.0) as usize;
+    let last = (((offset + view_h) / pitch).ceil() as usize + 1).min(session.shown.len());
+
+    // How wide the box wants to be, and where its second column starts: the
+    // widest name and the widest detail of the rows that can be seen, never of
+    // the rows there are. One column for each, so the details line up with one
+    // another instead of each starting wherever its own name ended.
     let measure = |text: &str, font: &egui::FontId| {
         ui.ctx().fonts_mut(|f| {
             text.chars()
@@ -58,19 +94,32 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                 .sum::<f32>()
         })
     };
-    let mut widest: f32 = 0.0;
-    for index in session.shown.iter().skip(first).take(shown) {
+    let mut label_w: f32 = 0.0;
+    let mut detail_w: f32 = 0.0;
+    for index in session.shown.iter().take(last).skip(first) {
         let Some(item) = session.items.get(*index as usize) else {
             continue;
         };
-        let mut width = measure(&item.label, &font);
+        label_w = label_w.max(measure(&item.label, &font));
         if !item.detail.is_empty() {
-            width += m.item_spacing * 2.0 + measure(&item.detail, &mono);
+            detail_w = detail_w.max(measure(&item.detail, &mono));
         }
-        widest = widest.max(width);
     }
-    let width = (widest + m.completion_icon_width + 4.0 + m.completion_padding.horizontal() * 2.0)
-        .clamp(m.completion_icon_width * 4.0, m.completion_max_width);
+    let inner = m.completion_padding.horizontal() * 2.0;
+    let wanted = icon_w + label_w + if detail_w > 0.0 { gap + detail_w } else { 0.0 };
+    let width =
+        (wanted + inner).clamp(m.completion_icon_width * 4.0, m.completion_max_width);
+    // What the two columns get when the box hit its ceiling: the name first —
+    // it is what is being typed towards — and the detail keeps at most a third
+    // of the room, cut with an ellipsis like the name.
+    let room = (width - inner - icon_w).max(0.0);
+    let label_col = match detail_w > 0.0 {
+        true if label_w + gap + detail_w > room => {
+            (room - gap - detail_w.min(room * 0.35)).max(0.0)
+        }
+        true => label_w,
+        false => room,
+    };
 
     // Where it stands. Under the word by default, and above it when the word
     // is near the bottom of the screen — the list must never cover the line
@@ -89,7 +138,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
         .min(screen.right() - width - m.popup_margin)
         .max(screen.left() + m.popup_margin);
 
-    egui::Area::new(Id::new(("completion", state.win().id.0)))
+    egui::Area::new(base)
         .order(Order::Foreground)
         .fixed_pos(Pos2::new(x, y))
         .constrain_to(screen)
@@ -109,8 +158,6 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                     ui.set_min_width(width);
                     ui.set_max_width(width);
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    let at = ui.id().with("completion_scroll");
-                    let drawn_for = ui.id().with("completion_pick");
                     let mut area = egui::ScrollArea::vertical()
                         .id_salt("completion_rows")
                         .max_height(view_h)
@@ -121,24 +168,12 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                         // ever.
                         .min_scrolled_height(view_h)
                         .auto_shrink([false, false]);
-                    // The pick leads, and drags the viewport the shortest way
-                    // that shows it — but only on the frame it moved, so the
-                    // wheel is free to look elsewhere without being yanked
-                    // back. The list it is a position in counts too: a list
-                    // that was replaced by a shorter one is scrolled to a row
-                    // that has moved.
-                    let pick = (session.selected, session.shown.len());
-                    if ui.data(|d| d.get_temp::<(usize, usize)>(drawn_for)) != Some(pick) {
-                        let mut offset = ui.data(|d| d.get_temp::<f32>(at)).unwrap_or(0.0);
-                        let top = session.selected as f32 * pitch;
-                        if top < offset {
-                            offset = top;
-                        } else if top + row_height > offset + view_h {
-                            offset = top + row_height - view_h;
-                        }
-                        area = area.vertical_scroll_offset(
-                            offset.clamp(0.0, (content_h - view_h).max(0.0)),
-                        );
+                    // The pick drags the viewport the shortest way that shows
+                    // it — but only on the frame it moved, so the wheel is
+                    // free to look elsewhere without being yanked back. Where
+                    // that is was worked out above, with the columns.
+                    if moved {
+                        area = area.vertical_scroll_offset(offset);
                     }
                     let out = area.show_rows(ui, row_height, session.shown.len(), |ui, rows| {
                         for row in rows.clone() {
@@ -164,25 +199,34 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                             // colour that kind is drawn in the file it came
                             // from — so the list reads the way the code does,
                             // and picking another scheme moves both.
-                            let (glyph, scope) = crate::ui::icon::completion(item.kind);
                             let left = rect.left_center() + Vec2::new(m.completion_padding.left, 0.0);
-                            if !glyph.is_empty() {
-                                ui.painter().text(
-                                    left + Vec2::new(m.completion_icon_width * 0.5, 0.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    glyph,
-                                    egui::FontId::proportional(m.icon_size),
-                                    state.syntax().of_named(scope).unwrap_or(theme.text),
-                                );
+                            if icons {
+                                let (glyph, scope) = crate::ui::icon::completion(item.kind);
+                                if !glyph.is_empty() {
+                                    ui.painter().text(
+                                        left + Vec2::new(m.completion_icon_width * 0.5, 0.0),
+                                        egui::Align2::CENTER_CENTER,
+                                        glyph,
+                                        egui::FontId::proportional(m.icon_size),
+                                        state.syntax().of_named(scope).unwrap_or(theme.text),
+                                    );
+                                }
                             }
                             let text = match picked {
                                 true => theme.text,
                                 false => theme.text_dim,
                             };
-                            let name = egui::Align2::LEFT_CENTER.anchor_size(
-                                left + Vec2::new(m.completion_icon_width + 4.0, 0.0),
-                                Vec2::ZERO,
-                            );
+                            let name_x = left.x + icon_w;
+                            let detail_x = name_x + label_col + gap;
+                            let right = rect.right() - m.completion_padding.right;
+                            // A name is one word, so it is cut with an
+                            // ellipsis rather than wrapped — and cut at its
+                            // column, not at the edge of the box, so the
+                            // details after them all start in the same place.
+                            let room = match item.detail.is_empty() {
+                                true => (right - name_x).max(0.0),
+                                false => label_col,
+                            };
                             // Struck through where the server says the thing
                             // exists but should not be used: it is still worth
                             // offering — it is what the code being read calls
@@ -192,6 +236,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                                 font.clone(),
                                 text,
                             );
+                            cut(&mut job, room);
                             if item.deprecated {
                                 for section in &mut job.sections {
                                     section.format.strikethrough =
@@ -199,47 +244,53 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                                 }
                             }
                             let galley = ui.painter().layout_job(job);
-                            let end = name.min.x + galley.size().x;
                             ui.painter().galley(
-                                Pos2::new(name.min.x, rect.center().y - galley.size().y * 0.5),
+                                Pos2::new(name_x, rect.center().y - galley.size().y * 0.5),
                                 galley,
                                 text,
                             );
                             // The server's one line about it — a signature, a
-                            // type — after the name, dim, and cut off at the
-                            // edge of the box rather than pushing the name
+                            // type — in its own column, dim, and cut off at
+                            // the edge of the box rather than pushing the name
                             // out. In the monospace face because it is code.
-                            if !item.detail.is_empty() {
-                                let room = rect.right() - m.completion_padding.right - end;
-                                if room > m.completion_icon_width {
-                                    let detail = ui.ctx().fonts_mut(|f| {
-                                        f.layout(
-                                            item.detail.clone(),
-                                            mono.clone(),
-                                            theme.text_dim,
-                                            room - m.item_spacing * 2.0,
-                                        )
-                                    });
-                                    ui.painter().galley(
-                                        Pos2::new(
-                                            end + m.item_spacing * 2.0,
-                                            rect.center().y - detail.size().y * 0.5,
-                                        ),
-                                        detail,
-                                        theme.text_dim,
-                                    );
-                                }
+                            if !item.detail.is_empty() && right - detail_x > gap {
+                                let mut job = egui::text::LayoutJob::simple_singleline(
+                                    item.detail.clone(),
+                                    mono.clone(),
+                                    theme.text_dim,
+                                );
+                                cut(&mut job, right - detail_x);
+                                let detail = ui.painter().layout_job(job);
+                                ui.painter().galley(
+                                    Pos2::new(
+                                        detail_x,
+                                        rect.center().y - detail.size().y * 0.5,
+                                    ),
+                                    detail,
+                                    theme.text_dim,
+                                );
                             }
                             if response.clicked() {
                                 actions.push(Action::AcceptCompletion { index: Some(row) });
                             }
                         }
                     });
-                    ui.data_mut(|d| {
+                    ui.ctx().data_mut(|d| {
                         d.insert_temp(at, out.state.offset.y);
                         d.insert_temp(drawn_for, pick);
                     });
                 });
         });
     actions
+}
+
+/// One line, ending in an ellipsis where it does not fit.
+///
+/// Wrapping is never the answer here: a name is one word and a signature is
+/// one line, so a box that broke either in half would be a list of halves.
+fn cut(job: &mut egui::text::LayoutJob, width: f32) {
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
 }

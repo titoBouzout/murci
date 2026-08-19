@@ -199,6 +199,15 @@ pub struct Settings {
     /// Whether a popup bands the line its caret is on, the way `current_line`
     /// does for a tab. Off by default: a popup is read rather than edited.
     pub popup_current_line: bool,
+    /// Whether each row of the completion list carries the mark of what kind
+    /// of thing it is — a function, a field, a module — left of the name, in
+    /// the colour that kind is drawn in the code.
+    ///
+    /// On by default: the kind is the fastest thing to read on a row and it
+    /// costs a column that would otherwise be white space. Off, the names
+    /// start at the edge of the list and the box is that much narrower, which
+    /// is the answer for a list read as a list of words.
+    pub completion_icons: bool,
     /// Characters that end a word. Everything that is not one of these and not
     /// whitespace is *in* a word, which is what a double click takes, what
     /// "select word" selects, and what the occurrence commands match whole
@@ -397,6 +406,7 @@ impl Default for Settings {
             pointer_hide_ms: 1500,
             web_search: "https://duckduckgo.com/?q={query}".into(),
             popup_current_line: false,
+            completion_icons: true,
             binary_files: BinaryFiles::Desktop,
             auto_close_tags: true,
             color_preview: true,
@@ -684,6 +694,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("caret_blink_smooth", "Whether that blink fades or snaps. Fading is easier to ignore, which is what a caret you are not looking at should be; snapping is what a terminal does."),
     ("caret_style", "What shape the caret is: \"thin\" — a hairline between two characters — \"line\", the same thing at the width most editors draw it, \"block\" over the character it is on, or \"underline\" under it."),
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
+    ("completion_icons", "Whether each row of the completion list carries the mark of what kind of thing it is — a function, a field, a module — left of the name, in the colour that kind is drawn in the code. Off, the names start at the edge of the list. How many rows that list shows at once is theme/theme.json's completion_rows."),
     ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),
     ("color_preview", "Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off."),
     ("color_scopes", "Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off."),

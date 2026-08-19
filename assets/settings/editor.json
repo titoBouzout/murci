@@ -59,6 +59,9 @@
   // Whether a popup bands the line its caret is on, the way the editor does.
   "popup_current_line": false,
 
+  // Whether each row of the completion list carries the mark of what kind of thing it is — a function, a field, a module — left of the name, in the colour that kind is drawn in the code. Off, the names start at the edge of the list. How many rows that list shows at once is theme/theme.json's completion_rows.
+  "completion_icons": true,
+
   // Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag.
   "auto_close_tags": true,
 
