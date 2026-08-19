@@ -284,7 +284,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_symlink_is_judged_where_it_lies_and_never_by_what_it_points_at() {
-        let root = std::env::temp_dir().join(format!("te-link-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-link-{}", std::process::id()));
         let _ = dir_all(&root);
         std::fs::create_dir_all(root.join("real")).unwrap();
 
@@ -326,7 +326,7 @@ mod tests {
     /// what is still on disk afterwards, rather than what the filter says.
     #[cfg(unix)]
     fn a_deep_tree(tag: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("te-{tag}-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-{tag}-{}", std::process::id()));
         let _ = dir_all(&root);
         std::fs::create_dir_all(root.join("one/two/three/four")).unwrap();
         std::fs::write(root.join("one/two/three/four/kept.txt"), "kept\n").unwrap();

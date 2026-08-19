@@ -788,7 +788,7 @@ mod tests {
     /// second call never touches what the user has edited.
     #[test]
     fn templates_are_written_once() {
-        let dir = std::env::temp_dir().join(format!("text-editor-test-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("text-editor-test-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
 
         ensure_in(&dir).unwrap();
@@ -813,7 +813,7 @@ mod tests {
     /// syntaxes dropped in, the session, and the lists that grew.
     #[test]
     fn a_restore_rewrites_ours_and_only_ours() {
-        let dir = std::env::temp_dir().join(format!("text-editor-restore-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("text-editor-restore-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         ensure_in(&dir).unwrap();
 

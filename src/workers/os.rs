@@ -1008,7 +1008,7 @@ mod tests {
     /// which one decides how it is asked.
     #[test]
     fn the_system_alternative_is_asked_as_what_it_points_at() {
-        let dir = std::env::temp_dir().join(format!("te-term-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-term-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("konsole"), "").unwrap();
@@ -1064,7 +1064,7 @@ mod tests {
     /// paste does not happen, because the user copied something else.
     #[test]
     fn text_is_files_only_when_every_line_is_one() {
-        let dir = std::env::temp_dir().join(format!("te-clip-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-clip-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a b.txt"), "").unwrap();
@@ -1109,7 +1109,7 @@ mod tests {
     ///   - the editor: text, which is no files
     #[test]
     fn every_cut_copy_and_paste_between_the_desktop_the_sidebar_and_the_text() {
-        let root = std::env::temp_dir().join(format!("te-paste-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-paste-{}", std::process::id()));
         let dir = root.join("into");
         let other = root.join("from");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1251,7 +1251,7 @@ mod tests {
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
 
-        let dir = std::env::temp_dir();
+        let dir = crate::testing::temp_root();
         // Real files: one of the readings asks the disk, because text that
         // looks like a path is only a selection when the path is there.
         let file = dir.join("what-the-clipboard-test-copied.rs");

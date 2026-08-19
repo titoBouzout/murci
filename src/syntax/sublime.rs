@@ -2098,7 +2098,7 @@ mod tests {
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_merged_folder_is_only_merged_once() {
-        let root = std::env::temp_dir().join("text-editor-syntax-cache");
+        let root = crate::testing::temp_root().join("text-editor-syntax-cache");
         let _ = crate::workers::delete::dir_all(&root);
         std::fs::create_dir_all(root.join("syntaxes")).unwrap();
         let definition = |body: &str| {
@@ -2196,7 +2196,7 @@ mod tests {
         // definition here declares version 2, so the table cannot come from
         // the build: it has to have survived being merged, written to
         // `session/syntaxes.bin` and read back out of it.
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::testing::temp_root().join(format!(
             "text-editor-syntax-versions-{}",
             std::process::id()
         ));
@@ -2241,7 +2241,7 @@ mod tests {
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_user_definition_that_does_not_load_costs_only_itself() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::testing::temp_root().join(format!(
             "text-editor-syntax-broken-{}",
             std::process::id()
         ));
@@ -2299,7 +2299,7 @@ mod tests {
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_user_definition_whose_parent_is_another_version_still_opens() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::testing::temp_root().join(format!(
             "text-editor-syntax-mismatch-{}",
             std::process::id()
         ));
@@ -2347,7 +2347,7 @@ mod tests {
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_user_tmpreferences_with_cdata_still_answers() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::testing::temp_root().join(format!(
             "text-editor-syntax-cdata-{}",
             std::process::id()
         ));
@@ -2396,7 +2396,7 @@ mod tests {
             "the user's own file was rewritten"
         );
         assert!(
-            !std::env::temp_dir()
+            !crate::testing::temp_root()
                 .join(format!("text-editor-tmpreferences-{}", std::process::id()))
                 .exists(),
             "the staging folder was left behind"
@@ -2421,7 +2421,7 @@ mod tests {
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn building_the_set_writes_nothing_of_the_users_but_its_own_cache() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::testing::temp_root().join(format!(
             "text-editor-syntax-untouched-{}",
             std::process::id()
         ));
@@ -2574,7 +2574,7 @@ mod tests {
     #[test]
     #[ignore = "loads the syntax set; run with `make syntax-tests`"]
     fn a_definition_of_the_users_stands_in_for_the_one_we_ship() {
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::testing::temp_root().join(format!(
             "text-editor-syntax-override-{}",
             std::process::id()
         ));

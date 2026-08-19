@@ -17927,7 +17927,7 @@ mod tests {
         let mut state = AppState::default();
         state.apply(
             Action::FileLoaded {
-                path: std::env::temp_dir().canonicalize().unwrap().join("split-lines.rs"),
+                path: crate::testing::temp_root().canonicalize().unwrap().join("split-lines.rs"),
                 text: "one\ntwo\nthree\nfour\n".into(),
                 disk: None,
             },
@@ -17959,7 +17959,7 @@ mod tests {
     fn a_line_moved_past_its_twin_still_moves() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let path = std::env::temp_dir()
+        let path = crate::testing::temp_root()
             .canonicalize()
             .unwrap()
             .join("move-lines-twins.rs");
@@ -18009,7 +18009,7 @@ mod tests {
     fn one_file_is_one_buffer_however_many_views_it_has() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let path = std::env::temp_dir()
+        let path = crate::testing::temp_root()
             .canonicalize()
             .unwrap()
             .join("one-buffer-test.rs");
@@ -18682,7 +18682,7 @@ mod tests {
     /// own reply is about to say what it holds.
     #[test]
     fn losing_track_does_not_read_a_file_we_are_in_the_middle_of_writing() {
-        let dir = std::env::temp_dir().join(format!("te-lost-saving-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-lost-saving-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
@@ -18725,7 +18725,7 @@ mod tests {
     /// asks; nothing else ever will.
     #[test]
     fn a_watcher_that_lost_track_asks_again_for_what_is_on_screen() {
-        let dir = std::env::temp_dir().join(format!("te-lost-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-lost-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
         std::fs::write(&path, "on disk\n").unwrap();
@@ -18773,7 +18773,7 @@ mod tests {
     /// when the file really did change.
     #[test]
     fn a_file_changed_underneath_asks_only_when_there_is_work_to_lose() {
-        let dir = std::env::temp_dir().join(format!("te-conflict-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-conflict-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
         std::fs::write(&path, "on disk\n").unwrap();
@@ -18846,7 +18846,7 @@ mod tests {
     /// no longer there.
     #[test]
     fn a_folder_shown_by_another_window_is_relisted_too() {
-        let dir = std::env::temp_dir().join(format!("te-twowin-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-twowin-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("one.txt"), "one\n").unwrap();
@@ -18889,7 +18889,7 @@ mod tests {
     /// all, since the worker is about to open it anyway.
     #[test]
     fn a_deleted_file_is_not_read_back_and_says_nothing() {
-        let dir = std::env::temp_dir().join(format!("te-deleted-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-deleted-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("gone.txt");
@@ -19036,8 +19036,8 @@ mod tests {
     fn closing_a_window_takes_its_folders_out_of_the_watch_set() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let mine = std::env::temp_dir().join("te-win-one");
-        let theirs = std::env::temp_dir().join("te-win-two");
+        let mine = crate::testing::temp_root().join("te-win-one");
+        let theirs = crate::testing::temp_root().join("te-win-two");
         state.win_mut().tree.add_root(mine.clone(), true);
 
         state.win_mut().tree.expand(&crate::state::filetree::Place::root(mine.clone()));
@@ -19069,7 +19069,7 @@ mod tests {
     /// what they would lose.
     #[test]
     fn a_question_about_a_buffer_lands_in_the_window_holding_it() {
-        let dir = std::env::temp_dir().join(format!("te-askwin-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-askwin-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
@@ -19121,7 +19121,7 @@ mod tests {
     /// a modal about a change nobody made.
     #[test]
     fn a_restored_buffer_learns_what_its_file_holds() {
-        let dir = std::env::temp_dir().join(format!("te-restored-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-restored-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.txt");
@@ -19220,7 +19220,7 @@ mod tests {
     /// inside the window was swallowed as if it had been ours.
     #[test]
     fn a_write_of_ours_is_recognised_by_what_is_in_the_file() {
-        let dir = std::env::temp_dir().join(format!("te-selfwrite-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-selfwrite-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("notes.txt");
         std::fs::write(&path, "on disk\n").unwrap();
@@ -19405,7 +19405,7 @@ mod tests {
     #[test]
     fn undo_survives_a_restart() {
         let (w, _rx) = Workers::new();
-        let dir = std::env::temp_dir().join("text-editor-undo-restart");
+        let dir = crate::testing::temp_root().join("text-editor-undo-restart");
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -19466,7 +19466,7 @@ mod tests {
     #[test]
     fn every_tab_waiting_on_the_read_gets_its_keystroke() {
         let (w, _rx) = Workers::new();
-        let dir = std::env::temp_dir().join("text-editor-undo-two-tabs");
+        let dir = crate::testing::temp_root().join("text-editor-undo-two-tabs");
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let (one, two) = (dir.join("one.rs"), dir.join("two.rs"));
@@ -19527,7 +19527,7 @@ mod tests {
     #[test]
     fn a_history_is_not_replayed_into_different_text() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-mismatch.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-mismatch.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19565,7 +19565,7 @@ mod tests {
     #[test]
     fn a_closed_tab_leaves_its_history_behind() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-closed.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-closed.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19607,7 +19607,7 @@ mod tests {
     #[test]
     fn adopting_a_history_does_not_make_the_buffer_modified() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-adopt-clean.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-adopt-clean.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19651,7 +19651,7 @@ mod tests {
     #[test]
     fn a_tab_typed_in_and_taken_back_still_asks_for_last_night() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-typed-and-back.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-typed-and-back.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19717,7 +19717,7 @@ mod tests {
     #[test]
     fn typing_before_undoing_does_not_cost_the_history() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-typed-first.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-typed-first.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19775,7 +19775,7 @@ mod tests {
     #[test]
     fn typing_in_a_reopened_tab_does_not_cost_its_history() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-typed-reopened.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-typed-reopened.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19818,7 +19818,7 @@ mod tests {
     #[test]
     fn a_reopened_tab_writes_out_the_history_it_was_closed_with() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-reopened-exit.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-reopened-exit.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19859,7 +19859,7 @@ mod tests {
     #[test]
     fn a_tab_typed_in_and_taken_back_keeps_last_nights_history_on_the_way_out() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-typed-back-exit.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-typed-back-exit.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19922,7 +19922,7 @@ mod tests {
     #[test]
     fn a_tab_closed_with_unsaved_work_leaves_no_history() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-discarded.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-discarded.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -19964,7 +19964,7 @@ mod tests {
     #[test]
     fn a_window_closing_leaves_the_histories_of_its_last_views() {
         let (w, _rx) = Workers::new();
-        let dir = std::env::temp_dir()
+        let dir = crate::testing::temp_root()
             .canonicalize()
             .unwrap()
             .join(format!("te-undo-window-{}", std::process::id()));
@@ -20028,7 +20028,7 @@ mod tests {
     #[test]
     fn a_file_that_changed_while_it_was_closed_does_not_get_its_history_back() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-closed-changed.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-closed-changed.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -20060,8 +20060,8 @@ mod tests {
     #[test]
     fn a_closed_tabs_history_is_written_out_with_the_open_ones() {
         let (w, _rx) = Workers::new();
-        let closed = std::env::temp_dir().join("text-editor-undo-exit-closed.rs");
-        let open = std::env::temp_dir().join("text-editor-undo-exit-open.rs");
+        let closed = crate::testing::temp_root().join("text-editor-undo-exit-closed.rs");
+        let open = crate::testing::temp_root().join("text-editor-undo-exit-open.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -20095,7 +20095,7 @@ mod tests {
     #[test]
     fn a_history_is_refused_when_the_file_changed_under_it() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-mark.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-mark.rs");
 
         // A clean buffer, saved, with a history behind it.
         let mut state = AppState::default();
@@ -20138,7 +20138,7 @@ mod tests {
     #[test]
     fn a_reloaded_buffer_is_not_given_last_times_history() {
         let (w, _rx) = Workers::new();
-        let dir = std::env::temp_dir().join("text-editor-undo-reload");
+        let dir = crate::testing::temp_root().join("text-editor-undo-reload");
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -20201,7 +20201,7 @@ mod tests {
     #[test]
     fn a_reload_keeps_the_history_kept_from_last_time() {
         let (w, _rx) = Workers::new();
-        let dir = std::env::temp_dir().join("text-editor-undo-reload-kept");
+        let dir = crate::testing::temp_root().join("text-editor-undo-reload-kept");
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -20260,7 +20260,7 @@ mod tests {
     #[test]
     fn asking_about_a_changed_file_does_not_cost_the_buffer_its_history() {
         let (w, _rx) = Workers::new();
-        let dir = std::env::temp_dir().join("text-editor-undo-asking");
+        let dir = crate::testing::temp_root().join("text-editor-undo-asking");
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -20332,7 +20332,7 @@ mod tests {
     #[test]
     fn a_save_ends_the_run_it_went_out_in() {
         let (w, rx) = Workers::new();
-        let dir = std::env::temp_dir().join(format!("te-undo-save-run-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-undo-save-run-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -20455,7 +20455,7 @@ mod tests {
     #[test]
     fn a_save_names_the_state_that_went_out() {
         let (w, rx) = Workers::new();
-        let dir = std::env::temp_dir().join(format!("te-undo-save-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-undo-save-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -20513,7 +20513,7 @@ mod tests {
     #[test]
     fn work_lost_to_a_reload_is_one_keystroke_away() {
         let (w, rx) = Workers::new();
-        let dir = std::env::temp_dir().join(format!("te-undo-conflict-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-undo-conflict-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let dir = dir.canonicalize().unwrap();
         let path = dir.join("a.rs");
@@ -20726,7 +20726,7 @@ mod tests {
     #[test]
     fn a_history_from_last_time_still_puts_the_caret_where_the_step_was() {
         let (w, _rx) = Workers::new();
-        let path = std::env::temp_dir().join("text-editor-undo-orphan-carets.rs");
+        let path = crate::testing::temp_root().join("text-editor-undo-orphan-carets.rs");
 
         let mut state = AppState::default();
         state.apply(
@@ -20969,7 +20969,7 @@ mod tests {
         let mut state = AppState::default();
         state.apply(
             Action::FileLoaded {
-                path: std::env::temp_dir().join("text-editor-undo-quiet.rs"),
+                path: crate::testing::temp_root().join("text-editor-undo-quiet.rs"),
                 text: "hello\n".into(),
                 disk: None,
             },
@@ -21898,7 +21898,7 @@ mod tests {
     fn a_second_window_shows_a_clone_not_a_second_buffer() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let path = std::env::temp_dir()
+        let path = crate::testing::temp_root()
             .canonicalize()
             .unwrap()
             .join("one-buffer-window-test.rs");
@@ -21940,7 +21940,7 @@ mod tests {
         // get a view of it — the second must not quietly take the first's.
         let pending = state.windows()[0].id;
         let other = state.windows()[1].id;
-        let waiting = std::env::temp_dir()
+        let waiting = crate::testing::temp_root()
             .canonicalize()
             .unwrap()
             .join("one-buffer-race-test.rs");
@@ -23054,7 +23054,7 @@ mod tests {
         let (workers, _rx) = Workers::new();
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Some(crate::testing::temp_root().join("does-not-need-to-exist.rs")),
             Rope::from_str("fn main() {}\n"),
         ));
         state.open_doc_tab(doc);
@@ -23189,7 +23189,7 @@ mod tests {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Some(crate::testing::temp_root().join("does-not-need-to-exist.rs")),
             Rope::from_str("fn main() {}\n"),
         ));
         state.open_doc_tab(doc);
@@ -23252,7 +23252,7 @@ mod tests {
         let w = workers;
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/does-not-need-to-exist.css")),
+            Some(crate::testing::temp_root().join("does-not-need-to-exist.css")),
             Rope::from_str("a { color: #f80; }\n"),
         ));
         state.open_doc_tab(doc);
@@ -23353,7 +23353,7 @@ mod tests {
         let w = workers;
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Some(crate::testing::temp_root().join("does-not-need-to-exist.rs")),
             Rope::from_str(&"x\n".repeat(200)),
         ));
         state.open_doc_tab(doc);
@@ -23385,7 +23385,7 @@ mod tests {
         let mut state = AppState::default();
         // Ten lines, each of them four rows wide at the width below.
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/does-not-need-to-exist.md")),
+            Some(crate::testing::temp_root().join("does-not-need-to-exist.md")),
             Rope::from_str(&"abcdefgh
 ".repeat(10)),
         ));
@@ -23546,7 +23546,7 @@ mod tests {
         let w = workers;
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Some(crate::testing::temp_root().join("does-not-need-to-exist.rs")),
             Rope::from_str(&"x\n".repeat(200)),
         ));
         state.open_doc_tab(doc);
@@ -24416,7 +24416,7 @@ fn main() { pri
             Action::LspReply {
                 request,
                 reply: LspReply::Edits(vec![crate::workers::lsp::Fix::Edit {
-                    path: PathBuf::from("/tmp/does-not-need-to-exist.rs"),
+                    path: crate::testing::temp_root().join("does-not-need-to-exist.rs"),
                     edits: vec![edit(0, 3, 7, "start")],
                 }]),
             },
@@ -24657,12 +24657,12 @@ fn main(el: DOMElement)
         // which is a place in text this editor composed.
         let asked = state.asks[&request].asked.clone().expect("a place");
         assert_eq!(asked, state.popup_asked(popup).expect("the popup's own"));
-        assert_eq!(asked.path, PathBuf::from("/tmp/does-not-need-to-exist.rs"));
+        assert_eq!(asked.path, crate::testing::temp_root().join("does-not-need-to-exist.rs"));
         assert_eq!((asked.line, asked.character), (0, 3));
 
         // The declaration it was composed out of, in a file nobody has open:
         // the word is looked for in the lines at it, which is a read.
-        let declared = PathBuf::from("/tmp/does-not-need-to-exist-either.rs");
+        let declared = crate::testing::temp_root().join("does-not-need-to-exist-either.rs");
         state.apply(
             Action::LspReply {
                 request,
@@ -24788,7 +24788,7 @@ fn main(el: DOMElement)
             &w,
         );
         let (request, _) = chasing(&state, Ask::Definition);
-        let declared = PathBuf::from("/tmp/does-not-need-to-exist-either.rs");
+        let declared = crate::testing::temp_root().join("does-not-need-to-exist-either.rs");
         state.apply(
             Action::LspReply {
                 request,
@@ -24898,7 +24898,7 @@ fn main(el: DOMElement)
         assert_eq!(chase.word, "SignalChanged");
         assert_eq!(state.asks[&request].asked.as_ref(), Some(&place));
 
-        let declared = PathBuf::from("/tmp/does-not-need-to-exist-either.rs");
+        let declared = crate::testing::temp_root().join("does-not-need-to-exist-either.rs");
         state.apply(
             Action::LspReply {
                 request,
@@ -25894,7 +25894,7 @@ fn main(el: DOMElement)
         let mut state = AppState::default();
         // Plain text: nothing claims to have a language server for it, so the
         // query gets no further than the complaint.
-        let path = PathBuf::from("/tmp/does-not-need-to-exist.txt");
+        let path = crate::testing::temp_root().join("does-not-need-to-exist.txt");
         let doc = state.docs.insert(Document::new(
             Some(path.clone()),
             Rope::from_str("teh cat sat\n"),
@@ -26026,7 +26026,7 @@ fn main(el: DOMElement)
         let (workers, _rx) = Workers::new();
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Some(crate::testing::temp_root().join("does-not-need-to-exist.rs")),
             Rope::from_str("fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\n"),
         ));
         state.open_doc_tab(doc);
@@ -26111,7 +26111,7 @@ fn main(el: DOMElement)
         let (_workers, _rx) = Workers::new();
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Some(crate::testing::temp_root().join("does-not-need-to-exist.rs")),
             Rope::from_str("fn total() {}\nfn other() { total() }\n"),
         ));
         state.open_doc_tab(doc);
@@ -26157,7 +26157,7 @@ fn main(el: DOMElement)
         let mut state = AppState::default();
         let text = "fn total() {}\nfn other() { total() }\n";
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Some(crate::testing::temp_root().join("does-not-need-to-exist.rs")),
             Rope::from_str(text),
         ));
         state.open_doc_tab(doc);
@@ -26222,7 +26222,7 @@ fn main(el: DOMElement)
         let (workers, _rx) = Workers::new();
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
-            Some(PathBuf::from("/tmp/does-not-need-to-exist.rs")),
+            Some(crate::testing::temp_root().join("does-not-need-to-exist.rs")),
             Rope::from_str("fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\n"),
         ));
         state.open_doc_tab(doc);
@@ -26682,7 +26682,7 @@ fn main(el: DOMElement)
     fn each_window_has_its_own_tree_over_one_set_of_listings() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let here = std::env::temp_dir();
+        let here = crate::testing::temp_root().to_path_buf();
         state.apply(Action::AddTreeRoot(here.clone()), &w);
         let first = state.win().id;
 
@@ -26719,7 +26719,7 @@ fn main(el: DOMElement)
     fn a_root_that_was_collapsed_stays_collapsed_across_a_restart() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let here = std::env::temp_dir();
+        let here = crate::testing::temp_root().to_path_buf();
         state.apply(Action::AddTreeRoot(here.clone()), &w);
         assert!(state.win().tree.is_expanded(&here, &here));
         state.apply(Action::ToggleDir { root: None, path: here.clone() }, &w);
@@ -26754,7 +26754,7 @@ fn main(el: DOMElement)
     fn a_window_comes_back_where_it_was_looking() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let here = std::env::temp_dir();
+        let here = crate::testing::temp_root().to_path_buf();
         let inside = here.join("a-file-that-need-not-exist.rs");
         state.apply(Action::AddTreeRoot(here.clone()), &w);
         state.win_mut().last_dir = Some(here.clone());
@@ -26793,7 +26793,7 @@ fn main(el: DOMElement)
     fn a_selection_outside_the_roots_is_dropped() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let here = std::env::temp_dir();
+        let here = crate::testing::temp_root().to_path_buf();
         state.apply(Action::AddTreeRoot(here.clone()), &w);
         state
             .win_mut()
@@ -26815,7 +26815,7 @@ fn main(el: DOMElement)
     fn locating_a_file_says_where_it_is_without_picking_it() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let here = std::env::temp_dir().canonicalize().unwrap();
+        let here = crate::testing::temp_root().canonicalize().unwrap();
         let picked = here.join("what-the-user-was-doing.rs");
         let wanted = here.join("where-is-this.rs");
         state.win_mut().tree.add_root(here.clone(), true);
@@ -27074,9 +27074,9 @@ fn main(el: DOMElement)
         use crate::keymap::Command;
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.win_mut().tree.add_root(std::env::temp_dir(), true);
+        state.win_mut().tree.add_root(crate::testing::temp_root().to_path_buf(), true);
 
-        state.win_mut().tree.expand(&crate::state::filetree::Place::root(std::env::temp_dir().clone()));
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(crate::testing::temp_root().to_path_buf()));
         state.apply(Action::FocusPane(Pane::Sidebar), &w);
         assert!(state.tree_has_keyboard());
 
@@ -27588,7 +27588,7 @@ fn main(el: DOMElement)
         // A directory arriving through `open_path` — a drop, a file manager,
         // another process — is a root, not a reset. A real one, because
         // `open_path` asks the disk whether it is a folder.
-        let dropped = std::env::temp_dir().join("text-editor-test-dropped");
+        let dropped = crate::testing::temp_root().join("text-editor-test-dropped");
         std::fs::create_dir_all(&dropped).unwrap();
         let dropped = dropped.canonicalize().unwrap();
         state.apply(Action::OpenPath(dropped.clone()), &w);
@@ -27877,7 +27877,7 @@ fn main(el: DOMElement)
     /// showing something somewhere else, not of moving it.
     #[test]
     fn dropped_rows_land_in_the_window_they_were_dropped_on() {
-        let dir = std::env::temp_dir().join(format!("te-droprows-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-droprows-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(dir.join("inside")).unwrap();
         std::fs::write(dir.join("one.txt"), "one\n").unwrap();
@@ -27925,7 +27925,7 @@ fn main(el: DOMElement)
     /// dropped on the desktop gets.
     #[test]
     fn dropped_rows_with_nowhere_to_land_open_a_window() {
-        let dir = std::env::temp_dir().join(format!("te-droprows-none-{}", std::process::id()));
+        let dir = crate::testing::temp_root().join(format!("te-droprows-none-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let dir = dir.canonicalize().unwrap();
@@ -28191,7 +28191,7 @@ fn main(el: DOMElement)
         assert_eq!(back.win().active_tab, Some(0));
         assert_eq!(back.win().pending_active, None, "spent on the restore");
 
-        let path = std::env::temp_dir()
+        let path = crate::testing::temp_root()
             .canonicalize()
             .unwrap()
             .join("pending-active-test.rs");
@@ -28212,7 +28212,7 @@ fn main(el: DOMElement)
     fn a_modified_file_comes_back_modified() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let path = std::env::temp_dir()
+        let path = crate::testing::temp_root()
             .canonicalize()
             .unwrap()
             .join("session-unsaved-test.rs");
@@ -28261,7 +28261,7 @@ fn main(el: DOMElement)
     fn an_unmodified_file_is_only_a_path() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let path = std::env::temp_dir()
+        let path = crate::testing::temp_root()
             .canonicalize()
             .unwrap()
             .join("session-saved-test.rs");
@@ -28404,7 +28404,7 @@ fn main(el: DOMElement)
     /// A repository with one commit in it, or `None` when there is no `git` on
     /// this machine to build one with.
     fn a_repository(name: &str) -> Option<PathBuf> {
-        let root = std::env::temp_dir().join(format!("te-git-state-{}-{name}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-git-state-{}-{name}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&root);
         std::fs::create_dir_all(&root).ok()?;
         std::fs::write(root.join("a.txt"), "one\n").ok()?;
@@ -28554,7 +28554,7 @@ fn main(el: DOMElement)
     fn git_asks_before_it_discards_and_says_so_when_there_is_no_repository() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        let outside = std::env::temp_dir().join("te-git-not-a-repo.txt");
+        let outside = crate::testing::temp_root().join("te-git-not-a-repo.txt");
         std::fs::write(&outside, "x").unwrap();
 
         state.apply(

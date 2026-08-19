@@ -5,6 +5,8 @@ mod panels;
 mod state;
 mod syntax;
 mod tabs;
+#[cfg(test)]
+mod testing;
 mod ui;
 mod user;
 mod workers;

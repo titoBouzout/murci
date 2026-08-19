@@ -4003,7 +4003,7 @@ while True:
         if Command::new("python3").arg("-V").output().is_err() {
             return;
         }
-        let dir = std::env::temp_dir().join("text-editor-lsp-echo");
+        let dir = crate::testing::temp_root().join("text-editor-lsp-echo");
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("echo-server.py");
         std::fs::write(&script, ECHO_SERVER).expect("write echo server");
@@ -4101,7 +4101,7 @@ while True:
         if Command::new("python3").arg("-V").output().is_err() {
             return;
         }
-        let dir = std::env::temp_dir().join("text-editor-lsp-borrow");
+        let dir = crate::testing::temp_root().join("text-editor-lsp-borrow");
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("echo-server.py");
         std::fs::write(&script, ECHO_SERVER).expect("write echo server");
@@ -4179,7 +4179,7 @@ while True:
         if Command::new("python3").arg("-V").output().is_err() {
             return;
         }
-        let dir = std::env::temp_dir().join("text-editor-lsp-test");
+        let dir = crate::testing::temp_root().join("text-editor-lsp-test");
         let _ = std::fs::create_dir_all(&dir);
         let script = dir.join("fake-server.py");
         std::fs::write(&script, FAKE_SERVER).expect("write fake server");
@@ -4228,7 +4228,7 @@ while True:
     /// on `PATH` — and what we installed there has to be what then runs.
     #[test]
     fn installs_stay_inside_the_editors_own_folder() {
-        let root = std::env::temp_dir().join("text-editor-servers-test");
+        let root = crate::testing::temp_root().join("text-editor-servers-test");
         let _ = std::fs::create_dir_all(root.join("bin"));
         unsafe {
             std::env::set_var("TEXTEDITOR_SERVERS_DIR", &root);

@@ -1787,7 +1787,7 @@ mod tests {
     #[test]
     fn a_walk_stops_when_the_question_has_been_asked_again() {
         use std::sync::atomic::AtomicU64;
-        let root = std::env::temp_dir().join(format!("te-find-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-find-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(root.join("deep")).unwrap();
         for name in ["one.rs", "two.rs", "deep/three.rs"] {
@@ -1939,7 +1939,7 @@ mod tests {
     #[test]
     fn a_burst_of_re_reads_of_one_file_collapses_onto_the_last() {
         use std::time::Duration;
-        let root = std::env::temp_dir().join(format!("te-burst-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-burst-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("built.txt");
@@ -1977,7 +1977,7 @@ mod tests {
     #[test]
     fn a_file_that_is_gone_is_only_reported_to_whoever_asked() {
         use std::time::Duration;
-        let root = std::env::temp_dir().join(format!("te-gone-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-gone-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("deleted.txt");
@@ -2071,7 +2071,7 @@ mod tests {
     #[test]
     fn a_re_read_that_finds_the_same_text_answers_with_silence() {
         use std::time::Duration;
-        let root = std::env::temp_dir().join(format!("te-mark-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-mark-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("notes.txt");
@@ -2124,7 +2124,7 @@ mod tests {
     /// merely not UTF-8 is still text and still opens.
     #[test]
     fn a_binary_comes_back_as_no_text_at_all() {
-        let root = std::env::temp_dir().join(format!("te-bin-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-bin-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("image.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
@@ -2152,7 +2152,7 @@ mod tests {
     /// worktree leaves there instead of a directory is followed.
     #[test]
     fn the_branch_is_read_from_whatever_repository_is_above_the_file() {
-        let root = std::env::temp_dir().join(format!("te-git-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-git-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         let deep = root.join("repo/src/ui");
         std::fs::create_dir_all(&deep).unwrap();
@@ -2194,7 +2194,7 @@ mod tests {
     /// expanded row looks empty while holding a whole project.
     #[test]
     fn a_listing_hides_nothing() {
-        let root = std::env::temp_dir().join(format!("te-list-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-list-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(root.join("projects/bichos")).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
@@ -2222,7 +2222,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_symlinked_folder_is_a_folder_and_is_marked() {
-        let root = std::env::temp_dir().join(format!("te-link-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-link-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(root.join("real")).unwrap();
         std::fs::write(root.join("real.rs"), "").unwrap();
@@ -2436,7 +2436,7 @@ mod resolve_tests {
     /// a leading slash, and an import with the suffix left off.
     #[test]
     fn a_name_in_the_text_finds_the_file_it_means() {
-        let root = std::env::temp_dir().join(format!("te-resolve-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-resolve-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(root.join("src/ui")).unwrap();
         std::fs::create_dir_all(root.join("src/lib/deep")).unwrap();
@@ -2477,7 +2477,7 @@ mod resolve_tests {
     /// of code comes down to, and is what the miss is reported as.
     #[test]
     fn the_first_reading_that_is_really_there_wins() {
-        let root = std::env::temp_dir().join(format!("te-resolve-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-resolve-{}", std::process::id()));
         let _ = delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("util.js"), "").unwrap();

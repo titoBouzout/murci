@@ -428,7 +428,7 @@ mod tests {
     /// What it appends is anchored, and a folder is written as a folder.
     #[test]
     fn ignoring_appends_once() {
-        let root = std::env::temp_dir().join(format!("te-gitignore-{}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-gitignore-{}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join(".gitignore"), "# mine\n/target/\n").unwrap();

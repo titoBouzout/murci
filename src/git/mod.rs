@@ -1137,7 +1137,7 @@ mod tests {
 
     /// A repository built in the temp directory, with the paths inside it.
     fn repo_at(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("te-git-{}-{name}", std::process::id()));
+        let root = crate::testing::temp_root().join(format!("te-git-{}-{name}", std::process::id()));
         let _ = crate::workers::delete::dir_all(&root);
         std::fs::create_dir_all(root.join("src/deep")).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
@@ -1167,7 +1167,7 @@ mod tests {
         assert!(repos(&[a, root.clone()])[0].rel.is_empty());
 
         // A path in no repository has no git answer to give.
-        assert!(repos(&[std::env::temp_dir()]).is_empty() || repos(&[]).is_empty());
+        assert!(repos(&[crate::testing::temp_root().to_path_buf()]).is_empty() || repos(&[]).is_empty());
 
         let _ = crate::workers::delete::dir_all(&root);
     }

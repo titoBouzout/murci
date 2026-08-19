@@ -327,7 +327,7 @@ mod tests {
     #[test]
     #[ignore = "downloads from the network"]
     fn a_real_update_lands_a_set_that_links() {
-        let dir = std::env::temp_dir().join("text-editor-syntaxes-test");
+        let dir = crate::testing::temp_root().join("text-editor-syntaxes-test");
         let _ = crate::workers::delete::dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
 
@@ -403,7 +403,7 @@ mod tests {
     /// newer one.
     #[test]
     fn a_package_is_taken_whole_or_not_at_all() {
-        let root = std::env::temp_dir().join("text-editor-syntaxes-atomic");
+        let root = crate::testing::temp_root().join("text-editor-syntaxes-atomic");
         let _ = crate::workers::delete::dir_all(&root);
         let good = "%YAML 1.2\n---\nname: Good\nscope: source.good\nfile_extensions: [good]\ncontexts:\n  main:\n    - match: x\n      scope: keyword.good\n";
 
