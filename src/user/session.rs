@@ -207,10 +207,32 @@ pub struct TabSession {
     /// moment the editor closed. It is run again on the way back, so the
     /// `status` you left open is the status now.
     pub git: Option<GitSession>,
+    /// A tab that was a find-files answer: the *question*, not the list. Same
+    /// reasoning as `git` — a list of paths is something the walk can produce
+    /// again, and one written down on the way out would be a list of files
+    /// that may not be there any more by the time it is read back. It is asked
+    /// again on the way in, so the search you left open is the search now.
+    pub find: Option<FindSession>,
     /// Where in the file you were, and how you were reading it. A tab that
     /// comes back at the top of the file is a tab you have to find your place
     /// in again — the text is only half of what was open.
     pub view: ViewSession,
+}
+
+/// The question a find-files tab was asking, as little of it as brings the tab
+/// back: what was typed, how it was being matched, and where.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FindSession {
+    pub query: String,
+    /// `plain`, `regex` or `fuzzy`. A word rather than a number, because this
+    /// file is hand-editable and a number would say nothing to a person
+    /// reading it; a word this build does not know comes back as `plain`.
+    pub mode: String,
+    pub case: bool,
+    /// The folders walked. Empty means the window's workspace, which is what
+    /// it meant while the tab was open.
+    pub roots: Vec<PathBuf>,
 }
 
 /// The git command behind a tab, as little of it as brings the tab back.

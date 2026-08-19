@@ -309,7 +309,12 @@ impl Panel for FileTreePanel {
         // The word being typed is a gesture in progress, so it lives in egui's
         // scratch memory beside the drags rather than in `AppState`: a pause
         // ends it, and nothing outside this list ever asks what it was.
-        if state.tree_has_keyboard() {
+        // Not while something is being typed into a *field* — the shelf's, a
+        // popup's. The maps already leave bare keys to a focused text field
+        // (`Keymap::dispatch_for`), and this reads what the maps left, so
+        // without the same test the tree would go on eating every letter of a
+        // search somebody was typing two rows above it.
+        if state.tree_has_keyboard() && !ui.ctx().text_edit_focused() {
             // Long enough to spell a word at typing speed, short enough that
             // coming back to the keyboard starts a new one.
             const PAUSE: f64 = 1.0;

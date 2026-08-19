@@ -5081,6 +5081,32 @@ impl AppState {
                         },
                     ));
                 }
+                // A find-files answer comes back as the *question*, for the
+                // reason git output does: the list is something the walk can
+                // produce again, and the one written down on the way out would
+                // be a list of files that may not be there by the time it is
+                // read back. Without this the tab was saved as an untitled
+                // buffer full of paths — which is what it looked like on the
+                // way back in.
+                if let Some(files) = self.shelves.get(&t.id).and_then(|shelf| shelf.files()) {
+                    return Some((
+                        index,
+                        session::TabSession {
+                            find: Some(session::FindSession {
+                                query: self
+                                    .shelves
+                                    .get(&t.id)
+                                    .map(|shelf| shelf.query().to_string())
+                                    .unwrap_or_default(),
+                                mode: files.mode.name().to_string(),
+                                case: files.case,
+                                roots: files.roots.clone(),
+                            }),
+                            view,
+                            ..session::TabSession::default()
+                        },
+                    ));
+                }
                 // Composed documents — what a server said, shown in a tab —
                 // have no file and nothing to come back to. Nor does a commit
                 // message: it is a commit half-made, and a restart is not the
@@ -5105,6 +5131,7 @@ impl AppState {
                         // tab you have to find your place in again.
                         view,
                         git: None,
+                        find: None,
                     },
                 ))
             })
@@ -5428,6 +5455,14 @@ impl AppState {
                     self.restore_git_tab(git, &tab.view, w);
                     continue;
                 }
+                // A find-files tab: the row comes back with what was typed in
+                // it, and the walk is asked again — so what you left open is
+                // what is there now rather than what was there when the editor
+                // closed.
+                if let Some(find) = tab.find {
+                    self.restore_find_tab(find, &tab.view, w);
+                    continue;
+                }
                 // The scroll and the carets go in before the open, because the
                 // read is asynchronous and by the time the file lands nothing
                 // else remembers where this tab was looking. A buffer with no
@@ -5505,6 +5540,46 @@ impl AppState {
             self.views.get_mut(&id),
         ) {
             view_mut.restore(view, doc, tab_width);
+        }
+    }
+
+    /// A find-files tab from the session: the row it was asking with, and the
+    /// walk asked again.
+    ///
+    /// Asked again for the reason a git tab is re-run: the answer is about the
+    /// disk, and the disk has had the time the editor was closed to change. An
+    /// empty query is a tab that never searched, and comes back the same way —
+    /// a row with the caret in it and nothing found yet.
+    fn restore_find_tab(
+        &mut self,
+        find: session::FindSession,
+        view: &session::ViewSession,
+        w: &Workers,
+    ) {
+        let files = shelf::Files {
+            mode: shelf::Match::from_name(&find.mode),
+            case: find.case,
+            roots: find.roots,
+            generation: 0,
+            found: 0,
+            asked: std::sync::Arc::default(),
+        };
+        // No grab: several tabs come back at once, and each of them asking for
+        // the keyboard would be a fight the last one wins. The window is being
+        // restored, not typed into.
+        let Some(id) = self.open_find_tab(files, find.query.clone(), false, w) else {
+            return;
+        };
+        let tab_width = self.settings().tab_width;
+        let doc = self.views.get(&id).map(|v| v.doc);
+        if let (Some(doc), Some(view_mut)) = (
+            doc.and_then(|doc| self.docs.get(doc)),
+            self.views.get_mut(&id),
+        ) {
+            view_mut.restore(view, doc, tab_width);
+        }
+        if !find.query.is_empty() {
+            self.run_find_files(id, w);
         }
     }
 
@@ -10945,7 +11020,18 @@ impl AppState {
             found: 0,
             asked: std::sync::Arc::default(),
         };
-        let shelf = self.files_shelf(&files, String::new(), true, false);
+        self.open_find_tab(files, String::new(), true, w);
+    }
+
+    /// The tab itself: an empty answer, and the row that will fill it.
+    fn open_find_tab(
+        &mut self,
+        files: shelf::Files,
+        query: String,
+        grab: bool,
+        w: &Workers,
+    ) -> Option<TabId> {
+        let shelf = self.files_shelf(&files, query.clone(), grab, false);
         // Empty, plain text, and *editable*: what arrives is a list of paths,
         // there is no language in a path to colour, and a list of paths is
         // something people cut down — delete the lines they were not after,
@@ -10953,7 +11039,7 @@ impl AppState {
         // it, so there is nothing on disk for an edit here to be out of step
         // with.
         let mut document = Document::composed(
-            files_title(""),
+            files_title(&query),
             Rope::new(),
             Language::PlainText,
             Vec::new(),
@@ -10961,10 +11047,12 @@ impl AppState {
         document.read_only = false;
         let doc = self.docs.insert(document);
         self.open_doc_tab(doc);
-        if let Some(view) = self.active_tab_id() {
+        let view = self.active_tab_id();
+        if let Some(view) = view {
             self.shelves.insert(view, shelf);
         }
         self.request_highlight(doc, w);
+        view
     }
 
     /// The tab whose shelf is asking this question, if it is still open.
@@ -11032,17 +11120,20 @@ impl AppState {
     /// answer with the part they already know in front of it. A folder outside
     /// the workspace has nothing to be relative to and is said in full.
     fn files_scope(&self, files: &shelf::Files) -> String {
+        // The folders the sidebar is showing, plus the workspace — which is
+        // normally the first of them, but is a root the user can close.
+        let mut roots = self.tree().roots.clone();
+        roots.extend(self.win().workspace.clone().filter(|w| !roots.contains(w)));
         if files.roots.is_empty() {
             return match &self.win().workspace {
-                Some(root) => short_root(root, Some(root)),
+                Some(workspace) => short_root(workspace, &roots),
                 None => "no folder open".to_string(),
             };
         }
-        let workspace = self.win().workspace.as_deref();
         files
             .roots
             .iter()
-            .map(|root| short_root(root, workspace))
+            .map(|root| short_root(root, &roots))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -12616,7 +12707,14 @@ fn pane_of(action: &Action) -> Option<Pane> {
         | Action::TreeCollapse
         | Action::TreeSelectAll
         | Action::TreeSeek { .. } => Some(Pane::Sidebar),
-        Action::SelectTab(_)
+        // The find-files row is not the sidebar, however it was reached: a
+        // right-click on a folder opens it with the caret in its field, and
+        // the tree going on holding the keyboard is what put the next letter
+        // into the tree's type-ahead instead of into the field.
+        Action::FindFilesNamed { .. }
+        | Action::SetShelfQuery { .. }
+        | Action::RunShelf { .. }
+        | Action::SelectTab(_)
         | Action::PlaceCursor { .. }
         | Action::ExtendCursor { .. }
         | Action::ExtendCursorLines { .. }
@@ -13724,18 +13822,32 @@ fn resolve_motion(
 /// `Makefile` and `.bashrc` have no suffix that means anything — `.bashrc`'s
 /// "extension" is the whole name minus the dot — so those are pinned by name,
 /// which is also how the definitions themselves match them. Lowercased, because
-/// A folder said the way the user would say it: relative to the workspace when
-/// it is inside it, its own name when it *is* the workspace, and in full when
-/// it is somewhere else entirely.
-fn short_root(root: &Path, workspace: Option<&Path>) -> String {
+/// A folder said the way the user would say it: relative to the root of the
+/// sidebar it is under, that root's own name when it *is* the root, and in full
+/// when it is under none of them.
+///
+/// The root and not the workspace, because the roots are what is on screen: a
+/// window can show three folders side by side with no workspace at all, and
+/// `src/ui` is what the user calls the row they right-clicked in any of them.
+fn short_root(root: &Path, roots: &[PathBuf]) -> String {
     let name = |path: &Path| {
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string())
     };
-    match workspace {
-        Some(workspace) if root == workspace => name(root),
-        Some(workspace) => match root.strip_prefix(workspace) {
+    // The deepest root it is under, so a folder inside a root that is itself
+    // inside another is said relative to the nearer one — which is the one the
+    // user is looking at it in.
+    let under = roots
+        .iter()
+        .filter(|candidate| root.starts_with(candidate))
+        .max_by_key(|candidate| candidate.as_os_str().len());
+    match under {
+        Some(under) if root == under => name(root),
+        // Only the part below the root: the root is the thing on screen and
+        // the user is looking at it, so repeating its name on the row is the
+        // half of the path they already know.
+        Some(under) => match root.strip_prefix(under) {
             Ok(rest) => rest.display().to_string(),
             Err(_) => root.display().to_string(),
         },
@@ -23193,6 +23305,7 @@ fn main() { pri
         // The count is a count, so it is said where counts are said — and the
         // row says where it is looking, in the words the user would use.
         assert_eq!(state.win().status, "2 files");
+        // The row says where it is looking in the words the sidebar uses.
         assert_eq!(state.shelves[&view].message, "in p");
 
         // An answer to a question that has been retyped since is dropped, not
@@ -23249,6 +23362,7 @@ fn main() { pri
     fn a_second_search_is_a_second_tab() {
         let (mut state, w, _tab) = with_a_file();
         state.win_mut().workspace = Some(PathBuf::from("/p"));
+        state.tree_mut().roots = vec![PathBuf::from("/p")];
 
         state.apply(Action::FindFilesNamed { scopes: vec![PathBuf::from("/p/src")] }, &w);
         let first = state.active_tab_id().unwrap();
@@ -23287,7 +23401,8 @@ fn main() { pri
         // How the row was last left is how it comes up.
         assert!(files.case, "the case box did not stick");
         assert_eq!(files.mode, shelf::Match::Fuzzy, "the mode did not stick");
-        // Said relative to the workspace, which is what the user calls them.
+        // Said relative to the sidebar root they are under, which is the half
+        // of the path the user is not already looking at.
         assert_eq!(state.shelves[&second].message, "in assets, md");
 
         // Each answer goes to the tab that asked for it.
@@ -23308,6 +23423,85 @@ fn main() { pri
         );
         assert_eq!(state.docs[state.views[&first].doc].text.to_string(), "/p/src/ui/shelf.rs");
         assert_eq!(state.docs[state.views[&second].doc].text.to_string(), "/p/assets/x.json");
+    }
+
+    /// Searching from the sidebar takes the keyboard out of the sidebar.
+    ///
+    /// A right-click on a folder opens the row with the caret in its field, and
+    /// the tree going on holding the keyboard is what put the next letter into
+    /// the tree's type-ahead instead of into the field — the search you were
+    /// typing jumped rows in the sidebar behind it.
+    #[test]
+    fn searching_from_the_tree_hands_the_keyboard_to_the_row() {
+        use crate::state::window::Pane;
+        let (mut state, w, _tab) = with_a_file();
+        state.win_mut().workspace = Some(PathBuf::from("/p"));
+        state.settings_mut().sidebar_visible = true;
+        state.apply(Action::FocusPane(Pane::Sidebar), &w);
+        assert!(state.tree_has_keyboard());
+
+        state.apply(Action::FindFilesNamed { scopes: Vec::new() }, &w);
+        assert!(!state.tree_has_keyboard(), "the tree kept the keyboard");
+
+        // And typing in the field keeps it there: the row is not the sidebar,
+        // however the pointer got back to it.
+        let view = state.active_tab_id().unwrap();
+        state.apply(Action::FocusPane(Pane::Sidebar), &w);
+        state.apply(Action::SetShelfQuery { view, text: "s".into() }, &w);
+        assert!(!state.tree_has_keyboard());
+    }
+
+    /// A search is what was open, so it is what comes back: the row with the
+    /// query in it, matched the way it was being matched, and the walk asked
+    /// again. The list itself is not written down — it is about the disk, and
+    /// the disk has had the time the editor was closed to change.
+    #[test]
+    fn a_search_comes_back_as_the_question_it_was_asking() {
+        let (mut state, w, _tab) = with_a_file();
+        state.win_mut().workspace = Some(PathBuf::from("/p"));
+        state.apply(Action::FindFilesNamed { scopes: Vec::new() }, &w);
+        let view = state.active_tab_id().unwrap();
+        state.apply(Action::SetShelfQuery { view, text: "shelf".into() }, &w);
+        state.apply(Action::SetShelfMode { view, mode: shelf::Match::Fuzzy }, &w);
+        state.apply(Action::ToggleShelfCase { view }, &w);
+        state.apply(
+            Action::FilesNamed {
+                generation: state.shelves[&view].files().unwrap().generation,
+                paths: vec!["/p/src/ui/shelf.rs".into()],
+                done: true,
+            },
+            &w,
+        );
+
+        let session = state.session();
+        let written: Vec<&crate::user::session::TabSession> =
+            session.tabs.iter().filter(|tab| tab.find.is_some()).collect();
+        assert_eq!(written.len(), 1, "the search was not written down");
+        let find = written[0].find.as_ref().unwrap();
+        assert_eq!(find.query, "shelf");
+        assert_eq!(find.mode, "fuzzy");
+        assert!(find.case);
+        // The answer is not kept — and neither is it kept as an untitled
+        // buffer full of paths, which is what it used to come back as.
+        assert!(written[0].text.is_none());
+        assert!(written[0].path.is_none());
+
+        let mut back = AppState::default();
+        back.restore_session(session, &w);
+        assert_eq!(back.win().tabs.len(), 1);
+        let view = back.win().tabs[0].id;
+        let shelf = back.shelves.get(&view).expect("the row did not come back");
+        assert_eq!(shelf.query(), "shelf");
+        let files = shelf.files().unwrap();
+        assert_eq!(files.mode, shelf::Match::Fuzzy);
+        assert!(files.case);
+        // And it is asking again rather than showing what it found last week.
+        assert!(shelf.busy, "the walk was not asked for again");
+        assert_eq!(back.docs[back.views[&view].doc].text.len_chars(), 0);
+        assert_eq!(
+            back.docs[back.views[&view].doc].label.as_deref(),
+            Some("Named: shelf")
+        );
     }
 
     /// A pattern the engine will not take is answered where it was typed, on

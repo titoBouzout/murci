@@ -126,6 +126,25 @@ impl Match {
 
     /// In the order they are offered, which is the order they are drawn.
     pub const ALL: [Match; 3] = [Match::Plain, Match::Regex, Match::Fuzzy];
+
+    /// The name it goes by in a file the user can edit — `session.json`, and
+    /// `shelf_mode` in a keymap.
+    pub fn name(self) -> &'static str {
+        match self {
+            Match::Plain => "plain",
+            Match::Regex => "regex",
+            Match::Fuzzy => "fuzzy",
+        }
+    }
+
+    /// A name this build does not know is the plain one, which is the answer
+    /// that can never surprise: it looks for what was typed, as typed.
+    pub fn from_name(name: &str) -> Match {
+        Match::ALL
+            .into_iter()
+            .find(|mode| mode.name() == name)
+            .unwrap_or(Match::Plain)
+    }
 }
 
 /// Somewhere to type on the shelf.
