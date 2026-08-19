@@ -141,7 +141,11 @@ pub enum FsRequest {
         root: PathBuf,
         query: String,
         mode: Match,
+        case: bool,
         generation: u64,
+        /// The question being asked now. The walk stops the moment this is not
+        /// the generation it is answering.
+        asked: std::sync::Arc<std::sync::atomic::AtomicU64>,
     },
     /// Where the names under the carets actually are. A handful of `metadata`
     /// calls, which is why it rides the tree thread rather than queueing behind
@@ -200,6 +204,13 @@ pub enum FsRequest {
 pub struct FsHandle {
     tree: Sender<FsRequest>,
     io: Sender<FsRequest>,
+    /// Which find-files question is the one being asked. Written here the
+    /// moment a new one is, and read by the walk between entries — so asking
+    /// again *stops* the walk that is out there rather than leaving it to
+    /// finish a question nobody is asking any more. Dropping its answers by
+    /// generation (`Action::FilesNamed`) is the other half: it is what keeps
+    /// the list right in the moments between the ask and the stop.
+    finding: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl FsHandle {
@@ -264,12 +275,25 @@ impl FsHandle {
             generation,
         });
     }
-    pub fn find_files(&self, root: PathBuf, query: String, mode: Match, generation: u64) {
+    pub fn find_files(
+        &self,
+        root: PathBuf,
+        query: String,
+        mode: Match,
+        case: bool,
+        generation: u64,
+    ) {
+        // Before the request goes anywhere: the walk still running reads this
+        // between entries and stops on the next one.
+        self.finding
+            .store(generation, std::sync::atomic::Ordering::Relaxed);
         let _ = self.io.send(FsRequest::FindFiles {
             root,
             query,
             mode,
+            case,
             generation,
+            asked: self.finding.clone(),
         });
     }
     /// Resolve the names pulled out from under the carets. One reply for the
@@ -359,7 +383,11 @@ pub fn spawn(actions: Sender<Action>) -> FsHandle {
         .name("fs-io".into())
         .spawn(move || run_io(io_rx, actions))
         .expect("spawn fs io worker");
-    FsHandle { tree, io }
+    FsHandle {
+        tree,
+        io,
+        finding: std::sync::Arc::default(),
+    }
 }
 
 /// Whether a watcher event means the file or directory actually changed.
@@ -967,13 +995,17 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     root,
                     query,
                     mode,
+                    case,
                     generation,
+                    asked,
                 } => {
                     // Its own thread, for the reason the search above has one:
                     // the walk is bounded by the tree, and the tree is the
                     // user's.
                     let actions = actions.clone();
-                    std::thread::spawn(move || find_files(&root, &query, mode, generation, actions));
+                    std::thread::spawn(move || {
+                        find_files(&root, &query, mode, case, generation, &asked, actions)
+                    });
                 }
                 // Never sent down this channel: it rides the tree thread, which
                 // is the one that answers while the user is waiting.
@@ -1305,19 +1337,30 @@ fn search(root: &Path, query: &str, case_sensitive: bool, generation: u64, actio
 /// narrow rather than as the whole answer.
 const MAX_PATHS: usize = 2000;
 
-/// Which files under `root` match, one relative path per answer.
+/// Which files under `root` match, one path per answer.
 ///
-/// The *relative* path is what is matched and what comes back: it is what the
-/// user typed a fragment of ("ui/shelf"), and an absolute one would repeat the
-/// project's own folder on every line. Directories are not offered — this
-/// answers "which file", and a folder is not one.
+/// What is *matched* is the path relative to `root` and what comes back is the
+/// path in full. Two different jobs, on purpose: the folder somebody chose to
+/// search is not part of what they are searching for — a query of `src` must
+/// not match every file in the world because the project happens to live in
+/// `/home/me/src` — while a line in the answer is a file, and a file is where
+/// it is. Directories are not offered: this answers "which file", and a folder
+/// is not one.
 ///
 /// Batched, and in walk order. Ranking the fuzzy hits would mean holding the
 /// whole answer to sort it, so the first line could not be read until the last
 /// file had been looked at; the walk arrives as it is found and the list is in
 /// the order the tree is laid out in, which is an order the user already knows.
-fn find_files(root: &Path, query: &str, mode: Match, generation: u64, actions: Sender<Action>) {
-    let matcher = match Matcher::new(query, mode) {
+fn find_files(
+    root: &Path,
+    query: &str,
+    mode: Match,
+    case: bool,
+    generation: u64,
+    asked: &std::sync::atomic::AtomicU64,
+    actions: Sender<Action>,
+) {
+    let matcher = match Matcher::new(query, mode, case) {
         Some(matcher) => matcher,
         // A pattern that will not compile is caught before the walk is asked
         // for (`AppState::run_find_files`), so this is the belt to that
@@ -1337,16 +1380,22 @@ fn find_files(root: &Path, query: &str, mode: Match, generation: u64, actions: S
     let mut truncated = false;
 
     for result in WalkBuilder::new(root).hidden(false).build() {
+        // Between entries, which is where a walk can be stopped without
+        // leaving a directory half read: the question has been asked again, so
+        // this answer is nobody's. Nothing is sent — the shelf is already
+        // showing the new generation and would drop it.
+        if asked.load(std::sync::atomic::Ordering::Relaxed) != generation {
+            return;
+        }
         let Ok(entry) = result else { continue };
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
         }
         let path = entry.path();
-        let relative = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
-        if !matcher.matches(&relative) {
+        if !matcher.matches(&path.strip_prefix(root).unwrap_or(path).to_string_lossy()) {
             continue;
         }
-        batch.push(relative.into_owned());
+        batch.push(path.to_string_lossy().into_owned());
         total += 1;
         if total >= MAX_PATHS {
             truncated = true;
@@ -1380,37 +1429,52 @@ fn find_files(root: &Path, query: &str, mode: Match, generation: u64, actions: S
 /// needle per file, or compiling the pattern per file, would be the walk paying
 /// for the query once per entry in the tree.
 enum Matcher {
-    /// Lowercased, and the haystack is lowercased to meet it.
-    Plain(String),
+    /// The needle, folded to the case the haystack will be folded to — or left
+    /// as written, when the capitals are part of the question.
+    Plain { needle: String, case: bool },
     /// Boxed only for its size: a compiled Oniguruma pattern is 384 bytes and
     /// the other two arms are a couple of dozen.
     Regex(Box<syntect::parsing::Regex>),
-    /// The query's characters, lowercased, in order.
-    Fuzzy(Vec<char>),
+    /// The query's characters, in order.
+    Fuzzy { wanted: Vec<char>, case: bool },
 }
 
 impl Matcher {
     /// `None` when there is nothing to match with: an empty query, or a
     /// pattern the engine refuses.
-    fn new(query: &str, mode: Match) -> Option<Matcher> {
+    fn new(query: &str, mode: Match, case: bool) -> Option<Matcher> {
         if query.is_empty() {
             return None;
         }
+        let folded = |text: &str| match case {
+            true => text.to_string(),
+            false => text.to_lowercase(),
+        };
         Some(match mode {
-            Match::Plain => Matcher::Plain(query.to_lowercase()),
-            Match::Fuzzy => Matcher::Fuzzy(query.to_lowercase().chars().collect()),
+            Match::Plain => Matcher::Plain { needle: folded(query), case },
+            Match::Fuzzy => Matcher::Fuzzy { wanted: folded(query).chars().collect(), case },
             Match::Regex => {
-                if syntect::parsing::Regex::try_compile(query).is_some() {
+                // `(?i)` is how a pattern says it does not care about
+                // capitals, so the box beside the field says it the same way
+                // rather than there being a second mechanism for it.
+                let pattern = match case {
+                    true => query.to_string(),
+                    false => format!("(?i){query}"),
+                };
+                if syntect::parsing::Regex::try_compile(&pattern).is_some() {
                     return None;
                 }
-                Matcher::Regex(Box::new(syntect::parsing::Regex::new(query.to_string())))
+                Matcher::Regex(Box::new(syntect::parsing::Regex::new(pattern)))
             }
         })
     }
 
     fn matches(&self, path: &str) -> bool {
         match self {
-            Matcher::Plain(needle) => path.to_lowercase().contains(needle.as_str()),
+            Matcher::Plain { needle, case } => match case {
+                true => path.contains(needle.as_str()),
+                false => path.to_lowercase().contains(needle.as_str()),
+            },
             // `search`, not `is_match`: Oniguruma's is anchored at the
             // beginning, so a pattern naming a piece of the path — which is
             // what somebody types — would match nothing and read as "no such
@@ -1418,13 +1482,17 @@ impl Matcher {
             Matcher::Regex(regex) => regex.search(path, 0, path.len(), None, true),
             // A subsequence: every character of the query, in that order, with
             // anything at all between them. One pass over the path and no
-            // allocation beyond the lowercasing each character does for itself.
-            Matcher::Fuzzy(wanted) => {
+            // allocation beyond the folding each character does for itself.
+            Matcher::Fuzzy { wanted, case } => {
                 let mut wanted = wanted.iter().copied().peekable();
-                for c in path.chars().flat_map(|c| c.to_lowercase()) {
+                let mut step = |c: char| {
                     if wanted.peek() == Some(&c) {
                         wanted.next();
                     }
+                };
+                match case {
+                    true => path.chars().for_each(&mut step),
+                    false => path.chars().flat_map(|c| c.to_lowercase()).for_each(&mut step),
                 }
                 wanted.peek().is_none()
             }
@@ -1603,6 +1671,45 @@ fn replace_in(
 mod tests {
     use super::*;
 
+    /// A walk whose question has been asked again stops, and says nothing.
+    ///
+    /// Dropping its answers by generation is the safety net; this is the point
+    /// of the thing — a query retyped over a large tree must not leave the
+    /// first walk reading every directory in it to produce a list nobody will
+    /// look at.
+    #[test]
+    fn a_walk_stops_when_the_question_has_been_asked_again() {
+        use std::sync::atomic::AtomicU64;
+        let root = std::env::temp_dir().join(format!("te-find-{}", std::process::id()));
+        let _ = delete::dir_all(&root);
+        std::fs::create_dir_all(root.join("deep")).unwrap();
+        for name in ["one.rs", "two.rs", "deep/three.rs"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        let (tx, rx) = crossbeam_channel::unbounded();
+
+        // Asking the question that is current: the answer comes back, in full
+        // paths, and matched against what is *under* the root — the folder
+        // being searched is not part of what is searched for.
+        find_files(&root, "rs", Match::Plain, false, 7, &AtomicU64::new(7), tx.clone());
+        let mut found: Vec<String> = Vec::new();
+        while let Ok(Action::FilesNamed { paths, done, .. }) = rx.try_recv() {
+            found.extend(paths);
+            if done {
+                break;
+            }
+        }
+        found.sort();
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.iter().all(|p| p.starts_with(&*root.to_string_lossy())), "{found:?}");
+
+        // And one that has been superseded: not a word, not even the "done"
+        // that would tell the shelf a walk had finished.
+        find_files(&root, "rs", Match::Plain, false, 7, &AtomicU64::new(8), tx);
+        assert!(rx.try_recv().is_err(), "a superseded walk answered anyway");
+        let _ = delete::dir_all(&root);
+    }
+
     /// What each mode says about a path. The three are one question asked
     /// three ways, and the difference between them is the whole feature:
     /// plain is what is in the name, fuzzy is what is in it *in order*, and
@@ -1611,7 +1718,10 @@ mod tests {
     fn the_three_ways_of_matching_a_path() {
         let path = "src/state/shelf.rs";
         let matches = |query: &str, mode: Match| {
-            Matcher::new(query, mode).is_some_and(|m| m.matches(path))
+            Matcher::new(query, mode, false).is_some_and(|m| m.matches(path))
+        };
+        let exactly = |query: &str, mode: Match| {
+            Matcher::new(query, mode, true).is_some_and(|m| m.matches(path))
         };
 
         // Plain is a substring of the whole relative path, so a folder is part
@@ -1634,9 +1744,17 @@ mod tests {
         assert!(!matches("^shelf", Match::Regex));
         // A pattern the engine refuses is no matcher at all — nothing is
         // walked rather than everything matching or nothing does.
-        assert!(Matcher::new("(unclosed", Match::Regex).is_none());
+        assert!(Matcher::new("(unclosed", Match::Regex, false).is_none());
         // And an empty query is not "everything": there is nothing to answer.
-        assert!(Matcher::new("", Match::Plain).is_none());
+        assert!(Matcher::new("", Match::Plain, false).is_none());
+
+        // With the capitals asked for, they are part of the question — in all
+        // three, the regex included, which says it the way a regex says it.
+        assert!(!exactly("SHELF", Match::Plain));
+        assert!(exactly("shelf", Match::Plain));
+        assert!(!exactly("SHELF", Match::Fuzzy));
+        assert!(!exactly("SH.LF", Match::Regex));
+        assert!(matches("SH.LF", Match::Regex));
     }
 
     /// The next reply that is about a file, or nothing within the time given.

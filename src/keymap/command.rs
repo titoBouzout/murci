@@ -273,6 +273,9 @@ pub enum Command {
     /// screen, so it means nothing when there is not one — like every other
     /// shelf command.
     ShelfMode(shelf::Match),
+    /// Whether that field matches the capitals as written. About the shelf on
+    /// screen, like the modes beside it.
+    ShelfCase,
     ReplaceAll,
 
     // ---- zoom ------------------------------------------------------------
@@ -1144,6 +1147,7 @@ impl Command {
             "toggle_word_wrap" | "word_wrap" => Command::ToggleWordWrap,
             "find" | "find_and_replace" | "find_replace" => Command::Find,
             "find_files_named" | "find_files" => Command::FindFilesNamed,
+            "shelf_case" | "find_files_case" => Command::ShelfCase,
             "shelf_mode" | "find_files_mode" => Command::ShelfMode(match string("mode")?.as_str() {
                 "plain" | "substring" | "text" => shelf::Match::Plain,
                 "regex" | "regexp" => shelf::Match::Regex,
@@ -1747,11 +1751,10 @@ impl Command {
             // is the same thing and for a right-click on a tab is not: a match
             // mode is about the row you can see, and there is one of those.
             Command::ShelfMode(mode) => Action::SetShelfMode {
-                view: state.active_shelf().filter(|view| {
-                    state.shelves.get(view).is_some_and(|shelf| shelf.files().is_some())
-                })?,
+                view: files_shelf(state)?,
                 mode: *mode,
             },
+            Command::ShelfCase => Action::ToggleShelfCase { view: files_shelf(state)? },
             Command::ReplaceAll => Action::ReplaceAll,
 
             Command::AdjustZoom(delta) => Action::AdjustZoom(*delta),
@@ -2223,6 +2226,17 @@ impl Command {
 /// them stays with whatever else wants it, exactly as an unbound chord does.
 fn shelved(state: &AppState, tab: Option<TabId>) -> Option<TabId> {
     tab.filter(|id| state.shelves.contains_key(id))
+}
+
+/// The find-files shelf on screen, if that is what is on screen.
+///
+/// The row you can see, not the tab this command was resolved against — for a
+/// chord they are the same thing, and for a right-click on some other tab they
+/// are not: a match mode is about the field the query is in.
+fn files_shelf(state: &AppState) -> Option<TabId> {
+    state
+        .active_shelf()
+        .filter(|view| state.shelves.get(view).is_some_and(|shelf| shelf.files().is_some()))
 }
 
 fn join(parts: impl Iterator<Item = String>) -> String {

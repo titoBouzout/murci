@@ -63,12 +63,20 @@ pub enum Kind {
 
 /// The question a find-files shelf is asking.
 ///
+/// `Clone`, because saying the row again from what it now holds is how every
+/// change to it is made — a mode picked, a batch arrived — and copying five
+/// fields by hand at four call sites is four places for them to drift.
+///
 /// What is *typed* is not here: it is `Shelf::field`, because the field is the
 /// shelf's and every shelf that grows one will want it read the same way. This
 /// is everything else about the search — how the words are matched, where it
 /// starts, and which run the answers on screen belong to.
+#[derive(Clone)]
 pub struct Files {
     pub mode: Match,
+    /// Whether the capitals in the query have to be the capitals in the path.
+    /// Off by default: a name half remembered is remembered without them.
+    pub case: bool,
     /// The folder walked. `None` means the window's workspace, resolved at the
     /// moment the search runs rather than remembered here: a shelf opened from
     /// a right-clicked folder is about *that* folder for as long as it is up.
@@ -160,10 +168,23 @@ pub enum Job {
 /// reached from, so it is bindable to a chord and findable in the palette by
 /// the same name. It also makes the button `Clone`, which is what lets the
 /// frame resolve one through `&self` without taking the shelf apart.
+/// How one of those is drawn. Two looks, because a row of things that can be
+/// pressed says two different things: *do this*, and *this is how it is*. A
+/// mode in force and a box that is ticked are the second kind, and drawing
+/// them as plain buttons would leave the state of the row to be guessed.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// A button. `on` draws it as the one in force.
+    Press,
+    /// A tick box with its caption beside it. `on` is whether it is ticked.
+    Check,
+}
+
 #[derive(Clone)]
 pub struct Button {
     pub caption: String,
     pub command: Command,
+    pub look: Look,
     /// What the pointer is told about it, when the caption cannot say
     /// everything — where an install would land, say.
     pub hint: Option<String>,
@@ -178,9 +199,18 @@ impl Button {
         Button {
             caption: caption.into(),
             command,
+            look: Look::Press,
             hint: None,
             on: false,
         }
+    }
+
+    /// The same thing drawn as a tick box: a question with two answers, where
+    /// a button would only be able to show one of them.
+    pub fn check(mut self, on: bool) -> Button {
+        self.look = Look::Check;
+        self.on = on;
+        self
     }
 
     pub fn on(mut self, on: bool) -> Button {
@@ -195,6 +225,12 @@ impl Button {
 }
 
 /// A row of controls about one view.
+///
+/// What it *says* is one sentence about what the row is for — where a search is
+/// looking, what an install is about to run. A count is not that: it changes
+/// while a walk runs, and a number moving beside the field being typed in is a
+/// number in the wrong place, so those go to the status line like every other
+/// count in the editor.
 pub struct Shelf {
     pub kind: Kind,
     /// What can be typed on the row, when anything can.

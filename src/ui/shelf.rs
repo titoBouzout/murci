@@ -32,7 +32,6 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     let mut actions = Vec::new();
     let theme = state.theme();
     let metrics = &theme.metrics;
-    let size = state.ui_font_size();
     let pad = metrics.shelf_item_padding;
 
     // The status line's arrangement, for the reason given there: the gap
@@ -41,142 +40,283 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui, view: TabId) -> Vec<Action> {
     ui.spacing_mut().button_padding.x = pad;
     ui.spacing_mut().item_spacing.x = (metrics.shelf_gap - pad * 2.0).max(0.0);
 
-    // The buttons first, though they are read last — the same two-step the
-    // status line takes, and for the same reason. `Label::truncate` crops to
-    // the width of the `Ui` it is in, and in a plain row that runs to the far
-    // edge of the band: a sentence measured against every pixel the buttons
-    // have not been drawn on *yet* is a sentence that crops to the whole shelf
-    // and is painted straight over them. The buttons go down first, and the
-    // message gets what survives that, as an explicit rectangle.
-    //
-    // Which way round it has to be is decided by what the row is *for*: the
-    // sentence says what has happened, the buttons are what can be done about
-    // it, so a shelf too narrow for both keeps the buttons.
+    // Dismissing goes down first and at the very end of the row, where the
+    // close button of everything else in this editor already is — and it is the
+    // one control drawn as an icon rather than a caption, because it is about
+    // the row and not about the tab. First, because everything to its left is
+    // measured against what it leaves: a caption laid out into the whole band
+    // and then cropped would be painted straight over it.
     let room = ui.available_rect_before_wrap();
-    let right = ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(room)
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        |ui| {
-            let mut actions = Vec::new();
-            // Dismissing is at the very end, where the close button of
-            // everything else in this editor already is, and it is the one
-            // control drawn as an icon rather than a caption — it is about the
-            // row, not about the tab.
-            let close = ui.add(
-                egui::Button::new(
-                    egui::RichText::new(super::icon::CLOSE).size(size).color(theme.text_dim),
-                )
-                .frame(false),
-            );
-            super::tooltip::on(state, &close, "put this away");
-            if close.clicked() {
-                press(state, &Command::DismissShelf, &mut actions);
-            }
-
-            // Then the shelf's own, walked backwards so that reading the row
-            // left to right is reading the shelf's order — the one you are
-            // most likely to want first.
-            for button in shelf.buttons.iter().rev() {
-                let response = ui.add(
-                    egui::Button::new(
-                        egui::RichText::new(&button.caption).size(size).color(theme.text),
-                    )
-                    // A button that says which of several answers is in force
-                    // is drawn as the one in force — the match modes. egui
-                    // paints a selected button in the accent, which is what
-                    // every other "this is the one" in the editor is drawn in.
-                    .selected(button.on),
-                );
-                if let Some(hint) = &button.hint {
-                    super::tooltip::on(state, &response, hint.clone());
-                }
-                if response.clicked() {
-                    press(state, &button.command, &mut actions);
-                }
-            }
-            actions
-        },
+    let side = metrics.icon_button.min(room.height());
+    let close = egui::Rect::from_min_size(
+        egui::pos2(room.right() - side, room.center().y - side * 0.5),
+        egui::Vec2::splat(side),
     );
-    actions.extend(right.inner);
-
-    // And the sentence in what is left. Cropped rather than wrapped: the shelf
-    // is one row high, and a message that decided otherwise would shove the
-    // document down the window. When the buttons have taken the whole band
-    // there is no room for it at all, and it is left out rather than drawn over
-    // the things it is telling you about.
-    let left = egui::Rect::from_min_max(
+    let response = super::button::icon_at(
+        state,
+        ui,
+        close,
+        ui.id().with(("shelf-close", view)),
+        super::icon::CLOSE,
+        "put this away",
+    );
+    if response.clicked() {
+        press(state, &Command::DismissShelf, &mut actions);
+    }
+    let room = egui::Rect::from_min_max(
         room.min,
-        egui::pos2(right.response.rect.left() - metrics.shelf_gap, room.max.y),
+        egui::pos2(close.left() - metrics.shelf_gap, room.max.y),
     );
-    if left.width() > 0.0 {
-        let inner = ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(left)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| {
-                let mut actions = Vec::new();
-                // The field first, where the eye lands and where the caret is
-                // going: what is typed is the question, and the sentence after
-                // it is what came back.
-                if let Some(field) = &shelf.field {
-                    // The widget edits a scratch copy and the shelf keeps the
-                    // answer, exactly as every other field in the editor does:
-                    // state is changed by an action or it is not changed.
-                    let mut text = field.text.clone();
-                    let width = metrics.shelf_field_width.min(ui.available_width());
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut text)
-                            .desired_width(width)
-                            .font(egui::FontId::proportional(size))
-                            .hint_text(
-                                egui::RichText::new(&field.hint).size(size).color(theme.text_dim),
-                            ),
-                    );
-                    if text != field.text {
-                        actions.push(Action::SetShelfQuery { view, text });
-                    }
-                    // The keyboard, on the frame the row goes up and not
-                    // after: a shelf that grabbed it whenever it was drawn
-                    // would take back every click that landed in the document
-                    // under it.
-                    if field.grab {
-                        if !edit.has_focus() {
-                            edit.request_focus();
-                        }
-                        actions.push(Action::ShelfFieldFocused { view });
-                    }
-                    // Enter is the search, and the caret stays where it is —
-                    // egui takes the focus off a single-line field when Enter
-                    // is pressed in it, and a field you have to click back
-                    // into to try again is a field that answered once.
-                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        edit.request_focus();
-                        press(state, &Command::RunShelf, &mut actions);
-                    }
-                }
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&shelf.message).size(size).color(match shelf.busy {
-                            // Running says so by colour as well as by words:
-                            // the row is glanced at, not read, while something
-                            // is happening.
-                            true => theme.accent,
-                            false => theme.text,
-                        }),
-                    )
-                    // A truncated `Label` puts the full text on hover itself,
-                    // and only when it was actually cropped — so nothing of
-                    // ours on top of it.
-                    .truncate(),
-                );
-                actions
-            },
-        );
-        actions.extend(inner.inner);
+    if room.width() <= 0.0 {
+        return actions;
     }
 
+    // Which way round the rest is laid out is decided by what the row is
+    // *for*. A row you **type** in is read from the field: the question, then
+    // what can be done to it, then what came back — so the whole of it is one
+    // group at the left, in that order, and nothing moves as the answer
+    // changes. A row that only **reports** is the status line the other way
+    // up: the sentence at the left edge, the buttons at the right, and a band
+    // too narrow for both keeps the buttons.
+    match shelf.field.is_some() {
+        true => ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(room)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                actions.extend(field(state, ui, view, shelf));
+                // The field carries its own margin, so one item padding here
+                // puts the first caption a shelf gap from the text in it —
+                // the same measure as between two buttons.
+                ui.add_space(pad);
+                actions.extend(buttons(state, ui, shelf, true));
+                message(state, ui, shelf);
+            },
+        ),
+        false => {
+            let right = ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(room)
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                |ui| buttons(state, ui, shelf, false),
+            );
+            actions.extend(right.inner);
+            let left = egui::Rect::from_min_max(
+                room.min,
+                egui::pos2(right.response.rect.left() - metrics.shelf_gap, room.max.y),
+            );
+            if left.width() <= 0.0 {
+                return actions;
+            }
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(left)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| message(state, ui, shelf),
+            )
+        }
+    };
+
     actions
+}
+
+/// The field, when the shelf has one.
+fn field(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    view: TabId,
+    shelf: &crate::state::shelf::Shelf,
+) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let Some(field) = &shelf.field else {
+        return actions;
+    };
+    let theme = state.theme();
+    let size = state.ui_font_size();
+    // The widget edits a scratch copy and the shelf keeps the answer, exactly
+    // as every other field in the editor does: state is changed by an action
+    // or it is not changed.
+    let mut text = field.text.clone();
+    let width = state.theme().metrics.shelf_field_width.min(ui.available_width());
+    // A pattern is code, and code is coloured — the same argument the editor
+    // is built on, applied to the one line of it that is typed into a widget.
+    // Nothing else about the field knows what mode it is in.
+    let regex = shelf.files().is_some_and(|f| f.mode == crate::state::shelf::Match::Regex);
+    let mut painter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+        let mut job = match regex {
+            true => pattern(state, text.as_str(), size),
+            false => {
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    text.as_str(),
+                    0.0,
+                    egui::TextFormat::simple(egui::FontId::proportional(size), theme.text),
+                );
+                job
+            }
+        };
+        job.wrap.max_width = wrap;
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    };
+    // No ring and no box around it. The row it is in is already a band of
+    // chrome against the page, and a rectangle drawn inside that is a second
+    // edge a few pixels from the first — the palette's field is bare for the
+    // same reason. What has the keyboard is said by the caret, which is in it.
+    let edit = ui
+        .scope(|ui| {
+            let visuals = ui.visuals_mut();
+            visuals.selection.stroke = egui::Stroke::NONE;
+            visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+            visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+            visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+            ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .desired_width(width)
+                    .font(egui::FontId::proportional(size))
+                    .layouter(&mut painter)
+                    .hint_text(egui::RichText::new(&field.hint).size(size).color(theme.text_dim)),
+            )
+        })
+        .inner;
+    if text != field.text {
+        actions.push(Action::SetShelfQuery { view, text });
+    }
+    // The keyboard, on the frame the row goes up and not after: a shelf that
+    // grabbed it whenever it was drawn would take back every click that landed
+    // in the document under it.
+    if field.grab {
+        if !edit.has_focus() {
+            edit.request_focus();
+        }
+        actions.push(Action::ShelfFieldFocused { view });
+    }
+    // Enter is the search, and the caret stays where it is — egui takes the
+    // focus off a single-line field when Enter is pressed in it, and a field
+    // you have to click back into to try again is a field that answered once.
+    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        edit.request_focus();
+        press(state, &Command::RunShelf, &mut actions);
+    }
+    actions
+}
+
+/// What can be done about it, in the order the shelf put them in.
+/// `forwards` is whether the row fills from the left: the shelf's order is the
+/// order they are read in, so a row that fills from the *right* draws them
+/// backwards to arrive at the same reading. The caller knows which way it laid
+/// the `Ui` out, and is asked rather than the layout being interrogated.
+fn buttons(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    shelf: &crate::state::shelf::Shelf,
+    forwards: bool,
+) -> Vec<Action> {
+    use crate::state::shelf::Look;
+    let mut actions = Vec::new();
+    let theme = state.theme();
+    let size = state.ui_font_size();
+    let order: Vec<&crate::state::shelf::Button> = match forwards {
+        true => shelf.buttons.iter().collect(),
+        false => shelf.buttons.iter().rev().collect(),
+    };
+    for button in order {
+        let caption = egui::RichText::new(&button.caption).size(size).color(theme.text);
+        let response = match button.look {
+            Look::Press => ui.add(egui::Button::new(caption).selected(button.on)),
+            // The box is drawn from the answer the shelf holds; what it means
+            // to tick it is the command, like everything else on the row, so
+            // the copy egui writes into is thrown away.
+            Look::Check => {
+                let mut on = button.on;
+                ui.checkbox(&mut on, caption)
+            }
+        };
+        if let Some(hint) = &button.hint {
+            super::tooltip::on(state, &response, hint.clone());
+        }
+        if response.clicked() {
+            press(state, &button.command, &mut actions);
+        }
+    }
+    actions
+}
+
+/// The sentence: what this row is about, in what is left.
+///
+/// Cropped rather than wrapped: the shelf is one row high, and a message that
+/// decided otherwise would shove the document down the window. When there is no
+/// room for it at all it is left out rather than drawn over the things it is
+/// telling you about.
+fn message(state: &AppState, ui: &mut egui::Ui, shelf: &crate::state::shelf::Shelf) {
+    let theme = state.theme();
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(&shelf.message).size(state.ui_font_size()).color(match shelf.busy {
+                // Running says so by colour as well as by words: the row is
+                // glanced at, not read, while something is happening.
+                true => theme.accent,
+                false => theme.text_dim,
+            }),
+        )
+        // A truncated `Label` puts the full text on hover itself, and only when
+        // it was actually cropped — so nothing of ours on top of it.
+        .truncate(),
+    );
+}
+
+/// A regular expression, coloured as the editor colours code: through the
+/// scheme, by naming scopes, so it follows whatever the code is coloured with.
+///
+/// A tokeniser of a dozen lines rather than the colourer: the colourer answers
+/// from a worker, one document at a time, about text that has a version — and
+/// this is one short line being typed, needed on the frame it changes. What it
+/// says is deliberately coarse: what is a *literal* here and what is machinery,
+/// which is the mistake a pattern is typed with (a dot that meant a dot).
+fn pattern(state: &AppState, text: &str, size: f32) -> egui::text::LayoutJob {
+    let theme = state.theme();
+    let colors = state.syntax();
+    let literal = theme.text;
+    let escape = colors.of_named("constant").unwrap_or(theme.text);
+    let class = colors.of_named("string").unwrap_or(theme.text);
+    let operator = colors.of_named("keyword.operator").unwrap_or(theme.accent);
+    let group = colors.of_named("keyword").unwrap_or(theme.accent);
+
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::proportional(size);
+    let mut put = |run: &str, color: egui::Color32| {
+        job.append(run, 0.0, egui::TextFormat::simple(font.clone(), color));
+    };
+    let mut chars = text.chars().peekable();
+    // Inside `[…]`, where every character but the closing bracket is literal.
+    let mut in_class = false;
+    while let Some(c) = chars.next() {
+        let mut run = String::new();
+        run.push(c);
+        let color = match c {
+            // The backslash and what it escapes are one thing: `\.` is a dot,
+            // and colouring the two halves differently would say otherwise.
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    run.push(next);
+                }
+                escape
+            }
+            '[' if !in_class => {
+                in_class = true;
+                class
+            }
+            ']' if in_class => {
+                in_class = false;
+                class
+            }
+            _ if in_class => class,
+            '(' | ')' => group,
+            '*' | '+' | '?' | '|' | '^' | '$' | '.' | '{' | '}' => operator,
+            _ => literal,
+        };
+        put(&run, color);
+    }
+    job
 }
 
 /// What pressing one of these means: the command resolved against the state,

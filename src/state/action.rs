@@ -565,6 +565,8 @@ pub enum Action {
     SetShelfQuery { view: TabId, text: String },
     /// How that field's words are matched: plainly, as a regex, or fuzzily.
     SetShelfMode { view: TabId, mode: shelf::Match },
+    /// Whether the capitals in the field have to be the capitals in the path.
+    ToggleShelfCase { view: TabId },
     /// The field has the keyboard now, so it stops asking for it — otherwise
     /// it would take back every click that lands anywhere else in the window.
     ShelfFieldFocused { view: TabId },

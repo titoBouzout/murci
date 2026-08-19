@@ -2735,6 +2735,13 @@ fn link_under(
     if !doc.read_only && !ui.input(|i| i.modifiers.command) {
         return None;
     }
+    // Except in an answer that is *nothing but* paths. Every line of a
+    // find-files list is a file, so the underline would follow the pointer
+    // down the tab saying what the tab already says, and the way to open one
+    // is the way you open a name anywhere else: put the caret on it and ask.
+    if state.shelves.get(&tab).is_some_and(|shelf| shelf.files().is_some()) {
+        return None;
+    }
     let pos = response
         .hover_pos()
         .filter(|p| p.x >= m.rect.left() + gutter_w)?;

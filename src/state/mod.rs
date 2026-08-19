@@ -3391,6 +3391,20 @@ impl AppState {
                     }
                 }
             }
+            Action::ToggleShelfCase { view } => {
+                if let Some(shelf::Kind::Files(files)) =
+                    self.shelves.get_mut(&view).map(|s| &mut s.kind)
+                {
+                    files.case = !files.case;
+                    // Asked again with the answer that changed, for the reason
+                    // the mode buttons are: the list on screen was found the
+                    // other way round.
+                    self.rebuild_files_shelf(view, false);
+                    if !self.shelves.get(&view).map(|s| s.query()).unwrap_or("").is_empty() {
+                        self.run_find_files(view, w);
+                    }
+                }
+            }
             Action::ShelfFieldFocused { view } => {
                 if let Some(field) = self.shelves.get_mut(&view).and_then(|s| s.field.as_mut()) {
                     field.grab = false;
@@ -7351,18 +7365,6 @@ impl AppState {
                 .and_then(|p| p.parent())
                 .map(|p| p.to_path_buf()),
         );
-        // A find-files list has no file of its own either, and every line in
-        // it is relative to the folder that was walked — so that folder is
-        // where those names are looked for, and a path in the answer is a file
-        // you can open by pointing at it. It goes first: the walk said the
-        // file is there, which is a better base than a root that merely might
-        // have one by that name.
-        base(
-            self.shelves
-                .get(&view)
-                .and_then(|shelf| shelf.files())
-                .and_then(|files| files.root.clone()),
-        );
         // Git output has no file of its own, but everything written in it is
         // relative to the repository the command ran in: `status` lists
         // `src/state/mod.rs`, a patch says `b/src/state/mod.rs`. So the
@@ -10902,6 +10904,7 @@ impl AppState {
         }
         let files = shelf::Files {
             mode: shelf::Match::Plain,
+            case: false,
             root,
             generation: 0,
             found: 0,
@@ -10911,7 +10914,7 @@ impl AppState {
         // Empty, and plain text: what arrives is a list of paths, and there is
         // no language in a path to colour.
         let document = Document::composed(
-            "Files named".into(),
+            files_title(""),
             Rope::new(),
             Language::PlainText,
             Vec::new(),
@@ -10929,44 +10932,27 @@ impl AppState {
         grab: bool,
         running: bool,
     ) -> shelf::Shelf {
-        let scope = match &files.root {
-            Some(root) => root.display().to_string(),
-            None => match &self.win().workspace {
-                Some(root) => root.display().to_string(),
-                None => "no folder open".to_string(),
-            },
+        // Where it is looking, and nothing else. How many it found is a *count*
+        // — a number that changes while a walk runs — and the status line is
+        // where this editor puts those; on the row it would be a figure moving
+        // beside the field being typed in.
+        let message = match running {
+            true => format!("looking through {}…", self.files_scope(files)),
+            false => format!("in {}", self.files_scope(files)),
         };
-        let message = if running {
-            format!("looking through {scope}…")
-        } else if query.is_empty() {
-            format!("in {scope}")
-        } else if files.truncated {
-            format!("{}+ files — narrow it down", files.found)
-        } else if files.found == 0 && files.generation > 0 {
-            format!("no file in {scope} matches")
-        } else if files.generation == 0 {
-            format!("in {scope}")
-        } else {
-            format!("{} files", files.found)
-        };
-        // The three modes as three buttons rather than one that cycles: which
-        // one is in force is the thing you need to know, and a cycling button
-        // can only say what it is about to become.
-        let mut buttons: Vec<shelf::Button> = shelf::Match::ALL
-            .iter()
-            .map(|mode| {
-                shelf::Button::new(mode.caption(), Command::ShelfMode(*mode)).on(*mode == files.mode)
-            })
-            .collect();
+        // The case box first, then the three modes as three buttons rather
+        // than one that cycles: which one is in force is the thing you need to
+        // know, and a cycling button can only say what it is about to become.
+        let mut buttons =
+            vec![shelf::Button::new("Aa", Command::ShelfCase)
+                .check(files.case)
+                .hinted("match capitals")];
+        buttons.extend(shelf::Match::ALL.iter().map(|mode| {
+            shelf::Button::new(mode.caption(), Command::ShelfMode(*mode)).on(*mode == files.mode)
+        }));
         buttons.push(shelf::Button::new("Search", Command::RunShelf).hinted("or press Enter"));
         shelf::Shelf {
-            kind: shelf::Kind::Files(shelf::Files {
-                mode: files.mode,
-                root: files.root.clone(),
-                generation: files.generation,
-                found: files.found,
-                truncated: files.truncated,
-            }),
+            kind: shelf::Kind::Files(files.clone()),
             field: Some(shelf::Field {
                 text: query,
                 hint: "File name…".into(),
@@ -10978,24 +10964,25 @@ impl AppState {
         }
     }
 
+    /// The folder a find-files shelf is looking through, as words.
+    fn files_scope(&self, files: &shelf::Files) -> String {
+        match files.root.as_ref().or(self.win().workspace.as_ref()) {
+            Some(root) => root.display().to_string(),
+            None => "no folder open".to_string(),
+        }
+    }
+
     /// Say the row again from what the shelf now holds, keeping what is typed
     /// and whether a walk is out there.
     fn rebuild_files_shelf(&mut self, view: TabId, running: bool) {
         let Some(shelf) = self.shelves.get(&view) else {
             return;
         };
-        let Some(files) = shelf.files() else {
+        let Some(files) = shelf.files().cloned() else {
             return;
         };
         let query = shelf.query().to_string();
         let grab = shelf.field.as_ref().is_some_and(|f| f.grab);
-        let files = shelf::Files {
-            mode: files.mode,
-            root: files.root.clone(),
-            generation: files.generation,
-            found: files.found,
-            truncated: files.truncated,
-        };
         let rebuilt = self.files_shelf(&files, query, grab, running);
         self.shelves.insert(view, rebuilt);
     }
@@ -11010,11 +10997,10 @@ impl AppState {
         let Some(shelf) = self.shelves.get(&view) else {
             return;
         };
-        let Some(files) = shelf.files() else {
+        let Some(files) = shelf.files().cloned() else {
             return;
         };
         let query = shelf.query().to_string();
-        let mode = files.mode;
         let root = files.root.clone().or_else(|| self.win().workspace.clone());
         if query.is_empty() {
             self.set_status("type what the file is called");
@@ -11028,20 +11014,20 @@ impl AppState {
         // compile is an answer the user needs *now*, in the window they typed
         // it in, and it costs one compile of one short pattern on the key that
         // asked for the search — no file is touched by it.
-        if mode == shelf::Match::Regex {
+        if files.mode == shelf::Match::Regex {
             if let Some(error) = syntect::parsing::Regex::try_compile(&query) {
                 self.set_status(format!("not a regex: {error}"));
                 return;
             }
         }
-        let generation = files.generation + 1;
         let files = shelf::Files {
-            mode,
             root: Some(root.clone()),
-            generation,
+            generation: files.generation + 1,
             found: 0,
             truncated: false,
+            ..files
         };
+        let generation = files.generation;
         let grab = shelf.field.as_ref().is_some_and(|f| f.grab);
         let rebuilt = self.files_shelf(&files, query.clone(), grab, true);
         self.shelves.insert(view, rebuilt);
@@ -11049,7 +11035,12 @@ impl AppState {
         // than when the first path arrives: a list that is no longer true of
         // the row above it must not be readable for the length of a walk.
         self.empty_files_tab(view, &query);
-        w.fs.find_files(root, query, mode, generation);
+        self.set_status(format!("looking through {}…", root.display()));
+        // Asking supersedes: the walk still out there is told to stop rather
+        // than left to finish a question nobody is asking any more. Dropping
+        // its answers by generation is the other half of that, and is what
+        // keeps the list right between the ask and the stop.
+        w.fs.find_files(root, query, files.mode, files.case, generation);
     }
 
     /// Clear the answer under a find-files shelf, and say in the tab what is
@@ -11060,7 +11051,10 @@ impl AppState {
         };
         if let Some(doc) = self.docs.get_mut(doc_id) {
             doc.text = Rope::new();
-            doc.label = Some(format!("Files named {query}"));
+            // What the tab is called is what was asked for: a strip of tabs
+            // with two of these in it says which is which by the query, and
+            // there is nothing else about them to tell them apart.
+            doc.label = Some(files_title(query));
             doc.version += 1;
             doc.dirty_from = 0;
             // Nothing here was typed, so there is nothing to undo back to.
@@ -11116,6 +11110,15 @@ impl AppState {
             }
         }
         self.rebuild_files_shelf(view, !done);
+        // The count, where counts go. While the walk runs it is what has been
+        // found so far, so a long walk says it is getting somewhere.
+        self.set_status(match (done, truncated, found) {
+            (false, _, found) => format!("{found} files…"),
+            (true, true, found) => format!("{found}+ files — narrow it down"),
+            (true, false, 0) => "no file matches".to_string(),
+            (true, false, 1) => "1 file".to_string(),
+            (true, false, found) => format!("{found} files"),
+        });
     }
 
     /// Put a popup up, hanging off `origin` at `anchor`.
@@ -13614,6 +13617,16 @@ fn resolve_motion(
 /// `Makefile` and `.bashrc` have no suffix that means anything — `.bashrc`'s
 /// "extension" is the whole name minus the dot — so those are pinned by name,
 /// which is also how the definitions themselves match them. Lowercased, because
+/// What a find-files tab is called: the question, so a strip with two of them
+/// in it says which is which. There is nothing else about one to tell them
+/// apart — the answer is the same shape whatever was asked.
+fn files_title(query: &str) -> String {
+    match query.is_empty() {
+        true => "Named:".to_string(),
+        false => format!("Named: {query}"),
+    }
+}
+
 /// `README.MD` is a markdown file.
 pub fn pin_key(path: Option<&Path>) -> Option<String> {
     let path = path?;
@@ -23026,14 +23039,14 @@ fn main() { pri
         assert!(state.shelves[&view].busy, "a walk is out there");
         assert_eq!(
             state.docs[state.views[&view].doc].label.as_deref(),
-            Some("Files named shelf")
+            Some("Named: shelf")
         );
 
         // What comes back is one path a line, and the row counts them.
         state.apply(
             Action::FilesNamed {
                 generation: 1,
-                paths: vec!["src/ui/shelf.rs".into(), "src/state/shelf.rs".into()],
+                paths: vec!["/p/src/ui/shelf.rs".into(), "/p/src/state/shelf.rs".into()],
                 done: true,
                 truncated: false,
             },
@@ -23041,14 +23054,13 @@ fn main() { pri
         );
         assert_eq!(
             state.docs[state.views[&view].doc].text.to_string(),
-            "src/ui/shelf.rs\nsrc/state/shelf.rs"
+            "/p/src/ui/shelf.rs\n/p/src/state/shelf.rs"
         );
         assert!(!state.shelves[&view].busy);
-        assert!(state.shelves[&view].message.contains('2'), "{}", state.shelves[&view].message);
-
-        // A path relative to the folder that was walked is a file you can
-        // open by pointing at it, whatever the sidebar happens to show.
-        assert_eq!(state.link_bases(view).first().map(|p| p.as_path()), Some(Path::new("/p")));
+        // The count is a count, so it is said where counts are said — and the
+        // row goes on saying where it is looking.
+        assert_eq!(state.win().status, "2 files");
+        assert!(state.shelves[&view].message.contains("/p"), "{}", state.shelves[&view].message);
 
         // An answer to a question that has been retyped since is dropped, not
         // appended under the new one.
@@ -23058,7 +23070,7 @@ fn main() { pri
         state.apply(
             Action::FilesNamed {
                 generation: 1,
-                paths: vec!["src/ui/shelf.rs".into()],
+                paths: vec!["/p/src/ui/shelf.rs".into()],
                 done: true,
                 truncated: false,
             },
@@ -23066,6 +23078,17 @@ fn main() { pri
         );
         assert_eq!(state.docs[state.views[&view].doc].text.len_chars(), 0);
         assert_eq!(state.shelves[&view].files().unwrap().found, 0);
+
+        // The tab says what was asked, so a strip with two of these in it is
+        // readable.
+        assert_eq!(state.docs[state.views[&view].doc].label.as_deref(), Some("Named: state"));
+
+        // Ticking the case box is a question about the query that is there, so
+        // it is asked again rather than left disagreeing with the list.
+        assert!(!state.shelves[&view].files().unwrap().case);
+        state.apply(Action::ToggleShelfCase { view }, &w);
+        assert!(state.shelves[&view].files().unwrap().case);
+        assert_eq!(state.shelves[&view].files().unwrap().generation, 3, "it did not ask again");
 
         // Asked again: the same tab, with what was typed still in it and the
         // caret back in the field.
