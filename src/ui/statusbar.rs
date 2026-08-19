@@ -680,7 +680,7 @@ mod tests {
     /// the one they are drawn with.
     #[test]
     fn the_filter_matches_the_source_as_well_as_the_name() {
-        use crate::ui::palette::score;
+        use crate::state::palette::score;
         let rows = ["ST: JavaScript", "bat: Zig", "user: Foo"];
         let kept = |query: &str| -> Vec<&str> {
             rows.iter().copied().filter(|row| score(query, row).is_some()).collect()

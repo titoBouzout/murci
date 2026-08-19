@@ -105,7 +105,7 @@ impl Panel for FileTreePanel {
     /// measure, and it only runs when they ask for it by double-clicking the
     /// edge, never per frame.
     fn preferred_width(&self, cx: &Ctx<'_>, ctx: &egui::Context) -> Option<f32> {
-        let rows = cx.state.tree().rows(&cx.state.tree_cache);
+        let rows = cx.state.tree().visible_rows();
         if rows.is_empty() {
             return None;
         }
@@ -137,7 +137,7 @@ impl Panel for FileTreePanel {
 
         // Empty because no folder was opened, or because the user closed every
         // root: either way there is nothing to show but the way back.
-        if state.tree().roots.is_empty() {
+        if state.tree().roots().is_empty() {
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new("No folder open")
@@ -160,11 +160,10 @@ impl Panel for FileTreePanel {
         // that — so the row count is bounded twice over.
         // A root that cannot be listed says so — the rest of the tree is still
         // fine, and one line per root is bounded by the rows above it.
-        for root in &state.tree().roots {
+        for root in state.tree().roots() {
             if let Some(error) = state
                 .tree_cache
-                .listings
-                .get(root)
+                .listing(root)
                 .and_then(|l| l.error.as_ref())
             {
                 ui.label(egui::RichText::new(error).size(cx.state.ui_font_size()).color(theme.error));
@@ -172,7 +171,7 @@ impl Panel for FileTreePanel {
         }
 
         let metrics = &theme.metrics;
-        let rows = state.tree().rows(&state.tree_cache);
+        let rows = state.tree().visible_rows();
         // The theme names a row height; the text still has to fit in it, so it
         // is a floor rather than the answer.
         let row_h = metrics
@@ -291,7 +290,7 @@ impl Panel for FileTreePanel {
                 }
                 // Nothing left to list and still no row: the path is not in the
                 // tree at all, so stop looking rather than scan for it forever.
-                (_, None) if state.tree_cache.loading.is_empty() => {
+                (_, None) if state.tree_cache.nothing_loading() => {
                     actions.push(Action::TreeAskDone)
                 }
                 (_, None) => {}
@@ -356,7 +355,7 @@ impl Panel for FileTreePanel {
 
         // How lit a row is short of being picked: the pointer on it, or a
         // locate fading off it.
-        let lit_row = |row: &crate::state::filetree::Row<'_>, hovered: bool| match hovered {
+        let lit_row = |row: &crate::state::filetree::Row, hovered: bool| match hovered {
             true => 1.0,
             false => match tinted.as_deref() == Some(row.entry.path.as_path()) {
                 true => lit,
@@ -462,7 +461,7 @@ impl Panel for FileTreePanel {
                 let rect = slot.translate(Vec2::new(0.0, (shown - index as f32) * pitch));
                 // The row the pointer is on, as a row: which root it hangs
                 // under decides whether *this* copy of the folder is picked.
-                let root = state.tree().roots.get(row.root).cloned();
+                let root = state.tree().roots().get(row.root).cloned();
                 let selected = root
                     .as_deref()
                     .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
@@ -473,7 +472,7 @@ impl Panel for FileTreePanel {
                 if response.drag_started()
                     && let Some(at) = response.interact_pointer_pos()
                 {
-                    took = Some(take(state, &rows, row, selected, at, rect));
+                    took = Some(take(state, rows, row, selected, at, rect));
                     if row.depth == 0 {
                         started = Some(RootDrag {
                             path: row.entry.path.clone(),
@@ -653,7 +652,7 @@ impl Panel for FileTreePanel {
                 };
                 for &(index, y) in leaving.iter().rev() {
                     let (row, rect) = draw(index, y);
-                    let root = state.tree().roots.get(row.root).cloned();
+                    let root = state.tree().roots().get(row.root).cloned();
                     let selected = root
                         .as_deref()
                         .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
@@ -672,7 +671,7 @@ impl Panel for FileTreePanel {
                 }
                 for &(index, y) in stack.iter().rev() {
                     let (row, rect) = draw(index, y);
-                    let root = state.tree().roots.get(row.root).cloned();
+                    let root = state.tree().roots().get(row.root).cloned();
                     let selected = root
                         .as_deref()
                         .is_some_and(|root| state.tree().is_selected(root, &row.entry.path));
@@ -692,7 +691,7 @@ impl Panel for FileTreePanel {
                     if response.drag_started()
                         && let Some(at) = response.interact_pointer_pos()
                     {
-                        carry = Some(take(state, &rows, row, selected, at, rect));
+                        carry = Some(take(state, rows, row, selected, at, rect));
                         if row.depth == 0 {
                             drag = Some(RootDrag {
                                 path: row.entry.path.clone(),
@@ -886,7 +885,7 @@ impl Panel for FileTreePanel {
         // pointer, and a line between two roots saying where it will land; the
         // order changes once, when it is let go, and the rows ease into it.
         if let Some(held) = drag.clone() {
-            let from = state.tree().roots.iter().position(|r| *r == held.path);
+            let from = state.tree().roots().iter().position(|r| *r == held.path);
             let (Some(from), Some(pointer)) = (from, pointer) else {
                 // The root was closed out from under the gesture, or the
                 // pointer left the window: there is nothing to drop.
@@ -1018,7 +1017,7 @@ impl Panel for FileTreePanel {
 fn paint_row(
     painter: &egui::Painter,
     rect: egui::Rect,
-    row: &crate::state::filetree::Row<'_>,
+    row: &crate::state::filetree::Row,
     selected: bool,
     lit: f32,
     cut: bool,
@@ -1088,7 +1087,7 @@ fn row_input(
     state: &crate::state::AppState,
     response: &egui::Response,
     rect: egui::Rect,
-    row: &crate::state::filetree::Row<'_>,
+    row: &crate::state::filetree::Row,
     root: Option<std::path::PathBuf>,
     selected: bool,
     modifiers: egui::Modifiers,
@@ -1164,7 +1163,7 @@ fn row_input(
 /// which is the thing that contains the other.
 fn carried_paths(
     state: &crate::state::AppState,
-    row: &crate::state::filetree::Row<'_>,
+    row: &crate::state::filetree::Row,
     selected: bool,
 ) -> Vec<std::path::PathBuf> {
     match selected {
@@ -1206,8 +1205,8 @@ struct Carry {
 /// the two cannot pick up different things.
 fn take(
     state: &crate::state::AppState,
-    rows: &[crate::state::filetree::Row<'_>],
-    row: &crate::state::filetree::Row<'_>,
+    rows: &[crate::state::filetree::Row],
+    row: &crate::state::filetree::Row,
     selected: bool,
     at: egui::Pos2,
     rect: egui::Rect,
@@ -1248,7 +1247,7 @@ const HELD_ROWS: usize = 3;
 /// cost is the same whether one row was taken or the whole project. A path the
 /// list does not have — inside a folder that has since closed — is simply not
 /// drawn; the count still knows it is there.
-fn held_rows(rows: &[crate::state::filetree::Row<'_>], paths: &[std::path::PathBuf]) -> Vec<Held> {
+fn held_rows(rows: &[crate::state::filetree::Row], paths: &[std::path::PathBuf]) -> Vec<Held> {
     let mut wanted: std::collections::HashSet<&std::path::Path> =
         paths.iter().map(|p| p.as_path()).collect();
     let mut held = Vec::new();

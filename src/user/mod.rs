@@ -489,8 +489,13 @@ pub enum UserFile {
     /// the two of them, because they are one struct: re-reading either means
     /// reading both, which is `Settings::load`.
     Settings,
-    /// `theme.json` or `colors.json`: how the editor itself looks.
+    /// `theme.json`: every gap, margin and size the interface is laid out
+    /// with.
     Theme,
+    /// `colors.json`: every colour the interface is drawn in. Its own kind,
+    /// not the geometry's — they are two files, they change for different
+    /// reasons, and reading one of them is not a reason to read the other.
+    Colors,
     /// A scheme under `syntaxes-colors/`: how the code looks.
     SyntaxColors,
     /// `keymap.json` or `mousemap.json`: what an input means.
@@ -517,8 +522,11 @@ pub fn user_file(path: &Path) -> Option<UserFile> {
     if is(settings_path()) || is(editor_path()) {
         return Some(UserFile::Settings);
     }
-    if is(theme_path()) || is(colors_path()) {
+    if is(theme_path()) {
         return Some(UserFile::Theme);
+    }
+    if is(colors_path()) {
+        return Some(UserFile::Colors);
     }
     // A scheme is only reread when it is picked, but the one in force is what
     // the editor is colouring with right now, so saving it has to reach the
@@ -708,7 +716,7 @@ mod tests {
             (SETTINGS, Some(UserFile::Settings)),
             (EDITOR, Some(UserFile::Settings)),
             (THEME, Some(UserFile::Theme)),
-            (COLORS, Some(UserFile::Theme)),
+            (COLORS, Some(UserFile::Colors)),
             (KEYMAP, Some(UserFile::Keymap)),
             (MOUSEMAP, Some(UserFile::Keymap)),
             (KEYMAP_TREE, Some(UserFile::Keymap)),

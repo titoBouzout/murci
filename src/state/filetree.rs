@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FsEntry {
     pub path: PathBuf,
     pub name: String,
@@ -14,7 +14,7 @@ pub struct FsEntry {
     pub is_link: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirListing {
     pub entries: Vec<FsEntry>,
     pub error: Option<String>,
@@ -39,13 +39,111 @@ pub enum SelectMode {
 /// open, what is selected — and that is `FileTree`, which lives in `Window`.
 #[derive(Default)]
 pub struct TreeCache {
-    pub listings: HashMap<PathBuf, DirListing>,
-    /// Directories with a listing in flight. Shared for the same reason: two
-    /// windows expanding one folder is one listing, asked for once.
-    pub loading: HashSet<PathBuf>,
+    listings: HashMap<PathBuf, DirListing>,
+    /// Directories the *user* is waiting on: a folder opened with nothing to
+    /// show yet, which is what puts a spinner on the row. Not the same
+    /// question as whether a listing is in flight — a relist behind rows that
+    /// are already on screen is nobody's business — so it is not the same set.
+    loading: HashSet<PathBuf>,
+    /// One listing per directory at a time, and one more if the disk moved
+    /// while it was out ([`AppState::list_dir`]).
+    ///
+    /// Without this a burst of watcher events was a listing dispatched per
+    /// event: several snapshots of one directory in flight at once, landing in
+    /// whatever order the worker finished them in, and the *oldest* of them
+    /// could be the one left in `listings`. A tree quietly showing a directory
+    /// as it was two events ago is exactly the staleness the version guards
+    /// elsewhere exist to prevent, and a listing carries no version to check.
+    inflight: HashSet<PathBuf>,
+    /// Directories that changed while their listing was out. Redispatched once
+    /// when it lands — never queued, so a directory being written to in a loop
+    /// costs one listing in flight and one waiting, whatever the event rate.
+    dirty: HashSet<PathBuf>,
+    /// Bumped by everything the flattened rows are made of. The rows a window
+    /// shows are derived from this and from that window's own `FileTree`, and
+    /// they are rebuilt when one of the two moves rather than every frame.
+    rev: u64,
 }
 
 impl TreeCache {
+    /// What the disk said about one directory, or nothing if it has never been
+    /// listed.
+    pub fn listing(&self, dir: &Path) -> Option<&DirListing> {
+        self.listings.get(dir)
+    }
+
+    /// Whether there is anything to show for it at all — which is the
+    /// difference between opening a folder onto its rows and opening it onto a
+    /// spinner.
+    pub fn has_listing(&self, dir: &Path) -> bool {
+        self.listings.contains_key(dir)
+    }
+
+    /// Whether the user is waiting on this row.
+    pub fn is_loading(&self, dir: &Path) -> bool {
+        self.loading.contains(dir)
+    }
+
+    /// Whether anything at all is being waited on.
+    pub fn nothing_loading(&self) -> bool {
+        self.loading.is_empty()
+    }
+
+    /// Put a spinner on a row: it has been opened and there is nothing to draw
+    /// in it yet.
+    pub fn waiting(&mut self, dir: &Path) {
+        if self.loading.insert(dir.to_path_buf()) {
+            self.rev += 1;
+        }
+    }
+
+    /// What the disk says now. The spinner comes off, the listing in flight is
+    /// no longer in flight, and whether anything changed underneath it while
+    /// it was out is the caller's to act on — see [`TreeCache::went_stale`].
+    pub fn listed(&mut self, dir: PathBuf, listing: DirListing) {
+        // The spinner coming off is a change of shape; the listing itself is
+        // only one when it says something different. A watcher fires for every
+        // file a build writes, and most of those listings are the directory
+        // exactly as it already was — one pass over the entries of one folder
+        // says so, and saves flattening every row of every window that shows
+        // it.
+        let moved = self.loading.remove(&dir) || self.listings.get(&dir) != Some(&listing);
+        self.inflight.remove(&dir);
+        self.listings.insert(dir, listing);
+        self.rev += moved as u64;
+    }
+
+    /// Claim the one listing this directory is allowed to have out. `false`
+    /// means one is already out and this one has been remembered instead.
+    pub fn claim(&mut self, dir: &Path) -> bool {
+        if self.inflight.insert(dir.to_path_buf()) {
+            return true;
+        }
+        self.dirty.insert(dir.to_path_buf());
+        false
+    }
+
+    /// Did the directory move while its listing was out? Takes the mark: one
+    /// redispatch, however many events there were.
+    pub fn went_stale(&mut self, dir: &Path) -> bool {
+        self.dirty.remove(dir)
+    }
+
+    /// Everything filed under a path that is gone. The listings and the
+    /// spinners; anything in flight for it will be dropped when it lands,
+    /// because nothing under a path that no longer exists has a row to draw.
+    pub fn forget_under(&mut self, prefix: &Path) {
+        self.loading.retain(|dir| !dir.starts_with(prefix));
+        self.listings.retain(|dir, _| !dir.starts_with(prefix));
+        self.rev += 1;
+    }
+
+    /// What the rows a window shows were flattened from, together with that
+    /// window's own [`FileTree`] revision.
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
     /// Whether this path is a folder, according to what the disk has already
     /// said — never by asking it again. The listing that holds the row is the
     /// listing that put the row on screen, so a path the user can point at is
@@ -79,7 +177,11 @@ pub struct FileTree {
     /// added — the workspace first, then whatever the user promoted or a locate
     /// had to reach for. They are roots side by side rather than one tree with
     /// guests, so one flatten and one virtualized list still covers the screen.
-    pub roots: Vec<PathBuf>,
+    ///
+    /// Private, like `expanded`, because the rows are derived from both: a
+    /// write that went round `rev` would leave the sidebar drawing a shape
+    /// that is no longer the one it is showing.
+    roots: Vec<PathBuf>,
     /// Which folders are open, *per root*, and what is picked, per root.
     ///
     /// A folder promoted out of a root that is still on screen has a row in
@@ -125,6 +227,23 @@ pub struct FileTree {
     /// apart, they were three fields, three clearing actions and three places
     /// to remember that the pinned folders cover the top of the list.
     ask: Option<(Ask, PathBuf)>,
+    /// Bumped by everything the flattened rows are made of on *this* side —
+    /// the roots and what is open under them. What is *picked* is not in it:
+    /// arrowing down the tree changes the selection sixty times a second and
+    /// changes no row's existence, and the painter asks about the selection
+    /// per row anyway.
+    rev: u64,
+    /// The rows as last flattened, and the two revisions they were flattened
+    /// from — this tree's and the shared cache's.
+    ///
+    /// The list used to be rebuilt on every frame of every window: every
+    /// expanded row pushed, a name worked out per root, a hash per row for the
+    /// spinner, all of it to draw the dozen rows the sidebar has height for.
+    /// It is rebuilt when one of the two revisions moves and read the rest of
+    /// the time, which is [`AppState::sync_tree_rows`]'s job — before a pass,
+    /// so what is drawn is never a version behind what is open.
+    rows: Vec<Row>,
+    flattened: Option<(u64, u64)>,
 }
 
 /// What the panel is being asked for. Both put a row on screen; they disagree
@@ -182,8 +301,9 @@ impl Place {
 /// quarter of a millisecond at a couple of thousand rows, spent to arrive back
 /// at what the cache already held. Only a root's own row is synthesised, and
 /// only roots pay for one.
-pub struct Row<'a> {
-    pub entry: std::borrow::Cow<'a, FsEntry>,
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub entry: FsEntry,
     pub depth: usize,
     pub expanded: bool,
     pub loading: bool,
@@ -212,6 +332,7 @@ impl FileTree {
     pub fn reset(&mut self, root: PathBuf) {
         self.ask = None;
         self.roots = vec![root.clone()];
+        self.rev += 1;
         self.prune();
         self.expand(&Place::root(root));
     }
@@ -249,16 +370,22 @@ impl FileTree {
     /// Open one row. `true` when it was shut, which is what says a listing is
     /// worth asking for.
     pub fn expand(&mut self, place: &Place) -> bool {
-        self.expanded
+        let opened = self
+            .expanded
             .entry(place.root.clone())
             .or_default()
-            .insert(place.path.clone())
+            .insert(place.path.clone());
+        self.rev += opened as u64;
+        opened
     }
 
     pub fn collapse(&mut self, place: &Place) -> bool {
-        self.expanded
+        let shut = self
+            .expanded
             .get_mut(&place.root)
-            .is_some_and(|open| open.remove(&place.path))
+            .is_some_and(|open| open.remove(&place.path));
+        self.rev += shut as u64;
+        shut
     }
 
     /// Whether this directory is open *somewhere* the user can see it — the
@@ -377,7 +504,7 @@ impl FileTree {
     pub fn next_row(&self, from: &Place, cache: &TreeCache) -> Option<Place> {
         // Into it first: the row under an open folder is its first child.
         if self.is_expanded(&from.root, &from.path)
-            && let Some(first) = cache.listings.get(&from.path).and_then(|l| l.entries.first())
+            && let Some(first) = cache.listing(&from.path).and_then(|l| l.entries.first())
         {
             return Some(Place::new(from.root.clone(), &first.path));
         }
@@ -505,7 +632,7 @@ impl FileTree {
         step: isize,
         cache: &'a TreeCache,
     ) -> Option<&'a Path> {
-        let entries = &cache.listings.get(parent)?.entries;
+        let entries = &cache.listing(parent)?.entries;
         let at = entries.iter().position(|entry| entry.path == path)?;
         let next = at.checked_add_signed(step)?;
         entries.get(next).map(|entry| entry.path.as_path())
@@ -611,6 +738,7 @@ impl FileTree {
             true => self.roots.insert(0, path),
             false => self.roots.push(path),
         }
+        self.rev += 1;
         true
     }
 
@@ -622,6 +750,7 @@ impl FileTree {
             return false;
         };
         self.roots.remove(index);
+        self.rev += 1;
         self.prune();
         true
     }
@@ -639,6 +768,7 @@ impl FileTree {
     /// Costs one pass over what is expanded and selected — what the user has
     /// opened and clicked, never what is on disk.
     fn prune(&mut self) {
+        self.rev += 1;
         let roots = &self.roots;
         // A root that is gone takes everything filed under it with it, whether
         // or not another root happens to show the same folders: those are that
@@ -666,6 +796,10 @@ impl FileTree {
     ///
     /// Bounded by what is open and picked, never by what is on disk.
     pub fn moved(&mut self, moved: &dyn Fn(&Path) -> Option<PathBuf>) {
+        // Every row here is filed under a path, so all of them may be about to
+        // be spelled differently: this is a change of shape whether or not any
+        // of them turns out to move.
+        self.rev += 1;
         let rekey = |map: &mut HashMap<PathBuf, Vec<PathBuf>>| {
             *map = map
                 .drain()
@@ -725,7 +859,31 @@ impl FileTree {
         }
         let root = self.roots.remove(from);
         self.roots.insert(to, root);
+        self.rev += 1;
         true
+    }
+
+    /// The folders shown at the top level, in order.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// The rows the sidebar draws, flattened when the shape they are of last
+    /// moved rather than per frame. Kept fresh by [`FileTree::sync_rows`].
+    pub fn visible_rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// Flatten again if anything the rows are made of has moved: this tree's
+    /// shape, or what the disk has said. Two `u64` comparisons when nothing
+    /// has, which is every frame but the ones where something happened.
+    pub fn sync_rows(&mut self, cache: &TreeCache) {
+        let from = (self.rev, cache.rev());
+        if self.flattened == Some(from) {
+            return;
+        }
+        self.rows = self.rows(cache);
+        self.flattened = Some(from);
     }
 
     pub fn is_root(&self, path: &Path) -> bool {
@@ -849,7 +1007,7 @@ impl FileTree {
 
     /// Flatten the open subtree into display order, reading the shared cache
     /// for what each open directory contains.
-    pub fn rows<'a>(&'a self, cache: &'a TreeCache) -> Vec<Row<'a>> {
+    pub fn rows(&self, cache: &TreeCache) -> Vec<Row> {
         let mut out = Vec::new();
         // Every root carries a row of its own — the workspace included. It is a
         // folder like any other: it can be collapsed, selected, right-clicked
@@ -861,7 +1019,7 @@ impl FileTree {
             let open = self.expanded.get(root);
             let expanded = open.is_some_and(|open| open.contains(root));
             out.push(Row {
-                entry: std::borrow::Cow::Owned(FsEntry {
+                entry: FsEntry {
                     path: root.clone(),
                     name: self.root_label(root),
                     is_dir: true,
@@ -870,10 +1028,10 @@ impl FileTree {
                     // root per frame on the UI thread. Its children carry the
                     // mark; the root itself is where you pointed the editor.
                     is_link: false,
-                }),
+                },
                 depth: 0,
                 expanded,
-                loading: cache.loading.contains(root),
+                loading: cache.is_loading(root),
                 root: index,
             });
             if expanded {
@@ -883,25 +1041,25 @@ impl FileTree {
         out
     }
 
-    fn push_rows<'a>(
-        &'a self,
+    fn push_rows(
+        &self,
         dir: &Path,
         depth: usize,
         root: usize,
         open: Option<&HashSet<PathBuf>>,
-        cache: &'a TreeCache,
-        out: &mut Vec<Row<'a>>,
+        cache: &TreeCache,
+        out: &mut Vec<Row>,
     ) {
-        let Some(listing) = cache.listings.get(dir) else {
+        let Some(listing) = cache.listing(dir) else {
             return;
         };
         for entry in &listing.entries {
             let expanded = entry.is_dir && open.is_some_and(|open| open.contains(&entry.path));
             out.push(Row {
-                entry: std::borrow::Cow::Borrowed(entry),
+                entry: entry.clone(),
                 depth,
                 expanded,
-                loading: cache.loading.contains(&entry.path),
+                loading: cache.is_loading(&entry.path),
                 root,
             });
             if expanded {
@@ -977,6 +1135,104 @@ pub struct SearchHit {
 mod tests {
     use super::*;
 
+    /// A directory has one listing out at a time, and a directory that moves
+    /// while its listing is out is asked once more — once, however many events
+    /// there were. Two snapshots of one directory in the air is how the older
+    /// of them ends up being the one that is kept.
+    #[test]
+    fn one_listing_at_a_time_and_one_more_if_it_moved() {
+        let mut cache = TreeCache::default();
+        let dir = PathBuf::from("/tmp/project");
+
+        assert!(cache.claim(&dir), "nothing out: this one goes");
+        assert!(!cache.claim(&dir), "one is already out");
+        assert!(!cache.claim(&dir), "and still only one");
+
+        // Everything that arrived while it was out comes to a single redispatch.
+        cache.listed(dir.clone(), DirListing::default());
+        assert!(cache.went_stale(&dir), "it moved while the listing was out");
+        assert!(!cache.went_stale(&dir), "and is asked about exactly once");
+
+        assert!(cache.claim(&dir), "the door is free again");
+        cache.listed(dir.clone(), DirListing::default());
+        assert!(!cache.went_stale(&dir), "nothing happened this time");
+    }
+
+    /// The rows are flattened when the shape they are of moves, and read the
+    /// rest of the time — and *what is picked* is not part of that shape.
+    /// Arrowing down the tree moves the selection on every key repeat; if that
+    /// counted, the list would be rebuilt as fast as the key repeats for a
+    /// list that has not changed at all.
+    #[test]
+    fn the_rows_are_flattened_when_the_shape_moves_and_not_when_it_does_not() {
+        let mut cache = TreeCache::default();
+        let root = PathBuf::from("/p");
+        let (dir, rows) = listing("/p", &[("src", true), ("README.md", false)]);
+        cache.listed(dir, rows);
+        let (sub, sub_listing) = listing("/p/src", &[("main.rs", false)]);
+
+        let mut tree = FileTree::default();
+        tree.add_root(root.clone(), false);
+        tree.expand(&Place::root(root.clone()));
+        tree.sync_rows(&cache);
+        let flattened = tree.flattened;
+        assert_eq!(tree.visible_rows().len(), 3, "the root and what is under it");
+
+        // Nothing moved: the same list, and no work to produce it.
+        tree.sync_rows(&cache);
+        assert_eq!(tree.flattened, flattened, "nothing moved, nothing flattened");
+
+        // Picking a row is not a change of shape.
+        tree.select(
+            Place::new(root.clone(), Path::new("/p/README.md")),
+            SelectMode::Replace,
+            &cache,
+        );
+        tree.sync_rows(&cache);
+        assert_eq!(tree.flattened, flattened, "what is picked is not what is shown");
+
+        // Opening one is.
+        tree.expand(&Place::new(root.clone(), &sub));
+        tree.sync_rows(&cache);
+        assert_ne!(tree.flattened, flattened, "a folder was opened");
+        let flattened = tree.flattened;
+        assert_eq!(tree.visible_rows().len(), 3, "and there is nothing in it yet");
+
+        // And so is the disk answering.
+        cache.listed(sub.clone(), sub_listing.clone());
+        tree.sync_rows(&cache);
+        assert_ne!(tree.flattened, flattened, "the disk said what is in it");
+        assert_eq!(tree.visible_rows().len(), 4);
+        let built = tree.rows(&cache);
+        let names = |rows: &[Row]| rows.iter().map(|r| r.entry.path.clone()).collect::<Vec<_>>();
+        assert_eq!(names(tree.visible_rows()), names(&built), "and it says the same thing");
+
+        // A watcher fires for every file a build writes, and the listing that
+        // comes back is usually the folder exactly as it already was. Saying
+        // the same thing twice is not a change of shape.
+        let flattened = tree.flattened;
+        cache.listed(sub, sub_listing);
+        tree.sync_rows(&cache);
+        assert_eq!(tree.flattened, flattened, "the same listing is not news");
+    }
+
+    /// The spinner is about the user waiting, not about a listing being out:
+    /// a relist behind rows already on screen must not put one on the row.
+    #[test]
+    fn a_relist_behind_rows_shows_no_spinner() {
+        let mut cache = TreeCache::default();
+        let dir = PathBuf::from("/tmp/project");
+        cache.listed(dir.clone(), DirListing::default());
+
+        assert!(cache.claim(&dir));
+        assert!(!cache.is_loading(&dir), "the rows are there; nobody is waiting");
+
+        cache.waiting(&dir);
+        assert!(cache.is_loading(&dir));
+        cache.listed(dir.clone(), DirListing::default());
+        assert!(!cache.is_loading(&dir), "and it comes off when the disk answers");
+    }
+
     fn listing(dir: &str, names: &[(&str, bool)]) -> (PathBuf, DirListing) {
         let dir = PathBuf::from(dir);
         let entries = names
@@ -1005,13 +1261,13 @@ mod tests {
         let mut cache = TreeCache::default();
         let (root, root_listing) = listing("/project", &[("src", true), ("main.rs", false)]);
         tree.reset(root.clone());
-        cache.listings.insert(root, root_listing);
+        cache.listed(root, root_listing);
 
         let (user, user_listing) = listing("/user", &[("keymap.json", false)]);
         assert!(tree.add_root(user.clone(), false));
         // Adding the same folder twice must not stack two copies of it.
         assert!(!tree.add_root(user.clone(), false));
-        cache.listings.insert(user.clone(), user_listing);
+        cache.listed(user.clone(), user_listing);
 
         let names: Vec<String> =
             tree.rows(&cache).iter().map(|r| r.entry.name.clone()).collect();
@@ -1032,7 +1288,7 @@ mod tests {
         let mut cache = TreeCache::default();
         let (root, root_listing) = listing("/project", &[("src", true)]);
         tree.reset(root.clone());
-        cache.listings.insert(root.clone(), root_listing);
+        cache.listed(root.clone(), root_listing);
         tree.collapse(&Place::root(root.clone()));
 
         let names: Vec<String> =
@@ -1084,7 +1340,7 @@ mod tests {
             ("/other", vec![("only.rs", false)]),
         ] {
             let (dir, listing) = listing(dir, &entries);
-            cache.listings.insert(dir, listing);
+            cache.listed(dir, listing);
         }
         tree.reset(PathBuf::from("/p"));
         tree.add_root(PathBuf::from("/other"), false);
@@ -1145,7 +1401,7 @@ mod tests {
             ],
         );
         tree.reset(root.clone());
-        cache.listings.insert(root, root_listing);
+        cache.listed(root, root_listing);
 
         let at = |path: &str| Place::new("/p", path);
         fn seek(
@@ -1198,7 +1454,7 @@ mod tests {
         // A folder that is shut has nothing under it to find: the rows are the
         // rows on screen, which is what typing is aimed at.
         assert_eq!(seek!(at("/p"), "s", true), Some(PathBuf::from("/p/src")));
-        cache.listings.insert(
+        cache.listed(
             PathBuf::from("/p/src"),
             listing("/p/src", &[("stray.rs", false)]).1,
         );
@@ -1217,7 +1473,7 @@ mod tests {
         let (root, root_listing) = listing("/p", &[("a.rs", false), ("b.rs", false), ("c.rs", false)]);
         let mut cache = TreeCache::default();
         tree.reset(root.clone());
-        cache.listings.insert(root, root_listing);
+        cache.listed(root, root_listing);
 
         let at = |path: &str| Place::new("/p", path);
         let picked = |tree: &FileTree| -> Vec<PathBuf> {
@@ -1339,10 +1595,10 @@ mod tests {
         let mut cache = TreeCache::default();
         let (root, root_listing) = listing("/text-editor", &[("user", true)]);
         tree.reset(root.clone());
-        cache.listings.insert(root.clone(), root_listing);
+        cache.listed(root.clone(), root_listing);
         let (user, user_listing) = listing("/text-editor/user", &[("readme.md", false)]);
         assert!(tree.add_root(user.clone(), false));
-        cache.listings.insert(user.clone(), user_listing);
+        cache.listed(user.clone(), user_listing);
         tree.expand(&Place::root(user.clone()));
         // Open under the project as well, so both copies show their contents.
         tree.expand(&Place::new(root.clone(), user.clone()));
@@ -1378,10 +1634,10 @@ mod tests {
         let mut cache = TreeCache::default();
         let (root, root_listing) = listing("/text-editor", &[("user", true)]);
         tree.reset(root.clone());
-        cache.listings.insert(root.clone(), root_listing);
+        cache.listed(root.clone(), root_listing);
         let (user, user_listing) = listing("/text-editor/user", &[("readme.md", false)]);
         tree.add_root(user.clone(), false);
-        cache.listings.insert(user.clone(), user_listing);
+        cache.listed(user.clone(), user_listing);
 
         // Open the copy that is a root of its own. The one under the project
         // stays shut, so `readme.md` has exactly one row.

@@ -271,9 +271,20 @@ pub struct Palette {
     pub kind: Kind,
     /// Everything it can offer, built when it was opened. Bounded by the
     /// catalogue or by one folder listing — never by the project.
-    pub rows: Vec<Row>,
+    ///
+    /// Private, with `matches` below: the two have to agree, and the only way
+    /// to be sure of that is for there to be no way to set one of them.
+    rows: Vec<Row>,
     /// What has been typed. Empty when it has just been opened.
-    pub query: String,
+    query: String,
+    /// Which rows the query matches, best first — the list actually drawn.
+    ///
+    /// Derived from `rows` and `query`, and worked out where they are set
+    /// rather than where they are read: this used to be scored and sorted in
+    /// the widget, so three hundred captions were run through the matcher and
+    /// sorted sixty times a second for a query nobody was typing. Every row of
+    /// every palette is a `(score, index)` here, and a frame reads it.
+    matches: Vec<(i32, usize)>,
     /// Which of the *matching* rows is picked, counted from the top of the
     /// matches rather than of the rows: what moves when you press Down.
     pub selected: usize,
@@ -295,7 +306,103 @@ pub struct Palette {
     pub preview: Option<String>,
 }
 
+/// How well `query` matches `text`, or `None` when it does not.
+///
+/// A subsequence match, case-insensitively: the letters of the query in order,
+/// not necessarily together. Runs of adjacent characters and matches at the
+/// start of a word score higher, which is what makes "sav as" find "Save As…"
+/// ahead of "Show Search Panel". Cost is the length of one caption, and there
+/// is a fixed number of captions.
+pub fn score(query: &str, text: &str) -> Option<i32> {
+    if query.trim().is_empty() {
+        return Some(0);
+    }
+    let mut score = 0;
+    let mut chars = text.chars().enumerate().peekable();
+    let mut previous_end: Option<usize> = None;
+    for wanted in query.chars().filter(|c| !c.is_whitespace()) {
+        let wanted = wanted.to_ascii_lowercase();
+        loop {
+            let (at, ch) = chars.next()?;
+            if ch.to_ascii_lowercase() != wanted {
+                continue;
+            }
+            // Adjacent to the last match, or at the start of a word: both mean
+            // the query is tracking the name rather than picking letters out
+            // of it.
+            if previous_end == Some(at) {
+                score += 8;
+            }
+            let starts_word = at == 0
+                || text
+                    .chars()
+                    .nth(at - 1)
+                    .is_some_and(|p| p == ' ' || p == '_' || p == ':');
+            if starts_word {
+                score += 6;
+            }
+            score += 1;
+            previous_end = Some(at + 1);
+            break;
+        }
+    }
+    // A short name matched by the same query is the better answer: "Cut" over
+    // "Close Other Tabs" for "cut".
+    Some(score - (text.chars().count() as i32) / 8)
+}
+
 impl Palette {
+    /// The one door: whatever a palette is made of, its matches are worked out
+    /// here, so a palette that exists has a list that agrees with it.
+    fn new(kind: Kind, rows: Vec<Row>, query: String, selected: usize, preview: Option<String>) -> Palette {
+        let mut palette = Palette { kind, rows, query, selected, preview, matches: Vec::new() };
+        palette.rescore();
+        palette
+    }
+
+    /// What it can offer, in the order it was built.
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// What has been typed.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// The rows the query matches, best first: `(score, index into rows)`.
+    pub fn matches(&self) -> &[(i32, usize)] {
+        &self.matches
+    }
+
+    /// A new query is a new list, and the row that was picked is not in it:
+    /// back to the top. The one place `query` moves, which is what keeps
+    /// `matches` from ever describing a query nobody typed.
+    pub fn set_query(&mut self, query: String) {
+        if self.query == query {
+            return;
+        }
+        self.query = query;
+        self.selected = 0;
+        self.rescore();
+    }
+
+    /// Score every row, keep the ones that match, best first — then by the
+    /// order a menu would have shown them, so an empty query lists the rows as
+    /// written rather than in a shuffle.
+    ///
+    /// Bounded by the rows this palette was opened with, and run when they or
+    /// the query change: not per frame.
+    fn rescore(&mut self) {
+        self.matches = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| score(&self.query, &row.caption).map(|score| (score, index)))
+            .collect();
+        self.matches.sort_by_key(|(score, index)| (-score, *index));
+    }
+
     /// Every command by name, opened at a row: the last command run from the
     /// palette, so pressing the chord twice repeats what you did last time.
     /// `selected` is an index into the matches, and with an empty query every
@@ -313,13 +420,7 @@ impl Palette {
                 })
             })
             .unwrap_or(0);
-        Palette {
-            kind: Kind::Command,
-            rows,
-            query: String::new(),
-            selected,
-            preview: None,
-        }
+        Palette::new(Kind::Command, rows, String::new(), selected, None)
     }
 
     /// Every set of syntax colours there is, opened at the one in force — so
@@ -333,14 +434,14 @@ impl Palette {
             .iter()
             .position(|row| matches!(&row.value, Value::Scheme(name) if name == current))
             .unwrap_or(0);
-        Palette {
-            kind: Kind::SyntaxColors,
+        // The one palette that shows you the answer as you walk past it.
+        Palette::new(
+            Kind::SyntaxColors,
             rows,
-            query: String::new(),
+            String::new(),
             selected,
-            // The one palette that shows you the answer as you walk past it.
-            preview: Some(current.to_string()),
-        }
+            Some(current.to_string()),
+        )
     }
 
     /// Every definition the highlight worker loaded, for whichever of the two
@@ -377,13 +478,7 @@ impl Palette {
                 names.iter().position(|syntax| &*syntax.name == current).map(|at| at + 1)
             })
             .unwrap_or(0);
-        Palette {
-            kind,
-            rows,
-            query: String::new(),
-            selected,
-            preview: None,
-        }
+        Palette::new(kind, rows, String::new(), selected, None)
     }
 
     /// What colours this file, until it is closed.
@@ -475,13 +570,7 @@ impl Palette {
                 }
             })
             .collect();
-        Palette {
-            kind: Kind::Symbol,
-            rows,
-            query: String::new(),
-            selected,
-            preview: None,
-        }
+        Palette::new(Kind::Symbol, rows, String::new(), selected, None)
     }
 
     /// The places a server answered with, one row each: the file it is in and
@@ -512,13 +601,7 @@ impl Palette {
                 )
             })
             .collect();
-        Palette {
-            kind: Kind::Locations,
-            rows,
-            query: String::new(),
-            selected: 0,
-            preview: None,
-        }
+        Palette::new(Kind::Locations, rows, String::new(), 0, None)
     }
 
     /// What can be done about the text here, in the order the server offered
@@ -560,13 +643,7 @@ impl Palette {
         // The server's own pick is where the list opens, so Enter on it is the
         // fix it would have chosen. Nothing preferred opens at the top.
         let selected = offers.iter().position(|offer| offer.preferred).unwrap_or(0);
-        Palette {
-            kind: Kind::Actions,
-            rows,
-            query: String::new(),
-            selected,
-            preview: None,
-        }
+        Palette::new(Kind::Actions, rows, String::new(), selected, None)
     }
 
     /// The field a rename is typed into, opened on the name that is there.
@@ -576,13 +653,7 @@ impl Palette {
     /// will be told to rename — not wherever the caret ends up while the field
     /// is up.
     pub fn rename(view: crate::state::tab::TabId, at: usize, name: String) -> Palette {
-        Palette {
-            kind: Kind::Rename { view, at },
-            rows: Vec::new(),
-            query: name,
-            selected: 0,
-            preview: None,
-        }
+        Palette::new(Kind::Rename { view, at }, Vec::new(), name, 0, None)
     }
 
     /// The line-number field: a palette with nothing in it to list.
@@ -591,13 +662,7 @@ impl Palette {
     /// an empty field does nothing" is the part that would otherwise be found
     /// by pressing it.
     pub fn line() -> Palette {
-        Palette {
-            kind: Kind::Line,
-            rows: Vec::new(),
-            query: String::new(),
-            selected: 0,
-            preview: None,
-        }
+        Palette::new(Kind::Line, Vec::new(), String::new(), 0, None)
     }
 
     /// A field for a git operation to be finished in, seeded with whatever it
@@ -608,13 +673,7 @@ impl Palette {
         paths: Vec<std::path::PathBuf>,
         seed: String,
     ) -> Palette {
-        Palette {
-            kind: Kind::GitText { op, paths },
-            rows: Vec::new(),
-            query: seed,
-            selected: 0,
-            preview: None,
-        }
+        Palette::new(Kind::GitText { op, paths }, Vec::new(), seed, 0, None)
     }
 
     /// The branches a repository has, as the operation waiting on one of them
@@ -638,13 +697,7 @@ impl Palette {
                 )
             })
             .collect();
-        Palette {
-            kind: Kind::GitBranch,
-            rows,
-            query: String::new(),
-            selected: 0,
-            preview: None,
-        }
+        Palette::new(Kind::GitBranch, rows, String::new(), 0, None)
     }
 
     /// Every folder this editor has ever been opened on, from `folders.json`.
@@ -657,13 +710,7 @@ impl Palette {
             .iter()
             .map(|path| Row::plain(path.display().to_string(), Value::Folder(path.clone())))
             .collect();
-        Palette {
-            kind: Kind::Folder,
-            rows,
-            query: String::new(),
-            selected: 0,
-            preview: None,
-        }
+        Palette::new(Kind::Folder, rows, String::new(), 0, None)
     }
 }
 
@@ -671,6 +718,31 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The list a palette draws is worked out where its rows and its query are
+    /// set, not where it is drawn: the widget used to score every caption and
+    /// sort them on every frame the palette was open — three hundred of them
+    /// for the syntax palette, sixty times a second, for a query nobody was
+    /// typing.
+    #[test]
+    fn the_matches_are_worked_out_when_the_query_moves() {
+        let mut palette = Palette::commands(None);
+        let all = palette.matches().len();
+        assert_eq!(all, palette.rows().len(), "an empty query matches everything");
+
+        palette.set_query("save as".to_string());
+        assert!(palette.matches().len() < all, "and a query does not");
+        let best = palette.matches().first().expect("something matches");
+        assert_eq!(palette.rows()[best.1].caption, "Save As…", "best first");
+
+        // The same query is not a new question, and must not throw away the row
+        // the user has walked down to.
+        palette.selected = 3;
+        palette.set_query("save as".to_string());
+        assert_eq!(palette.selected, 3);
+        palette.set_query("sav".to_string());
+        assert_eq!(palette.selected, 0, "a different one is a different list");
+    }
     use crate::workers::lsp::Symbol;
 
     fn symbol(name: &str, kind: u32, line: usize, depth: usize) -> Symbol {

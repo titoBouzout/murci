@@ -271,7 +271,7 @@ fn section_docs(file: &File, index: usize) -> &'static [(&'static str, &'static 
 /// not a search. So the description answers to the word, and the name answers
 /// to the shape of it.
 fn hits(word: &str, name: &str, doc: &str) -> bool {
-    super::palette::score(word, &format!("{} {name}", title_case(name))).is_some()
+    crate::state::palette::score(word, &format!("{} {name}", title_case(name))).is_some()
         || doc.to_lowercase().contains(word)
 }
 
@@ -309,7 +309,7 @@ fn shown(
         let whole = !needle.is_empty()
             && needle
                 .split_whitespace()
-                .all(|word| super::palette::score(word, heading).is_some());
+                .all(|word| crate::state::palette::score(word, heading).is_some());
         let rows: Vec<_> = section_docs(file, index)
             .iter()
             .filter(|row| match values.get(row.0) {

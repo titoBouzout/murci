@@ -270,7 +270,7 @@ impl Window {
         let shown = self.active_tab.and_then(&doc_title);
         let root = self
             .tree
-            .roots
+            .roots()
             .first()
             .and_then(|r| r.file_name())
             .map(|n| n.to_string_lossy().into_owned());

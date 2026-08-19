@@ -33,17 +33,9 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
     let metrics = &theme.metrics;
     let rows_shown = metrics.palette_rows;
 
-    // Score every row, keep the ones that match, best first. Bounded by the
-    // rows this palette was opened with, whatever is open.
-    let mut matches: Vec<(i32, usize)> = palette
-        .rows
-        .iter()
-        .enumerate()
-        .filter_map(|(index, row)| score(&palette.query, &row.caption).map(|score| (score, index)))
-        .collect();
-    // By score, then by the order a menu would have shown them, so an empty
-    // query lists the rows as written rather than in a shuffle.
-    matches.sort_by_key(|(score, index)| (-score, *index));
+    // Worked out where the rows and the query are set, not here: a frame draws
+    // the list, it does not decide it (`Palette::matches`).
+    let matches = palette.matches();
     let selected = palette.selected.min(matches.len().saturating_sub(1));
 
     // Keys first, so Enter runs the row rather than reaching the text field.
@@ -83,10 +75,10 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
             // The field *is* the answer — a line number — so there is no row
             // to run. Nothing typed yet means Enter does nothing, rather than
             // closing on a half-typed number.
-            true => palette.kind.submit(&palette.query),
+            true => palette.kind.submit(palette.query()),
             false => matches
                 .get(selected)
-                .map(|(_, index)| palette.rows[*index].action()),
+                .map(|(_, index)| palette.rows()[*index].action()),
         };
         if let Some(answer) = answer {
             actions.push(Action::ClosePalette);
@@ -101,7 +93,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
     // recoloured, once a frame, for as long as the palette is up.
     if let Some(preview) = palette.preview.as_ref()
         && let Some((_, index)) = matches.get(selected)
-        && let Value::Scheme(name) = &palette.rows[*index].value
+        && let Value::Scheme(name) = &palette.rows()[*index].value
         && preview != name
     {
         actions.push(Action::PreviewSyntaxColors(name.clone()));
@@ -145,7 +137,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                     ui.set_min_width(width);
                     ui.set_max_width(width);
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    let mut query = palette.query.clone();
+                    let mut query = palette.query().to_string();
                     // The field is a row of the palette and is given a row's
                     // air: the padding the frame wears inside it, so a theme
                     // that opens the palette up opens the field with it, and
@@ -179,7 +171,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                     if !edit.has_focus() {
                         edit.request_focus();
                     }
-                    if query != palette.query {
+                    if query != palette.query() {
                         actions.push(Action::SetPaletteQuery(query));
                     }
 
@@ -273,7 +265,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                         // came from. Every other kind of row is a name and
                         // nothing else — a column of forty identical icons is
                         // a column of nothing.
-                        let row = &palette.rows[*index];
+                        let row = &palette.rows()[*index];
                         let mut left = rect.left_center()
                             + Vec2::new(
                                 metrics.row_padding.left
@@ -331,7 +323,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                         // Enter gives — and puts the list away the same way.
                         if response.clicked() {
                             actions.push(Action::ClosePalette);
-                            actions.push(palette.rows[*index].action());
+                            actions.push(palette.rows()[*index].action());
                         }
                     }
                     });
@@ -361,54 +353,10 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
     actions
 }
 
-/// How well `query` matches `text`, or `None` when it does not.
-///
-/// A subsequence match, case-insensitively: the letters of the query in order,
-/// not necessarily together. Runs of adjacent characters and matches at the
-/// start of a word score higher, which is what makes "sav as" find "Save As…"
-/// ahead of "Show Search Panel". Cost is the length of one caption, and there
-/// is a fixed number of captions.
-pub(super) fn score(query: &str, text: &str) -> Option<i32> {
-    if query.trim().is_empty() {
-        return Some(0);
-    }
-    let mut score = 0;
-    let mut chars = text.chars().enumerate().peekable();
-    let mut previous_end: Option<usize> = None;
-    for wanted in query.chars().filter(|c| !c.is_whitespace()) {
-        let wanted = wanted.to_ascii_lowercase();
-        loop {
-            let (at, ch) = chars.next()?;
-            if ch.to_ascii_lowercase() != wanted {
-                continue;
-            }
-            // Adjacent to the last match, or at the start of a word: both mean
-            // the query is tracking the name rather than picking letters out
-            // of it.
-            if previous_end == Some(at) {
-                score += 8;
-            }
-            let starts_word = at == 0
-                || text
-                    .chars()
-                    .nth(at - 1)
-                    .is_some_and(|p| p == ' ' || p == '_' || p == ':');
-            if starts_word {
-                score += 6;
-            }
-            score += 1;
-            previous_end = Some(at + 1);
-            break;
-        }
-    }
-    // A short name matched by the same query is the better answer: "Cut" over
-    // "Close Other Tabs" for "cut".
-    Some(score - (text.chars().count() as i32) / 8)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::palette::score;
     use crate::keymap::Command;
     use crate::state::palette::Kind;
     use crate::workers::Workers;

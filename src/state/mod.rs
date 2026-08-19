@@ -330,11 +330,24 @@ pub struct AppState {
     /// What was wrong with it, if anything. Reported like a keymap error
     /// rather than being fatal: a scheme that will not parse leaves the
     /// built-in colours, which is what you need to go and fix it.
-    pub theme_errors: Vec<String>,
+    /// What went wrong in the last read of each of the three files that say
+    /// how things look. Three lists because they are three files read at three
+    /// different moments: a typo in `theme.json` must not disappear because a
+    /// scheme was picked afterwards, and fixing the scheme must not clear it
+    /// either.
+    pub metrics_errors: Vec<String>,
+    pub colors_errors: Vec<String>,
+    pub scheme_errors: Vec<String>,
     /// Bumped whenever any window's colours are rebuilt. Nothing here reads
     /// it: it is how the frame loop knows the frames egui draws for itself
     /// need dressing again, without comparing two themes to find out.
     pub theme_rev: u64,
+    /// The revision of the *scheme* code is coloured with, which moves for a
+    /// different reason and at different moments than `theme_rev` — picking a
+    /// scheme, previewing one, or that file changing on disk. Every window of
+    /// highlights carries the revision its colours were resolved under, so
+    /// this is what says which of them have to be worked out again.
+    pub scheme_rev: u64,
     pub keymap: Keymap,
     /// The sidebar's map: the same grammar over the same commands, read only
     /// while the file tree has the keyboard. Kept apart rather than merged
@@ -716,8 +729,11 @@ impl Default for AppState {
             search: SearchState::default(),
             lsp: HashMap::new(),
             folders: Vec::new(),
-            theme_errors: Vec::new(),
+            metrics_errors: Vec::new(),
+            colors_errors: Vec::new(),
+            scheme_errors: Vec::new(),
             theme_rev: 0,
+            scheme_rev: 0,
             keymap: Keymap::default(),
             tree_keymap: Keymap::tree(),
             menus: Menus::default(),
@@ -1683,7 +1699,7 @@ impl AppState {
                 self.win_mut().palette = None;
                 self.settings_mut().syntax_colors = name.clone();
                 self.show_own_colors();
-                let message = match self.theme_errors.first() {
+                let message = match self.scheme_errors.first() {
                     Some(first) => format!("syntax colours: {first}"),
                     None => format!("syntax colours: {}", self.syntax.name),
                 };
@@ -1723,21 +1739,12 @@ impl AppState {
                     {
                         *preview = name.clone();
                     }
-                    self.theme_rev += 1;
-                    let (syntax, errors) = SyntaxColors::load(&name, self.theme_rev);
-                    self.syntax = syntax;
-                    self.theme_errors = errors;
-                    self.repaint_highlights();
+                    self.show_scheme(&name);
                 }
             }
             Action::SetPaletteQuery(query) => {
                 if let Some(palette) = self.win_mut().palette.as_mut() {
-                    // A different query is a different list, and the row that
-                    // was picked is not in it: back to the top.
-                    if palette.query != query {
-                        palette.query = query;
-                        palette.selected = 0;
-                    }
+                    palette.set_query(query);
                 }
             }
             Action::MovePaletteSelection { by, count } => {
@@ -1880,8 +1887,7 @@ impl AppState {
                 // listings and the pending ones are the shared cache of the
                 // disk, and this is the last window that was looking at them.
                 // Bounded by what has been listed, never by what is on disk.
-                self.tree_cache.loading.retain(|dir| !dir.starts_with(&path));
-                self.tree_cache.listings.retain(|dir, _| !dir.starts_with(&path));
+                self.tree_cache.forget_under(&path);
                 self.sync_tree_watches(w);
             }
             Action::RestoreSession(session) => self.restore_session(*session, w),
@@ -2438,7 +2444,7 @@ impl AppState {
                 self.tree_mut().reset(root.clone());
                 // The old tree is gone, and so are the reasons to watch it:
                 // declaring the new set drops every watch the old one held.
-                w.fs.list_dir(root.clone());
+                self.list_dir(root.clone(), w);
                 self.sync_tree_watches(w);
                 self.set_status(format!("workspace: {}", root.display()));
                 self.win_mut().workspace = Some(root);
@@ -2975,10 +2981,10 @@ impl AppState {
                     // what keeps "already have" from meaning "stale": while
                     // the folder was closed it was not watched, so anything
                     // could have happened in it.
-                    if !self.tree_cache.listings.contains_key(&path) {
-                        self.tree_cache.loading.insert(path.clone());
+                    if !self.tree_cache.has_listing(&path) {
+                        self.tree_cache.waiting(&path);
                     }
-                    w.fs.list_dir(path);
+                    self.list_dir(path, w);
                 }
                 self.sync_tree_watches(w);
             }
@@ -3098,7 +3104,7 @@ impl AppState {
                     .iter()
                     .filter_map(|row| {
                         Some(Place::new(
-                            self.tree().roots.get(row.root)?.clone(),
+                            self.tree().roots().get(row.root)?.clone(),
                             &row.entry.path,
                         ))
                     })
@@ -3137,8 +3143,8 @@ impl AppState {
                         continue;
                     };
                     if self.tree_mut().expand(&place) {
-                        self.tree_cache.loading.insert(dir.clone());
-                        w.fs.list_dir(dir);
+                        self.tree_cache.waiting(&dir);
+                        self.list_dir(dir, w);
                     }
                 }
                 self.sync_tree_watches(w);
@@ -3324,7 +3330,7 @@ impl AppState {
             }
             Action::RefreshTree => {
                 for dir in self.tree_mut().visible_dirs() {
-                    w.fs.list_dir(dir);
+                    self.list_dir(dir, w);
                 }
                 // Re-arm the watches too: a directory that was deleted and
                 // recreated keeps its path and its row, and loses its watch
@@ -3431,8 +3437,13 @@ impl AppState {
 
             // ---- worker replies ------------------------------------------
             Action::DirListed { path, listing } => {
-                self.tree_cache.loading.remove(&path);
-                self.tree_cache.listings.insert(path, listing);
+                self.tree_cache.listed(path.clone(), listing);
+                // The disk moved while this listing was out: ask once more,
+                // now, rather than leaving a row saying what was true two
+                // events ago.
+                if self.tree_cache.went_stale(&path) {
+                    self.list_dir(path, w);
+                }
             }
             Action::PathClaimed { path, elsewhere } => {
                 if !elsewhere {
@@ -3859,7 +3870,7 @@ impl AppState {
                 dirs.sort();
                 dirs.dedup();
                 for dir in dirs {
-                    w.fs.list_dir(dir);
+                    self.list_dir(dir, w);
                 }
                 let open: Vec<(PathBuf, bool, Option<u64>)> = self
                     .docs
@@ -4135,7 +4146,7 @@ impl AppState {
                     }
                 }
                 for dir in dirs {
-                    w.fs.list_dir(dir);
+                    self.list_dir(dir, w);
                 }
             }
             Action::SearchResults {
@@ -4441,6 +4452,24 @@ impl AppState {
 // ---------------------------------------------------------------------------
 
 impl AppState {
+    /// The one way a directory is listed.
+    ///
+    /// One listing per directory at a time; a directory that moves while its
+    /// listing is out is marked and asked once more when it lands. Two windows
+    /// showing one folder are one listing, a watcher firing eight times for
+    /// one `cargo build` is two, and — the reason this exists — no two
+    /// snapshots of the same directory are ever in the air together, so the
+    /// one that is left in the cache cannot be the older of them.
+    ///
+    /// The spinner is a separate question and is not asked here: a relist
+    /// behind rows already on screen is nobody's business, and `waiting` is
+    /// how the cases that *are* say so.
+    fn list_dir(&mut self, dir: PathBuf, w: &Workers) {
+        if self.tree_cache.claim(&dir) {
+            w.fs.list_dir(dir);
+        }
+    }
+
     fn next_tab(&mut self) -> TabId {
         let id = TabId(self.next_tab_id);
         self.next_tab_id += 1;
@@ -4482,10 +4511,13 @@ impl AppState {
         match kind {
             UserFile::Settings => self.apply_settings(Settings::load()),
             UserFile::Theme => self.reload_theme(),
-            // Not the geometry: a scheme edited on disk is a statement about
-            // the code, and re-reading `theme.json` for it would be the
-            // sixth rule broken next door.
-            UserFile::SyntaxColors => self.reload_colors(Vec::new()),
+            // Not the geometry, and not the scheme: what the interface is
+            // drawn in is its own file and its own answer. Re-reading either
+            // of the others here would be the sixth rule broken next door.
+            UserFile::Colors => self.reload_colors(),
+            // A scheme edited on disk is a statement about the code and about
+            // nothing else — the one read that re-colours every document.
+            UserFile::SyntaxColors => self.reload_scheme(),
             UserFile::Keymap => {
                 self.keymap = Keymap::load();
                 self.tree_keymap = Keymap::load_tree();
@@ -4523,7 +4555,9 @@ impl AppState {
             .first()
             .or_else(|| self.tree_keymap.errors.first())
             .or_else(|| self.menus.errors.first())
-            .or_else(|| self.theme_errors.first())
+            .or_else(|| self.metrics_errors.first())
+            .or_else(|| self.colors_errors.first())
+            .or_else(|| self.scheme_errors.first())
             .cloned()
     }
 
@@ -4538,25 +4572,25 @@ impl AppState {
         let (metrics, errors) = crate::user::theme::Metrics::load();
         self.metrics_known = metrics.clone();
         self.theme.metrics = metrics;
-        self.reload_colors(errors);
+        self.metrics_errors = errors;
+        // The parts egui draws for itself are laid out from these numbers.
+        self.theme_rev += 1;
         // The file has just spoken, so a read must not come back round as a
         // write — the same reason `apply_settings` clears its own clock.
         self.metrics_touched = None;
     }
 
-    /// The colours, in both senses: what the editor is drawn in, from
-    /// `colors.json` over the table of defaults, and the scheme code is
-    /// coloured with.
+    /// What the *interface* is drawn in: `colors.json` over the table of
+    /// defaults.
     ///
-    /// Two files that do not talk to each other, and one read of each: the
-    /// scheme is the editor's, so a typo in either is one complaint.
-    fn reload_colors(&mut self, mut errors: Vec<String>) {
-        self.theme_rev += 1;
-        let (rules, file_errors) = crate::user::colors::read();
-        errors.extend(file_errors);
-        let (syntax, scheme_errors) =
-            SyntaxColors::load(&self.settings.syntax_colors, self.theme_rev);
-        errors.extend(scheme_errors);
+    /// It says nothing about what code is coloured with, so nothing here
+    /// touches the scheme and nothing re-colours a document. That separation
+    /// is the point: these are two files that do not talk to each other, and
+    /// reading one of them used to re-parse the other's `.tmTheme` and run its
+    /// seventy selectors over every window of highlights in every open
+    /// document — for a change to the colour of the status line.
+    fn reload_colors(&mut self) {
+        let (rules, errors) = crate::user::colors::read();
         let mut colors = crate::user::colors::Colors::default();
         colors.with(&rules);
         // The file has just spoken, so the baseline is what it said and the
@@ -4566,8 +4600,27 @@ impl AppState {
         self.colors_known = colors.clone();
         self.colors_touched = None;
         self.theme.colors = colors;
+        self.colors_errors = errors;
+        self.theme_rev += 1;
+    }
+
+    /// What *code* is coloured with: the `.tmTheme` the settings name.
+    ///
+    /// The one place a scheme is read, and the one place every open document
+    /// is re-coloured — so the cost is paid when the answer to "what colour is
+    /// this scope" actually changed, and at no other read of any other file.
+    fn reload_scheme(&mut self) {
+        let name = self.settings.syntax_colors.clone();
+        self.show_scheme(&name);
+    }
+
+    /// Put a named scheme on the editor, whether the settings name it yet or
+    /// not — which is what a preview in the palette is.
+    fn show_scheme(&mut self, name: &str) {
+        self.scheme_rev += 1;
+        let (syntax, errors) = SyntaxColors::load(name, self.scheme_rev);
         self.syntax = syntax;
-        self.theme_errors = errors;
+        self.scheme_errors = errors;
         self.repaint_highlights();
     }
 
@@ -4591,11 +4644,7 @@ impl AppState {
     /// One file read; `colors.json` is not re-read, because the interface's
     /// colours are not what changed (`reload_colors` is that).
     fn show_own_colors(&mut self) {
-        self.theme_rev += 1;
-        let (syntax, errors) = SyntaxColors::load(&self.settings.syntax_colors, self.theme_rev);
-        self.syntax = syntax;
-        self.theme_errors = errors;
-        self.repaint_highlights();
+        self.reload_scheme();
     }
 
     /// Say what every window of highlights on screen comes to under the
@@ -4659,6 +4708,9 @@ impl AppState {
     /// when the default changes underneath it, and a tab that never disagreed
     /// follows the new answer without being told.
     fn apply_settings(&mut self, settings: Settings) {
+        // Nothing has been read yet, so this read is where the files that go
+        // with it are first read too.
+        let first = !self.settings_read;
         let settings = settings.clamped();
         let was = std::mem::replace(&mut self.settings, settings.clone());
         self.settings_known = settings.clone();
@@ -4676,9 +4728,18 @@ impl AppState {
         }
         self.settings_read = true;
         // Colours and geometry come from files of their own: `theme.json`,
-        // `colors.json`, and a scheme in `syntaxes-colors/`. Which scheme is a
-        // preference, so reading this file is also the moment to read those.
-        self.reload_theme();
+        // `colors.json`, and a scheme in `syntaxes-colors/`. On the way up
+        // this is the moment all three are first read; afterwards, this file
+        // has one thing to say about them — *which* scheme — so the scheme is
+        // re-read when that answer moved and the other two are left alone.
+        // A read of `settings.json` is not news about `theme.json`.
+        if first {
+            self.reload_theme();
+            self.reload_colors();
+        }
+        if first || was.syntax_colors != self.settings.syntax_colors {
+            self.reload_scheme();
+        }
         // Nothing to push at the views: they read the answer through `pref`,
         // which falls back to this the moment they have not overridden it.
         //
@@ -4916,7 +4977,7 @@ impl AppState {
     pub fn relative_path(&self, path: &Path) -> PathBuf {
         let root = self
             .tree()
-            .roots
+            .roots()
             .iter()
             .chain(self.win().workspace.iter())
             .filter(|root| path.starts_with(root))
@@ -5185,7 +5246,7 @@ impl AppState {
             workspace: win.workspace.clone(),
             active,
             tabs,
-            tree_roots: win.tree.roots.clone(),
+            tree_roots: win.tree.roots().to_vec(),
             open,
             // What this window shut lately, so "reopen closed tab" is still
             // there in the morning. Already bounded where it is kept.
@@ -5257,9 +5318,9 @@ impl AppState {
         let place = Place::root(path.clone());
         if expand {
             if self.tree_mut().expand(&place) {
-                self.tree_cache.loading.insert(path.clone());
+                self.tree_cache.waiting(&path);
             }
-            w.fs.list_dir(path);
+            self.list_dir(path, w);
         } else {
             // Removed rather than merely left out: the workspace is expanded by
             // `FileTree::reset` on its way to being a root, and a session that
@@ -5329,12 +5390,11 @@ impl AppState {
             }
             self.tree_mut().expand(&place);
             // Another window may already be listing it; one listing serves
-            // both, so ask only when nobody has.
-            if self.tree_cache.loading.insert(dir.clone())
-                && !self.tree_cache.listings.contains_key(&dir)
-            {
-                w.fs.list_dir(dir.clone());
+            // both, and `list_dir` is what makes that true.
+            if !self.tree_cache.has_listing(&dir) {
+                self.tree_cache.waiting(&dir);
             }
+            self.list_dir(dir.clone(), w);
         }
         self.sync_tree_watches(w);
     }
@@ -7543,7 +7603,7 @@ impl AppState {
                 .and_then(|d| d.git.as_deref())
                 .map(|run| run.root.clone()),
         );
-        for root in self.tree().roots.clone() {
+        for root in self.tree().roots().to_vec() {
             base(Some(root));
         }
         base(self.win().workspace.clone());
@@ -10240,11 +10300,6 @@ impl AppState {
         };
         for window in self.windows.iter_mut() {
             let tree = &mut window.tree;
-            for root in tree.roots.iter_mut() {
-                if let Some(new) = moved_path(root.as_path()) {
-                    *root = new;
-                }
-            }
             tree.moved(&moved_path);
             // The places you were working in a file that has been closed are
             // filed under its name, so they move with it too — otherwise going
@@ -11204,7 +11259,7 @@ impl AppState {
     fn files_scope(&self, files: &shelf::Files) -> String {
         // The folders the sidebar is showing, plus the workspace — which is
         // normally the first of them, but is a root the user can close.
-        let mut roots = self.tree().roots.clone();
+        let mut roots = self.tree().roots().to_vec();
         roots.extend(self.win().workspace.clone().filter(|w| !roots.contains(w)));
         if files.roots.is_empty() {
             return match &self.win().workspace {
@@ -11735,6 +11790,19 @@ impl AppState {
     ///
     /// A view with nothing folded — which is nearly all of them, nearly all
     /// the time — costs one `is_empty`.
+    /// Flatten each window's rows again if the shape they are of has moved.
+    ///
+    /// Here, before a pass, for the same reason `sync_folds` is: what is drawn
+    /// must never be a version behind what is open. Two `u64` comparisons per
+    /// window when nothing has changed — which is every frame in which the
+    /// user did not expand a folder and the disk said nothing.
+    pub fn sync_tree_rows(&mut self) {
+        let cache = &self.tree_cache;
+        for window in self.windows.iter_mut() {
+            window.tree.sync_rows(cache);
+        }
+    }
+
     pub fn sync_folds(&mut self) {
         let stale: Vec<TabId> = self
             .views
@@ -17987,7 +18055,7 @@ mod tests {
         state.apply(Action::FsChanged(vec![dir.join("two.txt")]), &w);
         assert!(
             pump(&mut state, &w, &rx, |state| {
-                state.tree_cache.listings.get(&dir).is_some_and(|listing| {
+                state.tree_cache.listing(&dir).is_some_and(|listing| {
                     listing.entries.iter().any(|entry| entry.name == "two.txt")
                 })
             }),
@@ -20575,7 +20643,7 @@ mod tests {
             is_dir,
             is_link: false,
         };
-        state.tree_cache.listings.insert(
+        state.tree_cache.listed(
             PathBuf::from("/p"),
             DirListing {
                 entries: vec![entry("assets", true), entry("README.md", false)],
@@ -20615,10 +20683,8 @@ mod tests {
     fn a_relative_path_is_relative_to_the_folder_it_is_shown_under() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.tree_mut().roots = vec![
-            PathBuf::from("/p"),
-            PathBuf::from("/p/deep/nested"),
-        ];
+        state.tree_mut().add_root(PathBuf::from("/p"), false);
+        state.tree_mut().add_root(PathBuf::from("/p/deep/nested"), false);
         let file = PathBuf::from("/p/deep/nested/a b.rs");
         assert_eq!(state.relative_path(&file), PathBuf::from("a b.rs"));
         assert_eq!(
@@ -20850,7 +20916,7 @@ mod tests {
         let id = state.settings_window().expect("a settings window");
         assert_eq!(state.windows().len(), 2);
         assert!(state.win_by(id).unwrap().tabs.is_empty());
-        assert!(state.win_by(id).unwrap().tree.roots.is_empty());
+        assert!(state.win_by(id).unwrap().tree.roots().is_empty());
         assert!(state.win_by(id).unwrap().workspace.is_none());
 
         // Asking again raises the one that is up rather than opening a second.
@@ -23500,7 +23566,7 @@ fn main() { pri
             matches!(palette.kind, palette::Kind::Rename { .. }),
             "the field, not a list"
         );
-        assert_eq!(palette.query, "main", "opened on the name that is there");
+        assert_eq!(palette.query(), "main", "opened on the name that is there");
 
         // Typed into and submitted, which is the field's own road: what is
         // typed *is* the answer.
@@ -23555,7 +23621,7 @@ fn main() { pri
         );
         let palette = state.win().palette.as_ref().expect("the field opened anyway");
         // `ask` anchors at character 3, which is inside `main`.
-        assert_eq!(palette.query, "main");
+        assert_eq!(palette.query(), "main");
         assert!(
             !state.win().status.contains("does not answer"),
             "and the question nobody asked out loud stays quiet"
@@ -23586,10 +23652,10 @@ fn main() { pri
             &w,
         );
         let palette = state.win().palette.as_ref().expect("a list of offers");
-        assert_eq!(palette.rows.len(), 2);
-        assert_eq!(palette.rows[1].caption, "quickfix: import HashMap");
+        assert_eq!(palette.rows().len(), 2);
+        assert_eq!(palette.rows()[1].caption, "quickfix: import HashMap");
         assert_eq!(palette.selected, 1, "the server's own pick is where it opens");
-        match palette.rows[1].action() {
+        match palette.rows()[1].action() {
             Action::LspInvoke { answer, index, .. } => {
                 assert_eq!((answer, index), (request, 1), "the offer it came in, by number");
             }
@@ -24248,7 +24314,7 @@ fn main() { pri
     fn a_second_search_is_a_second_tab() {
         let (mut state, w, _tab) = with_a_file();
         state.win_mut().workspace = Some(PathBuf::from("/p"));
-        state.tree_mut().roots = vec![PathBuf::from("/p")];
+        state.tree_mut().add_root(PathBuf::from("/p"), false);
 
         state.apply(Action::FindFilesNamed { scopes: vec![PathBuf::from("/p/src")] }, &w);
         let first = state.active_tab_id().unwrap();
@@ -24259,7 +24325,7 @@ fn main() { pri
 
         // Two rows in the sidebar are two places to look, and one question.
         // Which rows are folders is what the tree already said.
-        state.tree_cache.listings.insert(
+        state.tree_cache.listed(
             PathBuf::from("/p"),
             crate::state::filetree::DirListing {
                 entries: ["assets", "md"]
@@ -25157,7 +25223,7 @@ fn main() { pri
         );
         let palette = state.win().palette.as_ref().expect("references opened no palette");
         assert!(matches!(palette.kind, palette::Kind::Locations));
-        assert_eq!(palette.rows.len(), 2);
+        assert_eq!(palette.rows().len(), 2);
         assert!(state.win().popups.is_empty());
         state.apply(Action::ClosePalette, &w);
 
@@ -25175,7 +25241,7 @@ fn main() { pri
         );
         let palette = state.win().palette.as_ref().expect("implementations opened no palette");
         assert!(matches!(palette.kind, palette::Kind::Locations));
-        assert_eq!(palette.rows.len(), 2);
+        assert_eq!(palette.rows().len(), 2);
         assert!(state.win().popups.is_empty(), "a list to pick from is the palette, not a popup");
         state.apply(Action::ClosePalette, &w);
 
@@ -25417,8 +25483,8 @@ fn main() { pri
         state.apply(Action::NewWindow, &w);
         let second = state.win().id;
         assert_eq!(
-            state.win_by(second).unwrap().tree.roots,
-            state.win_by(first).unwrap().tree.roots,
+            state.win_by(second).unwrap().tree.roots(),
+            state.win_by(first).unwrap().tree.roots(),
             "a new window opens on the folders the one it came from was showing"
         );
         assert!(
@@ -25429,8 +25495,8 @@ fn main() { pri
         // The second window closes the root. The first still has it, so the
         // listings and the watch under it are as live as they were.
         state.apply(Action::RemoveTreeRoot(here.clone()), &w);
-        assert!(state.win_by(second).unwrap().tree.roots.is_empty());
-        assert_eq!(state.win_by(first).unwrap().tree.roots, vec![here.clone()]);
+        assert!(state.win_by(second).unwrap().tree.roots().is_empty());
+        assert_eq!(state.win_by(first).unwrap().tree.roots(), vec![here.clone()]);
         assert!(state.covered_anywhere(&here));
 
         // And a session carries each window's sidebar separately.
@@ -25459,7 +25525,7 @@ fn main() { pri
 
         let mut back = AppState::default();
         back.apply(Action::RestoreSession(Box::new(session)), &w);
-        assert_eq!(back.win().tree.roots, vec![here.clone()]);
+        assert_eq!(back.win().tree.roots(), vec![here.clone()]);
         assert!(
             !back.win().tree.is_expanded(&here, &here),
             "the root was closed, so it opens closed"
@@ -25582,7 +25648,7 @@ fn main() { pri
         let mut state = AppState::default();
         let root = PathBuf::from("/p");
         state.win_mut().tree.reset(root.clone());
-        state.tree_cache.listings.insert(
+        state.tree_cache.listed(
             root.clone(),
             DirListing {
                 entries: ["a.rs", "b.rs"]
@@ -25905,7 +25971,7 @@ fn main() { pri
         let mut state = AppState::default();
         let root = PathBuf::from("/p");
         state.win_mut().tree.reset(root.clone());
-        state.tree_cache.listings.insert(
+        state.tree_cache.listed(
             root.clone(),
             DirListing {
                 entries: [("src", true), ("a.rs", false), ("b.rs", false)]
@@ -26323,12 +26389,12 @@ fn main() { pri
         state.apply(Action::TakeDropped(second), &w);
 
         assert_eq!(
-            state.win_by(second).unwrap().tree.roots.first(),
+            state.win_by(second).unwrap().tree.roots().first(),
             Some(&dir.join("inside")),
             "the folder is a root of the window it was dropped on"
         );
         assert_eq!(
-            state.win_by(first).unwrap().tree.roots,
+            state.win_by(first).unwrap().tree.roots(),
             vec![dir.clone()],
             "and the tree it came out of is untouched"
         );
@@ -26357,7 +26423,7 @@ fn main() { pri
         state.apply(Action::DropPaths(vec![dir.clone()]), &w);
         state.apply(Action::DropGaveUp, &w);
         assert_eq!(state.windows().len(), 2);
-        assert_eq!(state.windows()[1].tree.roots, vec![dir.clone()]);
+        assert_eq!(state.windows()[1].tree.roots(), vec![dir.clone()]);
 
         let _ = crate::workers::delete::dir_all(&dir);
     }
@@ -26431,6 +26497,60 @@ fn main() { pri
 
         assert_eq!(state.settings().zoom, 1.6, "none of those files is where the zoom lives");
         assert_eq!(state.settings().word_wrap, wrapped);
+    }
+
+    /// The three files that say how things look are three answers, and reading
+    /// one of them must not cost the others.
+    ///
+    /// `theme.json` is the geometry, `colors.json` is the interface's colours,
+    /// and a `.tmTheme` is what *code* is coloured with. They used to be one
+    /// reload: touching a padding number re-parsed the scheme and ran its
+    /// selectors over every window of highlights in every open document. The
+    /// revisions are what the derived values are keyed on, so they are what
+    /// says whether that happened.
+    #[test]
+    fn the_geometry_the_interface_and_the_scheme_are_three_reads() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        // A first read of the settings is where all three are first read.
+        state.apply(Action::ReloadSettings, &w);
+        let scheme = state.scheme_rev;
+        let theme = state.theme_rev;
+
+        state.reload_user_file(crate::user::UserFile::Theme, &w);
+        assert_eq!(state.scheme_rev, scheme, "geometry is not news about the scheme");
+        assert!(state.theme_rev > theme, "and the interface is laid out again");
+
+        let theme = state.theme_rev;
+        state.reload_user_file(crate::user::UserFile::Colors, &w);
+        assert_eq!(state.scheme_rev, scheme, "nor is the colour of the status line");
+        assert!(state.theme_rev > theme, "which the interface is drawn in");
+
+        let theme = state.theme_rev;
+        state.reload_user_file(crate::user::UserFile::SyntaxColors, &w);
+        assert!(state.scheme_rev > scheme, "the scheme is the one read that re-colours");
+        assert_eq!(state.theme_rev, theme, "and it says nothing about the window");
+    }
+
+    /// Reading `settings.json` re-reads the scheme only when it names a
+    /// different one. Every read used to, which meant a `.tmTheme` parsed and
+    /// every document re-coloured because the user changed their font size.
+    #[test]
+    fn a_settings_read_only_touches_the_scheme_when_it_moved() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::ReloadSettings, &w);
+        let scheme = state.scheme_rev;
+
+        let mut same = state.settings().clone();
+        same.font_size += 1.0;
+        state.apply_settings(same);
+        assert_eq!(state.scheme_rev, scheme, "the same scheme is the same scheme");
+
+        let mut other = state.settings().clone();
+        other.syntax_colors = "base16-ocean.dark".to_string();
+        state.apply_settings(other);
+        assert!(state.scheme_rev > scheme, "a different one is read");
     }
 
     /// A buffer behind other tabs is not coloured. Ten files restored used to
@@ -27118,7 +27238,7 @@ fn main() { pri
         );
         assert!(pump(&mut state, &w, &rx, |state| state.win().palette.is_some()));
         let palette = state.win().palette.as_ref().expect("the list went up");
-        let captions: Vec<&str> = palette.rows.iter().map(|r| r.caption.as_str()).collect();
+        let captions: Vec<&str> = palette.rows().iter().map(|r| r.caption.as_str()).collect();
         assert!(
             captions.iter().any(|c| *c == "master" || *c == "main"),
             "{captions:?}"
@@ -27583,13 +27703,13 @@ fn main() { pri
 
         let palette = state.win().palette.as_ref().expect("a list went up");
         assert!(!palette.kind.takes_the_query(), "a branch is picked, not typed");
-        let captions: Vec<&str> = palette.rows.iter().map(|r| r.caption.as_str()).collect();
+        let captions: Vec<&str> = palette.rows().iter().map(|r| r.caption.as_str()).collect();
         assert!(
             captions.iter().any(|c| *c == "master" || *c == "main"),
             "{captions:?}"
         );
         // And the row carries the operation, so picking it is the switch.
-        match palette.rows[0].action() {
+        match palette.rows()[0].action() {
             Action::GitRun { op, confirmed, .. } => {
                 assert!(confirmed);
                 assert!(matches!(op, crate::git::Op::BranchSwitch(name) if !name.is_empty()));
