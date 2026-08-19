@@ -27590,6 +27590,29 @@ fn main(el: DOMElement)
         assert_eq!(state.win().tabs.len(), tabs, "closing a folder closes no file");
     }
 
+    /// A folder asked for by name gets a window showing *that* folder. A new
+    /// window comes up showing what the one it came from shows — right for a
+    /// second window onto the same work, wrong for a folder handed over by
+    /// another process, which would arrive with somebody else's projects
+    /// beside it. That is what `ipc` sends `OpenFolder` for.
+    #[test]
+    fn a_folder_handed_over_gets_a_window_showing_only_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::AddTreeRoot(PathBuf::from("/a")), &w);
+        state.apply(Action::AddTreeRoot(PathBuf::from("/b")), &w);
+
+        // What `ipc::handoff` sends for `text-editor /c` at a running editor.
+        state.apply(Action::NewWindow, &w);
+        assert_eq!(
+            state.folders(),
+            vec![PathBuf::from("/b"), PathBuf::from("/a")],
+            "a new window inherits the sidebar, which is why the reset is here"
+        );
+        state.apply(Action::OpenFolder(PathBuf::from("/c")), &w);
+        assert_eq!(state.folders(), vec![PathBuf::from("/c")]);
+    }
+
     /// A file a language server sent us to keeps that server. A definition in
     /// a dependency — the cargo registry, Go's module cache — is under no
     /// folder on the sidebar, and the server that named it is the one that has

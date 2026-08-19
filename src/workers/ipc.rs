@@ -436,10 +436,16 @@ fn listen(socket: &Path, actions: Sender<Action>) -> bool {
                 let _ = actions.send(Action::OpenPath(PathBuf::from(path)));
                 let _ = actions.send(Action::RaiseWindow);
             } else if let Some(path) = line.strip_prefix("folder\t") {
-                // A folder is a project, so it gets a window of its own: the
-                // window someone is working in keeps its tree and its tabs.
+                // A folder is a place to work, so it gets a window of its
+                // own: the window someone is working in keeps its tree and its
+                // tabs. `OpenFolder` rather than `AddTreeRoot` because a new
+                // window comes up showing what the one it came from shows —
+                // that is the right answer for a second window onto the same
+                // work, and the wrong one for a folder somebody just asked for
+                // by name, which would arrive with somebody else's projects
+                // beside it.
                 let _ = actions.send(Action::NewWindow);
-                let _ = actions.send(Action::AddTreeRoot(PathBuf::from(path)));
+                let _ = actions.send(Action::OpenFolder(PathBuf::from(path)));
                 let _ = actions.send(Action::RaiseWindow);
             } else if line == "new" {
                 let _ = actions.send(Action::NewWindow);
@@ -510,7 +516,7 @@ mod tests {
         assert!(say(&peer, "folder\t/tmp/project\n"));
         let next = || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         assert!(matches!(next(), Action::NewWindow));
-        assert!(matches!(next(), Action::AddTreeRoot(p) if p == *"/tmp/project"));
+        assert!(matches!(next(), Action::OpenFolder(p) if p == *"/tmp/project"));
         assert!(matches!(next(), Action::RaiseWindow));
 
         // A file: a tab where the user already is.
