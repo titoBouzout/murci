@@ -2374,11 +2374,26 @@ impl AppState {
                     return;
                 };
                 match at {
-                    Some((line, character)) => self.hover_at(chase, path, line, character, w),
+                    Some((line, character)) => {
+                        self.set_status(format!(
+                            "chase: {} at {}:{}",
+                            chase.word,
+                            path.display(),
+                            line + 1
+                        ));
+                        self.hover_at(chase, path, line, character, w)
+                    }
                     // The declaration does not mention the word after all, so
                     // it came from somewhere else in the project — which is
                     // the other question.
-                    None => self.chase_by_name(chase, w),
+                    None => {
+                        self.set_status(format!(
+                            "chase: {} is not in the {} lines at the declaration",
+                            chase.word,
+                            crate::workers::fs::LOCATE_LINES
+                        ));
+                        self.chase_by_name(chase, w)
+                    }
                 }
             }
             Action::PathsResolved { found, missed } => {
@@ -9097,6 +9112,11 @@ impl AppState {
             .filter(|p| matches!(p.kind, PopupKind::Hover))
             .map(|p| (p.origin, p.anchor))
         else {
+            // Only when it really is a popup: a composed *tab* — the test's
+            // answer document — is not a chase that failed.
+            if self.all_popups().any(|p| p.id == view) {
+                self.set_status("chase: a popup, but not a server's answer");
+            }
             return false;
         };
         let separators = self.settings().word_separators.clone();
@@ -9111,6 +9131,7 @@ impl AppState {
         let version = doc.version;
         // A name, not a number and not the punctuation between two of them.
         if !word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            self.set_status(format!("chase: {word:?} is not a name"));
             return false;
         }
         // And only where there is somebody to ask: the answer's own file is
@@ -9122,6 +9143,7 @@ impl AppState {
             d.path.is_some() && crate::workers::lsp::spec_for(d.language).is_some()
         });
         if !answerable {
+            self.set_status("chase: the answer's own file has no server");
             return false;
         }
         // The same popup asked about a second word: whatever was in flight
@@ -9149,6 +9171,7 @@ impl AppState {
             origin: origin_doc,
             auto,
         };
+        self.set_status(format!("chase: {} — asking where the answer came from", chase.word));
         // Where the answer came from, asked of the real file at the word the
         // popup is about — never at the word under the pointer, which is a
         // position in text this editor composed.
@@ -9176,9 +9199,11 @@ impl AppState {
         // the server was thinking — or it is showing a different answer now.
         // Either way there is nowhere to put this and nobody waiting for it.
         if !self.views.contains_key(&chase.view) {
+            self.set_status("chase: the popup went away");
             return;
         }
         if self.docs.get(chase.doc).map(|d| d.version) != Some(chase.version) {
+            self.set_status("chase: the answer moved on");
             return;
         }
         match (ask.kind, reply) {
@@ -9186,27 +9211,45 @@ impl AppState {
             // declaration, and which column it is in is a read of the file.
             (Ask::Definition, LspReply::Locations(locations)) => {
                 match locations.into_iter().next() {
-                    Some(loc) => self.locate_word(loc, chase, w),
-                    None => self.chase_by_name(chase, w),
+                    Some(loc) => {
+                        self.set_status(format!(
+                            "chase: declared in {}:{}",
+                            loc.path.display(),
+                            loc.line + 1
+                        ));
+                        self.locate_word(loc, chase, w)
+                    }
+                    None => {
+                        self.set_status("chase: no declaration came back");
+                        self.chase_by_name(chase, w)
+                    }
                 }
             }
             // A word whose own declaration says nothing about it — or a server
             // that would not say where the answer came from. The name may
             // still be something the project declares, which is another
             // question entirely and the last one asked.
-            (Ask::Definition, _) => self.chase_by_name(chase, w),
+            (Ask::Definition, _) => {
+                self.set_status("chase: the definition question came back empty");
+                self.chase_by_name(chase, w)
+            }
             (Ask::Named, LspReply::Named(named)) => {
                 // A query matches loosely: `Element` answers for `DOMElement`
                 // too. The one that *is* the word is the answer, and where
                 // there is none the chase is simply over.
+                let names: Vec<String> = named.iter().map(|(n, _)| n.clone()).collect();
                 let found = named.into_iter().find(|(name, _)| *name == chase.word);
-                if let Some((_, loc)) = found {
-                    self.hover_at(chase, loc.path, loc.line, loc.character, w);
+                match found {
+                    Some((_, loc)) => self.hover_at(chase, loc.path, loc.line, loc.character, w),
+                    None => self.set_status(format!(
+                        "chase: the project has no {}, only {names:?}",
+                        chase.word
+                    )),
                 }
             }
             // Nothing under that name anywhere. The pointer asked, so nothing
             // is said about it — not on the status line, not in a box.
-            _ => {}
+            (kind, _) => self.set_status(format!("chase: {} came back with nothing", kind.label())),
         }
     }
 
@@ -9226,9 +9269,22 @@ impl AppState {
             let place = crate::workers::fs::word_place(&window.to_string(), &chase.word);
             match place {
                 Some((down, character)) => {
+                    self.set_status(format!(
+                        "chase: {} at {}:{} (open)",
+                        chase.word,
+                        loc.path.display(),
+                        from + down + 1
+                    ));
                     self.hover_at(chase, loc.path, from + down, character, w)
                 }
-                None => self.chase_by_name(chase, w),
+                None => {
+                    self.set_status(format!(
+                        "chase: {} is not in the {} lines at the declaration (open)",
+                        chase.word,
+                        crate::workers::fs::LOCATE_LINES
+                    ));
+                    self.chase_by_name(chase, w)
+                }
             }
             return;
         }
@@ -9263,6 +9319,7 @@ impl AppState {
         let request = self.next_ask;
         self.next_ask += 1;
         let word = chase.word.clone();
+        self.set_status(format!("chase: asking the project for {word}"));
         self.asks.insert(
             request,
             PendingAsk {
@@ -9299,6 +9356,7 @@ impl AppState {
     ) {
         let language = Language::from_path(&path);
         if crate::workers::lsp::spec_for(language).is_none() {
+            self.set_status(format!("chase: no server for {}", language.name()));
             return;
         }
         let root = self.query_root(chase.origin, &path);
