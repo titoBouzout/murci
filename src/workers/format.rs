@@ -61,6 +61,9 @@ const MAX_FRAGMENT_LINES: usize = 4;
 /// this it is a program, and every guess about a program is a subprocess spent
 /// finding out that it was one.
 const MAX_TALL_LINES: usize = 24;
+/// The narrowest a second attempt may ask for. A tag long enough to take the
+/// whole width is a tag, not a reason to format a signature one word per line.
+const MIN_WIDTH: usize = 24;
 
 /// Answers kept from blocks already formatted, newest last. A memo, never a
 /// record of the session: past [`MEMO`] entries the oldest goes.
@@ -349,11 +352,44 @@ fn fragment(code: &str, width: usize) -> Option<String> {
     // server saying there are others, not part of the declaration. It comes off
     // and goes back on, exactly as the tag does.
     let (code, note) = split_note(code);
-    let text = declaration(code, width)?;
-    Some(match note {
+    let put_back = |text: String| match note {
         Some(note) => format!("{text} {note}"),
         None => text,
-    })
+    };
+    let text = put_back(declaration(code, width)?);
+    let over = longest(&text);
+    if over <= width {
+        return Some(text);
+    }
+    // The formatter was answering about a shorter line than the one that came
+    // out of this. It never sees the tag, the type arguments or the qualifier
+    // — they go back on afterwards — and the `function ` or `type _ =` it was
+    // given to make the fragment parse comes off, so the width it was told to
+    // fit into was about the wrong string. `(local function)
+    // runUpdates<void>(fn: () => void, init?: boolean): void` is what that
+    // costs: 57 characters of declaration, which fits, inside 71 characters of
+    // line, which does not.
+    //
+    // So it is asked again, for a line narrower by exactly what this one
+    // overran. Narrower by the *excess* rather than by everything that goes
+    // back on: all of that lands on the first line, and taking it off the
+    // width would break the argument list under it far harder than it needs.
+    // One more subprocess, only for a line that actually overran, and only
+    // once — and the answer is kept, so the next hover of the same thing pays
+    // for neither.
+    let narrower = width.saturating_sub(over - width).max(MIN_WIDTH);
+    match declaration(code, narrower).map(put_back) {
+        // Never worse than what we already had: a fragment that fits nothing
+        // is a fragment the formatter has nothing more to say about.
+        Some(second) if longest(&second) < over => Some(second),
+        _ => Some(text),
+    }
+}
+
+/// The longest line in a block, in characters — which is what "too wide for
+/// the popup" means, the box being measured around the code in it.
+fn longest(text: &str) -> usize {
+    text.lines().map(|l| l.chars().count()).max().unwrap_or(0)
 }
 
 /// The fragment itself, with a server's prose already off both ends.
@@ -873,6 +909,33 @@ mod tests {
         assert!(out.starts_with("constructor Widget("), "{out}");
         assert!(out.trim_end().ends_with("): Widget"), "{out}");
         assert!(out.lines().count() > 1, "{out}");
+    }
+
+    /// The formatter is told a width about the string it is *given*, and what
+    /// comes back is longer than that by everything put back on it. A line
+    /// that overran is asked for again, narrower by what it overran by.
+    #[test]
+    fn a_line_that_still_does_not_fit_is_asked_for_again() {
+        if attempt(Language::TypeScript, "const x: number", 60).is_none() {
+            eprintln!("no prettier; skipped");
+            return;
+        }
+        // 71 characters of line around 57 characters of declaration: the
+        // formatter had nothing to do, and the popup broke it at a space.
+        let hover = "(local function) runUpdates<void>(fn: () => void, init?: boolean): void";
+        let out = run(Language::TypeScript, hover, 60).unwrap();
+        assert!(out.starts_with("(local function) runUpdates<void>("), "{out}");
+        assert!(out.trim_end().ends_with("): void"), "{out}");
+        assert!(longest(&out) <= 60, "{out}");
+        // And the one that already fitted is not broken any harder for it:
+        // what goes back on lands on the first line, and the arguments under
+        // it keep the whole width.
+        let tall = "(method) ObjectConstructor.fromEntries<T = any>(entries: Iterable<readonly [PropertyKey, T]>): {\n    [k: string]: T;\n} (+1 overload)";
+        let out = run(Language::TypeScript, tall, 60).unwrap();
+        assert!(
+            out.contains("entries: Iterable<readonly [PropertyKey, T]>"),
+            "the argument was broken up: {out}"
+        );
     }
 
     /// A language nobody has a formatter for has nothing run for it.
