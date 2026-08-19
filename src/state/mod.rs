@@ -61,6 +61,42 @@ use window::{Pane, Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 use filetree::Place;
 
+/// Every native dialog the editor opens goes through here, and under test
+/// nothing does.
+///
+/// A file chooser is the *desktop's* window, not ours: it takes the focus, it
+/// lands on top of whatever the user is doing, and it waits for a human to
+/// answer. `cargo test` is not a human — it is a build step somebody left
+/// running while they worked on something else — so a test that reaches one of
+/// these puts a folder picker over the user's screen and hangs a thread
+/// waiting for them to notice it. That is the ninth rule from the other side:
+/// the screen is theirs, and a test run is not a reason to take it.
+///
+/// The dialog is off the UI thread either way (`rfd` blocks). Under
+/// `cfg(test)` the thread is simply never spawned, which is exactly what a
+/// cancelled dialog does — no answer, no action sent — so a test sees the
+/// state a person pressing Escape would leave behind. `dialogs_asked` counts
+/// what would have opened, so a test can still assert that an action got this
+/// far.
+fn ask_the_desktop(dialog: impl FnOnce() + Send + 'static) {
+    #[cfg(test)]
+    {
+        drop(dialog);
+        dialogs_asked().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(test))]
+    {
+        std::thread::spawn(dialog);
+    }
+}
+
+/// How many native dialogs the tests have asked for. See `ask_the_desktop`.
+#[cfg(test)]
+fn dialogs_asked() -> &'static std::sync::atomic::AtomicUsize {
+    static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    &ASKED
+}
+
 /// A word in an answer being chased to a position in a real file.
 ///
 /// A language server's answer is markdown, and what this editor makes of it is
@@ -1781,7 +1817,7 @@ impl AppState {
                 // stays where it is.
                 let tx = w.actions.clone();
                 let start = self.cwd();
-                std::thread::spawn(move || {
+                ask_the_desktop(move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
                         dialog = dialog.set_directory(dir);
@@ -2603,7 +2639,7 @@ impl AppState {
                 // Dialogs block; never on the UI thread.
                 let tx = w.actions.clone();
                 let start = self.cwd();
-                std::thread::spawn(move || {
+                ask_the_desktop(move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
                         dialog = dialog.set_directory(dir);
@@ -2616,7 +2652,7 @@ impl AppState {
             Action::AskForFolder(then) => {
                 let tx = w.actions.clone();
                 let start = self.cwd();
-                std::thread::spawn(move || {
+                ask_the_desktop(move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
                         dialog = dialog.set_directory(dir);
@@ -2633,7 +2669,7 @@ impl AppState {
             Action::OpenFolderDialog => {
                 let tx = w.actions.clone();
                 let start = self.cwd();
-                std::thread::spawn(move || {
+                ask_the_desktop(move || {
                     let mut dialog = rfd::FileDialog::new();
                     if let Some(dir) = start {
                         dialog = dialog.set_directory(dir);
@@ -3370,7 +3406,7 @@ impl AppState {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                std::thread::spawn(move || {
+                ask_the_desktop(move || {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title(format!("Rename {name}"))
                         .set_file_name(&name);
@@ -3392,7 +3428,7 @@ impl AppState {
                     .unwrap_or_default();
                 // Copies want a name of their own, so this asks for one the
                 // same way a rename does — off the UI thread.
-                std::thread::spawn(move || {
+                ask_the_desktop(move || {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title(format!("Duplicate {name}"))
                         .set_file_name(suggest_copy_name(&name));
@@ -5261,7 +5297,7 @@ impl AppState {
     /// The dialog blocks, so it never runs on this thread.
     fn ask_for_name(&self, w: &Workers, dir: PathBuf, folder: bool) {
         let tx = w.actions.clone();
-        std::thread::spawn(move || {
+        ask_the_desktop(move || {
             let dialog = rfd::FileDialog::new()
                 .set_title(if folder { "New Folder" } else { "New File" })
                 .set_directory(&dir)
@@ -8454,7 +8490,7 @@ impl AppState {
         let text = document.text.clone();
         let start = self.cwd();
         let suggested = document.title();
-        std::thread::spawn(move || {
+        ask_the_desktop(move || {
             let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
             // Made here rather than where it was chosen: the scratch folder is
             // a filesystem call and `cwd` answers on the UI thread. A folder
@@ -27693,11 +27729,18 @@ fn main(el: DOMElement)
         let mut state = AppState::default();
         assert!(state.folders().is_empty());
         state.search.query = "needle".into();
+        let asked = dialogs_asked().load(std::sync::atomic::Ordering::Relaxed);
         state.apply(Action::RunSearch, &w);
         assert!(
             !state.win().status.contains("open a folder"),
             "the status line is not where an answer to this lives"
         );
+        // The dialog was asked for — and, because this is a test, never
+        // opened: `ask_the_desktop` counts it instead of putting a folder
+        // picker over whoever is running the tests. Relaxed and only ever
+        // compared as "more than before", since the suite is threaded and
+        // another test may ask for one in between.
+        assert!(dialogs_asked().load(std::sync::atomic::Ordering::Relaxed) > asked);
         // Nothing was searched, and nothing was queued at the fs worker: the
         // question is out with the dialog.
         assert!(!state.search.running);
