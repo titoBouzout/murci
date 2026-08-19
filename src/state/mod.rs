@@ -61,6 +61,25 @@ use window::{Pane, Window, WindowId};
 use tab::{Caret, Case, EditOp, EditorView, Motion, Occurrence, Occurrences, Tab, TabId};
 use filetree::Place;
 
+/// What kind of thing a server answered with, for the status line.
+fn reply_name(reply: &LspReply) -> &'static str {
+    match reply {
+        LspReply::Hover(_) => "hover",
+        LspReply::Locations(_) => "locations",
+        LspReply::Ranges(_) => "ranges",
+        LspReply::Symbols(_) => "symbols",
+        LspReply::Named(_) => "names",
+        LspReply::Completions { .. } => "completions",
+        LspReply::Edits(_) => "edits",
+        LspReply::Actions(_) => "actions",
+        LspReply::Signature(_) => "signature",
+        LspReply::Naming { .. } => "naming",
+        LspReply::Done => "done",
+        LspReply::Empty => "empty",
+        LspReply::Failed(_) => "failed",
+    }
+}
+
 /// A word in an answer being chased to a position in a real file.
 ///
 /// A language server's answer is markdown, and what this editor makes of it is
@@ -9213,6 +9232,9 @@ impl AppState {
         // text this editor wrote: there is no declaration behind a word in one
         // of those and nothing under it to ask about.
         let Some(from) = self.popup_asked(view) else {
+            if self.all_popups().any(|p| p.id == view) {
+                self.set_status("chase: this popup does not remember its question");
+            }
             return false;
         };
         let separators = self.settings().word_separators.clone();
@@ -9229,6 +9251,7 @@ impl AppState {
         if !word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
             return false;
         }
+        self.set_status(format!("chase: {word} — asking about {}:{}", from.path.display(), from.line + 1));
         // The same popup asked about a second word: whatever was in flight
         // about the first is an answer nobody is waiting for now, and one that
         // arrived would open a box pointing at the word before it.
@@ -9298,7 +9321,14 @@ impl AppState {
             // declaration, and which column it is in is a read of the file.
             (Ask::Definition, LspReply::Locations(locations)) => {
                 match locations.into_iter().next() {
-                    Some(loc) => self.locate_word(loc, chase, w),
+                    Some(loc) => {
+                        self.set_status(format!(
+                            "chase: declared in {}:{}",
+                            loc.path.display(),
+                            loc.line + 1
+                        ));
+                        self.locate_word(loc, chase, w)
+                    }
                     None => self.chase_by_name(chase, w),
                 }
             }
@@ -9306,7 +9336,10 @@ impl AppState {
             // that would not say where the answer came from. The name may
             // still be something the project declares, which is another
             // question entirely and the last one asked.
-            (Ask::Definition, _) => self.chase_by_name(chase, w),
+            (Ask::Definition, reply) => {
+                self.set_status(format!("chase: no declaration ({})", reply_name(&reply)));
+                self.chase_by_name(chase, w)
+            }
             (Ask::Named, LspReply::Named(named)) => {
                 // A query matches loosely: `Element` answers for `DOMElement`
                 // too. The one that *is* the word is the answer, and where
@@ -9448,6 +9481,19 @@ impl AppState {
         // worked out again from the path a level further down.
         let sent = popup::Asked { language, root, ..at };
         let (path, line, character) = (sent.path.clone(), sent.line, sent.character);
+        self.set_status(format!(
+            "chase: {} {}:{}:{} to {} in {} ({})",
+            kind.label(),
+            path.display(),
+            line + 1,
+            character,
+            language.name(),
+            sent.root.as_deref().map(|r| r.display().to_string()).unwrap_or("nowhere".into()),
+            match target {
+                Some(_) => "open here",
+                None => "not open here",
+            },
+        ));
         let request = self.file_ask(kind, &sent, about, auto);
         w.lsp.query(request, kind, path, language, sent.root.clone(), line, character, Detail::None);
     }
@@ -10545,6 +10591,8 @@ impl AppState {
     fn nothing_to_say(&mut self, ask: &PendingAsk) {
         if !ask.auto {
             self.set_status(format!("no {}", ask.kind.label()));
+        } else {
+            self.set_status(format!("{}: the server said nothing", ask.kind.label()));
         }
     }
 
@@ -10640,6 +10688,22 @@ impl AppState {
         );
         if rendered.text.trim().is_empty() {
             self.nothing_to_say(&ask);
+            return;
+        }
+        // Nothing new to say. A name written inside its own signature —
+        // `signalFunction` in the answer about `signalFunction` — is chased
+        // back to the declaration the answer was composed from, and comes back
+        // with the answer already on the screen. A second box saying the same
+        // thing on top of the first is not an answer, it is the same one
+        // twice. Only ever true of an answer hanging off an answer: the text a
+        // file holds is never a rendered reply.
+        let same = self
+            .views
+            .get(&ask.view)
+            .and_then(|view| self.docs.get(view.doc))
+            .is_some_and(|doc| doc.text == rendered.text);
+        if same {
+            self.set_status("chase: the same answer again, so no second box");
             return;
         }
         let mut composed = Document::composed(
@@ -24660,6 +24724,81 @@ fn main(el: DOMElement)
             .expect("the button asked");
         assert_eq!(ask.asked.as_ref(), Some(&place));
         assert!(ask.chase.is_none(), "somebody asked for it; it is not a step of anything");
+    }
+
+    /// The whole road with fenced code in the answers, which is the road a
+    /// real one takes: a hover with a signature in it goes to the formatter
+    /// and comes back as a second action, and the chase has to survive both
+    /// round trips — the popup, the chase, and the popup after it.
+    #[test]
+    fn a_chase_survives_the_formatter() {
+        let (mut state, w, tab) = with_a_file();
+        let request = ask(&mut state, tab, Ask::Hover);
+        // `ask` files it as already formatted, as the other tests want; this
+        // one is about the trip, so it goes back to not having had one.
+        state.asks.get_mut(&request).unwrap().formatted = false;
+        let signature = "```rust\nfn write(v: T) -> SignalChanged\n```";
+        state.apply(
+            Action::LspReply { request, reply: LspReply::Hover(signature.into()) },
+            &w,
+        );
+        assert!(state.win().popups.is_empty(), "the formatter has it");
+        assert!(state.asks[&request].formatted, "and it is waiting for it");
+        state.apply(Action::Formatted { request, markdown: signature.into() }, &w);
+
+        let first = state.win().popups.last().expect("an answer").id;
+        let place = state.popup_asked(first).expect("which remembers its question");
+        let doc = state.views[&first].doc;
+        let at = state.docs[doc].text.to_string().find("SignalChanged").unwrap();
+
+        // The word in it, chased.
+        state.apply(
+            Action::LspQuery { view: first, kind: Ask::Hover, at: Some(at + 3), auto: true },
+            &w,
+        );
+        let (request, chase) = chasing(&state, Ask::Definition);
+        assert_eq!(chase.word, "SignalChanged");
+        assert_eq!(state.asks[&request].asked.as_ref(), Some(&place));
+
+        let declared = PathBuf::from("/tmp/does-not-need-to-exist-either.rs");
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Locations(vec![crate::workers::lsp::Loc {
+                    path: declared.clone(),
+                    line: 41,
+                    character: 3,
+                }]),
+            },
+            &w,
+        );
+        let read = *state.chases.keys().next().expect("the file is being read");
+        state.apply(
+            Action::WordLocated { request: read, path: declared, at: Some((43, 9)) },
+            &w,
+        );
+        let request = *state
+            .asks
+            .iter()
+            .find(|(_, ask)| ask.kind == Ask::Hover)
+            .map(|(id, _)| id)
+            .expect("a hover where the word is written");
+
+        // And that answer is fenced too, so it takes the same trip.
+        let answer = "```rust\ntype SignalChanged = bool\n```";
+        state.apply(
+            Action::LspReply { request, reply: LspReply::Hover(answer.into()) },
+            &w,
+        );
+        assert!(
+            state.asks.contains_key(&request),
+            "the chase's own answer went to the formatter and is waited for"
+        );
+        state.apply(Action::Formatted { request, markdown: answer.into() }, &w);
+        assert_eq!(state.win().popups.len(), 2, "the second answer is a second popup");
+        let second = state.win().popups.last().expect("the second").id;
+        assert_eq!(state.win().popups[1].origin, first);
+        assert!(state.popup_asked(second).is_some(), "and it remembers where it was asked");
     }
 
     /// Only a server's own answer is chased. The composed popups this editor
