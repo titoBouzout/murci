@@ -9354,12 +9354,46 @@ impl AppState {
         character: usize,
         w: &Workers,
     ) {
-        let language = Language::from_path(&path);
+        // Which server this goes to is not a question about the file's name.
+        // A `.d.ts` named by a JavaScript file's server belongs to *that*
+        // server's project: keying the question off the extension instead
+        // starts a second server, which has never been told the file exists
+        // and answers nothing at all — silently, because the pointer asked.
+        //
+        // So: the document's own server where this editor has the file open,
+        // since that is the conversation the file is already part of, and the
+        // answer's own server where it does not.
+        let target = self.doc_by_path(&path);
+        if let Some(doc) = target {
+            self.notify_lsp_open(doc, w);
+        }
+        let announced = target
+            .and_then(|doc| self.docs.get(doc))
+            .filter(|doc| doc.lsp_open)
+            .map(|doc| (doc.language, doc.lsp_root.clone()));
+        let (language, root) = match announced {
+            Some(both) => both,
+            None => {
+                let Some(origin) = self.docs.get(chase.origin) else {
+                    return;
+                };
+                let root = match origin.lsp_open {
+                    true => origin.lsp_root.clone(),
+                    false => self.root_for(&path),
+                };
+                (origin.language, root)
+            }
+        };
         if crate::workers::lsp::spec_for(language).is_none() {
             self.set_status(format!("chase: no server for {}", language.name()));
             return;
         }
-        let root = self.query_root(chase.origin, &path);
+        self.set_status(format!(
+            "chase: asked {} about {}:{}",
+            language.name(),
+            path.display(),
+            line + 1
+        ));
         let request = self.next_ask;
         self.next_ask += 1;
         self.asks.insert(
@@ -10433,6 +10467,10 @@ impl AppState {
     fn nothing_to_say(&mut self, ask: &PendingAsk) {
         if !ask.auto {
             self.set_status(format!("no {}", ask.kind.label()));
+        } else {
+            // Temporary, with the chase trace: an empty answer is the one way
+            // a hover comes to nothing without a word about it anywhere.
+            self.set_status(format!("{}: the server said nothing", ask.kind.label()));
         }
     }
 
@@ -10490,9 +10528,11 @@ impl AppState {
     /// the server was thinking.
     fn open_hover(&mut self, ask: PendingAsk, markdown: String, w: &Workers) {
         if self.docs.get(ask.doc).map(|d| d.version) != Some(ask.version) {
+            self.set_status("hover: the text moved on while the server thought");
             return;
         }
         if !self.views.contains_key(&ask.view) {
+            self.set_status("hover: the view it was about went away");
             return;
         }
         // What the server complained about at that character goes above the
