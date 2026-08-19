@@ -12341,6 +12341,14 @@ impl AppState {
             .and_then(|rules| rules.block_comment.as_ref())
             .map(|(open, close)| (open.trim(), close.trim()));
         let margin = rules.is_some_and(|rules| rules.line_comment_at_margin);
+        // Which of the two operations this row is, asked before the next line
+        // blurs them: only the block command reaches out to the comment a
+        // caret is standing inside, and the caption has to ask about exactly
+        // the lines its own row will act on.
+        let op = match block_row {
+            true => EditOp::ToggleBlockComment,
+            false => EditOp::ToggleComment,
+        };
         // A language with no line comment — CSS, every XML dialect — has the
         // line row wrap instead, so it says what the block row says.
         let block_row = block_row || prefix.is_none();
@@ -12358,16 +12366,18 @@ impl AppState {
             return None;
         }
         // The blocks of lines the toggle will act on, not the carets: two
-        // carets in one block are one block there too, and a block ending in a
-        // fold reaches through it. Asked the same way here or the caption
-        // answers about lines the edit is not about — a folded body that is
-        // still plain under a head line that is commented.
+        // carets in one block are one block there too, a block ending in a fold
+        // reaches through it, and a caret inside a comment that spans lines
+        // reaches out to the whole of it. Asked the same way here or the
+        // caption answers about lines the edit is not about — a folded body
+        // that is still plain under a head line that is commented.
         let carets = line_blocks(
             doc,
             &view.folds,
             view.carets(),
-            &EditOp::ToggleComment,
+            &op,
             false,
+            self.settings().match_scan_limit,
         );
         let len = doc.text.len_chars();
         let mut budget = LINES;
@@ -14226,12 +14236,11 @@ fn block_comment(
     caret: &Caret,
     (open, close): &(String, String),
     whole: bool,
-    scan: usize,
 ) -> Option<(Vec<Edit>, usize)> {
     let text = &doc.text;
     let (sel_start, sel_end) = caret.range();
-    let mut first = text.char_to_line(sel_start.min(text.len_chars()));
-    let mut last = text.char_to_line(sel_end.min(text.len_chars()));
+    let first = text.char_to_line(sel_start.min(text.len_chars()));
+    let last = text.char_to_line(sel_end.min(text.len_chars()));
     let (open, close) = (open.trim(), close.trim());
 
     // The other kind of comment, when the language has one. Lines already
@@ -14254,27 +14263,9 @@ fn block_comment(
     // comment — each one its own, or all of them one — so a half-commented
     // selection comments the rest rather than unwrapping the ones that were
     // done.
-    let mut shape = comment_shape(doc, first, last, line_prefix, Some((open, close)), margin, usize::MAX)?;
+    let shape = comment_shape(doc, first, last, line_prefix, Some((open, close)), margin, usize::MAX)?;
     if shape == CommentShape::Nothing {
         return None;
-    }
-
-    // A caret standing inside a comment that spans lines, with nothing
-    // selected, is asking about that comment — the lines it touches are the
-    // middle of one and say nothing on their own. Without this the toggle
-    // wraps a second pair around one line of it, which is how `/* /*` gets
-    // into a file. Only for the block command, and only when the lines in hand
-    // are not a comment themselves; the search is textual and bounded by
-    // `match_scan_limit`, the same number and the same kind of question as
-    // finding a bracket's partner.
-    if whole && shape == CommentShape::Plain {
-        if let Some((top, bottom)) = enclosing_block(doc, first, last, open, close, scan) {
-            let found =
-                comment_shape(doc, top, bottom, line_prefix, Some((open, close)), margin, usize::MAX);
-            if found == Some(CommentShape::Wrapped) {
-                (first, last, shape) = (top, bottom, CommentShape::Wrapped);
-            }
-        }
     }
 
     // Which lines have anything on them, because the markers go on the first
@@ -14362,6 +14353,49 @@ fn bare_of(body: &str, open: &str, close: &str) -> String {
     let body = body.strip_prefix(open).unwrap_or(body);
     let body = body.strip_suffix(close).unwrap_or(body);
     body.trim().to_string()
+}
+
+/// The characters of the comment this range is standing inside, when the
+/// operation is one that would act on the whole of it and the range does not
+/// already cover it.
+///
+/// Only the block comment command: Ctrl+/ is about the lines the caret is on,
+/// and prefixing a line in the middle of a comment is an ordinary thing to
+/// want. The block command is not — a second pair wrapped around one line of a
+/// comment is `/* /*`, which is nothing anybody asked for.
+fn enclosing_comment(
+    doc: &Document,
+    op: &EditOp,
+    start: usize,
+    end: usize,
+    scan: usize,
+) -> Option<(usize, usize)> {
+    if !matches!(op, EditOp::ToggleBlockComment) {
+        return None;
+    }
+    let rules = doc.syntax_rules.as_deref()?;
+    let (open, close) = rules.block_comment.as_ref()?;
+    let (open, close) = (open.trim(), close.trim());
+    let prefix = rules
+        .line_comment
+        .as_deref()
+        .map(str::trim_end)
+        .filter(|prefix| !prefix.is_empty());
+    let margin = rules.line_comment_at_margin;
+    let len = doc.text.len_chars();
+    let first = doc.text.char_to_line(start.min(len));
+    let last = doc.text.char_to_line(end.min(len));
+    // Lines that are already a comment of some kind answer for themselves.
+    let here = comment_shape(doc, first, last, prefix, Some((open, close)), margin, usize::MAX)?;
+    if here != CommentShape::Plain {
+        return None;
+    }
+    let (top, bottom) = enclosing_block(doc, first, last, open, close, scan)?;
+    // It only proposed a range; this is what says it is really one comment, so
+    // a wrong guess costs nothing.
+    let found = comment_shape(doc, top, bottom, prefix, Some((open, close)), margin, usize::MAX);
+    (found == Some(CommentShape::Wrapped))
+        .then(|| (doc.line_range(top).0, doc.line_range(bottom).1))
 }
 
 /// The lines of the comment `first..=last` is inside, when it is inside one:
@@ -14710,7 +14744,14 @@ fn apply_at_carets(
     // it straight back in. They are fused into one first.
     // Moving lines is the one case where neighbouring blocks also fuse:
     // shifted independently, the first would land on top of the second.
-    let targets = line_blocks(doc, folds, carets, op, matches!(op, EditOp::MoveLines { .. }));
+    let targets = line_blocks(
+        doc,
+        folds,
+        carets,
+        op,
+        matches!(op, EditOp::MoveLines { .. }),
+        tags.scan,
+    );
 
     // A paste of exactly one line per caret is a multi-caret copy coming home:
     // each caret takes its own line back. Anything else — one line, or a count
@@ -14861,6 +14902,7 @@ fn line_blocks(
     carets: &[Caret],
     op: &EditOp,
     adjacent: bool,
+    scan: usize,
 ) -> Vec<Caret> {
     let len = doc.len_chars();
     let line_of = |pos: usize| doc.text.char_to_line(pos.min(len));
@@ -14884,6 +14926,15 @@ fn line_blocks(
         let end = match folds.fold_at(line_of(end)) {
             Some(last) => doc.line_range(last).1,
             None => end,
+        };
+        // And out to the comment a caret is standing inside, before the carets
+        // are fused rather than after: two carets in one comment are then two
+        // carets in one block, which is the thing this function is for. Done
+        // per caret in the toggle itself, they would each rewrite the same
+        // lines and the second would edit what the first had already changed.
+        let (start, end) = match enclosing_comment(doc, op, start, end, scan) {
+            Some(range) => range,
+            None => (start, end),
         };
         match out.last_mut() {
             Some(prev) if fusable && line_of(prev.range().1) + reach >= line_of(start) => {
@@ -15592,7 +15643,7 @@ fn build_edits(
             // says so by shipping only a block one, and then a comment is a
             // wrap rather than a prefix.
             let Some(prefix) = line_token else {
-                return block_comment(doc, caret, rules?.block_comment.as_ref()?, false, tags.scan);
+                return block_comment(doc, caret, rules?.block_comment.as_ref()?, false);
             };
             // Sublime writes the trailing space into the token itself (`"// "`)
             // and this editor's own table does not (`"//"`), so the token is
@@ -15695,7 +15746,7 @@ fn build_edits(
             // table of block comments here to be wrong, and a language that has
             // none — Python, every shell — has nothing this command could mean.
             // It is the line comment's counterpart, not a second way to reach it.
-            return block_comment(doc, caret, doc.syntax_rules.as_deref()?.block_comment.as_ref()?, true, tags.scan);
+            return block_comment(doc, caret, doc.syntax_rules.as_deref()?.block_comment.as_ref()?, true);
         }
 
         EditOp::SwapQuotes => {
@@ -16111,6 +16162,51 @@ mod tests {
                 "a caret at {at} did not find the comment it is in"
             );
         }
+    }
+
+    /// Two carets inside one comment are two carets in one block, and it is
+    /// uncommented once.
+    ///
+    /// The reach out to the comment happens where the carets are fused into
+    /// blocks, not in the toggle: done per caret afterwards, each would rewrite
+    /// the same lines and the second would be editing what the first had
+    /// already changed.
+    #[test]
+    fn two_carets_in_one_comment_uncomment_it_once() {
+        let (text, _) = at_carets_of(
+            "/* a\nb */\n",
+            &[(3, 3), (6, 6)],
+            EditOp::ToggleBlockComment,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "a\nb\n");
+    }
+
+    /// And the row over it says so: the caption asks with the operation its own
+    /// row will run, so the block row sees the comment the caret is inside
+    /// while the line row — which only ever acts on the lines in hand — does
+    /// not.
+    #[test]
+    fn the_block_row_sees_the_comment_the_caret_is_inside() {
+        let mut state = AppState::default();
+        let doc = state
+            .docs
+            .insert(Document::new(None, Rope::from_str("/* a\nb */\n")));
+        state.docs[doc].syntax_rules = Some(std::sync::Arc::new(c_rules()));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let view = state.views.get_mut(&tab).unwrap();
+        // On the middle of it, where the line says nothing on its own.
+        view.set_carets(vec![Caret { anchor: 6, cursor: 6, goal_col: None, primary: true }]);
+        assert_eq!(
+            state.comment_caption(tab, true).as_deref(),
+            Some("Uncomment Block")
+        );
+        assert_eq!(
+            state.comment_caption(tab, false).as_deref(),
+            Some("Comment Lines"),
+            "the line row is about the line it is on"
+        );
     }
 
     /// And a caret that is *between* two comments is not inside either: there

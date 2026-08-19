@@ -1810,7 +1810,15 @@ impl Command {
             Command::Redo => Action::Redo { tab: view? },
             Command::SelectAll => Action::SelectAll { tab: view? },
             Command::ToggleComment => edit(EditOp::ToggleComment)?,
-            Command::ToggleBlockComment => edit(EditOp::ToggleBlockComment)?,
+            // A language with no block comment — Python, every shell — has
+            // nothing this command could mean, so it is not a row of the menu
+            // there and not a key that quietly does nothing: an entry that will
+            // never do anything here is left out, like every other one.
+            Command::ToggleBlockComment => {
+                let doc = state.views.get(&view?).map(|v| v.doc)?;
+                state.docs.get(doc)?.syntax_rules.as_deref()?.block_comment.as_ref()?;
+                edit(EditOp::ToggleBlockComment)?
+            }
             Command::Indent => edit(EditOp::Indent)?,
             Command::Outdent => edit(EditOp::Outdent)?,
             Command::Cut => Action::Clipboard(ClipOp::Cut),

@@ -223,6 +223,40 @@ mod tests {
         assert_eq!(shape(&shown), vec!["item"]);
     }
 
+    /// A language with no block comment — Python, every shell — has no row for
+    /// one: an entry that will never do anything here is left out, like every
+    /// other one, and the separator it was sitting next to goes with it.
+    #[test]
+    fn a_language_with_no_block_comment_has_no_row_for_one() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(crate::state::action::Action::NewFile, &w);
+        let view = state.active_tab_id().unwrap();
+        let doc = state.views[&view].doc;
+        state.docs[doc].text = ropey::Rope::from_str("x = 1\n");
+        state.docs[doc].syntax_rules = Some(std::sync::Arc::new(crate::syntax::SyntaxRules {
+            line_comment: Some("# ".into()),
+            ..Default::default()
+        }));
+
+        let mut errors = Vec::new();
+        let entries = parse(
+            r#"[
+                { "caption": "{action}", "command": "toggle_comment" },
+                { "caption": "{action}", "command": "toggle_block_comment" }
+            ]"#,
+            "test",
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let shown = resolve(&state, &entries, &Target::Char { view, pos: 0 });
+        assert_eq!(shape(&shown), vec!["item"], "the block row is still there");
+        let Some(Shown::Item { caption, .. }) = shown.first() else {
+            panic!("the line row went too");
+        };
+        assert_eq!(caption.as_ref(), "Comment Lines");
+    }
+
     /// What the rows actually read: the words the file gave, unless the file
     /// wrote `{action}` and the command has something to say about what is
     /// under the caret.

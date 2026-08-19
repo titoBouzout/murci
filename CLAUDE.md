@@ -740,7 +740,10 @@ the gate that does, which is what workflow rule 4 already asks for.
   other hard rule" above, which is the same list. Two things only said here:
   menus carry captions only — chords live in the keymap and are never repeated
   in UI — and a menu entry needing a command that does not exist yet gets the
-  `Command` variant first.
+  `Command` variant first. A caption of exactly `{action}` is the *file* asking
+  the command what it is about to do here (`Command::caption_for`), which is
+  how a row reads "Uncomment Lines"; any other caption is the file's word and
+  is never overwritten.
 - **A panel:** implement `Panel` in `src/panels/`, register it in
   `src/panels/mod.rs`.
 - **A tab type:** implement `TabContent` in `src/tabs/`, register it in
