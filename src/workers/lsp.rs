@@ -362,6 +362,61 @@ pub fn spec_for(language: Language) -> Option<ServerSpec> {
     specs_for(language).into_iter().next()
 }
 
+/// Which *server* a language is served by: the argv we would start for it.
+///
+/// This is the thing there is one of per project, and it is not the language.
+/// `typescript-language-server` answers for JavaScript, TypeScript and TSX
+/// alike; keying a server by the language instead started three of them for
+/// one project — three node processes, three copies of the same index, and
+/// three disagreeing ideas of which files are open. A `.d.ts` named by the
+/// JavaScript one's answer went to the TypeScript one, which had never been
+/// told the file exists and said nothing at all.
+///
+/// The *first* candidate rather than the one that turns out to be installed,
+/// so the answer is the same for two languages however the machine is set up:
+/// falling through to a second candidate is a property of this machine, and
+/// the languages that share a server share it there too. A language pointed
+/// somewhere else by hand (`TEXTEDITOR_LSP_JAVASCRIPT`) resolves to a
+/// different argv and therefore to a server of its own, which is the whole
+/// point of saying so.
+pub fn server_id(language: Language) -> Option<String> {
+    let spec = spec_for(language)?;
+    let mut id = spec.command;
+    for arg in spec.args {
+        id.push(' ');
+        id.push_str(&arg);
+    }
+    Some(id)
+}
+
+/// Every language this server answers for — who a status is about, and whose
+/// files have to be announced again when it dies.
+fn languages_of(id: &str) -> Vec<Language> {
+    Language::ALL
+        .iter()
+        .copied()
+        .filter(|language| server_id(*language).as_deref() == Some(id))
+        .collect()
+}
+
+/// What to call it in a sentence: the command, without the arguments that make
+/// the id unique.
+fn label_of(id: &str) -> &str {
+    id.split_whitespace().next().unwrap_or(id)
+}
+
+/// Say the same thing about every language this server answers for. A status
+/// is about the server, and there is one of those per project, not per
+/// language.
+fn announce(actions: &Sender<Action>, id: &str, status: LspStatus) {
+    for language in languages_of(id) {
+        let _ = actions.send(Action::LspStatusChanged {
+            language,
+            status: status.clone(),
+        });
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LspStatus {
     NotConfigured,
@@ -763,13 +818,29 @@ pub enum LspReply {
 /// for a file that is under no root at all.
 pub type Root = Option<PathBuf>;
 
-/// Which server a file talks to. Not the language alone: two windows on two
-/// projects want two servers for one language, each rooted where its own
-/// project is, or the second project's imports resolve against the first
-/// one's. The key travels with every message, and a document's is decided once
-/// — when it is announced — so the file that was opened keeps talking to the
-/// server it was opened on.
-type Key = (Language, Root);
+/// Which server a file talks to: the argv and the project, and neither alone.
+///
+/// Not the project alone, because two languages in one folder are two servers.
+/// Not the language, because one server answers for several of them
+/// ([`server_id`]) — and keying by the language started one process per
+/// language, each of which had never been told about the other's files.
+/// And not the argv alone, because two windows on two projects want two
+/// servers of the same kind, each rooted where its own project is, or the
+/// second project's imports resolve against the first one's.
+///
+/// The key travels with every message, and a document's is decided once — when
+/// it is announced — so the file that was opened keeps talking to the server it
+/// was opened on.
+type Key = (ServerId, Root);
+
+/// Which server, as [`server_id`] spells it — the argv, not the language.
+type ServerId = String;
+
+/// The server a file of this language in this project talks to, or `None` when
+/// no server is known for the language at all.
+fn key_of(language: Language, root: Root) -> Option<Key> {
+    Some((server_id(language)?, root))
+}
 
 pub enum LspMessage {
     /// Every root still worth a server, declared rather than diffed: the
@@ -1225,11 +1296,13 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             // pointing at a killed server is the same silence,
                             // whichever of us was wrong about the root.
                             if had_files {
-                                let _ = actions.send(Action::LspServerLost {
-                                    language: key.0,
-                                    root: key.1,
-                                    reopen: true,
-                                });
+                                for language in languages_of(&key.0) {
+                                    let _ = actions.send(Action::LspServerLost {
+                                        language,
+                                        root: key.1.clone(),
+                                        reopen: true,
+                                    });
+                                }
                             }
                         }
                     }
@@ -1239,7 +1312,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // conversation before this one: the server is about to
                         // be given the text itself.
                         pending.remove(&path);
-                        let Some(server) = ensure(&mut servers, (language, root), &self_tx, &actions, &tuning) else { continue };
+                        let Some(server) = ensure(&mut servers, language, root, &self_tx, &actions, &tuning) else { continue };
                         // Including any held back for it: this is the file,
                         // and edits to the version before it are not.
                         server.held.remove(&path);
@@ -1262,7 +1335,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // without splices makes the batch textual for good —
                         // half a description of how a file got here is worse
                         // than none.
-                        let key = (language, root);
+                        let Some(key) = key_of(language, root) else { continue };
                         match pending.get_mut(&path) {
                             Some(batch) if batch.key == key => {
                                 batch.version = version;
@@ -1337,7 +1410,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // answer about text the server has not been told about
                         // yet is an answer about the wrong file.
                         flush_one(&mut servers, &mut pending, &path);
-                        let Some(server) = ensure(&mut servers, (language, root), &self_tx, &actions, &tuning) else {
+                        let Some(server) = ensure(&mut servers, language, root, &self_tx, &actions, &tuning) else {
                             let _ = actions.send(Action::LspReply {
                                 request,
                                 reply: LspReply::Failed(format!("no server for {}", language.name())),
@@ -1398,7 +1471,8 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // the server has not been told about is a command run
                         // against the wrong file.
                         flush_one(&mut servers, &mut pending, &path);
-                        let Some(server) = servers.get_mut(&(language, root)) else {
+                        let server = key_of(language, root).and_then(|key| servers.get_mut(&key));
+                        let Some(server) = server else {
                             reply(LspReply::Failed(format!("no server for {}", language.name())));
                             continue;
                         };
@@ -1460,7 +1534,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
 
                     LspMessage::DidSave { path, language, root } => {
                         flush_one(&mut servers, &mut pending, &path);
-                        if let Some(server) = servers.get_mut(&(language, root)) {
+                        if let Some(server) = key_of(language, root).and_then(|key| servers.get_mut(&key)) {
                             send_notification(server, "textDocument/didSave", json!({
                                 "textDocument": { "uri": file_uri(&path) }
                             }));
@@ -1469,7 +1543,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
 
                     LspMessage::DidClose { path, language, root } => {
                         pending.remove(&path);
-                        if let Some(server) = servers.get_mut(&(language, root)) {
+                        if let Some(server) = key_of(language, root).and_then(|key| servers.get_mut(&key)) {
                             server.open.remove(&path);
                             server.held.remove(&path);
                             server.diagnostics.remove(&path);
@@ -1480,7 +1554,10 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                     }
 
                     LspMessage::Internal(Internal::Initialized(key, caps)) => {
-                        let language = key.0;
+                        // Every language this one answers for: the trigger
+                        // characters and the status below are the server's, and
+                        // the editor files both of them per language.
+                        let languages = languages_of(&key.0);
                         // The characters this server wants to be asked at:
                         // `.` for nearly everything, `::` for rust-analyzer,
                         // a quote for the servers that complete a path inside
@@ -1505,7 +1582,12 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             })
                             .unwrap_or_default();
                         if !triggers.is_empty() {
-                            let _ = actions.send(Action::LspTriggers { language, chars: triggers });
+                            for language in &languages {
+                                let _ = actions.send(Action::LspTriggers {
+                                    language: *language,
+                                    chars: triggers.clone(),
+                                });
+                            }
                         }
                         if let Some(server) = servers.get_mut(&key) {
                             server.initialized = true;
@@ -1566,15 +1648,11 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                                     });
                                 }
                             }
-                            let _ = actions.send(Action::LspStatusChanged {
-                                language,
-                                status: LspStatus::Running(server.command.clone()),
-                            });
+                            announce(&actions, &key.0, LspStatus::Running(server.command.clone()));
                         }
                     }
 
                     LspMessage::Internal(Internal::Working(key, what)) => {
-                        let language = key.0;
                         let Some(server) = servers.get_mut(&key) else { continue };
                         // A server that is talking is not a server that has
                         // stopped: every question in flight gets its wait back,
@@ -1588,13 +1666,11 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             }
                         }
                         server.silent = 0;
-                        let _ = actions.send(Action::LspStatusChanged {
-                            language,
-                            status: match what {
-                                Some(what) => LspStatus::Working(what),
-                                None => LspStatus::Running(server.command.clone()),
-                            },
-                        });
+                        let status = match what {
+                            Some(what) => LspStatus::Working(what),
+                            None => LspStatus::Running(server.command.clone()),
+                        };
+                        announce(&actions, &key.0, status);
                     }
 
                     // What changed on disk, for the servers that care: a branch
@@ -1688,15 +1764,14 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                             _ => 1,
                         };
                         crashes.insert(key.clone(), (now, strikes));
-                        let _ = actions.send(Action::LspStatusChanged {
-                            language: key.0,
-                            status: LspStatus::Failed(why),
-                        });
-                        let _ = actions.send(Action::LspServerLost {
-                            language: key.0,
-                            root: key.1,
-                            reopen: had_files && strikes <= MAX_CRASHES,
-                        });
+                        announce(&actions, &key.0, LspStatus::Failed(why));
+                        for language in languages_of(&key.0) {
+                            let _ = actions.send(Action::LspServerLost {
+                                language,
+                                root: key.1.clone(),
+                                reopen: had_files && strikes <= MAX_CRASHES,
+                            });
+                        }
                     }
                 }
             }
@@ -2014,17 +2089,32 @@ fn send_notification(server: &mut Server, method: &str, params: Value) {
     }
 }
 
+/// The server for this language in this project, started if it is not running.
+///
+/// The language is what says *which* server and how to start it; the server
+/// itself is shared with every other language that resolves to the same argv,
+/// which is what [`Key`] is keyed by.
 fn ensure<'a>(
     servers: &'a mut HashMap<Key, Server>,
-    key: Key,
+    language: Language,
+    root: Root,
     self_tx: &Sender<LspMessage>,
     actions: &Sender<Action>,
     tuning: &Tuning,
 ) -> Option<&'a mut Server> {
+    let Some(key) = key_of(language, root) else {
+        // No server known for the language at all, so nothing to say about it
+        // to anybody else: this one is per language, not per server.
+        let _ = actions.send(Action::LspStatusChanged {
+            language,
+            status: LspStatus::NotConfigured,
+        });
+        return None;
+    };
     if servers.contains_key(&key) {
         return servers.get_mut(&key);
     }
-    let (language, workspace) = (key.0, key.1.clone());
+    let workspace = key.1.clone();
     let workspace = workspace.as_deref();
     let specs = specs_for(language);
     if specs.is_empty() {
@@ -2035,10 +2125,7 @@ fn ensure<'a>(
         return None;
     }
 
-    let _ = actions.send(Action::LspStatusChanged {
-        language,
-        status: LspStatus::Starting(specs[0].command.clone()),
-    });
+    announce(actions, &key.0, LspStatus::Starting(specs[0].command.clone()));
 
     // Down the list until one of them is installed. Only "not found" moves on:
     // a server that exists and failed for its own reasons is the answer, and
@@ -2110,7 +2197,7 @@ fn ensure<'a>(
                     .join(", "),
             )
         });
-        let _ = actions.send(Action::LspStatusChanged { language, status });
+        announce(actions, &key.0, status);
         return None;
     };
 
@@ -2149,7 +2236,7 @@ fn ensure<'a>(
     let reader_pending = Arc::clone(&pending);
     let reader_key = key.clone();
     std::thread::Builder::new()
-        .name(format!("lsp-reader-{}", language.name()))
+        .name(format!("lsp-reader-{}", label_of(&key.0)))
         .spawn(move || {
             read_loop(
                 stdout,
@@ -2620,7 +2707,7 @@ fn read_loop(
                     .trim()
                     .to_string();
                 if matches!(level, Some(1) | Some(2)) && !text.is_empty() {
-                    let _ = actions.send(Action::Error(format!("{}: {text}", key.0.name())));
+                    let _ = actions.send(Action::Error(format!("{}: {text}", label_of(&key.0))));
                 }
             }
             // The server changing the user's files, which is what a code
@@ -3377,6 +3464,36 @@ fn uri_to_path(uri: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One server per project, not one per language. `typescript-language-server`
+    /// answers for all three of the languages it is listed under, so all three
+    /// share a key and therefore a process — which is also what makes a `.d.ts`
+    /// named by a JavaScript answer a file that server already knows about.
+    #[test]
+    fn the_languages_one_server_answers_for_share_it() {
+        let js = server_id(Language::JavaScript).expect("a server for JavaScript");
+        assert_eq!(server_id(Language::TypeScript).as_ref(), Some(&js));
+        assert_eq!(server_id(Language::Tsx).as_ref(), Some(&js));
+        assert_ne!(server_id(Language::Rust), Some(js.clone()));
+        // And the fan-out is the same relation read backwards: a status is
+        // about the server, and it is filed against every language it answers
+        // for.
+        let shared = languages_of(&js);
+        assert!(shared.contains(&Language::JavaScript));
+        assert!(shared.contains(&Language::TypeScript));
+        assert!(shared.contains(&Language::Tsx));
+        assert!(!shared.contains(&Language::Rust));
+        // A language nobody has a server for has no key at all, and so cannot
+        // collide with one that has.
+        assert_eq!(server_id(Language::PlainText), None);
+        assert!(languages_of("").is_empty());
+        // The command is what a sentence calls it; the arguments are only
+        // there to keep two servers apart.
+        assert_eq!(
+            label_of("typescript-language-server --stdio"),
+            "typescript-language-server"
+        );
+    }
 
     /// What a server says it does with a `didChange`, in both spellings the
     /// protocol allows — and the careful answer when it does not say, since a

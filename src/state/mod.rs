@@ -1160,6 +1160,29 @@ impl AppState {
         self.all_popups().find(|p| p.origin == view)
     }
 
+    /// That popup *and everything opened from it*, outermost first.
+    ///
+    /// A window's popups are a chain in depth order — `open_popup` truncates at
+    /// the one hanging off the same view and pushes the new one on the end — so
+    /// the chain from a view is the tail of that list.
+    ///
+    /// The difference from [`popup_for`] is the question "is the pointer still
+    /// inside what this view put on the screen": a hover over a word in an
+    /// answer opens a second popup, which reaches past the edges of the first,
+    /// and asking only about the first said the pointer had left. Then the
+    /// grace ran out and took the whole chain down — including the popup the
+    /// pointer was reading at the time.
+    ///
+    /// [`popup_for`]: Self::popup_for
+    pub fn popup_chain(&self, view: TabId) -> &[Popup] {
+        for win in &self.windows {
+            if let Some(index) = win.popups.iter().position(|p| p.origin == view) {
+                return &win.popups[index..];
+            }
+        }
+        &[]
+    }
+
     /// Every popup in every window. These three questions are asked about a
     /// view id, and a view id says nothing about which window it is in, so they
     /// are answered across all of them — bounded by windows times popups, which
@@ -24368,6 +24391,36 @@ fn main(el: DOMElement)
             .find(|a| a.kind == Ask::Hover)
             .expect("a hover at what the project declares under that name");
         assert_eq!((hover.view, hover.anchor), (popup, at));
+    }
+
+    /// What a view put on the screen is the popup it opened *and* everything
+    /// opened from that — which is what the pointer is asked about before a
+    /// popup is taken down. A hover in an answer opens a box reaching past the
+    /// edges of the one it came from, and the pointer crossing into it used to
+    /// read as the pointer leaving.
+    #[test]
+    fn the_chain_a_view_put_up_is_the_popup_and_what_it_opened() {
+        let (mut state, w, tab) = with_a_file();
+        let answer = |state: &mut AppState, origin: TabId, w: &Workers| {
+            let doc = state.docs.insert(Document::composed(
+                "hover".into(),
+                Rope::from_str("what it is\n"),
+                Language::Rust,
+                Vec::new(),
+            ));
+            let view = state.new_view(doc);
+            state.open_popup(origin, 3, PopupKind::Hover, view, true, w);
+            state.win().popups.last().expect("a popup").id
+        };
+        let first = answer(&mut state, tab, &w);
+        let second = answer(&mut state, first, &w);
+
+        let ids = |chain: &[popup::Popup]| chain.iter().map(|p| p.id).collect::<Vec<_>>();
+        assert_eq!(ids(state.popup_chain(tab)), vec![first, second]);
+        assert_eq!(ids(state.popup_chain(first)), vec![second]);
+        assert!(state.popup_chain(second).is_empty());
+        // And the one hanging off the view is still just the one.
+        assert_eq!(state.popup_for(tab).map(|p| p.id), Some(first));
     }
 
     /// Only a server's own answer is chased. The composed popups this editor

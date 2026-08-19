@@ -2578,11 +2578,19 @@ fn hover_watch(
     // frame's — a popup is drawn after the view it hangs off — and one frame
     // late is exactly right here: it stops the popup from being taken down by
     // the pointer moving *onto* it.
-    let over_popup = popup
-        .and_then(|p| ui.ctx().memory(|mem| mem.area_rect(egui::Id::new(("popup", p.id)))))
-        .zip(ui.ctx().pointer_latest_pos())
-        .map(|(rect, pos)| rect.contains(pos))
-        .unwrap_or(false);
+    //
+    // The whole chain, not just the popup hanging off this view: a word in an
+    // answer opens a second popup off the first, and that one is its own box
+    // reaching past the first one's edges. Asking only about the first said
+    // the pointer had left the moment it crossed into the second, and the
+    // grace then took down the chain the pointer was reading.
+    let over_popup = ui.ctx().pointer_latest_pos().is_some_and(|pos| {
+        state.popup_chain(tab).iter().any(|p| {
+            ui.ctx()
+                .memory(|mem| mem.area_rect(egui::Id::new(("popup", p.id))))
+                .is_some_and(|rect| rect.contains(pos))
+        })
+    });
 
     let id = response.id.with("hover_rest");
     let leave_id = response.id.with("hover_leave");
