@@ -74,12 +74,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, pick: &ColorPick, anchor: Pos2) -> 
                 .stroke(egui::Stroke::new(metrics.border, theme.border))
                 .corner_radius(metrics.rounding(metrics.popup_rounding))
                 .inner_margin(metrics.report_padding)
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 2],
-                    blur: 12,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(96),
-                })
+                .shadow(crate::ui::shadow(metrics))
                 .show(ui, |ui| {
                     // Four columns, side by side: what it is now, the square
                     // that picks it, and the two bars. Stacked they were a

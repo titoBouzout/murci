@@ -56,7 +56,9 @@ pub struct GhostImage {
 pub fn render(ctx: &egui::Context, ghost: &Ghost) -> Option<GhostImage> {
     const MAX_SIDE: i32 = 4096;
     /// Room around the thing, in points, for what egui draws outside the
-    /// rectangle it was asked for: see `GhostImage::pad`.
+    /// rectangle it was asked for: see `GhostImage::pad`. Feathering is about
+    /// a point of it, and a carried tab's shadow one more — which is why that
+    /// shadow is the one that does not use `ui::shadow`'s blur.
     const PAD: f32 = 3.0;
 
     // Two different numbers, and using one for the other is a tab that changes

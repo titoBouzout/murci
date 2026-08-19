@@ -78,12 +78,7 @@ fn raise(state: &AppState, mut tip: egui::Tooltip<'_>, text: String) {
         .stroke(egui::Stroke::new(metrics.border, theme.border))
         .corner_radius(metrics.rounding(metrics.popup_rounding))
         .inner_margin(metrics.tooltip_padding.margin())
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 2],
-            blur: 8,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(72),
-        });
+        .shadow(crate::ui::shadow(metrics));
     // Centred below, and — through `align`'s own symmetries — centred above
     // when there is no room below. Never at the pointer.
     tip.popup = tip

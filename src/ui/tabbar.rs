@@ -878,12 +878,22 @@ fn paint_tab(
     // where the document is the brightest thing on the screen too.
     if active || carried {
         if carried {
-            // Lifted: a shadow under it, so it reads as being above the row it
-            // came out of rather than as having changed colour.
+            // Lifted: a shadow around it, so it reads as being above the row
+            // it came out of rather than as having changed colour. Centred and
+            // in the shade every raised surface here is drawn with
+            // (`ui::shadow`), so a carried tab is lit the same way a popup is.
+            //
+            // A hard edge a point out rather than that shadow's blur, and this
+            // is the one place that differs on purpose: the tab is lifted
+            // within its own row, not raised over the page, and the picture
+            // the compositor carries it in is only `ghost_image::PAD` points
+            // bigger than the tab — a blur that reached further would be cut
+            // off at the buffer's edge the moment the tab left the window,
+            // which is exactly where the drawing must not change.
             painter.rect_filled(
-                face.translate(Vec2::new(0.0, 1.0)),
+                face.expand(1.0),
                 rounding,
-                Color32::from_black_alpha(60),
+                Color32::from_black_alpha(crate::ui::RAISED_ALPHA),
             );
         }
         // The document's colour, lit by a hair. The tab you are in and the text

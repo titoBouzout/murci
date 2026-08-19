@@ -125,6 +125,16 @@ pub struct Metrics {
     /// gutter and *under* the map. Zero turns it off, and then the two meet
     /// with nothing between them.
     pub shadow_width: f32,
+    /// How far the shadow under a surface the editor *raises* — a popup, a
+    /// menu, the palette, a dialog, a tooltip — spreads out from under it.
+    ///
+    /// One number for all of them, and it is cast straight down rather than to
+    /// a side: a box lifted off the page is lit from in front, so the dark it
+    /// leaves is even all the way round it. Offsetting it would say the light
+    /// comes from somewhere, and then every box that disagreed about where
+    /// would read as a different height. Zero turns it off and they sit flat
+    /// on the page.
+    pub shadow_blur: f32,
     /// How wide the strip you can grab to drag an edge is: the sidebar's, the
     /// minimap's, a popup's, the picker's, and the window's own corners. One
     /// number, so the gesture feels like one idea wherever it is offered.
@@ -366,6 +376,9 @@ impl Default for Metrics {
             // Wide enough to read as depth rather than as a thick line, narrow
             // enough that it never reaches the first column of code.
             shadow_width: 6.0,
+            // Soft enough to read as air under the box rather than as a second
+            // border around it.
+            shadow_blur: 24.0,
             item_spacing: 6.0,
             button_padding: Edges::symmetric(3.0, 6.0),
             // Where the chrome's fixed sizes sat before there was a number for
@@ -568,6 +581,7 @@ impl Metrics {
         };
         self.border = self.border.clamp(0.0, 8.0);
         self.shadow_width = self.shadow_width.clamp(0.0, 40.0);
+        self.shadow_blur = self.shadow_blur.clamp(0.0, 80.0);
         self.item_spacing = self.item_spacing.clamp(0.0, 40.0);
         self.button_padding = edges(self.button_padding);
         // Readable at all, and never so large that the status line and the tab
@@ -690,6 +704,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("grip", "How wide the strip you can grab to drag an edge is, in points: the sidebar's, the minimap's, a popup's, the picker's, and the window's own corners. One number, so the gesture is the same wherever it is offered."),
     ("aim_gap", "How far a box the pointer opened sits from the pointer, in points — the colour wheel, the report under a squiggle. Clear of the cursor, so it does not open with the hand already on a button, and close enough that the answer is one twitch away."),
     ("shadow_width", "How far the gutter and the minimap shade the text they are drawn over, in place of a rule between them. 0 leaves them meeting with nothing between."),
+    ("shadow_blur", "How far the shadow under a surface the editor raises — a popup, a menu, the palette, a dialog, a tooltip — spreads out from under it, in points. It is cast straight down rather than to a side, so every raised box reads as the same height. 0 leaves them flat on the page."),
     ("item_spacing", "Space between two things laid out side by side anywhere in the chrome."),
     ("button_padding", "Air inside an ordinary button."),
     ("ui_font_size", "How big the text in the chrome is — tabs, sidebar, status line, menus, dialogs, a popup's title bar — in points. It follows zoom in settings.json, like every other size here, and not the editor's font_size: turning the code up leaves the interface where it is."),

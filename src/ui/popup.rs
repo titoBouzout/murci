@@ -236,12 +236,7 @@ pub fn show(cx: &Ctx<'_>, ui: &egui::Ui, popup: &Popup, anchor: Pos2) -> Vec<Act
                 .fill(theme.bg)
                 .stroke(Stroke::new(theme.metrics.border, border))
                 .corner_radius(theme.metrics.rounding(theme.metrics.popup_rounding))
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 2],
-                    blur: 8,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(96),
-                })
+                .shadow(crate::ui::shadow(&theme.metrics))
                 .show(ui, |ui| {
                     ui.set_min_size(size);
                     ui.set_max_size(size);

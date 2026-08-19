@@ -127,12 +127,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui, over: egui::Rect) -> Vec<Action> {
                 .stroke(Stroke::new(metrics.border, theme.border))
                 .corner_radius(metrics.rounding(metrics.palette_row_rounding))
                 .inner_margin(metrics.palette_padding)
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 4],
-                    blur: 12,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(120),
-                })
+                .shadow(crate::ui::shadow(metrics))
                 .show(ui, |ui| {
                     ui.set_min_width(width);
                     ui.set_max_width(width);

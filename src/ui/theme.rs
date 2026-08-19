@@ -61,12 +61,7 @@ impl Theme {
         // decide what goes *inside* one.
         visuals.window_stroke = egui::Stroke::new(m.border, self.border);
         visuals.window_corner_radius = m.rounding(m.popup_rounding);
-        visuals.window_shadow = egui::epaint::Shadow {
-            offset: [0, 2],
-            blur: 8,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(72),
-        };
+        visuals.window_shadow = crate::ui::shadow(m);
         visuals.extreme_bg_color = self.bg;
         visuals.faint_bg_color = self.chrome_active;
         visuals.override_text_color = Some(self.text);

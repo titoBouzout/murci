@@ -14,6 +14,9 @@
   // How far the gutter and the minimap shade the text they are drawn over, in place of a rule between them. 0 leaves them meeting with nothing between.
   "shadow_width": 6.0,
 
+  // How far the shadow under a surface the editor raises — a popup, a menu, the palette, a dialog, a tooltip — spreads out from under it, in points. It is cast straight down rather than to a side, so every raised box reads as the same height. 0 leaves them flat on the page.
+  "shadow_blur": 24.0,
+
   // Space between two things laid out side by side anywhere in the chrome.
   "item_spacing": 6.0,
 

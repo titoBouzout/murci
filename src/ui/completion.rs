@@ -172,12 +172,7 @@ pub fn show(state: &AppState, ui: &egui::Ui, view: TabId, anchor: Pos2, row_h: f
                 .stroke(Stroke::new(m.border, theme.border))
                 .corner_radius(m.rounding(m.palette_row_rounding))
                 .inner_margin(m.completion_padding)
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 4],
-                    blur: 12,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(120),
-                })
+                .shadow(crate::ui::shadow(m))
                 .show(ui, |ui| {
                     ui.set_min_width(width);
                     ui.set_max_width(width);

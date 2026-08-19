@@ -120,12 +120,7 @@ pub fn show(
                 .stroke(egui::Stroke::new(metrics.border, theme.border))
                 .corner_radius(metrics.rounding(metrics.popup_rounding))
                 .inner_margin(metrics.report_padding)
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 2],
-                    blur: 12,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(96),
-                })
+                .shadow(crate::ui::shadow(metrics))
                 .show(ui, |ui| {
                     ui.set_width(width);
                     if measuring {

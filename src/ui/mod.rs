@@ -127,6 +127,38 @@ fn carried_hint(state: &AppState, ui: &egui::Ui) {
 /// them would not.
 const SHADOW_ALPHA: u8 = 48;
 
+/// How dark the shadow under a raised surface is at its darkest, directly
+/// under the box. Lower than `SHADOW_ALPHA` on purpose: an edge's shade is a
+/// hairline's worth of dark in a few points, and a popup's is spread over
+/// `shadow_blur` points all the way round, so the same alpha would read as a
+/// bruise round every box.
+pub const RAISED_ALPHA: u8 = 64;
+
+/// The one shadow every surface the editor raises over the page is drawn with
+/// — the palette, a menu, a tooltip, a popup, the colour wheel, the prose
+/// report, a dialog, and egui's own frames through `Theme::apply`.
+///
+/// One function rather than a literal at each box, because a shadow is what
+/// says "this is above that": eight boxes with eight offsets and eight alphas
+/// are eight different heights above the same page, which is a thing the user
+/// reads without being able to name.
+///
+/// Centred — `offset` is zero — so nothing has to agree about where the light
+/// is; see `Metrics::shadow_blur`.
+///
+/// **One shadow per thing.** A box drawn inside another box that already has
+/// one gets no shadow of its own: two shadows on one edge are twice as dark
+/// there as the number says, and the inner one is a shadow cast onto the
+/// surface it is sitting on rather than onto the page.
+pub fn shadow(metrics: &crate::user::theme::Metrics) -> egui::epaint::Shadow {
+    egui::epaint::Shadow {
+        offset: [0, 0],
+        blur: metrics.shadow_blur.round().max(0.0) as u8,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(RAISED_ALPHA),
+    }
+}
+
 /// The shadow a vertical edge casts sideways, in place of a hairline.
 ///
 /// A rule between two surfaces says they are different; it does not say which

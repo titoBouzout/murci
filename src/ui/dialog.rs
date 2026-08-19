@@ -61,12 +61,7 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
                 .stroke(egui::Stroke::new(metrics.border, theme.border))
                 .corner_radius(metrics.rounding(metrics.dialog_rounding))
                 .inner_margin(metrics.dialog_padding)
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 6],
-                    blur: 24,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(140),
-                }),
+                .shadow(crate::ui::shadow(metrics)),
         )
         .show(ui.ctx(), |ui| {
             ui.set_max_width(metrics.dialog_width);
