@@ -21400,7 +21400,7 @@ mod tests {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         state.win_mut().tree.add_root(PathBuf::from("/p"), true);
-        // The sidebar showing it, as `SetWorkspace` leaves it: a click is a
+        // The sidebar showing it, as adding a folder leaves it: a click is a
         // click on a row, and a row is under a root.
         state.win_mut().tree.add_root(PathBuf::from("/p"), true);
 
@@ -25390,7 +25390,7 @@ fn main(el: DOMElement)
         state.apply(Action::RunShelf { view }, &w);
         let files = state.shelves[&view].files().unwrap();
         assert_eq!(files.generation, 1);
-        assert_eq!(files.roots, [PathBuf::from("/p")], "the workspace, resolved at the ask");
+        assert_eq!(files.roots, [PathBuf::from("/p")], "the folders on show, resolved at the ask");
         assert!(state.shelves[&view].busy, "a walk is out there");
         assert_eq!(
             state.docs[state.views[&view].doc].label.as_deref(),

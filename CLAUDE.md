@@ -92,7 +92,7 @@ another view's work away.
   document up by path before reading anything. A new entry point that reads a
   file itself is the bug.
 - **A window is a shell, not a place documents live.** `windows` holds tab
-  bars, sidebars, status lines and the workspace that window is working in;
+  bars, sidebars, status lines and the folders that window is working in;
   `docs` and `views` are one map each for the whole program. So a file open in
   two windows is one rope with two sets of carets, and a second window is a
   viewport of this process — never a second process, which could not share a
@@ -197,7 +197,7 @@ reading through, and is never written to those files.
 - **`AppState::settings()` is the editor's** and is the only way to read a
   preference; `AppState::metrics()` and `theme()` the same for how it is drawn.
   A window has no settings of its own — `Window` holds what it is *showing*
-  (tabs, tree, workspace, palette, dialog), never how the editor behaves. A
+  (tabs, tree, folders, palette, dialog), never how the editor behaves. A
   second window is a second place you are working, not a second opinion about
   the program, so changing a preference in one changes it everywhere and the
   file says so (`sync_settings`, once a frame, coalesced).
@@ -235,8 +235,8 @@ Only closing the last one is quitting, because there is nowhere left to look;
 Quit closes them all.
 
 - **`close_window` is the judge of it.** No window is a parent of another and
-  none of them inherits anything (`open_window` copies the workspace and the
-  folders on show, which is what it is *looking at*, and nothing else).
+  none of them inherits anything (`open_window` copies the folders on show,
+  which is what it is *looking at*, and nothing else).
 - **Unsaved work moves next door.** A buffer with work in it, and no view of it
   left anywhere else, goes to the window worked in most recently of the ones
   staying (`focus_order`), keeping its carets, scroll and undo. A rope another
