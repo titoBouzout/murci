@@ -34,6 +34,20 @@ pub struct Popup {
     /// its own — and it goes away when the pointer moves off. Clicking in it
     /// pins it, and from then on it is an ordinary popup.
     pub transient: bool,
+    /// The question this popup is the answer to, where there was one: which
+    /// file, which server, and where in it.
+    ///
+    /// A popup hangs off a view, and for the first one that view is a file —
+    /// so "what is this about" could be worked out from `origin` and `anchor`.
+    /// The second popup in a chain hangs off the *first*, which is text this
+    /// editor composed and has no position in anything, and then there is
+    /// nothing under it to work anything out from. So the answer remembers the
+    /// question: it is what a word inside it is chased from, and what the row
+    /// of asks along its bottom asks about.
+    ///
+    /// `None` for the popups that are not a server's answer — a scope name, an
+    /// offer to install something — which have nothing to be asked about.
+    pub asked: Option<Asked>,
     /// The width the user dragged it to, in points. `None` until then: a popup
     /// sizes itself around what it shows, and stops doing so the moment
     /// somebody says otherwise.
@@ -136,6 +150,24 @@ pub struct SymbolMark {
     pub start: usize,
     pub end: usize,
     pub version: u64,
+}
+
+/// One question, as it was actually sent: everything needed to ask it again,
+/// or to ask a different one in the same place.
+///
+/// The server is named by the language and root it is keyed by rather than
+/// looked up from the path, because which server answered is a fact about the
+/// conversation and not about the file name — a `.d.ts` in a JavaScript
+/// project is answered by that project's server (see `workers::lsp::Key`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub path: std::path::PathBuf,
+    /// LSP coordinates, as they went out: a zero-based line and a UTF-16
+    /// column.
+    pub line: usize,
+    pub character: usize,
+    pub language: crate::syntax::Language,
+    pub root: crate::workers::lsp::Root,
 }
 
 pub enum PopupKind {

@@ -95,9 +95,11 @@ struct Chase {
     /// popup is still the one that was pointed at.
     doc: DocId,
     version: u64,
-    /// The real file the answer is about — whose server is being asked, and
-    /// whose project the name is looked for in.
-    origin: DocId,
+    /// The question the answer being read was itself the answer to: which
+    /// server, in which project, and where. Step one is `Definition` asked at
+    /// exactly this, which is why a popup opened from a popup can be chased
+    /// too — there is nothing under it to work a position out from.
+    from: popup::Asked,
     /// The pointer asked, so nothing is said on the status line and the answer
     /// takes no keyboard. Always true today; carried rather than assumed,
     /// because a chord asking the same question would want it false.
@@ -116,6 +118,61 @@ struct Chase {
 /// rule), but a *tab* open on it is now a frame behind the disk, and a tab
 /// that does not know it has been overwritten will write its stale text back
 /// over the change on the next save.
+/// Who a question about a *place* is being asked for: where its answer would
+/// hang, and whether it is a step of a chase or the end of one.
+///
+/// The two are not the same thing and used to be conflated: the last hover of
+/// a chase hangs exactly where the steps before it did, but it is not a step —
+/// carrying the chase into it sent the answer back round the chase, which drops
+/// what it does not recognise, and the popup never opened.
+struct Asking {
+    view: TabId,
+    anchor: usize,
+    doc: DocId,
+    /// Set while there are more questions to ask; `None` on the one whose
+    /// answer is the popup.
+    chase: Option<Chase>,
+}
+
+impl Asking {
+    /// Where the answer to a chase's own questions goes: the popup being read,
+    /// at the word that was pointed at.
+    fn step(chase: Chase) -> Asking {
+        Asking {
+            view: chase.view,
+            anchor: chase.anchor,
+            doc: chase.doc,
+            chase: Some(chase),
+        }
+    }
+
+    /// The same place, for the question whose answer is the popup itself.
+    fn last(chase: &Chase) -> Asking {
+        Asking {
+            view: chase.view,
+            anchor: chase.anchor,
+            doc: chase.doc,
+            chase: None,
+        }
+    }
+}
+
+/// What a popup is, apart from the view inside it: where it hangs, what kind
+/// of thing it is showing, and the question it is the answer to.
+///
+/// A struct rather than five more arguments, and it earns it twice: the call
+/// sites read as a description of the popup rather than as a row of bare
+/// values, and a popup that gains something to remember gains it in one place.
+struct Opening {
+    origin: TabId,
+    anchor: usize,
+    kind: PopupKind,
+    /// Opened by the pointer, so it takes no keyboard and goes when the
+    /// pointer does. See [`popup::Popup::transient`].
+    transient: bool,
+    asked: Option<popup::Asked>,
+}
+
 /// A query in flight: what it was about, and what to do with the answer.
 struct PendingAsk {
     kind: Ask,
@@ -147,6 +204,10 @@ struct PendingAsk {
     /// answer says where to ask the next one, and only the last of them
     /// becomes a popup.
     chase: Option<Chase>,
+    /// The question as it went out — the popup built from the answer keeps it,
+    /// and that is what makes the popup after it possible. `None` for the
+    /// questions that are not about a place in a file.
+    asked: Option<popup::Asked>,
 }
 
 /// One question, as the state puts it: which of them, where, and whatever else
@@ -2397,7 +2458,7 @@ impl AppState {
                     return;
                 };
                 match at {
-                    Some((line, character)) => self.hover_at(chase, path, line, character, w),
+                    Some((line, character)) => self.chase_hover(chase, path, line, character, w),
                     // The declaration does not mention the word after all, so
                     // it came from somewhere else in the project — which is
                     // the other question.
@@ -8995,6 +9056,31 @@ impl AppState {
             if kind == Ask::Hover && self.chase_word(view, pos, auto, w) {
                 return;
             }
+            // A question asked *of an answer* about the thing the answer is
+            // about: the row of asks under a hover. "Where is this defined"
+            // means the word the popup is about, which is a place in a real
+            // file the popup remembers — and it means it just as much when the
+            // popup hangs off another popup, which is the case the view it
+            // hangs off could not answer for.
+            //
+            // Only the questions that are *about a symbol*. What could be
+            // typed here, what to rename, how to lay this out: those are about
+            // a place in a buffer being edited, and an answer is not one —
+            // asking them here would put a completion list over a read-only
+            // popup, or offer to rename from it.
+            let about_a_symbol = matches!(
+                kind,
+                Ask::Definition
+                    | Ask::TypeDefinition
+                    | Ask::Implementation
+                    | Ask::Declaration
+                    | Ask::References
+            );
+            if about_a_symbol && let Some(at) = self.popup_asked(view) {
+                let about = Asking { view, anchor: pos, doc: doc_id, chase: None };
+                self.ask_at(kind, at, about, auto, w);
+                return;
+            }
             if self.complain_at(view, pos, auto, w) {
                 return;
             }
@@ -9066,6 +9152,17 @@ impl AppState {
 
         let request = self.next_ask;
         self.next_ask += 1;
+        // Worked out before the question is filed rather than after it goes
+        // out, because the answer keeps it: a popup remembers the question it
+        // answered, down to which server was asked (see [`popup::Asked`]).
+        let root = self.query_root(doc_id, &path);
+        let sent = popup::Asked {
+            path: path.clone(),
+            line,
+            character,
+            language,
+            root: root.clone(),
+        };
         self.asks.insert(
             request,
             PendingAsk {
@@ -9078,6 +9175,7 @@ impl AppState {
                 formatted: false,
                 save,
                 chase,
+                asked: Some(sent),
             },
         );
         // A server that never answers must not leave a growing map behind.
@@ -9096,7 +9194,6 @@ impl AppState {
             }
             w.lsp.cancel(id);
         }
-        let root = self.query_root(doc_id, &path);
         w.lsp.query(request, kind, path, language, root, line, character, detail);
         if !auto {
             self.set_status(format!("{}…", kind.label()));
@@ -9111,15 +9208,11 @@ impl AppState {
     /// text with no file behind it — and only for a hover, which is the one
     /// question a pointer asks.
     fn chase_word(&mut self, view: TabId, at: usize, auto: bool, w: &Workers) -> bool {
-        // Only in a server's own answer. A scope name, an install report and
-        // the rest of the composed popups are text this editor wrote, and
-        // there is no declaration behind a word in one of those.
-        let Some((origin, question)) = self
-            .all_popups()
-            .find(|p| p.id == view)
-            .filter(|p| matches!(p.kind, PopupKind::Hover))
-            .map(|p| (p.origin, p.anchor))
-        else {
+        // Only in a server's own answer, and only where the answer remembers
+        // the question it answered. A scope name and an install report are
+        // text this editor wrote: there is no declaration behind a word in one
+        // of those and nothing under it to ask about.
+        let Some(from) = self.popup_asked(view) else {
             return false;
         };
         let separators = self.settings().word_separators.clone();
@@ -9136,25 +9229,20 @@ impl AppState {
         if !word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
             return false;
         }
-        // And only where there is somebody to ask: the answer's own file is
-        // what carries the server and the project the name is looked for in.
-        let Some(origin_doc) = self.views.get(&origin).map(|v| v.doc) else {
-            return false;
-        };
-        let answerable = self.docs.get(origin_doc).is_some_and(|d| {
-            d.path.is_some() && crate::workers::lsp::spec_for(d.language).is_some()
-        });
-        if !answerable {
-            return false;
-        }
         // The same popup asked about a second word: whatever was in flight
         // about the first is an answer nobody is waiting for now, and one that
         // arrived would open a box pointing at the word before it.
+        //
+        // Only what the *pointer* started — the steps of a chase, and the
+        // hover at the end of one. A question somebody asked out loud from
+        // this popup (the row of asks under it) is still theirs, and moving
+        // the pointer afterwards must not call it off.
         let stale: Vec<u64> = self
             .asks
             .iter()
             .filter(|(_, a)| {
-                a.view == view || a.chase.as_ref().is_some_and(|c| c.view == view)
+                a.chase.as_ref().is_some_and(|c| c.view == view)
+                    || (a.view == view && a.kind == Ask::Hover)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -9169,25 +9257,26 @@ impl AppState {
             anchor: start,
             doc: doc_id,
             version,
-            origin: origin_doc,
+            from: from.clone(),
             auto,
         };
-        // Where the answer came from, asked of the real file at the word the
-        // popup is about — never at the word under the pointer, which is a
-        // position in text this editor composed.
-        self.lsp_query(
-            origin,
-            Question {
-                kind: Ask::Definition,
-                at: Some(question),
-                auto: true,
-                detail: Detail::None,
-                save: false,
-                chase: Some(chase),
-            },
-            w,
-        );
+        // Where the answer came from: the same question the popup is an answer
+        // to, asked again as a `Definition` — never the word under the
+        // pointer, which is a position in text this editor composed.
+        self.ask_at(Ask::Definition, from, Asking::step(chase), true, w);
         true
+    }
+
+    /// The question a popup is the answer to, if it is an answer at all.
+    ///
+    /// The one place that reads it, so the rule about which popups have one
+    /// lives here: a server's answer does, and what this editor composed
+    /// itself does not.
+    fn popup_asked(&self, view: TabId) -> Option<popup::Asked> {
+        self.all_popups()
+            .find(|p| p.id == view)
+            .filter(|p| matches!(p.kind, PopupKind::Hover))
+            .and_then(|p| p.asked.clone())
     }
 
     /// One step of a chase came back. Nothing here is shown: each answer says
@@ -9224,7 +9313,7 @@ impl AppState {
                 // there is none the chase is simply over.
                 let found = named.into_iter().find(|(name, _)| *name == chase.word);
                 if let Some((_, loc)) = found {
-                    self.hover_at(chase, loc.path, loc.line, loc.character, w);
+                    self.chase_hover(chase, loc.path, loc.line, loc.character, w);
                 }
             }
             // Nothing under that name anywhere. The pointer asked, so nothing
@@ -9249,7 +9338,7 @@ impl AppState {
             let place = crate::workers::fs::word_place(&window.to_string(), &chase.word);
             match place {
                 Some((down, character)) => {
-                    self.hover_at(chase, loc.path, from + down, character, w)
+                    self.chase_hover(chase, loc.path, from + down, character, w)
                 }
                 None => self.chase_by_name(chase, w),
             }
@@ -9268,51 +9357,38 @@ impl AppState {
     /// What the project declares under this name, when the declaration the
     /// answer came from did not mention it.
     ///
-    /// Asked of the answer's own file, because that is what says which server
-    /// and which project: a name in a TypeScript answer is looked for in the
+    /// Asked in the project the answer came out of, and of the server that
+    /// answered it: a name in a TypeScript answer is looked for in the
     /// TypeScript project the file belongs to.
     fn chase_by_name(&mut self, chase: Chase, w: &Workers) {
-        let Some(origin) = self.docs.get(chase.origin) else {
-            return;
-        };
-        let Some(path) = origin.path.clone() else {
-            return;
-        };
-        let (language, version) = (origin.language, origin.version);
-        if crate::workers::lsp::spec_for(language).is_none() {
+        let word = chase.word.clone();
+        let from = chase.from.clone();
+        if crate::workers::lsp::spec_for(from.language).is_none() {
             return;
         }
-        let root = self.query_root(chase.origin, &path);
-        let request = self.next_ask;
-        self.next_ask += 1;
-        let word = chase.word.clone();
-        self.asks.insert(
-            request,
-            PendingAsk {
-                kind: Ask::Named,
-                view: chase.view,
-                anchor: chase.anchor,
-                doc: chase.origin,
-                version,
-                auto: chase.auto,
-                formatted: false,
-                save: false,
-                chase: Some(chase),
-            },
-        );
+        let request = self.file_ask(Ask::Named, &from, Asking::step(chase), true);
         // No position: the question is about a word, and the file is only
         // there to say whose server is being asked.
-        w.lsp.query(request, Ask::Named, path, language, root, 0, 0, Detail::Name(word));
+        w.lsp.query(
+            request,
+            Ask::Named,
+            from.path,
+            from.language,
+            from.root,
+            0,
+            0,
+            Detail::Name(word),
+        );
     }
 
-    /// The end of a chase: hover at the position it found, and hang the answer
-    /// off the word in the popup that was pointed at.
+    /// The end of a chase: hover where the word turned out to be written, and
+    /// hang the answer off the word in the popup that was pointed at.
     ///
-    /// The one query that does not go through [`AppState::lsp_query`], because
-    /// there is no view at this position — it is a place in a file that may
-    /// not be open, found by asking rather than by pointing, which is exactly
-    /// what the popup is about to say.
-    fn hover_at(
+    /// The server is the one the answer came from unless this editor has the
+    /// file open, which [`AppState::ask_at`] decides; the position is the
+    /// one just found, and the popup it opens remembers it — which is what
+    /// makes the popup after *that* one possible.
+    fn chase_hover(
         &mut self,
         chase: Chase,
         path: PathBuf,
@@ -9320,16 +9396,42 @@ impl AppState {
         character: usize,
         w: &Workers,
     ) {
-        // Which server this goes to is not a question about the file's name.
-        // A `.d.ts` named by a JavaScript file's server belongs to *that*
-        // server's project: keying the question off the extension instead
-        // starts a second server, which has never been told the file exists
-        // and answers nothing at all — silently, because the pointer asked.
-        //
-        // So: the document's own server where this editor has the file open,
-        // since that is the conversation the file is already part of, and the
-        // answer's own server where it does not.
-        let target = self.doc_by_path(&path);
+        let at = popup::Asked {
+            path,
+            line,
+            character,
+            language: chase.from.language,
+            root: chase.from.root.clone(),
+        };
+        // Not a step: its answer is the popup, and sending it round the chase
+        // again would be an answer nothing recognises.
+        self.ask_at(Ask::Hover, at, Asking::last(&chase), chase.auto, w);
+    }
+
+    /// Ask about a position in a file with no view at it.
+    ///
+    /// The one road to a server that does not go through
+    /// [`AppState::lsp_query`], and it exists because that one starts from a
+    /// view: this starts from a *place*, found by asking rather than by
+    /// pointing. It is how a chase takes its steps, and how the row of asks
+    /// under an answer works when the answer hangs off another answer.
+    ///
+    /// Which server it goes to is not a question about the file's name. A
+    /// `.d.ts` named by a JavaScript project's server belongs to that server:
+    /// keying the question off the extension instead started a second server,
+    /// which had never been told the file exists and answered nothing at all —
+    /// silently, because the pointer asked. So it is the document's own server
+    /// where this editor has the file open, since that is the conversation the
+    /// file is already part of, and the asking server's where it does not.
+    fn ask_at(
+        &mut self,
+        kind: Ask,
+        at: popup::Asked,
+        about: Asking,
+        auto: bool,
+        w: &Workers,
+    ) {
+        let target = self.doc_by_path(&at.path);
         if let Some(doc) = target {
             self.notify_lsp_open(doc, w);
         }
@@ -9337,39 +9439,47 @@ impl AppState {
             .and_then(|doc| self.docs.get(doc))
             .filter(|doc| doc.lsp_open)
             .map(|doc| (doc.language, doc.lsp_root.clone()));
-        let (language, root) = match announced {
-            Some(both) => both,
-            None => {
-                let Some(origin) = self.docs.get(chase.origin) else {
-                    return;
-                };
-                let root = match origin.lsp_open {
-                    true => origin.lsp_root.clone(),
-                    false => self.root_for(&path),
-                };
-                (origin.language, root)
-            }
-        };
+        let (language, root) = announced.unwrap_or((at.language, at.root));
         if crate::workers::lsp::spec_for(language).is_none() {
             return;
         }
+        // What actually went out, which is what an answer to it remembers: the
+        // server that answered is part of the question, not something to be
+        // worked out again from the path a level further down.
+        let sent = popup::Asked { language, root, ..at };
+        let (path, line, character) = (sent.path.clone(), sent.line, sent.character);
+        let request = self.file_ask(kind, &sent, about, auto);
+        w.lsp.query(request, kind, path, language, sent.root.clone(), line, character, Detail::None);
+    }
+
+    /// File a question about a place rather than about a view, and say which
+    /// id it went out under.
+    ///
+    /// The version guard is the *answer's* — composed text, which nothing
+    /// edits — because the file this is about may not be open at all and there
+    /// is no rope to have a version of. What it really guards is the popup:
+    /// one that has been replaced is one this answer is no longer about.
+    fn file_ask(&mut self, kind: Ask, sent: &popup::Asked, about: Asking, auto: bool) -> u64 {
+        let Asking { view, anchor, doc, chase } = about;
+        let version = self.docs.get(doc).map(|d| d.version).unwrap_or_default();
         let request = self.next_ask;
         self.next_ask += 1;
         self.asks.insert(
             request,
             PendingAsk {
-                kind: Ask::Hover,
-                view: chase.view,
-                anchor: chase.anchor,
-                doc: chase.doc,
-                version: chase.version,
-                auto: chase.auto,
+                kind,
+                view,
+                anchor,
+                doc,
+                version,
+                auto,
                 formatted: false,
                 save: false,
-                chase: None,
+                chase,
+                asked: Some(sent.clone()),
             },
         );
-        w.lsp.query(request, Ask::Hover, path, language, root, line, character, Detail::None);
+        request
     }
 
     /// What a server said, if it is still about the text that was asked about.
@@ -9558,6 +9668,7 @@ impl AppState {
                 formatted: false,
                 save: false,
                 chase: None,
+                asked: None,
             },
         );
         let root = self.query_root(doc_id, &path);
@@ -9783,7 +9894,14 @@ impl AppState {
         // Transient whenever the typing asked for it: it must not take the
         // keyboard from the arguments being typed into, and it goes when the
         // caret leaves the call.
-        self.open_popup(ask.view, ask.anchor, PopupKind::Hover, view, ask.auto, w);
+        let opening = Opening {
+            origin: ask.view,
+            anchor: ask.anchor,
+            kind: PopupKind::Hover,
+            transient: ask.auto,
+            asked: ask.asked.clone(),
+        };
+        self.open_popup(view, opening, w);
     }
 
     /// Make the changes a server asked for.
@@ -10412,6 +10530,7 @@ impl AppState {
             formatted: true,
             save: false,
             chase: None,
+            asked: None,
         };
         self.open_hover(ask, String::new(), w);
         true
@@ -10549,7 +10668,14 @@ impl AppState {
         view.prefs.minimap = Some(false);
         // A hover nobody asked for stays out of the way: no keyboard, and gone
         // when the pointer moves on.
-        self.open_popup(ask.view, ask.anchor, PopupKind::Hover, view, ask.auto, w);
+        let opening = Opening {
+            origin: ask.view,
+            anchor: ask.anchor,
+            kind: PopupKind::Hover,
+            transient: ask.auto,
+            asked: ask.asked,
+        };
+        self.open_popup(view, opening, w);
     }
 
     /// Rewrite every line terminator in a document, as one undoable change.
@@ -11053,7 +11179,14 @@ impl AppState {
         // where nothing breaks.
         popup_view.prefs.word_wrap = Some(false);
         popup_view.prefs.minimap = Some(false);
-        self.open_popup(view, at, PopupKind::Info, popup_view, false, w);
+        let opening = Opening {
+            origin: view,
+            anchor: at,
+            kind: PopupKind::Info,
+            transient: false,
+            asked: None,
+        };
+        self.open_popup(popup_view, opening, w);
     }
 
     /// Which syntax this document has been *told* to use, if any: what somebody
@@ -11882,15 +12015,8 @@ impl AppState {
     /// A view has at most one popup: opening a second from the same place
     /// replaces the first, and takes down everything that was opened from it —
     /// a chain of stale windows pointing at a question nobody asked.
-    fn open_popup(
-        &mut self,
-        origin: TabId,
-        anchor: usize,
-        kind: PopupKind,
-        view: EditorView,
-        transient: bool,
-        w: &Workers,
-    ) {
+    fn open_popup(&mut self, view: EditorView, opening: Opening, w: &Workers) {
+        let Opening { origin, anchor, kind, transient, asked } = opening;
         // A popup hangs off a view, and a view is in a window: a server's
         // answer about a file in the other window opens *there*, however long
         // it took to arrive and wherever the user has moved to since.
@@ -11913,6 +12039,7 @@ impl AppState {
             content: Box::new(EditorTab { doc, chrome }),
             kind,
             transient,
+            asked,
             width: None,
         });
         self.request_highlight(doc, w);
@@ -22222,6 +22349,7 @@ mod tests {
                 formatted: true,
                 save: false,
                 chase: None,
+                asked: None,
             },
         );
         state.apply(
@@ -24026,6 +24154,7 @@ fn main() { pri
                 formatted: true,
                 save: false,
                 chase: None,
+                asked: None,
             },
         );
         request
@@ -24211,6 +24340,15 @@ fn main() { pri
     fn ask(state: &mut AppState, view: TabId, kind: Ask) -> u64 {
         let doc = state.views[&view].doc;
         let version = state.docs[doc].version;
+        // What the query would have carried: a popup keeps it, and a word in
+        // the answer is chased from it.
+        let asked = state.docs[doc].path.clone().map(|path| popup::Asked {
+            path,
+            line: 0,
+            character: 3,
+            language: state.docs[doc].language,
+            root: None,
+        });
         let request = state.next_ask;
         state.next_ask += 1;
         state.asks.insert(
@@ -24227,6 +24365,7 @@ fn main() { pri
                 formatted: true,
                 save: false,
                 chase: None,
+                asked,
             },
         );
         request
@@ -24295,7 +24434,7 @@ fn main() { pri
     /// file is the word.
     #[test]
     fn a_word_in_an_answer_is_chased_to_where_it_is_written() {
-        let (mut state, w, tab, popup, at) =
+        let (mut state, w, _tab, popup, at) =
             with_an_answer("```rust
 fn main(el: DOMElement)
 ```", "DOMElement");
@@ -24309,10 +24448,15 @@ fn main(el: DOMElement)
         // of the real file at the word the popup is about — never at the
         // position under the pointer, which is a place in composed text.
         let (request, chase) = chasing(&state, Ask::Definition);
-        assert_eq!(state.asks[&request].view, tab);
-        assert_eq!(state.asks[&request].anchor, 3);
         assert_eq!(chase.word, "DOMElement");
         assert_eq!((chase.view, chase.anchor), (popup, at));
+        // Asked at the place the popup remembers being the answer to — the
+        // word in the real file — and not at the position under the pointer,
+        // which is a place in text this editor composed.
+        let asked = state.asks[&request].asked.clone().expect("a place");
+        assert_eq!(asked, state.popup_asked(popup).expect("the popup's own"));
+        assert_eq!(asked.path, PathBuf::from("/tmp/does-not-need-to-exist.rs"));
+        assert_eq!((asked.line, asked.character), (0, 3));
 
         // The declaration it was composed out of, in a file nobody has open:
         // the word is looked for in the lines at it, which is a read.
@@ -24409,7 +24553,14 @@ fn main(el: DOMElement)
                 Vec::new(),
             ));
             let view = state.new_view(doc);
-            state.open_popup(origin, 3, PopupKind::Hover, view, true, w);
+            let opening = Opening {
+                origin,
+                anchor: 3,
+                kind: PopupKind::Hover,
+                transient: true,
+                asked: None,
+            };
+            state.open_popup(view, opening, w);
             state.win().popups.last().expect("a popup").id
         };
         let first = answer(&mut state, tab, &w);
@@ -24421,6 +24572,94 @@ fn main(el: DOMElement)
         assert!(state.popup_chain(second).is_empty());
         // And the one hanging off the view is still just the one.
         assert_eq!(state.popup_for(tab).map(|p| p.id), Some(first));
+    }
+
+    /// The chase does not stop at the second popup. An answer remembers the
+    /// question it answered, so the answer *to that* has one too — and a word
+    /// in it is chased from there, however deep the reading goes.
+    #[test]
+    fn an_answer_to_an_answer_is_chased_the_same_way() {
+        let (mut state, w, _tab, first, at) =
+            with_an_answer("```rust\nfn main(el: DOMElement)\n```", "DOMElement");
+        state.apply(
+            Action::LspQuery { view: first, kind: Ask::Hover, at: Some(at + 3), auto: true },
+            &w,
+        );
+        let (request, _) = chasing(&state, Ask::Definition);
+        let declared = PathBuf::from("/tmp/does-not-need-to-exist-either.rs");
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Locations(vec![crate::workers::lsp::Loc {
+                    path: declared.clone(),
+                    line: 41,
+                    character: 3,
+                }]),
+            },
+            &w,
+        );
+        let read = *state.chases.keys().next().expect("the file is being read");
+        state.apply(
+            Action::WordLocated { request: read, path: declared.clone(), at: Some((43, 9)) },
+            &w,
+        );
+
+        // The answer to that: a second popup, hanging off the first, which
+        // remembers where it was asked. No fences, so no formatter round trip
+        // stands between the reply and the box.
+        let (request, _) = state
+            .asks
+            .iter()
+            .find(|(_, ask)| ask.kind == Ask::Hover)
+            .map(|(id, ask)| (*id, ask.view))
+            .expect("a hover at the declaration");
+        state.apply(
+            Action::LspReply {
+                request,
+                reply: LspReply::Hover("struct DOMElement, holding a RawNode".into()),
+            },
+            &w,
+        );
+        let second = state.win().popups.last().expect("a second popup").id;
+        assert_ne!(second, first);
+        assert_eq!(state.win().popups.len(), 2, "hanging off the first, not replacing it");
+        let place = state.popup_asked(second).expect("it remembers where it was asked");
+        assert_eq!((place.path.clone(), place.line, place.character), (declared, 43, 9));
+
+        // And a word in *it* is chased from there — the second popup hangs off
+        // a popup, which has no position in any file to work one out from.
+        let doc = state.views[&second].doc;
+        let inner = state.docs[doc].text.to_string().find("RawNode").unwrap();
+        state.apply(
+            Action::LspQuery { view: second, kind: Ask::Hover, at: Some(inner + 2), auto: true },
+            &w,
+        );
+        let (request, chase) = chasing(&state, Ask::Definition);
+        assert_eq!(chase.word, "RawNode");
+        assert_eq!(chase.view, second);
+        assert_eq!(state.asks[&request].asked.as_ref(), Some(&place));
+    }
+
+    /// The row of asks under an answer asks about the thing the answer is
+    /// about — including under an answer that hangs off another answer, where
+    /// the view it hangs off has no position in any file.
+    #[test]
+    fn the_asks_under_an_answer_ask_where_it_was_asked() {
+        let (mut state, w, _tab, popup, _at) =
+            with_an_answer("fn main(el: DOMElement)", "DOMElement");
+        let place = state.popup_asked(popup).expect("it remembers where it was asked");
+
+        state.apply(
+            Action::LspQuery { view: popup, kind: Ask::Definition, at: None, auto: false },
+            &w,
+        );
+        let (_, ask) = state
+            .asks
+            .iter()
+            .find(|(_, ask)| ask.kind == Ask::Definition)
+            .expect("the button asked");
+        assert_eq!(ask.asked.as_ref(), Some(&place));
+        assert!(ask.chase.is_none(), "somebody asked for it; it is not a step of anything");
     }
 
     /// Only a server's own answer is chased. The composed popups this editor
@@ -24436,7 +24675,14 @@ fn main(el: DOMElement)
             Vec::new(),
         ));
         let view = state.new_view(doc);
-        state.open_popup(tab, 3, PopupKind::Info, view, true, &w);
+        let opening = Opening {
+            origin: tab,
+            anchor: 3,
+            kind: PopupKind::Info,
+            transient: true,
+            asked: None,
+        };
+        state.open_popup(view, opening, &w);
         let popup = state.win().popups[0].id;
         state.apply(
             Action::LspQuery { view: popup, kind: Ask::Hover, at: Some(3), auto: true },
@@ -25530,6 +25776,7 @@ fn main(el: DOMElement)
                 formatted: true,
                 save: false,
                 chase: None,
+                asked: None,
             },
         );
         state.apply(
@@ -25655,6 +25902,7 @@ fn main(el: DOMElement)
                 formatted: true,
                 save: false,
                 chase: None,
+                asked: None,
             },
         );
         state.apply(
@@ -25736,6 +25984,7 @@ fn main(el: DOMElement)
                     formatted: true,
                     save: false,
                     chase: None,
+                    asked: None,
                 },
             );
             state.apply(

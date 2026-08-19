@@ -310,10 +310,15 @@ fn asks_for(state: &crate::state::AppState, popup: &Popup) -> Vec<(&'static str,
     // is explained — the prose checker's, in a file no language server has ever
     // heard of — and offering to go to the definition of a misspelling is a row
     // of four buttons that can only say no.
-    let language = state
-        .view(popup.origin)
-        .and_then(|v| state.docs.get(v.doc))
-        .map(|d| d.language);
+    // The language of the file the answer came out of — which is the popup's
+    // own record of it where it has one, since the view it hangs off may be
+    // another popup with no file behind it at all.
+    let language = popup.asked.as_ref().map(|asked| asked.language).or_else(|| {
+        state
+            .view(popup.origin)
+            .and_then(|v| state.docs.get(v.doc))
+            .map(|d| d.language)
+    });
     match language.is_some_and(|l| crate::workers::lsp::spec_for(l).is_some()) {
         true => vec![
             ("definition", Ask::Definition),
@@ -430,10 +435,15 @@ fn ask_bar(
                 // merely near: asking from it pins it, or the answer would
                 // arrive into a box that had already gone away.
                 actions.push(Action::PinPopup { view: popup.id });
+                // Asked of the popup itself, not of the view it hangs off: the
+                // popup is what knows the question it is an answer to, and a
+                // popup hanging off another popup has no position in anything
+                // to point at. `lsp_query` reads it back out
+                // (`AppState::popup_asked`) and asks this question there.
                 actions.push(Action::LspQuery {
-                    view: popup.origin,
+                    view: popup.id,
                     kind: *ask,
-                    at: Some(popup.anchor),
+                    at: None,
                     auto: false,
                 });
             }
