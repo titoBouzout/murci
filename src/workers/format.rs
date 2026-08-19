@@ -460,10 +460,20 @@ fn join(tag: Option<&str>, code: &str) -> String {
 /// the name onwards. `None` when the head is anything but a dotted path and a
 /// name, with generics if it has them: an expression put back together would
 /// be invented syntax, and leaving it alone is always allowed.
+///
+/// A word in front of the name qualifies it as much as a dotted path does:
+/// `constructor Widget(a: A): Widget` is how a class's own constructor is
+/// described, and no parser will take the word — while `Widget(a: A): Widget`
+/// behind it is a declaration like any other. A space, not any whitespace: a
+/// server writes one, and byte arithmetic on a character that is not one would
+/// be a panic waiting for the hover that has it.
 fn split_call(code: &str) -> Option<(&str, &str)> {
     let open = code.find('(')?;
     let head = &code[..open];
-    let cut = head.rfind('.').map(|i| i + 1).unwrap_or(0);
+    let cut = head
+        .rfind(['.', ' '])
+        .map(|i| i + 1)
+        .unwrap_or(0);
     let name = &head[cut..];
     let base = name.split('<').next()?;
     let generics = &name[base.len()..];
@@ -843,6 +853,26 @@ mod tests {
             });
         assert!(kept, "the answer was not remembered");
         assert_eq!(run(Language::TypeScript, code, 60), first);
+    }
+
+    /// A class's own constructor, as a server describes it: a word in front
+    /// of the name, which is not a thing any parser will take. It qualifies
+    /// the name exactly as a dotted path does, and goes back the same way.
+    #[test]
+    fn a_constructor_is_a_call_with_a_word_in_front_of_it() {
+        assert_eq!(
+            split_call("constructor Widget(alpha: string): Widget"),
+            Some(("constructor ", "Widget(alpha: string): Widget"))
+        );
+        if attempt(Language::TypeScript, "const x: number", 60).is_none() {
+            eprintln!("no prettier; skipped");
+            return;
+        }
+        let hover = "constructor Widget(alpha: string, beta: number, gamma: Record<string, unknown>): Widget";
+        let out = run(Language::TypeScript, hover, 60).unwrap();
+        assert!(out.starts_with("constructor Widget("), "{out}");
+        assert!(out.trim_end().ends_with("): Widget"), "{out}");
+        assert!(out.lines().count() > 1, "{out}");
     }
 
     /// A language nobody has a formatter for has nothing run for it.
