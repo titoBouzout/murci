@@ -144,7 +144,7 @@ impl App {
             .filter(|p| p.exists())
             .collect();
         let files: Vec<_> = args.iter().filter(|p| p.is_file()).cloned().collect();
-        let explicit_root = args.iter().find(|p| p.is_dir()).cloned();
+        let named_folder = args.iter().any(|p| p.is_dir());
 
         // Arguments beat the session: asking for something specific should not
         // also drag along whatever happened to be open last time. The window
@@ -160,7 +160,7 @@ impl App {
             app.state
                 .apply(Action::WindowGeometry(first, geometry), &app.workers);
         }
-        let session = session.filter(|_| explicit_root.is_none() && files.is_empty());
+        let session = session.filter(|_| !named_folder && files.is_empty());
 
         if let Some(session) = session {
             // Nothing was open at all — not even an unsaved buffer, which is
@@ -174,23 +174,38 @@ impl App {
             return app;
         }
 
-        // A workspace root first: the file tree and every language server need
-        // one, and a bare file argument should still land inside a project.
-        // The working directory is the right guess only when the file is
-        // *under* it — that is a shell in a project. A file manager launches us
-        // from wherever it happens to be, and rooting the tree and every
-        // language server at `/` because of that helps nobody, so the file's
-        // own folder wins.
-        let root = explicit_root.or_else(|| {
-            let cwd = std::env::current_dir().ok();
-            let Some(file) = files.first() else { return cwd };
-            match cwd.filter(|cwd| file.starts_with(cwd)) {
-                Some(cwd) => Some(cwd),
-                None => file.parent().map(|p| p.to_path_buf()),
-            }
-        });
-        if let Some(root) = root {
-            app.state.apply(Action::SetWorkspace(root), &app.workers);
+        // The folders to show, in the order they are put up. Every folder
+        // named on the command line, not just the first: `text-editor a b` is
+        // two projects to work in, and taking one and dropping the other is
+        // the sort of silence that looks like the editor losing an argument.
+        //
+        // With no folder named, the working directory — a shell in a project
+        // is a project, and a bare `text-editor foo.rs` should still land
+        // somewhere the file tree and the language server can use. It goes in
+        // even when the file is not under it: what the folder holds is a fact
+        // about the launch, and a root the user can close in one click is a
+        // better answer than a guess at the file's parent that they cannot
+        // see.
+        //
+        // `$HOME` and `/` are refused, because they are not a cwd anybody
+        // chose: a desktop entry, a file manager or a login shell launches us
+        // from there, and putting either on the sidebar lists the whole of
+        // somebody's home and offers it to the next search. Nothing worth
+        // showing means no root, and the file opens under no folder — which
+        // is honest, and what `AppState::root_for` is written to survive.
+        let named: Vec<std::path::PathBuf> = args.iter().filter(|p| p.is_dir()).cloned().collect();
+        let roots: Vec<std::path::PathBuf> = match named.is_empty() {
+            true => std::env::current_dir()
+                .ok()
+                .filter(|dir| crate::state::worth_showing(dir))
+                .into_iter()
+                .collect(),
+            false => named,
+        };
+        // Backwards, because a root is added at the *top*: put the last one up
+        // first and the sidebar reads in the order they were typed.
+        for root in roots.into_iter().rev() {
+            app.state.apply(Action::AddTreeRoot(root), &app.workers);
         }
 
         if files.is_empty() {

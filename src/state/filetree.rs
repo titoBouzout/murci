@@ -174,7 +174,7 @@ impl TreeCache {
 #[derive(Default, Clone)]
 pub struct FileTree {
     /// Every folder the sidebar shows at the top level, in the order they were
-    /// added — the workspace first, then whatever the user promoted or a locate
+    /// added — the folder opened first, then whatever the user promoted or a locate
     /// had to reach for. They are roots side by side rather than one tree with
     /// guests, so one flatten and one virtualized list still covers the screen.
     ///
@@ -320,23 +320,6 @@ pub struct Row {
 }
 
 impl FileTree {
-    /// Show this folder and nothing else. The listings are not cleared: they
-    /// are a cache of what the disk said, shared with every other window, and
-    /// one window changing what it looks at is not a reason to make another
-    /// re-read a folder it is still showing.
-    ///
-    /// What is open and what is picked leave the same way the roots do —
-    /// through `prune`, which drops the rows that belonged to a root that is
-    /// going and keeps the ones this root still shows. Loading the folder you
-    /// are already in is not the user saying to forget what they had picked.
-    pub fn reset(&mut self, root: PathBuf) {
-        self.ask = None;
-        self.roots = vec![root.clone()];
-        self.rev += 1;
-        self.prune();
-        self.expand(&Place::root(root));
-    }
-
     /// Which row a bare path means, for everything that names one without
     /// having pointed at it: a command, a menu entry, a locate, a session.
     ///
@@ -952,7 +935,7 @@ impl FileTree {
             .iter()
             .filter(|root| path.starts_with(root))
             // The deepest matching root wins, so a nested root reveals from
-            // itself rather than from the workspace above it.
+            // itself rather than from the root above it.
             .max_by_key(|root| root.components().count())
         else {
             return Vec::new();
@@ -1009,7 +992,7 @@ impl FileTree {
     /// for what each open directory contains.
     pub fn rows(&self, cache: &TreeCache) -> Vec<Row> {
         let mut out = Vec::new();
-        // Every root carries a row of its own — the workspace included. It is a
+        // Every root carries a row of its own. It is a
         // folder like any other: it can be collapsed, selected, right-clicked
         // and acted on, which a title bar above the list could never be.
         for (index, root) in self.roots.iter().enumerate() {
@@ -1113,7 +1096,7 @@ pub struct SearchState {
     pub query: String,
     /// What *Replace All* writes in place of each match.
     pub replacement: String,
-    /// The folder searched, when it is not the whole workspace.
+    /// The folder searched, when it is not every folder on show.
     pub scope: Option<PathBuf>,
     pub case_sensitive: bool,
     pub running: bool,
@@ -1134,6 +1117,16 @@ pub struct SearchHit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tree showing one folder, expanded — what these tests almost always
+    /// want to start from. There is no "reset to this folder" any more: a
+    /// folder arriving is a folder added, so the setup says exactly that.
+    fn rooted(root: &Path) -> FileTree {
+        let mut tree = FileTree::default();
+        tree.add_root(root.to_path_buf(), true);
+        tree.expand(&Place::root(root.to_path_buf()));
+        tree
+    }
 
     /// A directory has one listing out at a time, and a directory that moves
     /// while its listing is out is asked once more — once, however many events
@@ -1253,14 +1246,16 @@ mod tests {
         )
     }
 
-    /// The user folder shows up beside the workspace, with a header row of its
+    /// The user folder shows up beside the folders on show, with a header row of its
     /// own, and without disturbing the project's rows.
     #[test]
     fn extra_root_gets_its_own_row() {
         let mut tree = FileTree::default();
         let mut cache = TreeCache::default();
         let (root, root_listing) = listing("/project", &[("src", true), ("main.rs", false)]);
-        tree.reset(root.clone());
+        tree.add_root(root.clone(), true);
+
+        tree.expand(&Place::root(root.clone()));
         cache.listed(root, root_listing);
 
         let (user, user_listing) = listing("/user", &[("keymap.json", false)]);
@@ -1271,7 +1266,7 @@ mod tests {
 
         let names: Vec<String> =
             tree.rows(&cache).iter().map(|r| r.entry.name.clone()).collect();
-        // The workspace is a row too, with its contents indented under it.
+        // A root is a row too, with its contents indented under it.
         assert_eq!(names, ["project", "src", "main.rs", "user"]);
         assert_eq!(tree.rows(&cache)[1].depth, 1);
 
@@ -1287,7 +1282,9 @@ mod tests {
         let mut tree = FileTree::default();
         let mut cache = TreeCache::default();
         let (root, root_listing) = listing("/project", &[("src", true)]);
-        tree.reset(root.clone());
+        tree.add_root(root.clone(), true);
+
+        tree.expand(&Place::root(root.clone()));
         cache.listed(root.clone(), root_listing);
         tree.collapse(&Place::root(root.clone()));
 
@@ -1299,8 +1296,7 @@ mod tests {
     /// A folder swallows everything selected under it: one delete, not two.
     #[test]
     fn targets_drop_what_a_selected_folder_covers() {
-        let mut tree = FileTree::default();
-        tree.reset(PathBuf::from("/p"));
+        let mut tree = rooted(&PathBuf::from("/p"));
         tree.set_selection(
             [
                 "/p/folder",
@@ -1342,7 +1338,9 @@ mod tests {
             let (dir, listing) = listing(dir, &entries);
             cache.listed(dir, listing);
         }
-        tree.reset(PathBuf::from("/p"));
+        tree.add_root(PathBuf::from("/p"), true);
+
+        tree.expand(&Place::root(PathBuf::from("/p").clone()));
         tree.add_root(PathBuf::from("/other"), false);
         for dir in ["/p/src", "/p/src/deep"] {
             tree.expand(&Place::new("/p", dir));
@@ -1400,7 +1398,9 @@ mod tests {
                 ("run.sh", false),
             ],
         );
-        tree.reset(root.clone());
+        tree.add_root(root.clone(), true);
+
+        tree.expand(&Place::root(root.clone()));
         cache.listed(root, root_listing);
 
         let at = |path: &str| Place::new("/p", path);
@@ -1472,7 +1472,9 @@ mod tests {
         let mut tree = FileTree::default();
         let (root, root_listing) = listing("/p", &[("a.rs", false), ("b.rs", false), ("c.rs", false)]);
         let mut cache = TreeCache::default();
-        tree.reset(root.clone());
+        tree.add_root(root.clone(), true);
+
+        tree.expand(&Place::root(root.clone()));
         cache.listed(root, root_listing);
 
         let at = |path: &str| Place::new("/p", path);
@@ -1516,8 +1518,7 @@ mod tests {
     /// Revealing walks up one path, and stops at the root that contains it.
     #[test]
     fn ancestors_stop_at_the_containing_root() {
-        let mut tree = FileTree::default();
-        tree.reset(PathBuf::from("/project"));
+        let mut tree = rooted(&PathBuf::from("/project"));
         tree.add_root(PathBuf::from("/home/user/.config/text-editor"), false);
 
         assert_eq!(
@@ -1528,7 +1529,7 @@ mod tests {
                 PathBuf::from("/project/src/ui"),
             ]
         );
-        // The user folder is its own root, not something under the workspace.
+        // The user folder is its own root, not something under another.
         assert_eq!(
             tree.ancestors_within_roots(Path::new("/home/user/.config/text-editor/keymap.json")),
             [PathBuf::from("/home/user/.config/text-editor")]
@@ -1562,8 +1563,7 @@ mod tests {
 
     #[test]
     fn roots_come_and_go() {
-        let mut tree = FileTree::default();
-        tree.reset(PathBuf::from("/project"));
+        let mut tree = rooted(&PathBuf::from("/project"));
         assert!(tree.add_root(PathBuf::from("/project/src"), false));
         assert!(tree.is_root(Path::new("/project/src")));
         assert_eq!(
@@ -1594,7 +1594,9 @@ mod tests {
         let mut tree = FileTree::default();
         let mut cache = TreeCache::default();
         let (root, root_listing) = listing("/text-editor", &[("user", true)]);
-        tree.reset(root.clone());
+        tree.add_root(root.clone(), true);
+
+        tree.expand(&Place::root(root.clone()));
         cache.listed(root.clone(), root_listing);
         let (user, user_listing) = listing("/text-editor/user", &[("readme.md", false)]);
         assert!(tree.add_root(user.clone(), false));
@@ -1633,7 +1635,9 @@ mod tests {
         let mut tree = FileTree::default();
         let mut cache = TreeCache::default();
         let (root, root_listing) = listing("/text-editor", &[("user", true)]);
-        tree.reset(root.clone());
+        tree.add_root(root.clone(), true);
+
+        tree.expand(&Place::root(root.clone()));
         cache.listed(root.clone(), root_listing);
         let (user, user_listing) = listing("/text-editor/user", &[("readme.md", false)]);
         tree.add_root(user.clone(), false);
@@ -1692,12 +1696,14 @@ mod tests {
     /// Loading a folder drops what the roots that are leaving held, and only
     /// that: a row under the folder being loaded is a row that is still on
     /// screen, and clicking Open Folder on the project you are already in must
-    /// not throw away what was picked in it.
+    /// Closing a folder takes what it was showing with it, and leaves what the
+    /// other folders show exactly where it was. This is what `Open Folder`
+    /// comes to now that nothing resets the tree: it closes each root the way
+    /// closing one always worked, and the last one left is the one asked for.
     #[test]
-    fn loading_a_folder_keeps_what_that_folder_still_shows() {
+    fn closing_a_folder_keeps_what_the_others_still_show() {
         let cache = TreeCache::default();
-        let mut tree = FileTree::default();
-        tree.reset(PathBuf::from("/p"));
+        let mut tree = rooted(&PathBuf::from("/p"));
         tree.add_root(PathBuf::from("/other"), false);
         tree.select(Place::new("/p", "/p/a.rs"), SelectMode::Replace, &cache);
         tree.select(
@@ -1706,13 +1712,15 @@ mod tests {
             &cache,
         );
 
-        tree.reset(PathBuf::from("/p"));
+        assert!(tree.remove_root(Path::new("/other")));
         assert!(tree.is_selected(Path::new("/p"), Path::new("/p/a.rs")));
         assert!(!tree.is_selected(Path::new("/other"), Path::new("/other/b.rs")));
         assert_eq!(tree.selection(), [Place::new("/p", "/p/a.rs")]);
 
-        // And a folder that shows none of it starts with nothing picked.
-        tree.reset(PathBuf::from("/elsewhere"));
+        // And with that one closed too there is nothing left picked — the
+        // folder arriving after it has had no gestures made in it.
+        assert!(tree.remove_root(Path::new("/p")));
+        tree.add_root(PathBuf::from("/elsewhere"), true);
         assert!(tree.selection().is_empty());
         assert!(tree.anchor().is_none());
     }
@@ -1730,8 +1738,7 @@ mod tests {
                 .expect("no row for that root")
         };
 
-        let mut tree = FileTree::default();
-        tree.reset(PathBuf::from("/mnt/Data/www/text-editor"));
+        let mut tree = rooted(&PathBuf::from("/mnt/Data/www/text-editor"));
         assert_eq!(name_of(&tree, "/mnt/Data/www/text-editor"), "text-editor");
 
         // The second one arrives, and both rows grow by exactly one folder.
@@ -1772,8 +1779,7 @@ mod tests {
     /// scrolls to; a session's roots come back in the order it wrote them.
     #[test]
     fn an_asked_for_root_lands_first() {
-        let mut tree = FileTree::default();
-        tree.reset(PathBuf::from("/project"));
+        let mut tree = rooted(&PathBuf::from("/project"));
         assert!(tree.add_root(PathBuf::from("/restored"), false));
         assert!(tree.add_root(PathBuf::from("/asked"), true));
         assert_eq!(
@@ -1791,8 +1797,7 @@ mod tests {
     /// its shape when its own row goes, because the project is still there.
     #[test]
     fn a_root_leaving_takes_its_open_folders() {
-        let mut tree = FileTree::default();
-        tree.reset(PathBuf::from("/project"));
+        let mut tree = rooted(&PathBuf::from("/project"));
         tree.add_root(PathBuf::from("/elsewhere"), false);
         {
             let dir = "/project/src";
@@ -1836,8 +1841,7 @@ mod tests {
     /// Only what is on screen is watched — never a whole tree.
     #[test]
     fn visible_dirs_are_roots_plus_expanded() {
-        let mut tree = FileTree::default();
-        tree.reset(PathBuf::from("/project"));
+        let mut tree = rooted(&PathBuf::from("/project"));
         tree.add_root(PathBuf::from("/user"), false);
         tree.expand(&Place::new("/project", "/project/src"));
 

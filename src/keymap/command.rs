@@ -155,8 +155,12 @@ pub enum Command {
     Compare,
     /// Show the target in the desktop's file manager.
     Reveal,
-    /// Make the target folder (or a file's folder) the workspace.
-    SetWorkspaceHere,
+    /// Show the target folder — or the folder a target file is in — in the
+    /// sidebar, beside what is already there. Nearly [`Command::Promote`],
+    /// and separate for the one difference: Promote is about *the row*, and
+    /// says nothing where the row is already a root or is not a folder, while
+    /// this one answers on a file by taking the folder it is in.
+    AddFolderHere,
     /// Give the target folder a top-level row of its own in the sidebar.
     Promote,
     /// Take a root folder back out of the sidebar's top level.
@@ -1115,7 +1119,7 @@ impl Command {
             "open_with" | "open_with_app" => Command::OpenWith,
             "compare_files" | "compare" | "diff_files" => Command::Compare,
             "reveal" => Command::Reveal,
-            "set_workspace_here" | "open_folder_here" => Command::SetWorkspaceHere,
+            "add_folder_here" => Command::AddFolderHere,
             "promote" | "add_folder_to_sidebar" => Command::Promote,
             "unpromote" | "remove_folder_from_sidebar" => Command::Unpromote,
             "copy_path" => Command::CopyPath,
@@ -1619,7 +1623,7 @@ impl Command {
                 }
             }
             Command::Reveal => Action::RevealInFileManager(some_paths()?),
-            Command::SetWorkspaceHere => Action::SetWorkspace(dir()?),
+            Command::AddFolderHere => Action::AddTreeRoot(dir()?),
             // Promoting is for a folder that is not one already, unpromoting
             // for one that is: each is greyed out where it would do nothing,
             // so the pair reads as the state of the row it was opened on.
@@ -1776,7 +1780,7 @@ impl Command {
             Command::SidebarSide(side) => Action::SetSidebarSide(*side),
             Command::RefreshTree => Action::RefreshTree,
             // Scoped to the folder that was right-clicked, and to the whole
-            // workspace when the chord was pressed with nothing under it.
+            // folders on show when the chord was pressed with nothing under it.
             Command::Find => Action::StartSearch {
                 // One scope, so the first of a selection — searching several
                 // unrelated folders at once is a different feature.

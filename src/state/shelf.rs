@@ -79,7 +79,7 @@ pub struct Files {
     pub case: bool,
     /// The folders walked, in the order they were picked — several, because
     /// several rows in the sidebar can be picked and "search these two" is one
-    /// question with one answer. Empty means the window's workspace, resolved
+    /// question with one answer. Empty means the folders the window shows, resolved
     /// at the moment the search runs rather than remembered here.
     pub roots: Vec<std::path::PathBuf>,
     /// Bumped per run, and unique across the editor: answers carry it, and it

@@ -439,7 +439,7 @@ fn listen(socket: &Path, actions: Sender<Action>) -> bool {
                 // A folder is a project, so it gets a window of its own: the
                 // window someone is working in keeps its tree and its tabs.
                 let _ = actions.send(Action::NewWindow);
-                let _ = actions.send(Action::SetWorkspace(PathBuf::from(path)));
+                let _ = actions.send(Action::AddTreeRoot(PathBuf::from(path)));
                 let _ = actions.send(Action::RaiseWindow);
             } else if line == "new" {
                 let _ = actions.send(Action::NewWindow);
@@ -506,11 +506,11 @@ mod tests {
         assert_eq!(peer, live);
         assert!(!ghost.exists(), "the socket of a dead process is swept");
 
-        // A folder: a window of its own, rooted there.
+        // A folder: a window of its own, showing it.
         assert!(say(&peer, "folder\t/tmp/project\n"));
         let next = || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         assert!(matches!(next(), Action::NewWindow));
-        assert!(matches!(next(), Action::SetWorkspace(p) if p == *"/tmp/project"));
+        assert!(matches!(next(), Action::AddTreeRoot(p) if p == *"/tmp/project"));
         assert!(matches!(next(), Action::RaiseWindow));
 
         // A file: a tab where the user already is.

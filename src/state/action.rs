@@ -404,7 +404,22 @@ pub enum Action {
     /// which coordinate system `col` is in: a language server counts UTF-16
     /// code units, everything of ours counts characters, and the file is the
     /// only thing that can convert between them.
-    RevealLocation { path: PathBuf, line: usize, col: usize, utf16: bool },
+    ///
+    /// `from` is the server that named this place, where one did: a definition
+    /// in a dependency — `~/.cargo/registry/.../serde-1.0.219/src/lib.rs`, a
+    /// file in Go's module cache — is under no folder on the sidebar, and the
+    /// server that sent us there is the one that can answer about it. Without
+    /// this the file would be announced to a *second* server worked out from
+    /// its own path, which has never seen a manifest and knows nothing, and
+    /// there would be one of those per dependency looked into. `None` where
+    /// nothing was asked: a search hit, a git line, a place come back to.
+    RevealLocation {
+        path: PathBuf,
+        line: usize,
+        col: usize,
+        utf16: bool,
+        from: Option<PathBuf>,
+    },
     /// Open whatever the carets are standing on. What is a file, a folder or
     /// a URL is a question for the filesystem, so this only says *where to
     /// look*: the names are pulled out of the text here — bounded by the
@@ -431,16 +446,36 @@ pub enum Action {
     /// by asking where the answer came from.
     WordLocated { request: u64, path: PathBuf, at: Option<(usize, usize)> },
     OpenFileDialog,
+    /// Pick the folder to work in *instead* of what the sidebar shows: the
+    /// reply is [`Action::OpenFolder`], which closes the roots first. The
+    /// dialog that only adds is [`Action::AddFolderDialog`].
     OpenFolderDialog,
     /// Pick a folder to *add* to the sidebar, leaving the roots already there.
+    /// This is the common one: every route a folder arrives by — a launch
+    /// argument, a drop, a folder handed over by another process, a row in the
+    /// tree — adds, and only `OpenFolderDialog` replaces.
     AddFolderDialog,
+    /// Ask for a folder, and do this once it is on the sidebar.
+    ///
+    /// What "there is nowhere to search" should mean: noticing that no folder
+    /// is open *is* the reason to ask which one, so the picker goes up instead
+    /// of a status line the user has to translate back into an action. The
+    /// held action travels in the dialog's own thread, so cancelling drops it
+    /// — there is nothing left behind to fire at the next folder added.
+    AskForFolder(Box<Action>),
     /// Put a folder in `folders.json`, the list of every root ever opened.
     RememberFolder(PathBuf),
     /// Drop the entries in that list whose folders no longer exist.
     ClearMissingFolders,
     /// The list as it now stands, from the worker that read or wrote it.
     FoldersChanged(Vec<PathBuf>),
-    SetWorkspace(PathBuf),
+    /// Close every folder this window is showing and show this one instead.
+    /// The one place the sidebar is reset, and it is only ever reached by
+    /// asking for `Command::OpenFolder` by name: nothing else resets, because
+    /// a folder arriving is a folder arriving beside the others, not a claim
+    /// that the rest were a mistake. The tabs are untouched — closing a folder
+    /// has never closed a file.
+    OpenFolder(PathBuf),
     /// Write the active tab. `format` is whether the formatter is allowed to
     /// run first when `format_on_save` is on — `false` is the save that says
     /// "as I wrote it", and is the only way past a setting that is otherwise
@@ -625,6 +660,9 @@ pub enum Action {
         character: usize,
         end_line: usize,
         end_character: usize,
+        /// The server that named the place, where one did — see
+        /// [`Action::RevealLocation`], which this resolves to.
+        from: Option<PathBuf>,
     },
     /// Take that mark off again. What Escape means once nothing else wants it.
     ClearSymbolMark,
@@ -729,13 +767,13 @@ pub enum Action {
     SetSearchQuery(String),
     SetSearchReplacement(String),
     ToggleSearchCase,
-    /// Show the search panel, scoped to a folder (or the workspace). Contents:
+    /// Show the search panel, scoped to a folder (or every folder on show). Contents:
     /// what a file is *called* is the find-files tab, which is a different
     /// question with a different answer and no replacement.
     StartSearch { scope: Option<PathBuf> },
     RunSearch,
     /// Open — or come back to — the tab that answers "which files are called
-    /// something like this", scoped to a folder or to the workspace. The
+    /// something like this", scoped to a folder or to every folder on show. The
     /// question is the shelf above it; the answer is the document under it.
     FindFilesNamed { scopes: Vec<PathBuf> },
     /// Rewrite every match in the current scope, on the fs worker.

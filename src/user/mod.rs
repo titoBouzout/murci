@@ -347,6 +347,47 @@ pub fn dir() -> Option<PathBuf> {
     }
 }
 
+/// Where a file with nowhere else to go is saved: `scratch/` in the user
+/// folder, made when something first needs it and never at startup.
+///
+/// Not `/tmp`, which is swept: a buffer the user just saved must still be
+/// there next week, and the whole point of a portable install is that what it
+/// keeps travels with it. Not the user folder itself either — that is
+/// settings, keymaps and menus, which the user resets as a unit, and their
+/// documents have no business sitting among the files that get replaced.
+///
+/// It is the last resort and almost nothing reaches it: a launch puts a folder
+/// on the sidebar and a restored session brings its own back, so getting here
+/// means a first launch from `$HOME` or a user who closed every folder.
+pub fn scratch_dir() -> Option<PathBuf> {
+    dir().map(|d| d.join("scratch"))
+}
+
+/// The same folder, made. Off the UI thread only: it is a filesystem call, and
+/// every caller is already on a worker or in a dialog's own thread.
+pub fn scratch_dir_made() -> Option<PathBuf> {
+    let path = scratch_dir()?;
+    std::fs::create_dir_all(&path).ok()?;
+    Some(path)
+}
+
+/// Where a subprocess of ours runs when it has no project to run in: a folder
+/// of ours under the system's temp directory, made on demand.
+///
+/// Temp precisely *because* it holds nothing. A language server's working
+/// directory is where everything it shells out to runs, so it must never be
+/// the directory the editor happened to be launched from, and never a folder
+/// of the user's — not their home, not their project, and not the scratch
+/// folder above, which holds their files and sits beside their settings.
+pub fn subprocess_dir() -> Option<PathBuf> {
+    let path = std::env::temp_dir().join(format!(
+        "text-editor-{}",
+        std::env::var("USER").unwrap_or_else(|_| "anon".into())
+    ));
+    std::fs::create_dir_all(&path).ok()?;
+    Some(path)
+}
+
 /// Where language servers the editor installed for itself live.
 ///
 /// Its own prefix, never the system's: installing a server must not need root,
@@ -511,7 +552,7 @@ pub enum UserFile {
     Git,
     /// `find.json`: what a search walks past.
     Find,
-    /// `folders.json`: the workspaces on offer.
+    /// `folders.json`: the folders on offer.
     Folders,
 }
 

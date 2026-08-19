@@ -151,7 +151,7 @@ impl Panel for FileTreePanel {
             return actions;
         }
 
-        // No title and no buttons: the workspace is a row in the tree like any
+        // No title and no buttons: a folder is a row in the tree like any
         // other folder, and refreshing it is a command like anything else. The
         // tree watches the directories it is showing, so the button was for a
         // case the watches already cover.

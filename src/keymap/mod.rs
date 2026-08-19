@@ -909,7 +909,7 @@ mod tests {
         let _ = ctx.run_ui(input, |ui| {
             actions = keymap.dispatch(&state, ui.ctx());
         });
-        assert!(matches!(actions.as_slice(), [Action::OpenFolderDialog]));
+        assert!(matches!(actions.as_slice(), [Action::AddFolderDialog]));
     }
 
     #[test]

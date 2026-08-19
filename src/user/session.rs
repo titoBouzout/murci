@@ -81,7 +81,6 @@ impl Geometry {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
-    pub workspace: Option<PathBuf>,
     pub active: Option<usize>,
     /// Every tab of the first window, in order, whether it has a file or not.
     pub tabs: Vec<TabSession>,
@@ -90,8 +89,8 @@ pub struct Session {
     /// window is these plain fields rather than element zero of this list.
     pub windows: Vec<WindowSession>,
     /// The first window's sidebar: every folder it showed at the top level, in
-    /// order. The workspace is normally the first of them — but it is a root
-    /// the user can close like any other, so it is listed rather than assumed.
+    /// order. This is the whole answer to what the window was working in —
+    /// there is no folder above them and no folder outside them.
     pub tree_roots: Vec<PathBuf>,
     /// The open folders as *rows*: the root each one was open under, and the
     /// folder. Two roots showing one folder are two rows, and which of them
@@ -143,11 +142,6 @@ pub struct Session {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowSession {
-    /// The project this window was working in. Per window like the tabs and
-    /// the tree: two windows are two places you are working, and coming back
-    /// to find both rooted at the first one's project is one of them lost.
-    /// The first window's is the top-level `workspace`.
-    pub workspace: Option<PathBuf>,
     pub active: Option<usize>,
     pub tabs: Vec<TabSession>,
     pub tree_roots: Vec<PathBuf>,
@@ -230,8 +224,8 @@ pub struct FindSession {
     /// reading it; a word this build does not know comes back as `plain`.
     pub mode: String,
     pub case: bool,
-    /// The folders walked. Empty means the window's workspace, which is what
-    /// it meant while the tab was open.
+    /// The folders walked. Empty means the folders the window is showing,
+    /// which is what it meant while the tab was open.
     pub roots: Vec<PathBuf>,
 }
 
@@ -449,7 +443,7 @@ mod tests {
                 .unwrap();
         assert_eq!(session.active, Some(2));
         assert!(session.tabs.is_empty());
-        assert!(session.workspace.is_none());
+        assert!(session.tree_roots.is_empty());
     }
 
     #[test]

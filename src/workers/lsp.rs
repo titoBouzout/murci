@@ -814,7 +814,7 @@ pub enum LspReply {
     Failed(String),
 }
 
-/// The project a file belongs to — the workspace root that holds it, or `None`
+/// The project a file belongs to — the root that holds it, or `None`
 /// for a file that is under no root at all.
 pub type Root = Option<PathBuf>;
 
@@ -844,10 +844,17 @@ fn key_of(language: Language, root: Root) -> Option<Key> {
 
 pub enum LspMessage {
     /// Every root still worth a server, declared rather than diffed: the
-    /// worker kills the servers whose root is not in the list. Sent whenever a
-    /// window's workspace changes, a window closes, or a document moves — the
-    /// same shape as the filesystem worker's watches, and for the same reason.
-    Roots(Vec<Root>),
+    /// worker kills the servers whose root is not in the list. Sent whenever
+    /// the folders a window shows change, a window closes, or a document
+    /// moves — the same shape as the filesystem worker's watches, and for the
+    /// same reason.
+    ///
+    /// `on_show` is the subset of them the user actually put on a sidebar,
+    /// which is the only thing a server is ever given as a working directory:
+    /// a root worked out from a loose file's own folder is a guess at where to
+    /// look for a manifest, and never somewhere to *run* things. See
+    /// [`working_dir`].
+    Roots { roots: Vec<Root>, on_show: Vec<PathBuf> },
     /// Ask about one position. `request` is ours, not the protocol's — it comes
     /// back untouched so the reply can be matched to what asked for it.
     Query {
@@ -980,10 +987,11 @@ pub struct LspHandle {
 }
 
 impl LspHandle {
-    /// The roots still in use — every window's workspace, and the root of
-    /// every document that is open. Servers rooted anywhere else are shut down.
-    pub fn roots(&self, roots: Vec<Root>) {
-        let _ = self.tx.send(LspMessage::Roots(roots));
+    /// The roots still in use — every folder a window is showing, and the root
+    /// of every document that is open. Servers rooted anywhere else are shut
+    /// down. `on_show` is which of them are folders on a sidebar.
+    pub fn roots(&self, roots: Vec<Root>, on_show: Vec<PathBuf>) {
+        let _ = self.tx.send(LspMessage::Roots { roots, on_show });
     }
     pub fn did_open(&self, path: PathBuf, language: Language, root: Root, version: u64, text: Rope) {
         let _ = self.tx.send(LspMessage::DidOpen {
@@ -1254,6 +1262,11 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
     // dying. One entry per language/root that has ever crashed, which is
     // bounded by the servers there are, not by the crashes.
     let mut crashes: HashMap<Key, (Instant, u32)> = HashMap::new();
+    // The roots that are folders on a sidebar, from the last `Roots`. Only
+    // these are ever a server's working directory — see [`working_dir`]. Empty
+    // until the first one arrives, which errs the safe way: a server started
+    // before the state has said anything runs in a folder of ours.
+    let mut on_show: Vec<PathBuf> = Vec::new();
     // When the edits in hand are due at the server. Set by the first change of
     // a batch and cleared when the batch goes, rather than a ticker that runs
     // for the life of the process: with nothing to send there is nothing to
@@ -1283,7 +1296,12 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                 match msg {
                     LspMessage::Shutdown => break,
 
-                    LspMessage::Roots(roots) => {
+                    LspMessage::Roots { roots, on_show: shown } => {
+                        // Kept for as long as the worker runs: a server is
+                        // started lazily, long after the roots were declared,
+                        // and this is what says whether its root is a folder
+                        // somebody is looking at.
+                        on_show = shown;
                         // A server whose project nobody is looking at any more
                         // is a subprocess holding an index of a folder nothing
                         // refers to. Declared rather than diffed, so no call
@@ -1326,7 +1344,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // conversation before this one: the server is about to
                         // be given the text itself.
                         pending.remove(&path);
-                        let Some(server) = ensure(&mut servers, language, root, &self_tx, &actions, &tuning) else { continue };
+                        let Some(server) = ensure(&mut servers, language, root, &on_show, &self_tx, &actions, &tuning) else { continue };
                         // If we were holding it open to answer a question, give
                         // it back first: what follows is the same file with a
                         // rope behind it, and two `didOpen`s for one file is a
@@ -1429,7 +1447,7 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
                         // answer about text the server has not been told about
                         // yet is an answer about the wrong file.
                         flush_one(&mut servers, &mut pending, &path);
-                        let Some(server) = ensure(&mut servers, language, root, &self_tx, &actions, &tuning) else {
+                        let Some(server) = ensure(&mut servers, language, root, &on_show, &self_tx, &actions, &tuning) else {
                             let _ = actions.send(Action::LspReply {
                                 request,
                                 reply: LspReply::Failed(format!("no server for {}", language.name())),
@@ -2177,6 +2195,26 @@ fn send_notification(server: &mut Server, method: &str, params: Value) {
     }
 }
 
+/// Where a server is *run*, which is not the same question as what it is
+/// rooted at.
+///
+/// The root says where to look for a manifest, and it may be a guess: a file
+/// under no folder on the sidebar is rooted at its own directory, so that a
+/// server has somewhere to look at all. The working directory is where
+/// everything the server shells out to runs — a build script, a formatter, a
+/// linter reading a relative config — and a guess is not good enough for that.
+/// So a root the user actually put on a sidebar is used, and anything else
+/// runs in a folder of ours under the system's temp directory.
+///
+/// This is the whole reason `Window::workspace` went: a file opened from home
+/// used to root a server at home, and everything that server ran, ran there.
+fn working_dir(root: Option<&Path>, on_show: &[PathBuf]) -> Option<PathBuf> {
+    match root.filter(|root| on_show.iter().any(|shown| shown == *root)) {
+        Some(root) => Some(root.to_path_buf()),
+        None => crate::user::subprocess_dir(),
+    }
+}
+
 /// The server for this language in this project, started if it is not running.
 ///
 /// The language is what says *which* server and how to start it; the server
@@ -2186,6 +2224,7 @@ fn ensure<'a>(
     servers: &'a mut HashMap<Key, Server>,
     language: Language,
     root: Root,
+    on_show: &[PathBuf],
     self_tx: &Sender<LspMessage>,
     actions: &Sender<Action>,
     tuning: &Tuning,
@@ -2202,8 +2241,8 @@ fn ensure<'a>(
     if servers.contains_key(&key) {
         return servers.get_mut(&key);
     }
-    let workspace = key.1.clone();
-    let workspace = workspace.as_deref();
+    let root = key.1.clone();
+    let root = root.as_deref();
     let specs = specs_for(language);
     if specs.is_empty() {
         let _ = actions.send(Action::LspStatusChanged {
@@ -2249,8 +2288,8 @@ fn ensure<'a>(
         {
             command.env("PATH", joined);
         }
-        if let Some(root) = workspace {
-            command.current_dir(root);
+        if let Some(dir) = working_dir(root, on_show) {
+            command.current_dir(dir);
         }
         match command.spawn() {
             Ok(c) => {
@@ -2338,7 +2377,7 @@ fn ensure<'a>(
         })
         .ok()?;
 
-    let root_uri = workspace.map(dir_uri);
+    let root_uri = root.map(dir_uri);
     // What this server wants said at startup, which is different for every one
     // of them and is therefore not the editor's to know: it is what
     // `lsp.json` says under this server's name. The template ships the one
@@ -2358,7 +2397,7 @@ fn ensure<'a>(
             "clientInfo": { "name": "text-editor", "version": env!("CARGO_PKG_VERSION") },
             "initializationOptions": options,
             "rootUri": root_uri,
-            "workspaceFolders": workspace.map(|w| json!([{
+            "workspaceFolders": root.map(|w| json!([{
                 "uri": dir_uri(w),
                 "name": w.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             }])),

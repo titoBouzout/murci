@@ -585,6 +585,16 @@ pub struct AppState {
     /// A jump requested before its file finished loading: path, line, column
     /// and whether that column counts UTF-16 units rather than characters.
     pending_goto: Option<(PathBuf, usize, usize, bool)>,
+    /// A file a language server sent us to, and the root of the server that
+    /// did: the file is announced back to *that* server rather than to one
+    /// worked out from its own path, which for a dependency under no folder on
+    /// the sidebar would be a second server that knows nothing.
+    ///
+    /// One in flight, like every other coalesced thing here: a jump is a
+    /// person going somewhere, and they only go to one place at a time. It is
+    /// consumed by the announcement it is for, and cleared when the file it
+    /// names is not the file being announced.
+    referred: Option<(PathBuf, PathBuf)>,
     /// The buffer state captured at the moment a save was dispatched — what
     /// the file will hold when the write lands, named so that undoing back to
     /// it later reads as clean. See `Document::saved`.
@@ -876,6 +886,7 @@ impl Default for AppState {
             opening: HashMap::new(),
             git_asks: HashSet::new(),
             pending_goto: None,
+            referred: None,
             saving: HashMap::new(),
             restoring: HashMap::new(),
             reopening: HashMap::new(),
@@ -1765,7 +1776,7 @@ impl AppState {
                 });
             }
             Action::AddFolderDialog => {
-                // Adds a root rather than replacing the workspace: this is the
+                // Adds a root beside the ones already there: this is the
                 // "and this one too" door, so what is already in the sidebar
                 // stays where it is.
                 let tx = w.actions.clone();
@@ -1816,7 +1827,7 @@ impl AppState {
                     }
                     // A server's answer too, and opened by it for the same
                     // reason: there is nothing to list until one arrives.
-                    palette::Kind::Locations => palette::Palette::locations(&[], &[]),
+                    palette::Kind::Locations => palette::Palette::locations(&[], &[], None),
                     // The git kinds are the middle of an operation rather than
                     // a question anyone opens: `git_run` puts the field up with
                     // what it is waiting for, and the branch list is a worker's
@@ -2029,7 +2040,7 @@ impl AppState {
                 self.set_status(format!("closed {}", path.display()));
                 // A project that is no longer on show: the files still open
                 // under it belong to whatever contains them now, which may be
-                // a folder above it or the window's own workspace. The server
+                // a folder above it, or no folder at all. The server
                 // rooted here goes with the last file that leaves it.
                 self.resync_lsp_roots(w);
                 // Still under a root that stays — here or in another window?
@@ -2492,6 +2503,7 @@ impl AppState {
                                 line: line.saturating_sub(1),
                                 col: item.col.unwrap_or(1).saturating_sub(1),
                                 utf16: false,
+                                from: None,
                             },
                             w,
                         );
@@ -2541,6 +2553,7 @@ impl AppState {
                 character,
                 end_line,
                 end_character,
+                from,
             } => {
                 self.apply(
                     Action::RevealLocation {
@@ -2548,6 +2561,10 @@ impl AppState {
                         line,
                         col: character,
                         utf16: true,
+                        // A symbol out of the list came from the server the
+                        // list was asked of, and the file it is in belongs to
+                        // that server — the same as a definition.
+                        from: from.clone(),
                     },
                     w,
                 );
@@ -2570,11 +2587,14 @@ impl AppState {
                     }
             }
             Action::ClearSymbolMark => self.win_mut().marked_symbol = None,
-            Action::RevealLocation { path, line, col, utf16 } => {
+            Action::RevealLocation { path, line, col, utf16, from } => {
                 // The same spelling `open_path` will use, or the jump would
                 // look for a document filed under the canonical name and find
                 // nothing.
                 let path = path.canonicalize().unwrap_or(path);
+                // Before the open, because a file already read is announced
+                // inside it and the announcement is what this is for.
+                self.referred = from.map(|root| (path.clone(), root));
                 self.pending_goto = Some((path.clone(), line, col, utf16));
                 self.open_path(path, w);
                 self.resolve_pending_goto();
@@ -2593,6 +2613,23 @@ impl AppState {
                     }
                 });
             }
+            Action::AskForFolder(then) => {
+                let tx = w.actions.clone();
+                let start = self.cwd();
+                std::thread::spawn(move || {
+                    let mut dialog = rfd::FileDialog::new();
+                    if let Some(dir) = start {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    // Cancelled is cancelled: no folder, and `then` goes out of
+                    // scope with the thread rather than waiting somewhere for a
+                    // folder it was never told about.
+                    if let Some(path) = dialog.pick_folder() {
+                        let _ = tx.send(Action::AddTreeRoot(path));
+                        let _ = tx.send(*then);
+                    }
+                });
+            }
             Action::OpenFolderDialog => {
                 let tx = w.actions.clone();
                 let start = self.cwd();
@@ -2602,28 +2639,26 @@ impl AppState {
                         dialog = dialog.set_directory(dir);
                     }
                     if let Some(path) = dialog.pick_folder() {
-                        let _ = tx.send(Action::SetWorkspace(path));
+                        let _ = tx.send(Action::OpenFolder(path));
                     }
                 });
             }
-            Action::SetWorkspace(root) => {
-                // Absolute, symlink-resolved: `file://` URIs and every path
-                // comparison downstream depend on one canonical spelling.
-                let root = root.canonicalize().unwrap_or(root);
-                self.apply(Action::RememberFolder(root.clone()), w);
-                self.tree_mut().reset(root.clone());
-                // The old tree is gone, and so are the reasons to watch it:
-                // declaring the new set drops every watch the old one held.
-                self.list_dir(root.clone(), w);
-                self.sync_tree_watches(w);
-                self.set_status(format!("workspace: {}", root.display()));
-                self.win_mut().workspace = Some(root);
-                // Servers are one per language per root, so this starts none
-                // and stops none by itself: it only changes which project the
-                // files under it belong to. The documents whose answer that
-                // changes are re-announced, and the roots nobody is in any
-                // more lose their servers.
-                self.resync_lsp_roots(w);
+            Action::OpenFolder(root) => {
+                // Reset *and* add, in that order, and the adding is the same
+                // `AddTreeRoot` every other route uses — there is no second
+                // way to put a folder on the sidebar. Only this one closes
+                // what was there, and only because the user asked for it by
+                // name: "work on this instead" is a thing to be able to say,
+                // and it is the one thing adding cannot express.
+                //
+                // Through `RemoveTreeRoot` per root rather than
+                // `FileTree::reset`, so each one unwinds the way closing a
+                // folder always does: its watches come down, and the servers
+                // rooted at it go with the last file that leaves them.
+                for root in self.tree().roots().to_vec() {
+                    self.apply(Action::RemoveTreeRoot(root), w);
+                }
+                self.apply(Action::AddTreeRoot(root), w);
             }
             Action::Save { format } => self.save_active(w, false, format),
             Action::SaveAs => self.save_active(w, true, true),
@@ -3518,7 +3553,7 @@ impl AppState {
             }
             Action::StartSearch { scope } => {
                 // A folder from the tree scopes the search to itself; a chord
-                // with nothing right-clicked searches the workspace.
+                // with nothing right-clicked searches every folder on show.
                 self.search.scope = scope.map(|path| {
                     if path.is_dir() {
                         path
@@ -3546,13 +3581,15 @@ impl AppState {
                             self.search.generation,
                         );
                     }
-                    true => self.set_status("open a folder first"),
+                    // Nowhere to search is a question, not a refusal: ask
+                    // which folder, and run the search the moment it lands.
+                    true => self.apply(Action::AskForFolder(Box::new(Action::RunSearch)), w),
                 }
             }
             Action::ReplaceAll => {
                 let roots = self.search_roots();
                 if roots.is_empty() {
-                    self.set_status("open a folder first");
+                    self.apply(Action::AskForFolder(Box::new(Action::ReplaceAll)), w);
                 } else if self.search.query.is_empty() {
                     self.set_status("nothing to replace");
                 } else {
@@ -5059,7 +5096,7 @@ impl AppState {
     /// person is — a file five folders down, or a folder they just picked in
     /// the sidebar. So: what the sidebar is pointing at when that is the half
     /// being worked in, else the folder of the last file on disk the editor
-    /// showed, and only then the workspace.
+    /// showed.
     /// Whether this row is on its way somewhere else: it was cut, or a folder
     /// that was cut holds it. Drawn faded, the way a file manager does it, so
     /// what a paste will move is on screen rather than remembered.
@@ -5115,13 +5152,21 @@ impl AppState {
         self.win()
             .last_dir
             .clone()
+            // The folder most recently asked for, which is the top of the
+            // sidebar: a folder arriving goes to row zero, so "first on show"
+            // and "most recent" are the same row and there is no second
+            // ordering to keep.
             .or_else(|| self.folders().into_iter().next())
+            // And when there is no folder at all, ours: a save has to land
+            // somewhere, and somewhere that survives a reboot. Named here,
+            // made by whoever uses it — this runs on the UI thread.
+            .or_else(crate::user::scratch_dir)
     }
 
     /// Where a search runs: the folder that was right-clicked, else every
     /// folder on show.
     ///
-    /// Not the workspace alone. A folder added to the sidebar is a folder
+    /// Every folder, not one. A folder added to the sidebar is a folder
     /// being worked in, and a search that quietly skipped it answered "no
     /// matches" about files the user was looking at.
     pub fn search_roots(&self) -> Vec<PathBuf> {
@@ -5244,9 +5289,6 @@ impl AppState {
         let first = windows.next().unwrap_or_default();
 
         Session {
-            // The first window's, in the field a build that knew of one window
-            // wrote. Every window's is in its own entry.
-            workspace: first.workspace.clone(),
             active: first.active,
             tabs: first.tabs,
             // Every other window, so a two-screen arrangement comes back the
@@ -5422,7 +5464,6 @@ impl AppState {
         open.truncate(session::MAX_EXPANDED);
 
         session::WindowSession {
-            workspace: win.workspace.clone(),
             active,
             tabs,
             tree_roots: win.tree.roots().to_vec(),
@@ -5492,7 +5533,7 @@ impl AppState {
         // A folder arriving is a project arriving: the files already open
         // under it belong to it now rather than to whatever contained them
         // before, which for a file under no folder at all was the window's own
-        // workspace. Each of those is closed on the server it was announced to
+        // folder at all. Each of those is closed on the server it was announced to
         // and announced again on the one that owns it.
         self.resync_lsp_roots(w);
         // A root's own row, which is the one place a root and a path are the
@@ -5507,9 +5548,8 @@ impl AppState {
             }
             self.list_dir(path, w);
         } else {
-            // Removed rather than merely left out: the workspace is expanded by
-            // `FileTree::reset` on its way to being a root, and a session that
-            // says it was shut has to be able to say so.
+            // Removed rather than merely left out: a root arrives expanded,
+            // and a session that says it was shut has to be able to say so.
             self.tree_mut().collapse(&place);
         }
         self.sync_tree_watches(w);
@@ -5543,13 +5583,6 @@ impl AppState {
             let expand = open.contains(root.as_path());
             self.add_tree_root(root.clone(), expand, false, w);
         }
-        // The workspace comes back as a root because `SetWorkspace` says so.
-        // If the session says it was closed, close it again — a row the user
-        // dismissed must not reappear every start.
-        if let Some(workspace) = self.win().workspace.clone()
-            && !roots.contains(&workspace) && !roots.is_empty() {
-                self.apply(Action::RemoveTreeRoot(workspace), w);
-            }
         // The rows that were open, as rows: the root a folder was open under
         // is part of which row it was, so it is what was written and what is
         // read back.
@@ -5562,7 +5595,7 @@ impl AppState {
             let dir = place.path.clone();
             // Only the ones a root still shows. A session names its roots and
             // its open folders separately, so a root that is gone — dropped
-            // past `MAX_TREE_ROOTS`, or the workspace closed just above — can
+            // past `MAX_TREE_ROOTS` — can
             // leave folders behind that nothing in the sidebar leads to, and
             // an open folder no row can reach is a listing and a watch for a
             // row that is never drawn.
@@ -5597,7 +5630,6 @@ impl AppState {
             first,
             session::WindowSession {
                 // The top-level fields are the first window's.
-                workspace: session.workspace,
                 active: session.active,
                 tabs: session.tabs,
                 tree_roots: session.tree_roots,
@@ -5664,11 +5696,10 @@ impl AppState {
                 .last_command
                 .as_deref()
                 .and_then(crate::keymap::Command::by_caption);
-            // Its project first: the tree is rooted at it, so this has to
-            // happen before the roots the window also showed are added back.
-            if let Some(root) = window.workspace.clone().filter(|root| root.is_dir()) {
-                self.apply(Action::SetWorkspace(root), w);
-            }
+            // The folders it was showing, and nothing else. There is no
+            // project above them to install first, so the ordering that used
+            // to matter here — a reset that had to happen before the roots
+            // were added back — is gone with it.
             self.restore_tree(&window, w);
             // Where its dialogs open. One stat for the whole window: a folder
             // that has since gone would put the first dialog somewhere
@@ -6848,10 +6879,6 @@ impl AppState {
         // editor. What a *view* draws is the view's, and a new window has no
         // views yet.
         let mut window = Window::new(id);
-        // And working in the same project, for the same reason: a second
-        // window onto what you are doing is the common case, and it talks to
-        // the servers already running rather than starting a second set.
-        window.workspace = self.win().workspace.clone();
         // And showing the same folders, opened the same way: a second window
         // onto the project you are in is the common case, and one that came up
         // with an empty sidebar would be a folder to find again. The selection
@@ -6919,7 +6946,6 @@ impl AppState {
             // second window onto the same work, and this is the case that is
             // not.
             win.tree = FileTree::default();
-            win.workspace = None;
         }
         self.window = id;
         self.should_raise = Some(id);
@@ -7532,6 +7558,7 @@ impl AppState {
                         line: *line,
                         col: 0,
                         utf16: false,
+                        from: None,
                     },
                     w,
                 );
@@ -7762,7 +7789,7 @@ impl AppState {
     }
 
     /// Where a relative name could be, best first: beside the file it was
-    /// written in, then each root the sidebar shows, then the workspace. A list
+    /// written in, then each root the sidebar shows. A list
     /// of folders the user opened — never a walk of any of them.
     fn link_bases(&self, view: TabId) -> Vec<PathBuf> {
         let mut bases: Vec<PathBuf> = Vec::new();
@@ -7889,6 +7916,7 @@ impl AppState {
                 line: line.saturating_sub(1),
                 col: 0,
                 utf16: false,
+                from: None,
             },
             None => Action::OpenPath(path),
         })
@@ -7953,7 +7981,13 @@ impl AppState {
         }
         if path.is_dir() {
             // Cheap metadata call on a path the user just clicked; not a walk.
-            self.apply(Action::SetWorkspace(path), w);
+            //
+            // Added beside what is on show, never instead of it. A folder
+            // arrives here by being dropped on the window, opened from a file
+            // manager, or handed over by another process, and every one of
+            // those is "and this one too" — taking the sidebar away for it
+            // loses folders the user assembled and never asked to close.
+            self.apply(Action::AddTreeRoot(path), w);
             return;
         }
         if let Some(doc) = self.doc_by_path(&path) {
@@ -8422,7 +8456,16 @@ impl AppState {
         let suggested = document.title();
         std::thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new().set_file_name(suggested);
-            if let Some(dir) = start {
+            // Made here rather than where it was chosen: the scratch folder is
+            // a filesystem call and `cwd` answers on the UI thread. A folder
+            // the dialog cannot open is a dialog that starts wherever the
+            // desktop likes, which is the one thing this is here to avoid.
+            if let Some(dir) = start.map(|dir| match crate::user::scratch_dir() {
+                Some(scratch) if scratch == dir => {
+                    crate::user::scratch_dir_made().unwrap_or(dir)
+                }
+                _ => dir,
+            }) {
                 dialog = dialog.set_directory(dir);
             }
             let Some(path) = dialog.save_file() else { return };
@@ -8823,63 +8866,63 @@ impl AppState {
     }
 
     /// Which project a file belongs to, and so which server it talks to: the
-    /// innermost workspace any window is rooted at that holds it, else the
-    /// project of the window in front. `None` is a file under nobody's root,
-    /// which gets a rootless server of its own rather than being forced into
-    /// whichever project happened to be open.
+    /// innermost folder any window is showing that holds it, else the folder
+    /// the file is *in*, when that is a folder worth rooting a server at.
+    ///
+    /// The dirname is a guess and it is refused where it would be a bad one —
+    /// `$HOME`, `/`, and any folder *above* one the sidebar is showing (see
+    /// [`worth_showing`]). Handing rust-analyzer `$HOME` as a root is not a
+    /// smaller version of rooting it at a project: it is asking it to read
+    /// through everything the user owns looking for a manifest it will not
+    /// find. `None` there, which is a server told about one file and nothing
+    /// else — which is what a loose file is.
     ///
     /// Bounded by the number of windows, which is what a person opened by hand.
     pub fn root_for(&self, path: &Path) -> Option<PathBuf> {
-        self.workspace_containing(path)
-            .or_else(|| self.win().workspace.clone())
+        self.folder_containing(path).or_else(|| {
+            path.parent()
+                .filter(|dir| worth_showing(dir))
+                // A folder *above* a root is not this file's project either:
+                // it is the folder somebody's projects happen to sit in, and
+                // rooting a server there indexes all of them to answer about
+                // one file.
+                .filter(|dir| !self.windows.iter().flat_map(|win| win.tree.roots()).any(|root| root.starts_with(dir)))
+                .map(|dir| dir.to_path_buf())
+        })
     }
 
-    /// The project a path is actually *inside*, deepest one wins — and nothing
+    /// The folder a path is actually *inside*, deepest one wins — and nothing
     /// when it is inside none of them.
     ///
-    /// The difference from [`root_for`] is the guess: a file under no
-    /// workspace at all is put in the window's project by `root_for`, which is
-    /// the right answer when a file is being opened *in* that window and the
-    /// wrong one every time afterwards. Which window is focused is not a fact
-    /// about a file, so anything re-deciding where a file already lives asks
-    /// this instead.
+    /// The difference from [`root_for`] is the guess: a file under no folder
+    /// at all gets its own dirname there, which is the right answer when the
+    /// file is being opened and needs somewhere to be, and the wrong one every
+    /// time afterwards. Anything re-deciding where a file already lives asks
+    /// this, so a folder closing or opening moves only the files it actually
+    /// contains.
     ///
     /// [`root_for`]: Self::root_for
-    /// Every folder this window is working in: the sidebar's roots, and the
-    /// one it was opened on where that is not one of them.
+    /// Every folder this window is working in: the sidebar's roots, in the
+    /// order the user put them in.
     ///
-    /// **This is the answer to "which folder", everywhere.** A window has a
-    /// `workspace` because something has to be rooted when a folder is opened
-    /// into it, and because a search or a walk needs somewhere to start — but
-    /// it is one of the folders on show, not a different kind of thing above
-    /// them. Anything that asked `win().workspace` alone was answering about
-    /// the folder this window happened to be opened on and ignoring the ones
-    /// the user put beside it: a search that skipped them, a find that could
-    /// not see them, a server rooted in the wrong project.
-    ///
-    /// In sidebar order, which is the order the user put them in, and the
-    /// workspace last when it is not among them — it is the fallback, not the
-    /// first answer.
+    /// **This is the answer to "which folder", everywhere** — a search with
+    /// nothing named, a find, where a new file goes, which server a file
+    /// talks to. There is no folder above them: a window is a place you are
+    /// working, and what it is working in is what it is showing.
     pub fn folders(&self) -> Vec<PathBuf> {
-        let mut folders = self.tree().roots().to_vec();
-        if let Some(workspace) = self.win().workspace.clone()
-            && !folders.contains(&workspace)
-        {
-            folders.push(workspace);
-        }
-        folders
+        self.tree().roots().to_vec()
     }
 
-    pub fn workspace_containing(&self, path: &Path) -> Option<PathBuf> {
+    pub fn folder_containing(&self, path: &Path) -> Option<PathBuf> {
         self.windows
             .iter()
-            // Every folder a window is *showing*, not only the one it was
-            // opened on. A second folder in the sidebar is a second project
-            // being worked in — the language server for a file under it
-            // belongs there, and rooting it at the window's own workspace
-            // instead put a `pota` file's server in this editor's `md` folder,
-            // where it could answer nothing about anything.
-            .flat_map(|win| win.workspace.iter().chain(win.tree.roots()))
+            // Every folder every window is showing. A second folder in the
+            // sidebar is a second project being worked in — the language
+            // server for a file under it belongs there, and rooting it at
+            // whichever folder the window was opened on instead put a `pota`
+            // file's server in this editor's `md` folder, where it could
+            // answer nothing about anything.
+            .flat_map(|win| win.tree.roots())
             .filter(|root| path.starts_with(root))
             .max_by_key(|root| root.components().count())
             .cloned()
@@ -8890,10 +8933,18 @@ impl AppState {
     /// window whose project it was found in, and it must keep the server it
     /// has been talking to.
     fn sync_lsp_roots(&self, w: &Workers) {
-        let mut roots: Vec<Option<PathBuf>> = self
-            .windows
+        // The folders on show, which are also the only ones a server may be
+        // *run* in: a root worked out from a loose file's own folder is a
+        // guess at where a manifest might be, and never somewhere to run a
+        // formatter or a build script.
+        let mut on_show: Vec<PathBuf> =
+            self.windows.iter().flat_map(|win| win.tree.roots()).cloned().collect();
+        on_show.sort();
+        on_show.dedup();
+        let mut roots: Vec<Option<PathBuf>> = on_show
             .iter()
-            .map(|win| win.workspace.clone())
+            .cloned()
+            .map(Some)
             .chain(
                 self.docs
                     .values()
@@ -8903,7 +8954,7 @@ impl AppState {
             .collect();
         roots.sort();
         roots.dedup();
-        w.lsp.roots(roots);
+        w.lsp.roots(roots, on_show);
     }
 
     /// A window's project changed, so some open files are in a different one
@@ -8925,7 +8976,7 @@ impl AppState {
                 // window's project was focused at the time — so opening a
                 // folder in a second window quietly took the first window's
                 // files with it, and closing that window took their server.
-                let root = self.workspace_containing(&path)?;
+                let root = self.folder_containing(&path)?;
                 (Some(&root) != doc.lsp_root.as_ref())
                     .then_some((id, path, doc.language, doc.lsp_root.clone()))
             })
@@ -8951,7 +9002,22 @@ impl AppState {
         // Decided here and kept: every later message about this document goes
         // to the server it was announced to, so a `didChange` can never arrive
         // at a server that never heard of the file.
-        let root = self.root_for(&path);
+        //
+        // A file a server sent us to keeps that server. It already has the
+        // file — a definition in a dependency is in rust-analyzer's own VFS,
+        // and in gopls's module cache — so it can answer about it, while a
+        // root worked out from the path could only produce a second server
+        // that has never seen a manifest. Taken rather than read: the referral
+        // is for this announcement and no later one.
+        // Taken only when it is *this* file's. A jump's file is usually still
+        // being read when the referral is recorded, and anything else
+        // announced in between — a tab restored, a file the pointer opened —
+        // would otherwise consume it and leave the jump to guess.
+        let referred = match self.referred.as_ref().is_some_and(|(at, _)| *at == path) {
+            true => self.referred.take().map(|(_, root)| root),
+            false => None,
+        };
+        let root = referred.or_else(|| self.root_for(&path));
         let Some(document) = self.docs.get_mut(doc) else {
             return;
         };
@@ -9566,6 +9632,10 @@ impl AppState {
                         line: loc.line,
                         col: loc.character,
                         utf16: true,
+                        // The server that answered. Where it sent us may be a
+                        // dependency under no folder on the sidebar, and this
+                        // is the only thing that knows about that file.
+                        from: ask.asked.as_ref().and_then(|asked| asked.root.clone()),
                     },
                     w,
                 ),
@@ -9582,8 +9652,9 @@ impl AppState {
                     // not the window's own, which for a file in another folder
                     // in the sidebar shortened nothing at all.
                     let folders = self.folders();
+                    let from = ask.asked.as_ref().and_then(|asked| asked.root.clone());
                     self.win_mut().palette =
-                        Some(palette::Palette::locations(&locations, &folders));
+                        Some(palette::Palette::locations(&locations, &folders, from.as_deref()));
                 }
             },
             // The list of what this file declares, which is a list to pick from
@@ -10939,17 +11010,6 @@ impl AppState {
             }
             self.cut.sort();
         }
-        // Every window's project, not one: a folder renamed above two windows
-        // moves both, and a window rooted elsewhere is untouched.
-        for index in 0..self.windows.len() {
-            if let Some(moved) = self.windows[index]
-                .workspace
-                .clone()
-                .and_then(|p| moved_path(&p))
-            {
-                self.windows[index].workspace = Some(moved);
-            }
-        }
         // A file that moves is still that file, so where it was read from is
         // still where it was left: the remembered places move too, whether or
         // not anything under the moved path happens to be open — which is why
@@ -11878,10 +11938,10 @@ impl AppState {
 
     /// The folders a find-files shelf is looking through, as words.
     ///
-    /// Relative to the workspace, because that is what the user calls them:
+    /// Relative to the folder it is in, because that is what the user calls them:
     /// `src/ui` is where they are, and `/home/…/project/src/ui` is the same
     /// answer with the part they already know in front of it. A folder outside
-    /// the workspace has nothing to be relative to and is said in full.
+    /// every folder on show has nothing to be relative to and is said in full.
     fn files_scope(&self, files: &shelf::Files) -> String {
         let roots = self.folders();
         // Nothing was scoped, so it is looking through all of them — said the
@@ -11942,7 +12002,10 @@ impl AppState {
             return;
         }
         if roots.is_empty() {
-            self.set_status("open a folder first");
+            // The same as a search with nowhere to search: ask which folder
+            // and find in it, rather than saying no and leaving the user to
+            // work out what to do about it.
+            self.apply(Action::AskForFolder(Box::new(Action::RunShelf { view })), w);
             return;
         }
         // Compiled here rather than on the walk: a pattern that will not
@@ -14746,9 +14809,30 @@ fn resolve_motion(
 /// sidebar it is under, that root's own name when it *is* the root, and in full
 /// when it is under none of them.
 ///
-/// The root and not the workspace, because the roots are what is on screen: a
-/// window can show three folders side by side with no workspace at all, and
+/// The root, because the roots are what is on screen: a
+/// window can show three folders side by side, and
 /// `src/ui` is what the user calls the row they right-clicked in any of them.
+/// Whether a folder is one worth putting on the sidebar, or rooting a language
+/// server at.
+///
+/// `$HOME` and `/` are not. Neither is a folder anybody chose: a desktop
+/// entry, a file manager or a login shell launches us from one of them, and a
+/// file opened that way used to root the tree and every language server there.
+/// Showing `$HOME` lists everything the user owns, offers all of it to the next
+/// search, and hands rust-analyzer a "project" it will read through looking for
+/// a manifest that is not there.
+///
+/// Two string comparisons and no filesystem call: it is asked on the UI thread,
+/// once per launch and once per file opened under no folder.
+pub fn worth_showing(dir: &Path) -> bool {
+    // The environment's, not a crate's idea of it: `$HOME` is what the shell
+    // that launched us was in, which is the thing being refused.
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    dir.parent().is_some() && Some(dir) != home.as_deref()
+}
+
 fn short_root(root: &Path, roots: &[PathBuf]) -> String {
     let name = |path: &Path| {
         path.file_name()
@@ -18419,8 +18503,10 @@ mod tests {
     fn renaming_a_folder_carries_everything_under_it() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.win_mut().workspace = Some(PathBuf::from("/p"));
-        state.win_mut().tree.reset(PathBuf::from("/p"));
+        state.win_mut().tree.add_root(PathBuf::from("/p"), true);
+        state.win_mut().tree.add_root(PathBuf::from("/p"), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(PathBuf::from("/p").clone()));
         for dir in ["/p/src", "/p/src/deep"] {
             state.win_mut().tree.expand(&Place::new("/p", dir));
         }
@@ -18738,7 +18824,9 @@ mod tests {
         let windows: Vec<WindowId> = state.windows.iter().map(|win| win.id).collect();
         assert_eq!(windows.len(), 2);
         state.window = windows[1];
-        state.win_mut().tree.reset(dir.clone());
+        state.win_mut().tree.add_root(dir.clone(), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(dir.clone()));
         state.window = windows[0];
 
         // Something appears in it while the other window is in front.
@@ -18914,12 +19002,16 @@ mod tests {
         let mut state = AppState::default();
         let mine = std::env::temp_dir().join("te-win-one");
         let theirs = std::env::temp_dir().join("te-win-two");
-        state.win_mut().tree.reset(mine.clone());
+        state.win_mut().tree.add_root(mine.clone(), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(mine.clone()));
         state.sync_tree_watches(&w);
 
         state.apply(Action::NewWindow, &w);
         let second = state.window;
-        state.win_mut().tree.reset(theirs.clone());
+        state.win_mut().tree.add_root(theirs.clone(), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(theirs.clone()));
         state.sync_tree_watches(&w);
         let watched = |state: &AppState| state.watching[&WatchScope::Tree].0.clone();
         assert!(watched(&state).contains(&theirs));
@@ -21307,10 +21399,12 @@ mod tests {
         use crate::state::filetree::{DirListing, FsEntry};
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.win_mut().workspace = Some(PathBuf::from("/p"));
+        state.win_mut().tree.add_root(PathBuf::from("/p"), true);
         // The sidebar showing it, as `SetWorkspace` leaves it: a click is a
         // click on a row, and a row is under a root.
-        state.win_mut().tree.reset(PathBuf::from("/p"));
+        state.win_mut().tree.add_root(PathBuf::from("/p"), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(PathBuf::from("/p").clone()));
         assert_eq!(state.cwd(), Some(PathBuf::from("/p")));
 
         // A file in the editor: a dialog starts in the folder holding it.
@@ -21609,7 +21703,6 @@ mod tests {
         assert_eq!(state.windows().len(), 2);
         assert!(state.win_by(id).unwrap().tabs.is_empty());
         assert!(state.win_by(id).unwrap().tree.roots().is_empty());
-        assert!(state.win_by(id).unwrap().workspace.is_none());
 
         // Asking again raises the one that is up rather than opening a second.
         state.apply(Action::OpenSettings, &w);
@@ -23735,7 +23828,7 @@ mod tests {
         // A definition, a diagnostic, a symbol: somewhere in a file nobody
         // here holds yet, so the caret stays put until the read lands.
         state.apply(
-            Action::RevealLocation { path: path.clone(), line: 30, col: 0, utf16: false },
+            Action::RevealLocation { path: path.clone(), line: 30, col: 0, utf16: false, from: None },
             &w,
         );
         assert!(state.pending_goto.is_some(), "still on its way");
@@ -24416,11 +24509,11 @@ fn main() { pri
         // What the query would have carried: a popup keeps it, and a word in
         // the answer is chased from it.
         let asked = state.docs[doc].path.clone().map(|path| popup::Asked {
+            root: state.query_root(doc, &path),
             path,
             line: 0,
             character: 3,
             language: state.docs[doc].language,
-            root: None,
         });
         let request = state.next_ask;
         state.next_ask += 1;
@@ -25262,7 +25355,7 @@ fn main(el: DOMElement)
     fn finding_files_named_asks_on_the_shelf_and_answers_in_the_tab() {
         use crate::keymap::command::Command;
         let (mut state, w, tab) = with_a_file();
-        state.win_mut().workspace = Some(PathBuf::from("/p"));
+        state.win_mut().tree.add_root(PathBuf::from("/p"), true);
         let tabs = state.win().tabs.len();
 
         state.apply(Action::FindFilesNamed { scopes: Vec::new() }, &w);
@@ -25384,7 +25477,7 @@ fn main(el: DOMElement)
     #[test]
     fn a_second_search_is_a_second_tab() {
         let (mut state, w, _tab) = with_a_file();
-        state.win_mut().workspace = Some(PathBuf::from("/p"));
+        state.win_mut().tree.add_root(PathBuf::from("/p"), true);
         state.tree_mut().add_root(PathBuf::from("/p"), false);
 
         state.apply(Action::FindFilesNamed { scopes: vec![PathBuf::from("/p/src")] }, &w);
@@ -25458,7 +25551,7 @@ fn main(el: DOMElement)
     fn searching_from_the_tree_hands_the_keyboard_to_the_row() {
         use crate::state::window::Pane;
         let (mut state, w, _tab) = with_a_file();
-        state.win_mut().workspace = Some(PathBuf::from("/p"));
+        state.win_mut().tree.add_root(PathBuf::from("/p"), true);
         state.settings_mut().sidebar_visible = true;
         state.apply(Action::FocusPane(Pane::Sidebar), &w);
         assert!(state.tree_has_keyboard());
@@ -25481,7 +25574,7 @@ fn main(el: DOMElement)
     #[test]
     fn a_search_comes_back_as_the_question_it_was_asking() {
         let (mut state, w, _tab) = with_a_file();
-        state.win_mut().workspace = Some(PathBuf::from("/p"));
+        state.win_mut().tree.add_root(PathBuf::from("/p"), true);
         state.apply(Action::FindFilesNamed { scopes: Vec::new() }, &w);
         let view = state.active_tab_id().unwrap();
         state.apply(Action::SetShelfQuery { view, text: "shelf".into() }, &w);
@@ -25533,7 +25626,7 @@ fn main(el: DOMElement)
     #[test]
     fn a_pattern_that_will_not_compile_is_refused_before_anything_is_walked() {
         let (mut state, w, _tab) = with_a_file();
-        state.win_mut().workspace = Some(PathBuf::from("/p"));
+        state.win_mut().tree.add_root(PathBuf::from("/p"), true);
         state.apply(Action::FindFilesNamed { scopes: Vec::new() }, &w);
         let view = state.active_tab_id().unwrap();
         state.apply(Action::SetShelfMode { view, mode: shelf::Match::Regex }, &w);
@@ -26689,7 +26782,9 @@ fn main(el: DOMElement)
         let here = std::env::temp_dir().canonicalize().unwrap();
         let picked = here.join("what-the-user-was-doing.rs");
         let wanted = here.join("where-is-this.rs");
-        state.win_mut().tree.reset(here.clone());
+        state.win_mut().tree.add_root(here.clone(), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(here.clone()));
         state
             .win_mut()
             .tree
@@ -26724,7 +26819,9 @@ fn main(el: DOMElement)
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         let root = PathBuf::from("/p");
-        state.win_mut().tree.reset(root.clone());
+        state.win_mut().tree.add_root(root.clone(), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(root.clone()));
         state.tree_cache.listed(
             root.clone(),
             DirListing {
@@ -26813,7 +26910,9 @@ fn main(el: DOMElement)
         use crate::keymap::{Command, Keymap};
         let mut state = AppState::default();
         let root = PathBuf::from("/p");
-        state.win_mut().tree.reset(root.clone());
+        state.win_mut().tree.add_root(root.clone(), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(root.clone()));
         state
             .win_mut()
             .tree
@@ -26939,7 +27038,9 @@ fn main(el: DOMElement)
         use crate::keymap::Command;
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.win_mut().tree.reset(std::env::temp_dir());
+        state.win_mut().tree.add_root(std::env::temp_dir(), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(std::env::temp_dir().clone()));
         state.apply(Action::FocusPane(Pane::Sidebar), &w);
         assert!(state.tree_has_keyboard());
 
@@ -26984,7 +27085,9 @@ fn main(el: DOMElement)
         let mut state = AppState::default();
         let root = PathBuf::from("/p");
         let inside = PathBuf::from("/p/nested");
-        state.win_mut().tree.reset(root.clone());
+        state.win_mut().tree.add_root(root.clone(), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(root.clone()));
         state.win_mut().tree.add_root(inside.clone(), false);
         let deep = inside.join("a.rs");
 
@@ -27047,7 +27150,9 @@ fn main(el: DOMElement)
         use crate::state::filetree::{DirListing, FsEntry};
         let mut state = AppState::default();
         let root = PathBuf::from("/p");
-        state.win_mut().tree.reset(root.clone());
+        state.win_mut().tree.add_root(root.clone(), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(root.clone()));
         state.tree_cache.listed(
             root.clone(),
             DirListing {
@@ -27210,40 +27315,44 @@ fn main(el: DOMElement)
         assert_eq!(state.settings().tab_width, 8);
     }
 
-    /// Two windows are two projects. Opening a folder in one leaves the other
-    /// where it was working — its tree, its searches and its language servers
-    /// — and each file talks to the server rooted at the project it is in,
-    /// whichever window happens to be showing it.
+    /// Two windows are two places you are working. Opening a folder in one
+    /// leaves the other showing what it was showing — its tree, its searches
+    /// and its language servers — and each file talks to the server rooted at
+    /// the folder that holds it, whichever window happens to be showing it.
     #[test]
-    fn each_window_works_in_its_own_project() {
+    fn each_window_works_in_its_own_folders() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         let first = state.win().id;
-        state.win_mut().workspace = Some(PathBuf::from("/a"));
+        state.win_mut().tree.add_root(PathBuf::from("/a"), true);
 
         state.apply(Action::NewWindow, &w);
         let second = state.win().id;
         assert_eq!(
-            state.win().workspace,
-            Some(PathBuf::from("/a")),
-            "a new window opens on the project the one it came from was in"
+            state.folders(),
+            vec![PathBuf::from("/a")],
+            "a new window comes up showing what the one it came from shows"
         );
-        state.win_mut().workspace = Some(PathBuf::from("/b"));
+        state.win_mut().tree.add_root(PathBuf::from("/b"), true);
         assert_eq!(
-            state.win_by(first).unwrap().workspace,
-            Some(PathBuf::from("/a")),
-            "and the window it came from stays where it was working"
+            state.win_by(first).unwrap().tree.roots(),
+            [PathBuf::from("/a")],
+            "and the window it came from is untouched"
         );
 
-        // A file is filed under the project that holds it, not under the
-        // window that is in front.
+        // A file is filed under the folder that holds it, not under the window
+        // that is in front.
         assert_eq!(state.root_for(Path::new("/a/src/x.rs")), Some(PathBuf::from("/a")));
         assert_eq!(state.root_for(Path::new("/b/src/x.rs")), Some(PathBuf::from("/b")));
-        // Under neither: the project of the window in front.
-        assert_eq!(state.root_for(Path::new("/elsewhere/x.rs")), Some(PathBuf::from("/b")));
+        // Under neither: its own folder, and never the window in front — that
+        // guess is what rooted a server at whatever was open at the time.
+        assert_eq!(
+            state.root_for(Path::new("/elsewhere/x.rs")),
+            Some(PathBuf::from("/elsewhere"))
+        );
         // And the innermost of two that both hold it — a folder opened inside
         // another one is its own project.
-        state.win_mut().workspace = Some(PathBuf::from("/a/inner"));
+        state.win_mut().tree.add_root(PathBuf::from("/a/inner"), true);
         assert_eq!(
             state.root_for(Path::new("/a/inner/x.rs")),
             Some(PathBuf::from("/a/inner"))
@@ -27265,33 +27374,36 @@ fn main(el: DOMElement)
             "looking at it from the other window does not move it"
         );
 
-        // And a session carries a project per window.
+        // And a session carries the folders per window, which is the whole of
+        // what a window was working in.
         let session = state.session();
-        assert_eq!(session.workspace, Some(PathBuf::from("/a")));
-        assert_eq!(session.windows[0].workspace, Some(PathBuf::from("/a/inner")));
+        assert_eq!(session.tree_roots, vec![PathBuf::from("/a")]);
+        assert_eq!(
+            session.windows[0].tree_roots,
+            vec![PathBuf::from("/a/inner"), PathBuf::from("/b"), PathBuf::from("/a")]
+        );
     }
 
-    /// "Which folder" has one answer and it is the sidebar's, not the one the
-    /// window was opened on. A search, a find, a new file and a shortened path
-    /// all ask it, and every one of them used to answer with the workspace
-    /// alone — skipping folders that were on the screen the whole time.
+    /// "Which folder" has one answer and it is the sidebar's. A search, a
+    /// find, a new file and a shortened path all ask it, and every one of them
+    /// used to answer with the one folder the window was opened on — skipping
+    /// folders that were on the screen the whole time.
     #[test]
     fn every_folder_on_show_is_a_folder_being_worked_in() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         assert!(state.folders().is_empty(), "nothing open, nothing to search");
 
-        state.win_mut().workspace = Some(PathBuf::from("/p"));
-        state.win_mut().tree.add_root(PathBuf::from("/q"), false);
-        // Sidebar order first, the window's own folder last: it is the
-        // fallback, not the first answer.
+        state.win_mut().tree.add_root(PathBuf::from("/p"), false);
+        state.win_mut().tree.add_root(PathBuf::from("/q"), true);
+        // Sidebar order, which is the order the user put them in, and the one
+        // asked for last is at the top.
         assert_eq!(
             state.folders(),
             vec![PathBuf::from("/q"), PathBuf::from("/p")]
         );
-        // And it is one of them rather than a thing above them: a workspace
-        // that is also a root is not listed twice.
-        state.win_mut().tree.add_root(PathBuf::from("/p"), false);
+        // A folder already on show is not added twice, and does not move.
+        state.win_mut().tree.add_root(PathBuf::from("/p"), true);
         assert_eq!(
             state.folders(),
             vec![PathBuf::from("/q"), PathBuf::from("/p")]
@@ -27322,32 +27434,34 @@ fn main(el: DOMElement)
     fn a_folder_on_show_is_the_project_of_the_files_under_it() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        state.win_mut().workspace = Some(PathBuf::from("/editor/md"));
+        state.win_mut().tree.add_root(PathBuf::from("/editor/md"), true);
         let path = PathBuf::from("/pota/src/lib/reactive.js");
         let doc = state
             .docs
             .insert(Document::new(Some(path.clone()), Rope::from_str("let a = 1\n")));
         state.open_doc_tab(doc);
         state.notify_lsp_open(doc, &w);
-        // Inside no folder on show, so the window's own project is the guess —
-        // which is all `root_for` has to go on.
-        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/editor/md")));
+        // Inside no folder on show, so its own folder — never `/editor/md`,
+        // which is a folder somebody else is working in and is exactly where a
+        // `pota` file's server used to end up.
+        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/pota/src/lib")));
 
         // Now the folder is on the screen. The file is inside it, so that is
         // its project, and the deeper of two nested roots wins.
         state.win_mut().tree.add_root(PathBuf::from("/pota"), false);
         state.win_mut().tree.add_root(PathBuf::from("/pota/src"), false);
         assert_eq!(
-            state.workspace_containing(&path),
+            state.folder_containing(&path),
             Some(PathBuf::from("/pota/src"))
         );
         state.resync_lsp_roots(&w);
         assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/pota/src")));
 
-        // And a file under none of them still falls back to the window's.
+        // A file under none of them is inside none of them, and is rooted at
+        // its own folder rather than at anybody else's.
         let loose = PathBuf::from("/elsewhere/x.js");
-        assert_eq!(state.workspace_containing(&loose), None);
-        assert_eq!(state.root_for(&loose), Some(PathBuf::from("/editor/md")));
+        assert_eq!(state.folder_containing(&loose), None);
+        assert_eq!(state.root_for(&loose), Some(PathBuf::from("/elsewhere")));
     }
 
     /// A second window comes and goes; the file in the first one keeps talking
@@ -27363,23 +27477,25 @@ fn main(el: DOMElement)
     fn a_file_in_no_project_keeps_its_server_when_a_window_comes_and_goes() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        // A window with no folder open: a file was opened on its own.
+        // A window with no folder open: a file was opened on its own, so its
+        // root is its own folder and nobody else's.
         let path = PathBuf::from("/x/a.js");
         let doc = state
             .docs
             .insert(Document::new(Some(path.clone()), Rope::from_str("let a = 1\n")));
         state.open_doc_tab(doc);
         state.notify_lsp_open(doc, &w);
-        assert_eq!(state.docs[doc].lsp_root, None);
-        assert_eq!(state.query_root(doc, &path), None);
+        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/x")));
+        assert_eq!(state.query_root(doc, &path), Some(PathBuf::from("/x")));
 
         // A second window, working in a project of its own.
         state.apply(Action::NewWindow, &w);
         let second = state.win().id;
-        state.win_mut().workspace = Some(PathBuf::from("/y"));
+        state.win_mut().tree.add_root(PathBuf::from("/y"), true);
         state.resync_lsp_roots(&w);
         assert_eq!(
-            state.docs[doc].lsp_root, None,
+            state.docs[doc].lsp_root,
+            Some(PathBuf::from("/x")),
             "another window's project is not this file's"
         );
 
@@ -27388,7 +27504,7 @@ fn main(el: DOMElement)
         assert!(state.docs[doc].lsp_open, "the file is still announced");
         assert_eq!(
             state.query_root(doc, &path),
-            None,
+            Some(PathBuf::from("/x")),
             "the question goes to the server that has the file"
         );
 
@@ -27400,17 +27516,189 @@ fn main(el: DOMElement)
             .insert(Document::new(Some(inside.clone()), Rope::from_str("let b = 2\n")));
         state.open_doc_tab(other);
         state.notify_lsp_open(other, &w);
-        state.win_mut().workspace = Some(PathBuf::from("/z"));
+        state.win_mut().tree.add_root(PathBuf::from("/z"), true);
         state.resync_lsp_roots(&w);
         assert_eq!(state.docs[other].lsp_root, Some(PathBuf::from("/z")));
-        assert_eq!(state.docs[doc].lsp_root, None, "and the one outside it stays put");
+        assert_eq!(
+            state.docs[doc].lsp_root,
+            Some(PathBuf::from("/x")),
+            "and the one outside it stays put"
+        );
 
         // A document announced under a project that has since been closed is
         // still asked of that server: it is the one holding the file. What the
         // windows would say about the path now is not the question.
         state.docs[doc].lsp_root = Some(PathBuf::from("/gone"));
-        assert_eq!(state.root_for(&path), Some(PathBuf::from("/z")));
+        assert_eq!(state.root_for(&path), Some(PathBuf::from("/x")));
         assert_eq!(state.query_root(doc, &path), Some(PathBuf::from("/gone")));
+    }
+
+    /// A folder arriving is a folder arriving *beside* what is there. Every
+    /// route one comes by — dropped on the window, opened from a file manager,
+    /// handed over by another process, picked out of the dialog, named on the
+    /// command line — adds, and none of them takes the sidebar away.
+    ///
+    /// This is what `SetWorkspace` used to do to every one of them: it called
+    /// `FileTree::reset`, so dropping a folder on the window silently closed
+    /// the ones the user had assembled.
+    #[test]
+    fn a_folder_arriving_is_added_and_never_replaces_what_is_there() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::AddTreeRoot(PathBuf::from("/a")), &w);
+        state.apply(Action::AddTreeRoot(PathBuf::from("/b")), &w);
+        assert_eq!(state.folders(), vec![PathBuf::from("/b"), PathBuf::from("/a")]);
+
+        // A directory arriving through `open_path` — a drop, a file manager,
+        // another process — is a root, not a reset. A real one, because
+        // `open_path` asks the disk whether it is a folder.
+        let dropped = std::env::temp_dir().join("text-editor-test-dropped");
+        std::fs::create_dir_all(&dropped).unwrap();
+        let dropped = dropped.canonicalize().unwrap();
+        state.apply(Action::OpenPath(dropped.clone()), &w);
+        assert_eq!(
+            state.folders(),
+            vec![dropped, PathBuf::from("/b"), PathBuf::from("/a")],
+            "the folder dropped is on top and the others are still there"
+        );
+    }
+
+    /// `Open Folder` is the one thing that resets, and it is only ever asked
+    /// for by name: close what is on the sidebar and work on this instead.
+    /// It is reset *and add* — the adding is the same `AddTreeRoot` every
+    /// other route uses, so there is no second way to put a folder up.
+    #[test]
+    fn open_folder_closes_what_is_there_and_shows_the_one_asked_for() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::AddTreeRoot(PathBuf::from("/a")), &w);
+        state.apply(Action::AddTreeRoot(PathBuf::from("/b")), &w);
+        // A file open in one of them, to show what is *not* closed with it.
+        let doc = state.docs.insert(Document::new(
+            Some(PathBuf::from("/a/x.rs")),
+            Rope::from_str("fn main() {}\n"),
+        ));
+        state.open_doc_tab(doc);
+        let tabs = state.win().tabs.len();
+
+        state.apply(Action::OpenFolder(PathBuf::from("/c")), &w);
+        assert_eq!(
+            state.folders(),
+            vec![PathBuf::from("/c")],
+            "the folder asked for, and nothing else"
+        );
+        assert_eq!(state.win().tabs.len(), tabs, "closing a folder closes no file");
+    }
+
+    /// A file a language server sent us to keeps that server. A definition in
+    /// a dependency — the cargo registry, Go's module cache — is under no
+    /// folder on the sidebar, and the server that named it is the one that has
+    /// it in its VFS. Announcing it to a root worked out from its own path
+    /// instead starts a second server that has never seen a manifest, and one
+    /// of those per dependency looked into.
+    #[test]
+    fn a_file_a_server_sent_us_to_keeps_that_server() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.apply(Action::AddTreeRoot(PathBuf::from("/project")), &w);
+        let dep = PathBuf::from("/home/me/.cargo/registry/src/serde-1.0.219/src/lib.rs");
+        let doc = state
+            .docs
+            .insert(Document::new(Some(dep.clone()), Rope::from_str("pub fn de() {}\n")));
+        state.open_doc_tab(doc);
+
+        // What the path alone would say: its own folder, which has no
+        // manifest above it and is nobody's project.
+        assert_eq!(
+            state.root_for(&dep),
+            Some(PathBuf::from("/home/me/.cargo/registry/src/serde-1.0.219/src"))
+        );
+
+        // What the jump says: the server that sent us there.
+        state.referred = Some((dep.clone(), PathBuf::from("/project")));
+        state.notify_lsp_open(doc, &w);
+        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/project")));
+        assert!(state.referred.is_none(), "the referral was for this announcement");
+
+        // And a file reached by anything else is not affected by it: a search
+        // hit or a place come back to is a path on the disk, nothing more.
+        let other = PathBuf::from("/elsewhere/y.rs");
+        let doc = state
+            .docs
+            .insert(Document::new(Some(other.clone()), Rope::from_str("fn y() {}\n")));
+        state.open_doc_tab(doc);
+        state.notify_lsp_open(doc, &w);
+        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/elsewhere")));
+    }
+
+    /// A loose file is rooted at its own folder — but never at `$HOME`, never
+    /// at `/`, and never at a folder *above* one the sidebar is showing. Each
+    /// of those is a "project" a language server would read through looking
+    /// for a manifest that is not there, which is the home-folder scenario
+    /// this whole change is about.
+    #[test]
+    fn a_root_is_never_guessed_to_be_somewhere_nobody_chose() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/root".into()));
+
+        // Straight under home: no root at all rather than home itself.
+        assert_eq!(state.root_for(&home.join("notes.rs")), None);
+        // And the root of the disk, for the same reason.
+        assert_eq!(state.root_for(Path::new("/passwd.rs")), None);
+        assert!(!worth_showing(&home));
+        assert!(!worth_showing(Path::new("/")));
+        assert!(worth_showing(&home.join("code")));
+
+        // A folder above one on show is where somebody keeps their projects,
+        // not the project of a file sitting in it.
+        state.apply(Action::AddTreeRoot(PathBuf::from("/work/editor")), &w);
+        assert_eq!(state.root_for(Path::new("/work/loose.rs")), None);
+        // The folder itself still answers for what is inside it.
+        assert_eq!(
+            state.root_for(Path::new("/work/editor/src/main.rs")),
+            Some(PathBuf::from("/work/editor"))
+        );
+    }
+
+    /// Nowhere to search is a question, not a refusal: the folder picker goes
+    /// up, and the search runs once a folder lands. The held action travels
+    /// with the dialog, so a cancelled pick leaves nothing behind to fire.
+    #[test]
+    fn a_search_with_no_folder_asks_which_folder() {
+        let (w, rx) = Workers::new();
+        let mut state = AppState::default();
+        assert!(state.folders().is_empty());
+        state.search.query = "needle".into();
+        state.apply(Action::RunSearch, &w);
+        assert!(
+            !state.win().status.contains("open a folder"),
+            "the status line is not where an answer to this lives"
+        );
+        // Nothing was searched, and nothing was queued at the fs worker: the
+        // question is out with the dialog.
+        assert!(!state.search.running);
+        drop(rx);
+    }
+
+    /// Where a save goes when nothing else says: the folder right-clicked,
+    /// then where the last dialog was, then the top of the sidebar, then a
+    /// folder of ours that survives a reboot.
+    #[test]
+    fn a_save_with_nowhere_to_go_lands_in_our_own_folder() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        // Nothing open at all.
+        assert_eq!(state.cwd(), crate::user::scratch_dir());
+
+        // A folder on show answers before ours does.
+        state.apply(Action::AddTreeRoot(PathBuf::from("/p")), &w);
+        assert_eq!(state.cwd(), Some(PathBuf::from("/p")));
+
+        // And where the last dialog was answers before that: it is where the
+        // user last put something.
+        state.win_mut().last_dir = Some(PathBuf::from("/p/src"));
+        assert_eq!(state.cwd(), Some(PathBuf::from("/p/src")));
     }
 
     /// A tab dragged out of its window goes to the window it was dropped on —
@@ -27532,7 +27820,9 @@ fn main(el: DOMElement)
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
         let first = state.win().id;
-        state.win_mut().tree.reset(dir.clone());
+        state.win_mut().tree.add_root(dir.clone(), true);
+
+        state.win_mut().tree.expand(&crate::state::filetree::Place::root(dir.clone()));
         state.apply(Action::NewWindow, &w);
         let second = state.win().id;
         state.apply(Action::FocusWindow(first), &w);

@@ -231,6 +231,10 @@ pub enum Value {
         character: usize,
         end_line: usize,
         end_character: usize,
+        /// The root of the server that named this place, where one did. A
+        /// definition can be in a dependency under no folder on the sidebar,
+        /// and that server is the only thing that knows about the file.
+        from: Option<std::path::PathBuf>,
     },
 }
 
@@ -256,12 +260,14 @@ impl Row {
                 character,
                 end_line,
                 end_character,
+                from,
             } => Action::GotoSymbol {
                 path: path.clone(),
                 line: *line,
                 character: *character,
                 end_line: *end_line,
                 end_character: *end_character,
+                from: from.clone(),
             },
         }
     }
@@ -563,6 +569,10 @@ impl Palette {
                         character: symbol.character,
                         end_line: symbol.end_line,
                         end_character: symbol.end_character,
+                        // A symbol is in the file the list was asked about,
+                        // which is open and already announced to a server:
+                        // there is nothing here to inherit.
+                        from: None,
                     },
                     symbol: Some(symbol.kind),
                     depth: symbol.depth,
@@ -587,6 +597,7 @@ impl Palette {
     pub fn locations(
         locations: &[crate::workers::lsp::Loc],
         folders: &[std::path::PathBuf],
+        from: Option<&std::path::Path>,
     ) -> Palette {
         let rows: Vec<Row> = locations
             .iter()
@@ -605,6 +616,7 @@ impl Palette {
                         character: loc.character,
                         end_line: loc.line,
                         end_character: loc.character,
+                        from: from.map(|root| root.to_path_buf()),
                     },
                 )
             })

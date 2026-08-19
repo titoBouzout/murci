@@ -136,6 +136,10 @@ impl Panel for SearchPanel {
                             // A search hit is counted in characters, the way
                             // the rope counts.
                             utf16: false,
+                            // A hit in a file is a place on the disk, not a
+                            // place a server named: the file belongs to
+                            // whatever folder holds it.
+                            from: None,
                         });
                     }
                 }

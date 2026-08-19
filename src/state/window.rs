@@ -101,12 +101,6 @@ pub struct Window {
     /// anything. What the disk said is *not* here — that is one shared cache
     /// and one shared set of watches, in `AppState.tree_cache`.
     pub tree: FileTree,
-    /// The project this window is working in: what its file tree was rooted at,
-    /// what a search with no folder named searches, and which language server
-    /// its files talk to. Per window, because two windows are two places you
-    /// are working — one of them opening a folder must not re-root the other
-    /// one's servers under it.
-    pub workspace: Option<std::path::PathBuf>,
     pub status: String,
     /// Whether this window has been asked to fill the screen. Ours to
     /// remember, because the window manager will not be asked twice for the
@@ -242,7 +236,6 @@ impl Window {
             active_tab: None,
             popups: Vec::new(),
             tree: FileTree::default(),
-            workspace: None,
             status: String::new(),
             fullscreen: false,
             pending_active: None,
