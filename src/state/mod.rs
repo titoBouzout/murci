@@ -2027,6 +2027,11 @@ impl AppState {
                     return;
                 }
                 self.set_status(format!("closed {}", path.display()));
+                // A project that is no longer on show: the files still open
+                // under it belong to whatever contains them now, which may be
+                // a folder above it or the window's own workspace. The server
+                // rooted here goes with the last file that leaves it.
+                self.resync_lsp_roots(w);
                 // Still under a root that stays — here or in another window?
                 // Then nothing left the screen and its listings and watches are
                 // as live as they were.
@@ -5475,6 +5480,12 @@ impl AppState {
                     .ask_for(crate::state::filetree::Ask::Show, path.clone());
             }
         }
+        // A folder arriving is a project arriving: the files already open
+        // under it belong to it now rather than to whatever contained them
+        // before, which for a file under no folder at all was the window's own
+        // workspace. Each of those is closed on the server it was announced to
+        // and announced again on the one that owns it.
+        self.resync_lsp_roots(w);
         // A root's own row, which is the one place a root and a path are the
         // same thing. The row is not selected: a folder arriving in the sidebar
         // is not a gesture at a row, and taking the selection for it would
@@ -8829,7 +8840,13 @@ impl AppState {
     pub fn workspace_containing(&self, path: &Path) -> Option<PathBuf> {
         self.windows
             .iter()
-            .filter_map(|win| win.workspace.as_ref())
+            // Every folder a window is *showing*, not only the one it was
+            // opened on. A second folder in the sidebar is a second project
+            // being worked in — the language server for a file under it
+            // belongs there, and rooting it at the window's own workspace
+            // instead put a `pota` file's server in this editor's `md` folder,
+            // where it could answer nothing about anything.
+            .flat_map(|win| win.workspace.iter().chain(win.tree.roots()))
             .filter(|root| path.starts_with(root))
             .max_by_key(|root| root.components().count())
             .cloned()
@@ -27212,6 +27229,42 @@ fn main(el: DOMElement)
         let session = state.session();
         assert_eq!(session.workspace, Some(PathBuf::from("/a")));
         assert_eq!(session.windows[0].workspace, Some(PathBuf::from("/a/inner")));
+    }
+
+    /// A folder in the sidebar is a project, not decoration. A file under it
+    /// belongs to it — not to the folder this window happens to have been
+    /// opened on, which is where a `pota` file's server ended up rooted in
+    /// this editor's own `md/`, answering nothing about anything.
+    #[test]
+    fn a_folder_on_show_is_the_project_of_the_files_under_it() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        state.win_mut().workspace = Some(PathBuf::from("/editor/md"));
+        let path = PathBuf::from("/pota/src/lib/reactive.js");
+        let doc = state
+            .docs
+            .insert(Document::new(Some(path.clone()), Rope::from_str("let a = 1\n")));
+        state.open_doc_tab(doc);
+        state.notify_lsp_open(doc, &w);
+        // Inside no folder on show, so the window's own project is the guess —
+        // which is all `root_for` has to go on.
+        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/editor/md")));
+
+        // Now the folder is on the screen. The file is inside it, so that is
+        // its project, and the deeper of two nested roots wins.
+        state.win_mut().tree.add_root(PathBuf::from("/pota"), false);
+        state.win_mut().tree.add_root(PathBuf::from("/pota/src"), false);
+        assert_eq!(
+            state.workspace_containing(&path),
+            Some(PathBuf::from("/pota/src"))
+        );
+        state.resync_lsp_roots(&w);
+        assert_eq!(state.docs[doc].lsp_root, Some(PathBuf::from("/pota/src")));
+
+        // And a file under none of them still falls back to the window's.
+        let loose = PathBuf::from("/elsewhere/x.js");
+        assert_eq!(state.workspace_containing(&loose), None);
+        assert_eq!(state.root_for(&loose), Some(PathBuf::from("/editor/md")));
     }
 
     /// A second window comes and goes; the file in the first one keeps talking
