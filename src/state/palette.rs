@@ -574,20 +574,28 @@ impl Palette {
     }
 
     /// The places a server answered with, one row each: the file it is in and
-    /// the line and column in it, shortened against the folder being worked in
-    /// so the part that differs is at the front where the query reaches it.
+    /// the line and column in it, shortened against the folder it is in so the
+    /// part that differs is at the front where the query reaches it.
+    ///
+    /// `folders` is every folder on show, and the deepest one holding a file
+    /// is what that file is shortened against — an answer in a second folder
+    /// in the sidebar is as much "in a folder" as one in the first, and
+    /// shortening every row against one of them left the others full length.
     ///
     /// Cost is one pass over one answer, once, when it arrives — never a walk
     /// of the project, whatever the server had to read to find them.
     pub fn locations(
         locations: &[crate::workers::lsp::Loc],
-        root: Option<&std::path::Path>,
+        folders: &[std::path::PathBuf],
     ) -> Palette {
         let rows: Vec<Row> = locations
             .iter()
             .map(|loc| {
-                let shown = root
-                    .and_then(|r| loc.path.strip_prefix(r).ok())
+                let shown = folders
+                    .iter()
+                    .filter(|root| loc.path.starts_with(root))
+                    .max_by_key(|root| root.components().count())
+                    .and_then(|root| loc.path.strip_prefix(root).ok())
                     .unwrap_or(loc.path.as_path());
                 Row::plain(
                     format!("{}:{}", shown.display(), loc.line + 1),

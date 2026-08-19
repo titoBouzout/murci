@@ -1816,7 +1816,7 @@ impl AppState {
                     }
                     // A server's answer too, and opened by it for the same
                     // reason: there is nothing to list until one arrives.
-                    palette::Kind::Locations => palette::Palette::locations(&[], None),
+                    palette::Kind::Locations => palette::Palette::locations(&[], &[]),
                     // The git kinds are the middle of an operation rather than
                     // a question anyone opens: `git_run` puts the field up with
                     // what it is waiting for, and the branch list is a worker's
@@ -3532,35 +3532,39 @@ impl AppState {
                 self.settings_mut().sidebar_visible = true;
             }
             Action::RunSearch => {
-                match self.search_root() {
-                    Some(root) => {
+                let roots = self.search_roots();
+                match roots.is_empty() {
+                    false => {
                         self.search.generation += 1;
                         self.search.results.clear();
                         self.search.truncated = false;
                         self.search.running = true;
                         w.fs.search(
-                            root,
+                            roots,
                             self.search.query.clone(),
                             self.search.case_sensitive,
                             self.search.generation,
                         );
                     }
-                    None => self.set_status("open a folder first"),
+                    true => self.set_status("open a folder first"),
                 }
             }
-            Action::ReplaceAll => match self.search_root() {
-                Some(root) if !self.search.query.is_empty() => {
+            Action::ReplaceAll => {
+                let roots = self.search_roots();
+                if roots.is_empty() {
+                    self.set_status("open a folder first");
+                } else if self.search.query.is_empty() {
+                    self.set_status("nothing to replace");
+                } else {
                     w.fs.replace(
-                        root,
+                        roots,
                         self.search.query.clone(),
                         self.search.replacement.clone(),
                         self.search.case_sensitive,
                     );
                     self.set_status("replacing…");
                 }
-                Some(_) => self.set_status("nothing to replace"),
-                None => self.set_status("open a folder first"),
-            },
+            }
 
             Action::FindFilesNamed { scopes } => self.find_files_named(scopes, w),
             Action::SetShelfQuery { view, text } => {
@@ -5111,13 +5115,20 @@ impl AppState {
         self.win()
             .last_dir
             .clone()
-            .or_else(|| self.win().workspace.clone())
+            .or_else(|| self.folders().into_iter().next())
     }
 
-    /// Where a search runs: the folder that was right-clicked, else the
-    /// workspace.
-    fn search_root(&self) -> Option<PathBuf> {
-        self.search.scope.clone().or_else(|| self.win().workspace.clone())
+    /// Where a search runs: the folder that was right-clicked, else every
+    /// folder on show.
+    ///
+    /// Not the workspace alone. A folder added to the sidebar is a folder
+    /// being worked in, and a search that quietly skipped it answered "no
+    /// matches" about files the user was looking at.
+    pub fn search_roots(&self) -> Vec<PathBuf> {
+        match self.search.scope.clone() {
+            Some(scope) => vec![scope],
+            None => self.folders(),
+        }
     }
 
     /// What the keyboard's modifiers were when this pass's input was read.
@@ -5145,11 +5156,9 @@ impl AppState {
     /// decided by what you are pasting into, and a preference asks that
     /// question in a settings file days before the moment it is answered.
     pub fn relative_path(&self, path: &Path) -> PathBuf {
-        let root = self
-            .tree()
-            .roots()
+        let folders = self.folders();
+        let root = folders
             .iter()
-            .chain(self.win().workspace.iter())
             .filter(|root| path.starts_with(root))
             .max_by_key(|root| root.components().count());
         let below = match root.and_then(|root| path.strip_prefix(root).ok()) {
@@ -7779,10 +7788,9 @@ impl AppState {
                 .and_then(|d| d.git.as_deref())
                 .map(|run| run.root.clone()),
         );
-        for root in self.tree().roots().to_vec() {
+        for root in self.folders() {
             base(Some(root));
         }
-        base(self.win().workspace.clone());
         base(std::env::current_dir().ok());
         bases
     }
@@ -8837,6 +8845,31 @@ impl AppState {
     /// this instead.
     ///
     /// [`root_for`]: Self::root_for
+    /// Every folder this window is working in: the sidebar's roots, and the
+    /// one it was opened on where that is not one of them.
+    ///
+    /// **This is the answer to "which folder", everywhere.** A window has a
+    /// `workspace` because something has to be rooted when a folder is opened
+    /// into it, and because a search or a walk needs somewhere to start — but
+    /// it is one of the folders on show, not a different kind of thing above
+    /// them. Anything that asked `win().workspace` alone was answering about
+    /// the folder this window happened to be opened on and ignoring the ones
+    /// the user put beside it: a search that skipped them, a find that could
+    /// not see them, a server rooted in the wrong project.
+    ///
+    /// In sidebar order, which is the order the user put them in, and the
+    /// workspace last when it is not among them — it is the fallback, not the
+    /// first answer.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        let mut folders = self.tree().roots().to_vec();
+        if let Some(workspace) = self.win().workspace.clone()
+            && !folders.contains(&workspace)
+        {
+            folders.push(workspace);
+        }
+        folders
+    }
+
     pub fn workspace_containing(&self, path: &Path) -> Option<PathBuf> {
         self.windows
             .iter()
@@ -9544,9 +9577,13 @@ impl AppState {
                 // widget listing them would be a second way to read one kind
                 // of answer, with the query missing from it.
                 _ => {
-                    let root = self.win().workspace.clone();
+                    // Shortened against the folder each one is actually in,
+                    // which is the deepest of the ones on show that holds it —
+                    // not the window's own, which for a file in another folder
+                    // in the sidebar shortened nothing at all.
+                    let folders = self.folders();
                     self.win_mut().palette =
-                        Some(palette::Palette::locations(&locations, root.as_deref()));
+                        Some(palette::Palette::locations(&locations, &folders));
                 }
             },
             // The list of what this file declares, which is a list to pick from
@@ -11846,15 +11883,18 @@ impl AppState {
     /// answer with the part they already know in front of it. A folder outside
     /// the workspace has nothing to be relative to and is said in full.
     fn files_scope(&self, files: &shelf::Files) -> String {
-        // The folders the sidebar is showing, plus the workspace — which is
-        // normally the first of them, but is a root the user can close.
-        let mut roots = self.tree().roots().to_vec();
-        roots.extend(self.win().workspace.clone().filter(|w| !roots.contains(w)));
+        let roots = self.folders();
+        // Nothing was scoped, so it is looking through all of them — said the
+        // same way the scoped case is, since that is what it is doing.
         if files.roots.is_empty() {
-            return match &self.win().workspace {
-                Some(workspace) => short_root(workspace, &roots),
-                None => "no folder open".to_string(),
-            };
+            if roots.is_empty() {
+                return "no folder open".to_string();
+            }
+            return roots
+                .iter()
+                .map(|root| short_root(root, &roots))
+                .collect::<Vec<_>>()
+                .join(", ");
         }
         files
             .roots
@@ -11895,7 +11935,7 @@ impl AppState {
         let query = shelf.query().to_string();
         let mut roots = files.roots.clone();
         if roots.is_empty() {
-            roots.extend(self.win().workspace.clone());
+            roots.extend(self.folders());
         }
         if query.is_empty() {
             self.set_status("type what the file is called");
@@ -27229,6 +27269,49 @@ fn main(el: DOMElement)
         let session = state.session();
         assert_eq!(session.workspace, Some(PathBuf::from("/a")));
         assert_eq!(session.windows[0].workspace, Some(PathBuf::from("/a/inner")));
+    }
+
+    /// "Which folder" has one answer and it is the sidebar's, not the one the
+    /// window was opened on. A search, a find, a new file and a shortened path
+    /// all ask it, and every one of them used to answer with the workspace
+    /// alone — skipping folders that were on the screen the whole time.
+    #[test]
+    fn every_folder_on_show_is_a_folder_being_worked_in() {
+        let (w, _rx) = Workers::new();
+        let mut state = AppState::default();
+        assert!(state.folders().is_empty(), "nothing open, nothing to search");
+
+        state.win_mut().workspace = Some(PathBuf::from("/p"));
+        state.win_mut().tree.add_root(PathBuf::from("/q"), false);
+        // Sidebar order first, the window's own folder last: it is the
+        // fallback, not the first answer.
+        assert_eq!(
+            state.folders(),
+            vec![PathBuf::from("/q"), PathBuf::from("/p")]
+        );
+        // And it is one of them rather than a thing above them: a workspace
+        // that is also a root is not listed twice.
+        state.win_mut().tree.add_root(PathBuf::from("/p"), false);
+        assert_eq!(
+            state.folders(),
+            vec![PathBuf::from("/q"), PathBuf::from("/p")]
+        );
+
+        // A search with nothing scoped covers all of them.
+        assert_eq!(state.search_roots(), state.folders());
+        // Scoped, it covers exactly what was pointed at.
+        state.search.scope = Some(PathBuf::from("/q/src"));
+        assert_eq!(state.search_roots(), vec![PathBuf::from("/q/src")]);
+
+        // A path is shortened against the folder it is really in, whichever of
+        // them that is.
+        assert_eq!(
+            state.relative_path(Path::new("/q/src/main.rs")),
+            PathBuf::from("src/main.rs")
+        );
+        // And a new file lands in a folder on show when nothing else says.
+        let _ = w;
+        assert_eq!(state.cwd(), Some(PathBuf::from("/q")));
     }
 
     /// A folder in the sidebar is a project, not decoration. A file under it

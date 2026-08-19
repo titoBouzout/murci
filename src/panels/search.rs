@@ -16,11 +16,20 @@ impl Panel for SearchPanel {
         let theme = state.theme();
 
         // Whatever the search is scoped to, said plainly: a search that only
-        // covers one folder must not look like a search of the project.
-        let scope = match (&state.search.scope, &state.win().workspace) {
-            (Some(scope), _) => scope.display().to_string(),
-            (None, Some(root)) => root.display().to_string(),
-            (None, None) => "no folder open".to_string(),
+        // covers one folder must not look like a search of everything on
+        // show, and one that covers three folders must name all three.
+        let roots = state.search_roots();
+        let scope = match roots.as_slice() {
+            [] => "no folder open".to_string(),
+            [one] => one.display().to_string(),
+            many => many
+                .iter()
+                .map(|root| match root.file_name() {
+                    Some(name) => name.to_string_lossy().into_owned(),
+                    None => root.display().to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
         };
         ui.label(
             egui::RichText::new(format!("contents in {scope}"))

@@ -128,8 +128,12 @@ pub enum FsRequest {
         paths: Vec<PathBuf>,
         permanent: bool,
     },
+    /// Search the contents of every file under these folders. Several,
+    /// because a sidebar showing three folders is three folders being worked
+    /// in, and a search of "the project" that walked one of them was a search
+    /// that answered "no matches" about files on the screen.
     Search {
-        root: PathBuf,
+        roots: Vec<PathBuf>,
         query: String,
         case_sensitive: bool,
         generation: u64,
@@ -189,8 +193,10 @@ pub enum FsRequest {
         path: PathBuf,
         edits: Vec<(crate::workers::lsp::Span, String)>,
     },
+    /// The same folders, rewritten: whatever a `Search` over them would have
+    /// found.
     Replace {
-        root: PathBuf,
+        roots: Vec<PathBuf>,
         query: String,
         replacement: String,
         case_sensitive: bool,
@@ -283,9 +289,9 @@ impl FsHandle {
     pub fn remove(&self, paths: Vec<PathBuf>, permanent: bool) {
         let _ = self.io.send(FsRequest::Remove { paths, permanent });
     }
-    pub fn search(&self, root: PathBuf, query: String, case_sensitive: bool, generation: u64) {
+    pub fn search(&self, roots: Vec<PathBuf>, query: String, case_sensitive: bool, generation: u64) {
         let _ = self.io.send(FsRequest::Search {
-            root,
+            roots,
             query,
             case_sensitive,
             generation,
@@ -383,13 +389,13 @@ impl FsHandle {
     }
     pub fn replace(
         &self,
-        root: PathBuf,
+        roots: Vec<PathBuf>,
         query: String,
         replacement: String,
         case_sensitive: bool,
     ) {
         let _ = self.io.send(FsRequest::Replace {
-            root,
+            roots,
             query,
             replacement,
             case_sensitive,
@@ -1006,7 +1012,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     }
                 }
                 FsRequest::Search {
-                    root,
+                    roots,
                     query,
                     case_sensitive,
                     generation,
@@ -1015,7 +1021,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     // must not delay directory listings or file opens.
                     let actions = actions.clone();
                     std::thread::spawn(move || {
-                        search(&root, &query, case_sensitive, generation, actions)
+                        search(&roots, &query, case_sensitive, generation, actions)
                     });
                 }
                 FsRequest::FindFiles {
@@ -1040,7 +1046,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 FsRequest::Resolve { .. } | FsRequest::Probe { .. } => {}
                 FsRequest::Splice { path, edits } => splice(&path, &edits, &actions),
                 FsRequest::Replace {
-                    root,
+                    roots,
                     query,
                     replacement,
                     case_sensitive,
@@ -1049,7 +1055,7 @@ fn run_io(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                     // must not hold up the tree.
                     let actions = actions.clone();
                     std::thread::spawn(move || {
-                        replace_all(&root, &query, &replacement, case_sensitive, actions)
+                        replace_all(&roots, &query, &replacement, case_sensitive, actions)
                     });
                 }
             }
@@ -1319,7 +1325,13 @@ fn copy_path(from: &Path, to: &Path) -> std::io::Result<()> {
 const MAX_HITS: usize = 2000;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-fn search(root: &Path, query: &str, case_sensitive: bool, generation: u64, actions: Sender<Action>) {
+fn search(
+    roots: &[PathBuf],
+    query: &str,
+    case_sensitive: bool,
+    generation: u64,
+    actions: Sender<Action>,
+) {
     if query.is_empty() {
         let _ = actions.send(Action::SearchResults {
             generation,
@@ -1339,7 +1351,10 @@ fn search(root: &Path, query: &str, case_sensitive: bool, generation: u64, actio
     let mut batch: Vec<SearchHit> = Vec::new();
     let mut truncated = false;
 
-    'walk: for result in WalkBuilder::new(root).hidden(false).build() {
+    // One walk per folder, one budget across all of them: `MAX_HITS` is what
+    // a person can read, not what a folder may contribute.
+    'walk: for root in roots {
+        for result in WalkBuilder::new(root).hidden(false).build() {
         let Ok(entry) = result else { continue };
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
@@ -1394,6 +1409,7 @@ fn search(root: &Path, query: &str, case_sensitive: bool, generation: u64, actio
             {
                 return;
             }
+        }
     }
 
     let _ = actions.send(Action::SearchResults {
@@ -1660,7 +1676,7 @@ fn splice(path: &Path, edits: &[(crate::workers::lsp::Span, String)], actions: &
 }
 
 fn replace_all(
-    root: &Path,
+    roots: &[PathBuf],
     query: &str,
     replacement: &str,
     case_sensitive: bool,
@@ -1674,6 +1690,7 @@ fn replace_all(
     let mut hits = 0usize;
     let mut changed: Vec<PathBuf> = Vec::new();
 
+    for root in roots {
     for result in WalkBuilder::new(root).hidden(false).build() {
         let Ok(entry) = result else { continue };
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -1711,6 +1728,7 @@ fn replace_all(
         if changed.len() >= 64 {
             let _ = actions.send(Action::FsChanged(std::mem::take(&mut changed)));
         }
+    }
     }
 
     if !changed.is_empty() {
