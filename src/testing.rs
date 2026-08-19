@@ -78,3 +78,15 @@ fn sweep(base: &Path) {
         }
     }
 }
+
+/// A path in this run's folder that no other caller has.
+///
+/// For the tests that write: a name shared by ten of them is a file two
+/// threads are saving at once, which is only harmless while they happen to be
+/// writing the same bytes. The counter is the whole of it — the folder is
+/// already this process's.
+pub fn temp_path(name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    temp_root().join(format!("{n}-{name}"))
+}

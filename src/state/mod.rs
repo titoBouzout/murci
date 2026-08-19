@@ -23054,7 +23054,9 @@ mod tests {
         let (workers, _rx) = Workers::new();
         let mut state = AppState::default();
         let doc = state.docs.insert(Document::new(
-            Some(crate::testing::temp_root().join("does-not-need-to-exist.rs")),
+            // Its own name: two of the tests built on this one save, and a
+            // name ten of them share is a file two threads write at once.
+            Some(crate::testing::temp_path("does-not-need-to-exist.rs")),
             Rope::from_str("fn main() {}\n"),
         ));
         state.open_doc_tab(doc);
@@ -24412,11 +24414,14 @@ fn main() { pri
                 text.to_string(),
             )
         };
+        // The file this buffer is: `with_a_file` names it, and the name is
+        // its own so that two tests saving at once are two files.
+        let path = state.docs[doc].path.clone().expect("the buffer's file");
         state.apply(
             Action::LspReply {
                 request,
                 reply: LspReply::Edits(vec![crate::workers::lsp::Fix::Edit {
-                    path: crate::testing::temp_root().join("does-not-need-to-exist.rs"),
+                    path,
                     edits: vec![edit(0, 3, 7, "start")],
                 }]),
             },
@@ -24636,7 +24641,7 @@ fn main() { pri
     /// file is the word.
     #[test]
     fn a_word_in_an_answer_is_chased_to_where_it_is_written() {
-        let (mut state, w, _tab, popup, at) =
+        let (mut state, w, tab, popup, at) =
             with_an_answer("```rust
 fn main(el: DOMElement)
 ```", "DOMElement");
@@ -24657,7 +24662,7 @@ fn main(el: DOMElement)
         // which is a place in text this editor composed.
         let asked = state.asks[&request].asked.clone().expect("a place");
         assert_eq!(asked, state.popup_asked(popup).expect("the popup's own"));
-        assert_eq!(asked.path, crate::testing::temp_root().join("does-not-need-to-exist.rs"));
+        assert_eq!(asked.path, state.docs[state.views[&tab].doc].path.clone().expect("its file"));
         assert_eq!((asked.line, asked.character), (0, 3));
 
         // The declaration it was composed out of, in a file nobody has open:
