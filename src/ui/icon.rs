@@ -266,12 +266,10 @@ pub fn completion(kind: u32) -> (&'static str, &'static str) {
 /// The same file the desktop entry installs, compiled in: one icon, so the
 /// window in the task switcher and the launcher entry cannot drift apart.
 ///
-/// It is the light artwork, because that is what an icon is seen against: a
-/// task bar, a launcher grid and a title bar are pale on most desktops, and a
-/// near-black plate there reads as a hole rather than as a mark. The dark
-/// plate is still shipped, as `text-editor-dark.svg` beside it, for a desktop
-/// whose panels are dark — it is a `.desktop` entry pointing at the other
-/// file, not a setting here, since the launcher's icon is the launcher's.
+/// One artwork, not one per desktop theme. A mark that carries its own plate
+/// is legible on a pale panel and a dark one alike, and a second file is a
+/// second thing to keep in step for a difference nobody asked for — the
+/// launcher's idea of light and dark is the launcher's.
 const APP_SVG: &str = include_str!("../../assets/desktop/text-editor.svg");
 
 /// How big the window icon is rasterised, in pixels. Twice the artwork's 64,
@@ -620,6 +618,11 @@ mod tests {
 
     /// The icon the windows wear is the icon on disk: every shape in the file
     /// is read, and the artwork actually lands in the pixels.
+    ///
+    /// The parser here is three shapes wide on purpose and the SVG is edited by
+    /// hand, so an element it cannot read is never an error — the shape is
+    /// simply not painted, and the only place that shows is a window on
+    /// somebody's desktop, which the ninth rule says not to go looking at.
     #[test]
     fn the_app_icon_is_the_svg_that_is_shipped() {
         let shapes = super::shapes(super::APP_SVG);
@@ -628,31 +631,28 @@ mod tests {
             .map(|tag| super::APP_SVG.matches(tag).count())
             .sum::<usize>();
         assert_eq!(shapes.len(), drawn, "every shape in the file is painted");
-        // The bat is the one group: the shapes inside it have no fill of their
-        // own and wear the group's.
-        let bat = super::colour("#23264a").unwrap();
-        assert_eq!(shapes.iter().filter(|s| s.fill == bat).count(), 7);
+        // The bat is one polygon — ears, body and both wings — so there is one
+        // shape in its colour and the rest are the plate and the two eyes.
+        let bat = super::colour("#1c2044").unwrap();
+        assert_eq!(shapes.iter().filter(|s| s.fill == bat).count(), 1);
 
         let icon = super::app_icon();
         let at = |x: usize, y: usize| {
             let at = (y * super::APP_PX + x) * 4;
             &icon.rgba[at..at + 4]
         };
-        // The plate is behind the card, at the very edge of the square.
+        // The plate, at the very edge of the square and above the ears.
         assert_eq!(at(4, super::APP_PX / 2), [84, 96, 230, 255]);
-        // The card floats on it: its face, below the last line of "code", is
-        // the paper the editor is drawn on, opaque.
-        assert_eq!(at(super::APP_PX / 2, 110), [255, 255, 255, 255]);
+        assert_eq!(at(super::APP_PX / 2, 20), [84, 96, 230, 255]);
         // A corner is rounded away, so nothing was painted there at all.
         assert_eq!(at(0, 0)[3], 0);
-        // The bat's head is over the plate, above the card: the ellipse and
-        // the polygons are painted too, not only the rectangles.
-        assert_eq!(at(super::APP_PX / 2, 28)[..3], bat);
-        // And its eye is the one warm colour in the artwork.
-        assert_eq!(at(59, 27)[..3], super::colour("#ffd166").unwrap());
-        // And the top line of "code" on the card is the colour the file gives
-        // it.
-        assert_eq!(at(60, 58)[..3], [166, 38, 164]);
+        // The body, an ear and a wing tip: the polygon is one mark and all
+        // three of them are it, at twice the artwork's coordinates.
+        assert_eq!(at(64, 58)[..3], bat);
+        assert_eq!(at(52, 42)[..3], bat);
+        assert_eq!(at(12, 60)[..3], bat);
+        // And an eye is the one warm colour in the artwork.
+        assert_eq!(at(58, 60)[..3], super::colour("#ffd166").unwrap());
     }
 
     /// An icon's colour is named as a scope, and the scheme is asked about

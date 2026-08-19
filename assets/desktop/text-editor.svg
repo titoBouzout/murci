@@ -1,20 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- murci: a bat, and nothing else. The three shapes `src/ui/icon.rs` can
+       read - rounded rect, ellipse, polygon - so the window icon is rasterised
+       from this very file and cannot drift from the launcher's. The bat is one
+       polygon, filled even-odd, which is what makes the notched trailing edge
+       of the wings part of the same mark as the ears. -->
   <rect width="64" height="64" rx="14" fill="#5460e6"/>
-  <g fill="#23264a">
-    <polygon points="26,11 7,8 11,15 13,12 17,18 19,14 23,20 26,18"/>
-    <polygon points="38,11 57,8 53,15 51,12 47,18 45,14 41,20 38,18"/>
-    <polygon points="27.5,8.5 26.5,1.5 32,7"/>
-    <polygon points="36.5,8.5 37.5,1.5 32,7"/>
-    <ellipse cx="32" cy="14" rx="7.5" ry="6.5"/>
-  </g>
-  <ellipse cx="29.4" cy="13.5" rx="1.7" ry="1.7" fill="#ffd166"/>
-  <ellipse cx="34.6" cy="13.5" rx="1.7" ry="1.7" fill="#ffd166"/>
-  <rect x="11" y="24" width="44" height="36" rx="7" fill="#414ecb"/>
-  <rect x="8" y="21" width="48" height="36" rx="7" fill="#ffffff"/>
-  <rect x="13" y="28" width="26" height="3" rx="1.5" fill="#a626a4"/>
-  <rect x="13" y="34" width="17" height="3" rx="1.5" fill="#4078f2"/>
-  <rect x="18" y="40" width="23" height="3" rx="1.5" fill="#50a14f"/>
-  <rect x="18" y="46" width="14" height="3" rx="1.5" fill="#c18401"/>
-  <rect x="26" y="18" width="4" height="4" rx="1.4" fill="#23264a"/>
-  <rect x="34" y="18" width="4" height="4" rx="1.4" fill="#23264a"/>
+  <polygon fill="#1c2044" points="3,29 11,24 19,29 23,26 24.5,15.5 30,23.5 32,26.5 34,23.5 39.5,15.5 41,26 45,29 53,24 61,29 56,37 52,32 48,41 44,34 40,44 36.5,39 33.6,49 30.4,49 27.5,39 24,44 20,34 16,41 12,32 8,37"/>
+  <ellipse cx="29" cy="30" rx="2" ry="2" fill="#ffd166"/>
+  <ellipse cx="35" cy="30" rx="2" ry="2" fill="#ffd166"/>
 </svg>
