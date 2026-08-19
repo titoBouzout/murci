@@ -623,11 +623,10 @@ fn lsp(
                 &response,
                 "no language server for this file: click to see what would be installed",
             );
-            if response.clicked() {
-                if let Some(view) = state.focus() {
+            if response.clicked()
+                && let Some(view) = state.focus() {
                     actions.push(Action::OfferInstall { view });
                 }
-            }
         }
         // A server that is up needs no room on the line. Which one answered is
         // the editor talking about itself: it changes nothing the user can do,

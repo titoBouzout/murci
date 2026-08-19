@@ -612,9 +612,7 @@ fn wayland_read() -> Option<(bool, Vec<PathBuf>)> {
     use std::io::Read;
     use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
 
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        return None;
-    }
+    std::env::var_os("WAYLAND_DISPLAY")?;
     let read = |mime: &str| -> Option<String> {
         let (mut pipe, _) = get_contents(
             ClipboardType::Regular,
@@ -806,9 +804,7 @@ fn wayland_text() -> Option<String> {
     use std::io::Read;
     use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents};
 
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        return None;
-    }
+    std::env::var_os("WAYLAND_DISPLAY")?;
     let (mut pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Text)
         .ok()?;
     let mut bytes = Vec::new();
@@ -896,11 +892,10 @@ fn paste(actions: &Sender<Action>, target: PathBuf) {
     let dir = container(&target);
     for action in plan_paste(read_clipboard(), &dir) {
         // A cut is spent once it is pasted, exactly as in a file manager.
-        if matches!(&action, Action::PastePaths { cut: true, .. }) {
-            if let Ok(mut slot) = FALLBACK.lock() {
+        if matches!(&action, Action::PastePaths { cut: true, .. })
+            && let Ok(mut slot) = FALLBACK.lock() {
                 *slot = None;
             }
-        }
         let _ = actions.send(action);
     }
 }
@@ -1353,15 +1348,16 @@ mod tests {
         // document types. `None` for the last means the backend's own paste,
         // which is the one that carries text.
         type Setup<'a> = Box<dyn Fn() + 'a>;
-        let gnome = |word: &str, path: &Path| format!("{word}\n{}", uri(path));
-        let rows: Vec<(
-            &str,
-            Setup<'_>,
-            (&str, String),
+        type Row<'a> = (
+            &'a str,
+            Setup<'a>,
+            (&'a str, String),
             Option<Vec<PathBuf>>,
-            &str,
+            &'a str,
             Option<String>,
-        )> = vec![
+        );
+        let gnome = |word: &str, path: &Path| format!("{word}\n{}", uri(path));
+        let rows: Vec<Row<'_>> = vec![
             (
                 "file manager: copy (gnome)",
                 Box::new(|| offer_types(vec![(MIME, gnome("copy", &file))])),

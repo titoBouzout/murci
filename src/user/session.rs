@@ -454,14 +454,16 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let mut session = Session::default();
-        session.tabs = vec![TabSession {
-            path: Some(PathBuf::from("/tmp/a.rs")),
-            ..TabSession::default()
-        }];
-        session.active = Some(0);
-        session.open = vec![(PathBuf::from("/tmp"), PathBuf::from("/tmp"))];
-        session.picked = vec![(PathBuf::from("/tmp"), PathBuf::from("/tmp/a.rs"))];
+        let session = Session {
+            tabs: vec![TabSession {
+                path: Some(PathBuf::from("/tmp/a.rs")),
+                ..TabSession::default()
+            }],
+            active: Some(0),
+            open: vec![(PathBuf::from("/tmp"), PathBuf::from("/tmp"))],
+            picked: vec![(PathBuf::from("/tmp"), PathBuf::from("/tmp/a.rs"))],
+            ..Default::default()
+        };
         let text = serde_json::to_string(&session).unwrap();
         let back: Session = serde_json::from_str(&text).unwrap();
         assert_eq!(back.tabs.len(), 1);

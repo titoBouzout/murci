@@ -445,7 +445,7 @@ impl FileTree {
                 true => self.root_label(&place.root),
                 false => place.path.file_name()?.to_string_lossy().into_owned(),
             };
-            name.to_lowercase().starts_with(prefix).then(|| ())
+            name.to_lowercase().starts_with(prefix).then_some(())
         };
         let mut at = match after {
             true => self.next_row(from, cache).or_else(|| self.first_row())?,
@@ -1416,7 +1416,7 @@ mod tests {
         );
         assert!(tree.is_selected(&user, &readme_path));
         assert!(!tree.is_selected(&root, &readme_path));
-        assert_eq!(tree.targets(), [readme_path.clone()]);
+        assert_eq!(tree.targets(), std::slice::from_ref(&readme_path));
 
         // Selected in both places is still one thing to act on.
         tree.select(
@@ -1469,7 +1469,7 @@ mod tests {
         let name_of = |tree: &FileTree, path: &str| {
             tree.rows(&TreeCache::default())
                 .into_iter()
-                .find(|row| row.entry.path == PathBuf::from(path))
+                .find(|row| row.entry.path == *path)
                 .map(|row| row.entry.name.clone())
                 .expect("no row for that root")
         };
@@ -1538,7 +1538,8 @@ mod tests {
         let mut tree = FileTree::default();
         tree.reset(PathBuf::from("/project"));
         tree.add_root(PathBuf::from("/elsewhere"), false);
-        for dir in ["/project/src"] {
+        {
+            let dir = "/project/src";
             tree.expand(&Place::new("/project", dir));
         }
         for dir in ["/elsewhere/lib", "/elsewhere/lib/deep"] {

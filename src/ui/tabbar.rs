@@ -399,11 +399,10 @@ pub fn ui(state: &AppState, ui: &mut egui::Ui) -> Vec<Action> {
         // A dragged tab is held where it was picked up, so the pointer stays on
         // the same part of it however far it travels.
         let grab_id = ui.id().with(("tab_grab", tab.id));
-        if response.drag_started() {
-            if let Some(pos) = response.interact_pointer_pos() {
+        if response.drag_started()
+            && let Some(pos) = response.interact_pointer_pos() {
                 ui.data_mut(|d| d.insert_temp(grab_id, pos.x - rect.left()));
             }
-        }
         let dragging = response.dragged();
         // How far out of the bar's band the pointer has taken it. Vertically
         // only: this row runs across the window, so travel *along* it is the

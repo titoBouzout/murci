@@ -196,13 +196,11 @@ impl Lsp {
     /// parse loses only itself.
     pub fn load() -> Lsp {
         let mut config: Lsp = super::jsonc::from_str(DEFAULT_LSP).unwrap_or_default();
-        if let Some(path) = super::lsp_path() {
-            if let Ok(text) = std::fs::read_to_string(path) {
-                if let Ok(user) = super::jsonc::from_str(&text) {
+        if let Some(path) = super::lsp_path()
+            && let Ok(text) = std::fs::read_to_string(path)
+                && let Ok(user) = super::jsonc::from_str(&text) {
                     config = user;
                 }
-            }
-        }
         config.clamped()
     }
 

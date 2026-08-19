@@ -555,11 +555,10 @@ fn check(text: &str, set: &SyntaxSet, name: &str, every: bool) -> Option<FileOut
         // after the line went by.
         let (here_cols, lost) = columns(&per_line[number], line, &mut stack);
         out.diverged += lost.len();
-        if out.first_divergence.is_none() {
-            if let Some(why) = lost.first() {
+        if out.first_divergence.is_none()
+            && let Some(why) = lost.first() {
                 out.first_divergence = Some(format!("{name}:{}: {why}", number + 1));
             }
-        }
 
         if let Some(a) = &found
             && a.symbol

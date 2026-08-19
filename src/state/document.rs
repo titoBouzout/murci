@@ -291,8 +291,10 @@ pub fn detect_indent_tabs(text: &Rope) -> bool {
 /// [`MAX_TOUCHED`] the list stops being small, so it collapses back to `All`
 /// rather than growing into the thing it exists to avoid.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub enum Touched {
     /// Every line: the state a file arrives in.
+    #[default]
     All,
     /// These lines, sorted and unique.
     Lines(Vec<usize>),
@@ -302,11 +304,6 @@ pub enum Touched {
 /// reading them all would.
 const MAX_TOUCHED: usize = 4096;
 
-impl Default for Touched {
-    fn default() -> Self {
-        Touched::All
-    }
-}
 
 impl Touched {
     /// A splice starting on `line` that inserted `added` newlines and changed
@@ -1034,9 +1031,9 @@ impl Document {
             }
             // `www.example.com` is what everybody means by a link, written
             // without the part nobody types any more.
-            None => match run.find("www.") {
-                Some(begin) => (begin, format!("https://{}", &run[begin..])),
-                None => return None,
+            None => {
+                let begin = run.find("www.")?;
+                (begin, format!("https://{}", &run[begin..]))
             },
         };
 
@@ -1082,8 +1079,8 @@ impl Document {
             // so a line of prose costs a scan and no more.
             let anchored = chars[at..].starts_with(&[':', '/', '/'])
                 || chars[at..].starts_with(&['w', 'w', 'w', '.']);
-            if anchored {
-                if let Some(link) = self.url_at(start + at) {
+            if anchored
+                && let Some(link) = self.url_at(start + at) {
                     at = link.1 - start;
                     // A recorded run whose words happen to *be* the URL is the
                     // same link found twice, not two of them.
@@ -1092,7 +1089,6 @@ impl Document {
                     }
                     continue;
                 }
-            }
             at += 1;
         }
         out.sort_by_key(|(s, _, _)| *s);

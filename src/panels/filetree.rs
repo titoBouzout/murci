@@ -391,11 +391,10 @@ impl Panel for FileTreePanel {
         // Dragging against an edge scrolls the list, and the scroll it asked
         // for last frame is what this frame's area starts at — the offset can
         // only be *given* to a scroll area before it is built.
-        if drag.is_some() {
-            if let Some(offset) = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)) {
+        if drag.is_some()
+            && let Some(offset) = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)) {
                 area = area.vertical_scroll_offset(offset);
             }
-        }
         // Where a drag begins, filled in by the row it begins on.
         let mut started: Option<RootDrag> = None;
         let mut took: Option<Carry> = None;
@@ -1012,6 +1011,10 @@ impl Panel for FileTreePanel {
 /// the same row it was a moment ago rather than a heading that resembles one —
 /// same indent, same glyph, same colours, and it lights up under the pointer
 /// the way it did in the list.
+// Eight, and each one is a separate fact about this row that the caller
+// already has in hand. Bundling them into a struct would be the same list
+// written twice — once to fill it in and once to read it out.
+#[allow(clippy::too_many_arguments)]
 fn paint_row(
     painter: &egui::Painter,
     rect: egui::Rect,

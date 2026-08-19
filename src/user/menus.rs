@@ -204,7 +204,7 @@ fn include(name: &str, errors: &mut Vec<String>, open: &mut Vec<String>) -> Vec<
         return Vec::new();
     }
     let path = super::dir().map(|d| d.join(name));
-    let text = match path.as_ref().map(|path| std::fs::read_to_string(path)) {
+    let text = match path.as_ref().map(std::fs::read_to_string) {
         Some(Ok(text)) => Some(text),
         // Not there is not an error: the entry that named it goes, and the
         // menu around it is unchanged.

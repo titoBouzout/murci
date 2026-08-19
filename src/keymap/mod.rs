@@ -855,8 +855,7 @@ mod tests {
             alt: true,
             ..Modifiers::NONE
         };
-        let mut input = egui::RawInput::default();
-        input.modifiers = alt;
+        let mut input = egui::RawInput { modifiers: alt, ..Default::default() };
         input.events.push(egui::Event::Key {
             key: Key::W,
             physical_key: None,
@@ -897,8 +896,7 @@ mod tests {
             shift: true,
             ..Modifiers::COMMAND
         };
-        let mut input = egui::RawInput::default();
-        input.modifiers = ctrl_shift;
+        let mut input = egui::RawInput { modifiers: ctrl_shift, ..Default::default() };
         input.events.push(egui::Event::Key {
             key: Key::O,
             physical_key: None,

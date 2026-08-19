@@ -60,17 +60,6 @@ macro_rules! colors {
                 }
             }
 
-            /// The inverse of `set`, and only the file writer needs it —
-            /// nothing at runtime asks for a colour by name, it asks for the
-            /// field.
-            #[cfg(test)]
-            pub fn color(&self, name: &str) -> Option<Color32> {
-                match name {
-                    $($name => Some(self.$field),)*
-                    _ => None,
-                }
-            }
-
         }
 
         impl Default for Colors {

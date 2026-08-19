@@ -328,13 +328,11 @@ impl LanguageTool {
     pub fn load() -> LanguageTool {
         let mut config: LanguageTool =
             super::jsonc::from_str(DEFAULT_LANGUAGE_TOOL).unwrap_or_default();
-        if let Some(path) = super::dir().map(|d| d.join(LANGUAGE_TOOL)) {
-            if let Ok(text) = std::fs::read_to_string(path) {
-                if let Ok(user) = super::jsonc::from_str(&text) {
+        if let Some(path) = super::dir().map(|d| d.join(LANGUAGE_TOOL))
+            && let Ok(text) = std::fs::read_to_string(path)
+                && let Ok(user) = super::jsonc::from_str(&text) {
                     config = user;
                 }
-            }
-        }
         // The two lists are files of their own — the fields they land in are
         // `skip`ped, so nothing in the file above can have filled them.
         config.ignored_words = load_list(IGNORED_WORDS);

@@ -134,13 +134,11 @@ impl Git {
     /// parse loses only itself.
     pub fn load() -> Git {
         let mut config: Git = super::jsonc::from_str(DEFAULT_GIT).unwrap_or_default();
-        if let Some(path) = super::git_settings_path() {
-            if let Ok(text) = std::fs::read_to_string(path) {
-                if let Ok(user) = super::jsonc::from_str(&text) {
+        if let Some(path) = super::git_settings_path()
+            && let Ok(text) = std::fs::read_to_string(path)
+                && let Ok(user) = super::jsonc::from_str(&text) {
                     config = user;
                 }
-            }
-        }
         config.filled()
     }
 

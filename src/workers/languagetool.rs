@@ -344,7 +344,7 @@ fn is_camel_case(word: &str) -> bool {
 ///   and two spans on a line ("use `a` and `b`") leave the prose between them
 ///   alone: the count there is even.
 fn in_code_span(text: &str, from: usize, to: usize) -> bool {
-    if text[..from].chars().next_back() == Some('`') && text[to..].chars().next() == Some('`') {
+    if text[..from].ends_with('`') && text[to..].starts_with('`') {
         return true;
     }
     let line = text[..from].rfind('\n').map_or(0, |at| at + 1);
@@ -513,7 +513,7 @@ fn convert(check: &Check, text: &str, body: &Value) -> Vec<Correction> {
         if in_code_span(text, from, to) {
             continue;
         }
-        if check.config.disabled_rules.iter().any(|r| *r == rule_id) {
+        if check.config.disabled_rules.contains(&rule_id) {
             continue;
         }
 
@@ -783,7 +783,7 @@ mod tests {
         assert!(!out.is_empty(), "nothing came back");
         // The misspelling, in the document's coordinates: the comment marker
         // was markup, so "teh" is where the text says it is.
-        let teh = out.iter().find(|c| c.text == "teh").expect(&format!("{messages:?}"));
+        let teh = out.iter().find(|c| c.text == "teh").unwrap_or_else(|| panic!("{messages:?}"));
         assert_eq!(teh.line, 10);
         assert_eq!(teh.start_u16, 23);
         assert!(teh.replacements.iter().any(|r| r == "the"));

@@ -1000,7 +1000,7 @@ fn runs_of(
     if visible > run_start {
         let from = column_at(run_start);
         let to = column_at(visible);
-        if let Some(scopes) = scopes.as_deref_mut() {
+        if let Some(scopes) = scopes {
             push(from, to, scopes.intern(stack.as_slice()), &mut spans);
         }
         if let Some(sink) = prose.as_mut() {

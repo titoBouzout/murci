@@ -65,11 +65,10 @@ pub fn strip(text: &str) -> String {
                 }
             }
             b']' | b'}' => {
-                if let Some(at) = last {
-                    if out.as_bytes().get(at) == Some(&b',') {
+                if let Some(at) = last
+                    && out.as_bytes().get(at) == Some(&b',') {
                         out.replace_range(at..at + 1, " ");
                     }
-                }
                 last = Some(out.len());
                 out.push(bytes[i] as char);
                 i += 1;

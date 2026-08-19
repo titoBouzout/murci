@@ -507,6 +507,12 @@ pub enum Command {
     /// Show the command palette: every command by name, fuzzily searched. It
     /// is the menu bar's replacement, so it is how a command with no chord is
     /// reached at all.
+    ///
+    /// Named after the thing rather than shortened to fit the enum: there are
+    /// four palettes here — this one, the syntax one, its pinning one and the
+    /// one that closes whichever is up — and `Palette` alone would be the
+    /// least clear of the four.
+    #[allow(clippy::enum_variant_names)]
     CommandPalette,
     /// Take it down again. Nothing to do when it is not up, which leaves
     /// Escape for whoever else wants it.
@@ -2221,9 +2227,7 @@ impl Command {
                 )?),
             ),
             Command::ClosePalette => {
-                if state.win().palette.is_none() {
-                    return None;
-                }
+                state.win().palette.as_ref()?;
                 Action::ClosePalette
             }
 

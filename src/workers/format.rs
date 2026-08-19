@@ -282,11 +282,10 @@ fn attempt_whole(language: Language, code: &str, width: usize) -> Option<String>
     // is describing — `(property)`, `(method)`, `(alias)`. It is prose, and no
     // formatter will parse a line that starts with it, so a block that opens
     // with one is not worth handing over whole: it can only fail.
-    if split_tag(code).0.is_none() {
-        if let Some(text) = attempt(language, code, width) {
+    if split_tag(code).0.is_none()
+        && let Some(text) = attempt(language, code, width) {
             return Some(unsemicolon(code, text));
         }
-    }
     // A hover signature is a fragment, not a program: `fn f(a: A) -> B` with
     // no body is exactly what rust-analyzer sends and exactly what rustfmt
     // refuses to parse. Giving it the empty body it is missing makes it an
@@ -333,12 +332,10 @@ fn declaration(code: &str, width: usize) -> Option<String> {
     if DECLARES
         .iter()
         .any(|word| rest.strip_prefix(word).is_some_and(|r| r.starts_with(' ')))
-    {
-        if let Some(text) = attempt(Language::TypeScript, rest, width) {
+        && let Some(text) = attempt(Language::TypeScript, rest, width) {
             let text = unsemicolon(rest, text);
             return Some(join(tag, text.trim_end()));
         }
-    }
     if let Some((name, ty)) = split_annotation(rest) {
         let text = format_type(ty, width)?;
         return Some(join(tag, &format!("{name}: {}", text.trim_end())));

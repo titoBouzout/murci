@@ -626,11 +626,10 @@ impl Syntaxes {
                 .and_then(|want| self.first(|s| s.name == want))
         };
         let deliberate = path.map(Language::from_path) != Some(language);
-        if deliberate && language != Language::PlainText {
-            if let Some(found) = by_name() {
+        if deliberate && language != Language::PlainText
+            && let Some(found) = by_name() {
                 return found;
             }
-        }
         if let Some(path) = path {
             // The whole file name first, so `Cargo.lock` and `.bashrc` are
             // matched by name rather than by a suffix that means nothing.
@@ -857,7 +856,7 @@ fn staged_without_cdata(dir: &Path) -> Option<std::path::PathBuf> {
         let target = at.join(relative);
         let wrote = target
             .parent()
-            .map(|parent| std::fs::create_dir_all(parent))
+            .map(std::fs::create_dir_all)
             .transpose()
             .and_then(|_| match rewritten {
                 Some(text) => std::fs::write(&target, text),
@@ -5903,6 +5902,12 @@ contexts:
         )
     }
 
+    /// One case, in the order it is written: the rule of the specification it
+    /// comes from, the definitions to build a set out of, which of them the
+    /// text is, the text, the row to look at, and the columns wanted with the
+    /// scope each should come out with.
+    type Case<'a> = (&'a str, &'a [&'a str], &'a str, &'a str, usize, &'a [(usize, &'a str)]);
+
     /// Every case, and *all* the disagreements rather than the first.
     ///
     /// **This is the reference read as a specification.** Each case below
@@ -5922,7 +5927,7 @@ contexts:
     /// wrong at least once (change 30) and unspecific in places, so the order
     /// is: reproduce it, ask ST, then decide which of the two is wrong.
     #[track_caller]
-    fn agrees(cases: &[(&str, &[&str], &str, &str, usize, &[(usize, &str)])]) {
+    fn agrees(cases: &[Case<'_>]) {
         let mut bad: Vec<String> = Vec::new();
         for (rule, defs, name, text, row, want) in cases {
             let set = set_of(defs);

@@ -1066,11 +1066,10 @@ impl eframe::App for App {
         // night's last keystroke. `None` is a session that edited nothing,
         // closed nothing and asked for nothing: the file on disk is already
         // what we would write, so it is not touched.
-        if let Some(histories) = self.state.undo_histories() {
-            if let Err(err) = histories.save() {
+        if let Some(histories) = self.state.undo_histories()
+            && let Err(err) = histories.save() {
                 eprintln!("undo: {err}");
             }
-        }
         // Preferences changed with a chord (zoom, font size, word wrap) are
         // still preferences, so they go back to the file they came from — the
         // first window's, which is the window the file follows. A second

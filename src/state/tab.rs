@@ -333,8 +333,8 @@ impl EditorView {
     /// it, which is how every editor spells "not that one". Never the last one,
     /// which would leave nowhere to type.
     pub fn toggle_caret(&mut self, pos: usize) {
-        if self.carets.len() > 1 {
-            if let Some(index) = self.carets.iter().position(|c| {
+        if self.carets.len() > 1
+            && let Some(index) = self.carets.iter().position(|c| {
                 let (start, end) = c.range();
                 (start..=end).contains(&pos)
             }) {
@@ -346,7 +346,6 @@ impl EditorView {
                 self.follow_cursor = true;
                 return;
             }
-        }
         let mut carets = self.carets.clone();
         for caret in &mut carets {
             caret.primary = false;

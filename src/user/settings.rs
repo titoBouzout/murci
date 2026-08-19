@@ -598,7 +598,7 @@ impl Settings {
         // A pair is two characters, so an odd tail is half a pair and means
         // nothing; and a scan of nothing finds nothing, while one of the whole
         // rope is what this number exists to prevent.
-        if self.bracket_pairs.chars().count() % 2 != 0 {
+        if !self.bracket_pairs.chars().count().is_multiple_of(2) {
             let keep: String = self.bracket_pairs.chars().collect();
             let n = keep.chars().count() - 1;
             self.bracket_pairs = keep.chars().take(n).collect();
@@ -818,11 +818,13 @@ mod tests {
     /// would be lost or fought over on the way back in.
     #[test]
     fn the_two_files_hold_one_settings_between_them() {
-        let mut mine = Settings::default();
-        mine.zoom = 1.25;
-        mine.font_size = 17.0;
-        mine.syntax_colors = "Nord".to_string();
-        mine.sidebar_side = Side::Left;
+        let mine = Settings {
+            zoom: 1.25,
+            font_size: 17.0,
+            syntax_colors: "Nord".to_string(),
+            sidebar_side: Side::Left,
+            ..Default::default()
+        };
         let app = super::super::documented(&mine, APP_DOCS).unwrap();
         let editor = super::super::documented(&mine, EDITOR_DOCS).unwrap();
 

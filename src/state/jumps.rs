@@ -124,8 +124,8 @@ impl Trail {
     /// where `place_lines` is applied; `dwell` is `place_dwell_ms`, read from
     /// the settings of the window this trail belongs to.
     pub fn note(&mut self, at: At, here: Here, far: bool, edited: bool, dwell: Duration) {
-        if let Some(head) = self.entries.get_mut(self.cursor) {
-            if here(head) {
+        if let Some(head) = self.entries.get_mut(self.cursor)
+            && here(head) {
                 // Still working in the same place: the entry follows the
                 // caret, so what we come back to is where we left off. `since`
                 // stays put — it is when we arrived here, not when we last
@@ -137,7 +137,6 @@ impl Trail {
                 }
                 return;
             }
-        }
         // Leaving a region for another one. What was ahead was another branch
         // of the trail and is not on it any more, exactly as a browser does.
         self.entries.truncate(self.cursor + 1);
@@ -255,11 +254,10 @@ impl Trail {
     /// exactly the way the carets of every other view of that document are.
     pub fn remap(&mut self, mut f: impl FnMut(TabId, usize) -> Option<usize>) {
         for place in &mut self.entries {
-            if let At::Open { view, pos } = &mut place.at {
-                if let Some(moved) = f(*view, *pos) {
+            if let At::Open { view, pos } = &mut place.at
+                && let Some(moved) = f(*view, *pos) {
                     *pos = moved;
                 }
-            }
         }
     }
 

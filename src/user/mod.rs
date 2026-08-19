@@ -675,6 +675,22 @@ pub fn ensure_file(name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn path_for(name: &str) -> Option<PathBuf> {
+    match name {
+        SETTINGS => settings_path(),
+        EDITOR => editor_path(),
+        THEME => theme_path(),
+        COLORS => colors_path(),
+        folders::FOLDERS => folders::path(),
+        KEYMAP => keymap_path(),
+        MOUSEMAP => mousemap_path(),
+        KEYMAP_TREE => keymap_tree_path(),
+        MOUSEMAP_TREE => mousemap_tree_path(),
+        SESSION => session_path(),
+        other => dir().map(|d| d.join(other)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -794,20 +810,4 @@ mod tests {
         let _ = crate::workers::delete::dir_all(&dir);
     }
 
-}
-
-fn path_for(name: &str) -> Option<PathBuf> {
-    match name {
-        SETTINGS => settings_path(),
-        EDITOR => editor_path(),
-        THEME => theme_path(),
-        COLORS => colors_path(),
-        folders::FOLDERS => folders::path(),
-        KEYMAP => keymap_path(),
-        MOUSEMAP => mousemap_path(),
-        KEYMAP_TREE => keymap_tree_path(),
-        MOUSEMAP_TREE => mousemap_tree_path(),
-        SESSION => session_path(),
-        other => dir().map(|d| d.join(other)),
-    }
 }

@@ -642,11 +642,10 @@ fn run_tree(rx: Receiver<FsRequest>, actions: Sender<Action>) {
                 req @ FsRequest::Probe { .. } => probe = Some(req),
                 // Coalesced by folder: opening twenty files out of one
                 // directory asks about that directory once.
-                FsRequest::GitHead(dir) => {
-                    if !heads.contains(&dir) {
+                FsRequest::GitHead(dir)
+                    if !heads.contains(&dir) => {
                         heads.push(dir);
                     }
-                }
                 _ => {}
             }
         }
@@ -1309,8 +1308,8 @@ fn search(root: &Path, query: &str, case_sensitive: bool, generation: u64, actio
                 }
             }
         }
-        if batch.len() >= 200 {
-            if actions
+        if batch.len() >= 200
+            && actions
                 .send(Action::SearchResults {
                     generation,
                     hits: std::mem::take(&mut batch),
@@ -1321,7 +1320,6 @@ fn search(root: &Path, query: &str, case_sensitive: bool, generation: u64, actio
             {
                 return;
             }
-        }
     }
 
     let _ = actions.send(Action::SearchResults {
@@ -2358,7 +2356,7 @@ mod resolve_tests {
         // Beside the file first, then the roots: the caret is in `src/ui`.
         let bases = vec![root.join("src/ui"), root.clone()];
         let exts: Vec<String> = [".ts", ".js"].iter().map(|e| e.to_string()).collect();
-        let at = |text: &str| find(&spec(text), &bases, &exts).map(|(p, dir)| (p, dir));
+        let at = |text: &str| find(&spec(text), &bases, &exts);
 
         // Relative to the file, exactly as written.
         assert_eq!(at("./view.js").map(|r| r.0), Some(root.join("src/ui/./view.js")));

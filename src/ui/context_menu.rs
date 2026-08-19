@@ -157,6 +157,39 @@ fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Show
     out
 }
 
+fn entries(
+    state: &AppState,
+    ui: &mut egui::Ui,
+    list: Vec<Shown<'_>>,
+    actions: &mut Vec<Action>,
+) {
+    for entry in list {
+        match entry {
+            Shown::Separator => {
+                ui.separator();
+            }
+            Shown::Submenu { caption, children } => {
+                super::menu::submenu(state, ui, caption, |ui| {
+                    entries(state, ui, children, actions)
+                });
+            }
+            Shown::Item {
+                caption,
+                action,
+                checked,
+            } => {
+                // A switch says which way it is set where its name is, not by
+                // making you remember.
+                let mark = super::menu::Mark::check(checked);
+                if super::menu::item(state, ui, mark, &caption).clicked() {
+                    ui.close();
+                    actions.push(action);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,38 +347,5 @@ mod tests {
             panic!("the row is gone");
         };
         assert_eq!(caption.as_ref(), "Comment Lines");
-    }
-}
-
-fn entries(
-    state: &AppState,
-    ui: &mut egui::Ui,
-    list: Vec<Shown<'_>>,
-    actions: &mut Vec<Action>,
-) {
-    for entry in list {
-        match entry {
-            Shown::Separator => {
-                ui.separator();
-            }
-            Shown::Submenu { caption, children } => {
-                super::menu::submenu(state, ui, caption, |ui| {
-                    entries(state, ui, children, actions)
-                });
-            }
-            Shown::Item {
-                caption,
-                action,
-                checked,
-            } => {
-                // A switch says which way it is set where its name is, not by
-                // making you remember.
-                let mark = super::menu::Mark::check(checked);
-                if super::menu::item(state, ui, mark, &caption).clicked() {
-                    ui.close();
-                    actions.push(action);
-                }
-            }
-        }
     }
 }

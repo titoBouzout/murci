@@ -2289,11 +2289,10 @@ impl AppState {
                 // Only the question that is still open — the pointer may have
                 // moved to another name, or the text may have been edited out
                 // from under this one, while the worker was answering.
-                if let Some(probe) = self.link_probe.as_mut() {
-                    if probe.about(view, start, end, version) {
+                if let Some(probe) = self.link_probe.as_mut()
+                    && probe.about(view, start, end, version) {
                         probe.found = Some(found);
                     }
-                }
             }
             Action::PathsResolved { found, missed } => {
                 // Say what did not resolve rather than letting a typo look
@@ -2346,11 +2345,10 @@ impl AppState {
                 if let Some(path) = path {
                     self.open_path(path, w);
                 }
-                if let (Some(view), Some(id)) = (carried, self.active_tab_id()) {
-                    if self.views.get(&id).map(|v| v.doc) == Some(view.doc) {
+                if let (Some(view), Some(id)) = (carried, self.active_tab_id())
+                    && self.views.get(&id).map(|v| v.doc) == Some(view.doc) {
                         self.views.insert(id, view);
                     }
-                }
             }
             Action::OsOpen(paths) => crate::workers::os::open(&w.actions, paths),
             Action::OsOpenUrl(url) => crate::workers::os::open_url(&w.actions, url),
@@ -2382,8 +2380,8 @@ impl AppState {
                     .doc_by_path(&path)
                     .and_then(|doc| Some((doc, self.tab_of_doc(doc)?)))
                     .and_then(|(doc, index)| Some((doc, self.win().tabs.get(index)?.id)));
-                if let Some((doc, view)) = found {
-                    if let Some(document) = self.docs.get(doc) {
+                if let Some((doc, view)) = found
+                    && let Some(document) = self.docs.get(doc) {
                         let start = document.char_of_lsp(line, character);
                         let end = document.char_of_lsp(end_line, end_character).max(start);
                         let version = document.version;
@@ -2394,7 +2392,6 @@ impl AppState {
                             version,
                         });
                     }
-                }
             }
             Action::ClearSymbolMark => self.win_mut().marked_symbol = None,
             Action::RevealLocation { path, line, col, utf16 } => {
@@ -2612,7 +2609,7 @@ impl AppState {
                     // rows, and a folded block is one row.
                     let after = |line: usize| {
                         let line = view.folds.fold_at(line).unwrap_or(line);
-                        if line + 1 <= last {
+                        if line < last {
                             text.line_to_char(line + 1)
                         } else {
                             len
@@ -2915,11 +2912,10 @@ impl AppState {
             // since the frame that said so, because then it is an answer about
             // a screen that is already gone.
             Action::FollowCaret { tab, y, x } => {
-                if let Some(view) = self.views.get_mut(&tab) {
-                    if view.scroll_y == y && view.scroll_x == x {
+                if let Some(view) = self.views.get_mut(&tab)
+                    && view.scroll_y == y && view.scroll_x == x {
                         view.follow_cursor = true;
                     }
-                }
             }
             // The window changed shape: the end of the file may now be closer
             // than the view is scrolled, so the clamp runs again.
@@ -3130,11 +3126,10 @@ impl AppState {
                 // Nothing in the sidebar contains it: rather than fail to
                 // locate what the user asked for, its folder becomes a root of
                 // its own. One added row, no walk.
-                if !self.tree_mut().covered(&path) {
-                    if let Some(dir) = path.parent().map(|p| p.to_path_buf()) {
+                if !self.tree_mut().covered(&path)
+                    && let Some(dir) = path.parent().map(|p| p.to_path_buf()) {
                         self.apply(Action::AddTreeRoot(dir), w);
                     }
-                }
                 // Expand every ancestor that is inside a root we already show,
                 // which is a walk *up* a single path — never a walk down a tree.
                 for dir in self.tree_mut().ancestors_within_roots(&path) {
@@ -3171,11 +3166,10 @@ impl AppState {
                     if let Some(dir) = dir {
                         dialog = dialog.set_directory(dir);
                     }
-                    if let Some(to) = dialog.save_file() {
-                        if to != path {
+                    if let Some(to) = dialog.save_file()
+                        && to != path {
                             let _ = tx.send(Action::MovePath { from: path, to });
                         }
-                    }
                 });
             }
             Action::DuplicatePath(path) => {
@@ -3194,11 +3188,10 @@ impl AppState {
                     if let Some(dir) = dir {
                         dialog = dialog.set_directory(dir);
                     }
-                    if let Some(to) = dialog.save_file() {
-                        if to != path {
+                    if let Some(to) = dialog.save_file()
+                        && to != path {
                             let _ = tx.send(Action::CopyPathTo { from: path, to });
                         }
-                    }
                 });
             }
             Action::DeletePaths(paths) => {
@@ -3895,11 +3888,10 @@ impl AppState {
             // it: only if nothing better is known by now, since a save or a
             // reload that landed while this was in flight is the newer truth.
             Action::FileMark { path, mark } => {
-                if let Some(doc) = self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id)) {
-                    if doc.disk.is_none() {
+                if let Some(doc) = self.doc_by_path(&path).and_then(|id| self.docs.get_mut(id))
+                    && doc.disk.is_none() {
                         doc.disk = Some(mark);
                     }
-                }
             }
             // A file of ours has been written, and this is what it holds. The
             // notification it causes arrives a debounce later and finds this
@@ -3990,9 +3982,9 @@ impl AppState {
                 self.window = was;
             }
             Action::FileSaved { path, disk } => {
-                if let Some(state) = self.saving.remove(&path) {
-                    if let Some(id) = self.doc_by_path(&path) {
-                        if let Some(doc) = self.docs.get_mut(id) {
+                if let Some(state) = self.saving.remove(&path)
+                    && let Some(id) = self.doc_by_path(&path)
+                        && let Some(doc) = self.docs.get_mut(id) {
                             // The state that went out is the state the file
                             // holds. Anything typed while the write was in
                             // flight is a later state, so the buffer stays
@@ -4013,8 +4005,6 @@ impl AppState {
                                 w.lsp.did_save(path.clone(), language, root);
                             }
                         }
-                    }
-                }
                 // Written out: whatever the disagreement was, it is settled,
                 // and the next change to this file is a new question.
                 self.conflicts.remove(&path);
@@ -4065,11 +4055,10 @@ impl AppState {
                 // constantly, and re-reading on every object written would be
                 // a question per file of a fetch.
                 for path in &paths {
-                    if path.file_name().is_some_and(|name| name == "HEAD") {
-                        if let Some(git_dir) = path.parent() {
+                    if path.file_name().is_some_and(|name| name == "HEAD")
+                        && let Some(git_dir) = path.parent() {
                             self.git_head_changed(git_dir, w);
                         }
-                    }
                 }
                 // Everything a path here can mean: a buffer showing that file,
                 // and one of the editor's own files. Both are answered the
@@ -4137,11 +4126,10 @@ impl AppState {
                     state.windows.iter().any(|win| win.tree.shows_open(path))
                 };
                 for path in &paths {
-                    if let Some(parent) = path.parent() {
-                        if shown(self, parent) {
+                    if let Some(parent) = path.parent()
+                        && shown(self, parent) {
                             dirs.insert(parent.to_path_buf());
                         }
-                    }
                     if shown(self, path) {
                         dirs.insert(path.clone());
                     }
@@ -4214,11 +4202,10 @@ impl AppState {
             Action::SetIndentTabs { view, tabs } => {
                 // The document's, not the view's: two tabs onto one file are
                 // one file, and a file indents one way.
-                if let Some(doc) = self.views.get(&view).map(|v| v.doc) {
-                    if let Some(doc) = self.docs.get_mut(doc) {
+                if let Some(doc) = self.views.get(&view).map(|v| v.doc)
+                    && let Some(doc) = self.docs.get_mut(doc) {
                         doc.indent_tabs = tabs;
                     }
-                }
             }
             Action::SetTabWidth(width) => self.settings_mut().tab_width = width.clamp(1, 16),
             Action::SetLineEnding { view, ending } => self.set_line_ending(view, ending, w),
@@ -4245,8 +4232,8 @@ impl AppState {
                 }
             },
             Action::Diagnostics { path, version, items } => {
-                if let Some(id) = self.doc_by_path(&path) {
-                    if let Some(doc) = self.docs.get_mut(id) {
+                if let Some(id) = self.doc_by_path(&path)
+                    && let Some(doc) = self.docs.get_mut(id) {
                         // The version the server was talking about, when it
                         // said: `Derived` then drops the answer that lost a
                         // race — a publish for text three keystrokes ago
@@ -4259,7 +4246,6 @@ impl AppState {
                         let version = version.unwrap_or(doc.version);
                         doc.diagnostics.accept(version, items);
                     }
-                }
             }
             Action::Corrections { doc, version, items } => {
                 if let Some(document) = self.docs.get_mut(doc) {
@@ -5314,11 +5300,10 @@ impl AppState {
         // The workspace comes back as a root because `SetWorkspace` says so.
         // If the session says it was closed, close it again — a row the user
         // dismissed must not reappear every start.
-        if let Some(workspace) = self.win().workspace.clone() {
-            if !roots.contains(&workspace) && !roots.is_empty() {
+        if let Some(workspace) = self.win().workspace.clone()
+            && !roots.contains(&workspace) && !roots.is_empty() {
                 self.apply(Action::RemoveTreeRoot(workspace), w);
             }
-        }
         // The rows that were open, as rows: the root a folder was open under
         // is part of which row it was, so it is what was written and what is
         // read back.
@@ -5506,10 +5491,7 @@ impl AppState {
                         w,
                     ),
                     // Nothing but a path: it is its file, read like any other.
-                    None => match tab.path {
-                        Some(path) => self.apply(Action::OpenPath(path), w),
-                        None => {}
-                    },
+                    None => if let Some(path) = tab.path { self.apply(Action::OpenPath(path), w) },
                 }
                 // An untitled buffer is made synchronously, so its view is
                 // right here — the tab that was just opened is the active one.
@@ -5733,8 +5715,8 @@ impl AppState {
 
         // Asked once for the whole selection rather than once per repository:
         // one question with one answer is what pressing a menu entry means.
-        if !confirmed {
-            if let Some(question) = op.confirm(&repos) {
+        if !confirmed
+            && let Some(question) = op.confirm(&repos) {
                 let yes = op.caption().trim_end_matches('…').to_string();
                 self.ask(dialog::Dialog::confirm(
                     "Git",
@@ -5750,7 +5732,6 @@ impl AppState {
                 ));
                 return;
             }
-        }
 
         // Whatever it still wants, asked for once — and asked again after the
         // answer, because an operation can want two things (a name, then the
@@ -5839,11 +5820,10 @@ impl AppState {
         self.open_doc_tab(id);
         // Below the instructions, where the message goes. Read first, typed
         // second, in that order down the buffer.
-        if let Some(tab) = self.win().active_tab_id() {
-            if let Some(view) = self.views.get_mut(&tab) {
+        if let Some(tab) = self.win().active_tab_id()
+            && let Some(view) = self.views.get_mut(&tab) {
                 view.set_cursor(end, false);
             }
-        }
         self.request_highlight(id, w);
     }
 
@@ -6043,12 +6023,11 @@ impl AppState {
         self.git_queue.retain(|pending| pending.window != window);
         stopped -= self.git_queue.len();
         for job in self.git_jobs.values() {
-            if let GitJob::Run { cancel, window: at, .. } = job {
-                if *at == window {
+            if let GitJob::Run { cancel, window: at, .. } = job
+                && *at == window {
                     cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                     stopped += 1;
                 }
-            }
         }
         let _ = w;
         if stopped > 0 {
@@ -6162,11 +6141,10 @@ impl AppState {
         // A comparison that printed nothing found nothing, and an empty tab
         // under a `--no-index` command line does not say so: the answer to
         // "are these the same file" is worth a sentence.
-        if matches!(run.op, crate::git::Op::Compare) && text.is_empty() {
-            if let Some(doc) = doc {
+        if matches!(run.op, crate::git::Op::Compare) && text.is_empty()
+            && let Some(doc) = doc {
                 self.git_append(doc, "the two files are identical\n", w);
             }
-        }
 
         match doc {
             // Already read as it arrived; there is nothing left to place.
@@ -6192,13 +6170,12 @@ impl AppState {
         // do one: the buffer, its history and its carets stay, and the tabs
         // above and below it follow the name. Doing the bookkeeping here would
         // be the fifth rule broken in the one place most likely to break it.
-        if let crate::git::Op::Move(to) = &run.op {
-            if let Some(from) = run.rel.first() {
+        if let crate::git::Op::Move(to) = &run.op
+            && let Some(from) = run.rel.first() {
                 let from = run.root.join(from);
                 let to = run.root.join(to);
                 self.apply(Action::PathMoved { from, to }, w);
             }
-        }
         if run.op.changes_branch() {
             self.git_reask_branch(&run.root, w);
         }
@@ -7545,11 +7522,10 @@ impl AppState {
     fn link_bases(&self, view: TabId) -> Vec<PathBuf> {
         let mut bases: Vec<PathBuf> = Vec::new();
         let mut base = |path: Option<PathBuf>| {
-            if let Some(path) = path {
-                if !bases.contains(&path) {
+            if let Some(path) = path
+                && !bases.contains(&path) {
                     bases.push(path);
                 }
-            }
         };
         base(
             self.doc_of(view)
@@ -8380,7 +8356,7 @@ impl AppState {
                     if let Some(items) = doc.corrections.get_mut() {
                         items.retain(|c| {
                             !now.ignores_word(c.text.trim())
-                                && !now.disabled_rules.iter().any(|r| *r == c.rule)
+                                && !now.disabled_rules.contains(&c.rule)
                         });
                     }
                 }
@@ -10450,14 +10426,13 @@ impl AppState {
             win.jumps
                 .remap(|view, pos| carried.contains(&view).then(|| pos.min(len)));
         }
-        if let Some(doc) = self.docs.remove(stale) {
-            if let Some(path) = doc.path {
+        if let Some(doc) = self.docs.remove(stale)
+            && let Some(path) = doc.path {
                 w.ipc.retract(path.clone());
                 if doc.lsp_open {
                     w.lsp.did_close(path, doc.language, doc.lsp_root.clone());
                 }
             }
-        }
         w.highlight.drop_doc(stale);
         w.prose.drop_doc(stale);
     }
@@ -11290,12 +11265,11 @@ impl AppState {
         // compile is an answer the user needs *now*, in the window they typed
         // it in, and it costs one compile of one short pattern on the key that
         // asked for the search — no file is touched by it.
-        if files.mode == shelf::Match::Regex {
-            if let Some(error) = syntect::parsing::Regex::try_compile(&query) {
+        if files.mode == shelf::Match::Regex
+            && let Some(error) = syntect::parsing::Regex::try_compile(&query) {
                 self.set_status(format!("not a regex: {error}"));
                 return;
             }
-        }
         self.find_generation += 1;
         let generation = self.find_generation;
         let files = shelf::Files {
@@ -11394,8 +11368,8 @@ impl AppState {
         if let Some(shelf::Kind::Files(files)) = self.shelves.get_mut(&view).map(|s| &mut s.kind) {
             files.found = found;
         }
-        if !paths.is_empty() {
-            if let Some(doc) = self.views.get(&view).map(|v| v.doc).and_then(|d| self.docs.get_mut(d))
+        if !paths.is_empty()
+            && let Some(doc) = self.views.get(&view).map(|v| v.doc).and_then(|d| self.docs.get_mut(d))
             {
                 let at = doc.len_chars();
                 let mut text = paths.join("\n");
@@ -11412,7 +11386,6 @@ impl AppState {
                 // No caret moved either — this list is read from the top, not
                 // followed like output.
             }
-        }
         self.rebuild_files_shelf(view, !done);
         // The count, where counts go, and exact: nothing is capped, so the
         // number at the end is how many files there are. While the walk runs it
@@ -12222,13 +12195,12 @@ impl AppState {
             // The one buffer this is not true of is one whose text was
             // replaced under it, which is not what any kept entry describes,
             // however empty the stack behind it looks.
-            if !doc.replaced && doc.history.can_adopt() {
-                if let Some(mut kept) = out.take(&path) {
+            if !doc.replaced && doc.history.can_adopt()
+                && let Some(mut kept) = out.take(&path) {
                     kept.redo = undo::tail(doc.history.ahead(), undo::MAX_DOC_BYTES).to_vec();
                     out.insert(path, kept);
                     continue;
                 }
-            }
             // Trimmed as it is copied, not after: a day of editing leaves a
             // stack far bigger than what will be written, and cloning the
             // whole of it to encode the last half-megabyte would be a copy the
@@ -12294,8 +12266,8 @@ impl AppState {
         // until the next answer arrives, which is exactly long enough to see
         // them slide back. Only that one line: a suggestion is a word, and a
         // word has no newline in it, so nothing below has moved.
-        if let Some(document) = self.docs.get_mut(doc_id) {
-            if let Some(items) = document.corrections.get_mut() {
+        if let Some(document) = self.docs.get_mut(doc_id)
+            && let Some(items) = document.corrections.get_mut() {
                 items.retain(|c| (c.line, c.start_u16) != answered);
                 if same_line && now_u16 != was_u16 {
                     let (line, shift) = (answered.0, now_u16 as isize - was_u16 as isize);
@@ -12311,7 +12283,6 @@ impl AppState {
                     }
                 }
             }
-        }
     }
 
     /// What a comment toggle would say it is about to do to this view — the
@@ -12481,11 +12452,10 @@ impl AppState {
         // Converting a file's indentation *is* saying what that file indents
         // with: the next Tab typed into it has to agree with every line above
         // the caret.
-        if let EditOp::ConvertIndent { tabs } = op {
-            if let Some(doc) = self.docs.get_mut(doc_id) {
+        if let EditOp::ConvertIndent { tabs } = op
+            && let Some(doc) = self.docs.get_mut(doc_id) {
                 doc.indent_tabs = tabs;
             }
-        }
         self.follow_edits(Some(tab), doc_id, &edits);
         self.record(
             doc_id,
@@ -13256,7 +13226,7 @@ fn open_tag_before(text: &Rope, at: usize) -> Option<String> {
     if inside.ends_with('/') {
         return None;
     }
-    if inside.matches('"').count() % 2 != 0 || inside.matches('\'').count() % 2 != 0 {
+    if !inside.matches('"').count().is_multiple_of(2) || !inside.matches('\'').count().is_multiple_of(2) {
         return None;
     }
     // A void element closes itself; writing `</br>` after one is writing
@@ -13624,8 +13594,8 @@ fn word_at(text: &Rope, pos: usize, separators: &str) -> (usize, usize) {
         start -= 1;
     }
     let mut end = pos;
-    let mut chars = text.chars_at(pos);
-    while let Some(c) = chars.next() {
+    let chars = text.chars_at(pos);
+    for c in chars {
         if !is_word_char(c, separators) {
             break;
         }
@@ -15112,7 +15082,7 @@ fn build_edits(
                         .slice(line_start..cursor_before)
                         .chars()
                         .all(|c| c == ' ');
-                let back = if only_spaces && col % tab_width == 0 {
+                let back = if only_spaces && col.is_multiple_of(tab_width) {
                     tab_width
                 } else {
                     let mut n = 1;
@@ -15600,7 +15570,7 @@ fn build_edits(
             // Sorted, so the repeats are neighbours and one pass finds them.
             lines.dedup();
             let mut inserted = lines.join(nl);
-            inserted.push_str(&term);
+            inserted.push_str(term);
             let removed = slice(start, end);
             if removed == inserted {
                 return None;
@@ -17893,7 +17863,7 @@ mod tests {
         state.apply(Action::FsLostTrack, &w);
         assert!(
             pump(&mut state, &w, &rx, |state| {
-                state.docs[doc].text.to_string() == "changed while nobody looked\n"
+                state.docs[doc].text == "changed while nobody looked\n"
             }),
             "the buffer was left on a version of the file that is gone"
         );
@@ -17941,7 +17911,7 @@ mod tests {
         state.apply(Action::FsChanged(vec![path.clone()]), &w);
         assert!(
             pump(&mut state, &w, &rx, |state| {
-                state.docs[doc].text.to_string() == "theirs\n"
+                state.docs[doc].text == "theirs\n"
             }),
             "an untouched buffer did not follow the disk"
         );
@@ -19695,7 +19665,6 @@ mod tests {
         state.apply(Action::AnswerDialog(0), &w);
         assert!(pump(&mut state, &w, &rx, |state| state.docs[doc]
             .text
-            .to_string()
             == theirs));
         assert!(!state.docs[doc].is_dirty(), "the buffer is the file now");
 
@@ -20977,8 +20946,7 @@ mod tests {
     #[test]
     fn save_keeps_it_and_the_two_that_restart_wait_for_it() {
         let (w, _rx) = Workers::new();
-        let mut state = AppState::default();
-        state.settings_read = true;
+        let mut state = AppState { settings_read: true, ..Default::default() };
         state.apply(Action::OpenSettings, &w);
         state.apply(
             Action::SetSetting {
@@ -23637,8 +23605,7 @@ fn main() { pri
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         let path = state.docs[doc].path.clone().unwrap();
-        let mut settings = crate::user::lsp::Lsp::default();
-        settings.format_on_save = true;
+        let settings = crate::user::lsp::Lsp { format_on_save: true, ..Default::default() };
         state.lsp_settings = std::sync::Arc::new(settings);
 
         // The question goes out and nothing is written yet: what is written is
@@ -23672,8 +23639,7 @@ fn main() { pri
         let (mut state, w, tab) = with_a_file();
         let doc = state.views[&tab].doc;
         let path = state.docs[doc].path.clone().unwrap();
-        let mut settings = crate::user::lsp::Lsp::default();
-        settings.format_on_save = true;
+        let settings = crate::user::lsp::Lsp { format_on_save: true, ..Default::default() };
         state.lsp_settings = std::sync::Arc::new(settings);
 
         state.apply(Action::Save { format: false }, &w);
@@ -25049,9 +25015,7 @@ fn main() { pri
         let mut asked_at = None;
         for step in 0..8 {
             time += 0.2;
-            let events = (step == 0)
-                .then(|| vec![egui::Event::PointerMoved(first)])
-                .unwrap_or_default();
+            let events = if step == 0 { vec![egui::Event::PointerMoved(first)] } else { Default::default() };
             for action in frame(&state, &ctx, time, events) {
                 if let Action::LspQuery { at: Some(at), auto: true, .. } = &action {
                     asked_at = Some(*at);
@@ -25081,9 +25045,7 @@ fn main() { pri
         let mut asked = Vec::new();
         for step in 0..30 {
             time += 0.05;
-            let events = (step == 0)
-                .then(|| vec![egui::Event::PointerMoved(second)])
-                .unwrap_or_default();
+            let events = if step == 0 { vec![egui::Event::PointerMoved(second)] } else { Default::default() };
             for action in frame(&state, &ctx, time, events) {
                 if let Action::LspQuery { at: Some(at), auto: true, .. } = &action {
                     asked.push(*at);
@@ -25737,7 +25699,7 @@ fn main() { pri
             assert!(actions.is_empty(), "{event:?} was claimed by the editor's map");
             assert_eq!(
                 left,
-                [event.clone()],
+                std::slice::from_ref(&event),
                 "{event:?} was eaten before the buffer saw it"
             );
         }
@@ -26078,9 +26040,7 @@ fn main() { pri
         // Start again, with a `settings.json` that has been edited since. Both
         // windows come back wearing exactly what it says.
         let mut back = AppState::default();
-        let mut file = Settings::default();
-        file.tab_width = 8;
-        file.font_size = 11.0;
+        let file = Settings { tab_width: 8, font_size: 11.0, ..Default::default() };
         back.apply_settings(file);
         back.restore_session(session, &w);
 
@@ -26100,9 +26060,7 @@ fn main() { pri
         state.apply(Action::NewWindow, &w);
         state.apply(Action::SetFontSize(22.0), &w);
 
-        let mut file = Settings::default();
-        file.font_size = 9.0;
-        file.tab_width = 8;
+        let file = Settings { font_size: 9.0, tab_width: 8, ..Default::default() };
         state.apply_settings(file);
 
         assert_eq!(state.settings().font_size, 9.0);

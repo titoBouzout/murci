@@ -71,15 +71,14 @@ pub fn render(markdown: &str, default: Language, code_width: Option<usize>) -> R
     let mut run: Option<(usize, Language)> = None;
 
     let mut close = |lines: &Vec<String>, run: &mut Option<(usize, Language)>| {
-        if let Some((start, language)) = run.take() {
-            if lines.len() > start {
+        if let Some((start, language)) = run.take()
+            && lines.len() > start {
                 segments.push(Segment {
                     start_line: start,
                     end_line: lines.len(),
                     language,
                 });
             }
-        }
     };
 
     let mut fence: Option<(String, Language)> = None;
@@ -404,11 +403,17 @@ fn fence_start(line: &str) -> Option<(String, String)> {
     None
 }
 
+/// Where an emphasis ran within *one* line, in columns of the text the markers
+/// were taken out of — what `Emphasis` is built from once the line is known.
+type Run = (usize, usize);
+/// The same for a link, carrying what it pointed at.
+type LinkRun = (usize, usize, String);
+
 /// Strip the inline markup that has no meaning without a renderer, keeping the
 /// block markers (`#`, `-`, `>`) that the markdown grammar colours — and say
 /// where the emphasis was, in columns of the text that is left, since the
 /// markers that said so are no longer in it.
-fn inline(line: &str) -> (String, Vec<(usize, usize)>, Vec<(usize, usize, String)>) {
+fn inline(line: &str) -> (String, Vec<Run>, Vec<LinkRun>) {
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
     let mut strong: Vec<(usize, usize)> = Vec::new();
@@ -495,8 +500,8 @@ fn link(chars: &[char], open: usize) -> Option<(String, Option<String>, usize)> 
     let mut target = None;
     // An inline `(target)`; a reference `[label]` points at a definition this
     // renderer never collected, so it has nothing to give back.
-    if let Some(&opener) = chars.get(next) {
-        if opener == '(' || opener == '[' {
+    if let Some(&opener) = chars.get(next)
+        && (opener == '(' || opener == '[') {
             let closer = if opener == '(' { ')' } else { ']' };
             if let Some(end) = (next + 1..chars.len()).find(|&i| chars[i] == closer) {
                 if opener == '(' {
@@ -510,7 +515,6 @@ fn link(chars: &[char], open: usize) -> Option<(String, Option<String>, usize)> 
                 next = end + 1;
             }
         }
-    }
     Some((text, target, next))
 }
 

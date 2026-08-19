@@ -1752,12 +1752,11 @@ fn run(rx: Receiver<LspMessage>, self_tx: Sender<LspMessage>, actions: Sender<Ac
 }
 
 fn flush_one(servers: &mut HashMap<Key, Server>, pending: &mut HashMap<PathBuf, Batch>, path: &Path) {
-    if let Some(batch) = pending.remove(path) {
-        if let Some(server) = servers.get_mut(&batch.key) {
+    if let Some(batch) = pending.remove(path)
+        && let Some(server) = servers.get_mut(&batch.key) {
             server.open.insert(path.to_path_buf(), batch.version);
             send_change(server, path, batch);
         }
-    }
 }
 
 /// One `didChange`, said the way this server asked to be told.
@@ -3249,6 +3248,58 @@ fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Option<u64>, Vec<Diagno
     Some((path, version, out))
 }
 
+fn encode_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut out = String::with_capacity(raw.len() + 8);
+    // Windows paths need a leading slash: file:///C:/…
+    if !raw.starts_with('/') {
+        out.push('/');
+    }
+    for byte in raw.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                out.push(byte as char)
+            }
+            b'\\' => out.push('/'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+pub fn file_uri(path: &Path) -> String {
+    format!("file://{}", encode_path(path))
+}
+
+fn dir_uri(path: &Path) -> String {
+    file_uri(path)
+}
+
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    // file:///C:/… on Windows.
+    #[cfg(windows)]
+    let decoded = decoded.trim_start_matches('/').to_string();
+    Some(PathBuf::from(decoded))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3860,56 +3911,4 @@ while True:
             assert_eq!(uri_to_path(&uri), Some(PathBuf::from(path)), "{uri}");
         }
     }
-}
-
-fn encode_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    let mut out = String::with_capacity(raw.len() + 8);
-    // Windows paths need a leading slash: file:///C:/…
-    if !raw.starts_with('/') {
-        out.push('/');
-    }
-    for byte in raw.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
-                out.push(byte as char)
-            }
-            b'\\' => out.push('/'),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
-pub fn file_uri(path: &Path) -> String {
-    format!("file://{}", encode_path(path))
-}
-
-fn dir_uri(path: &Path) -> String {
-    file_uri(path)
-}
-
-fn uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                out.push(byte);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    let decoded = String::from_utf8(out).ok()?;
-    // file:///C:/… on Windows.
-    #[cfg(windows)]
-    let decoded = decoded.trim_start_matches('/').to_string();
-    Some(PathBuf::from(decoded))
 }

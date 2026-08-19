@@ -138,11 +138,10 @@ pub fn spawn(actions: Sender<Action>) -> IpcHandle {
                     let _ = actions.send(Action::PathClaimed { path, elsewhere });
                 }
                 Request::Retract(path) => {
-                    if published.remove(&path) {
-                        if let Some(me) = me.as_deref() {
+                    if published.remove(&path)
+                        && let Some(me) = me.as_deref() {
                             retract(&dir, me, &path);
                         }
-                    }
                 }
                 Request::Shutdown(done) => {
                     if let Some(me) = me.as_deref() {
@@ -345,11 +344,10 @@ fn retract(dir: &Path, me: &Path, path: &Path) {
     let entry = entry(dir, path);
     // Only ever our own claim: a stale name reused by another window is that
     // window's now.
-    if let Some((owner, claimed)) = read_entry(&entry) {
-        if owner == me && claimed == path {
+    if let Some((owner, claimed)) = read_entry(&entry)
+        && owner == me && claimed == path {
             let _ = crate::workers::delete::file(&entry);
         }
-    }
 }
 
 fn read_entry(entry: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -512,12 +510,12 @@ mod tests {
         assert!(say(&peer, "folder\t/tmp/project\n"));
         let next = || rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         assert!(matches!(next(), Action::NewWindow));
-        assert!(matches!(next(), Action::SetWorkspace(p) if p == PathBuf::from("/tmp/project")));
+        assert!(matches!(next(), Action::SetWorkspace(p) if p == *"/tmp/project"));
         assert!(matches!(next(), Action::RaiseWindow));
 
         // A file: a tab where the user already is.
         assert!(say(&peer, "show\t/tmp/project/a.rs\n"));
-        assert!(matches!(next(), Action::OpenPath(p) if p == PathBuf::from("/tmp/project/a.rs")));
+        assert!(matches!(next(), Action::OpenPath(p) if p == *"/tmp/project/a.rs"));
         assert!(matches!(next(), Action::RaiseWindow));
 
         // Nothing at all — the desktop icon, clicked again — is a window.

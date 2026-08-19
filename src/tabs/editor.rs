@@ -244,15 +244,14 @@ fn expand(line: &str, tab_width: usize, whitespace: bool) -> (Vec<char>, Vec<u32
 /// The indentation of a file is one mark rather than one per column, which is
 /// what keeps a screen of dots costing a handful of draw calls a row.
 fn dot(marks: &mut Vec<Mark>, col: u32) {
-    if let Some(last) = marks.last_mut() {
-        if last.kind == MarkKind::Blank
+    if let Some(last) = marks.last_mut()
+        && last.kind == MarkKind::Blank
             && last.text.ends_with(DOT)
             && last.col + last.text.chars().count() as u32 == col
         {
             last.text.push(DOT);
             return;
         }
-    }
     marks.push(Mark { col, text: DOT.to_string(), kind: MarkKind::Blank });
 }
 
@@ -539,7 +538,7 @@ fn draw(
         .unwrap_or(rect.right())
         - inset.right;
     let view_cols = cols_of(&map, &bar);
-    let wrap = wraps.then(|| view_cols as usize);
+    let wrap = wraps.then_some(view_cols as usize);
     // The same number `AppState` clamps scrolling with: it is the height and
     // the width of *this* window that say where the end of the file lands, so
     // the widget is the only thing that can work it out, and it reports it the
@@ -885,7 +884,7 @@ fn draw(
             // The first guide at or after this row's left edge: on an unwrapped
             // line that is column zero, and on a continuation row it is
             // wherever the row happens to start.
-            if col % tab_stop != 0 {
+            if !col.is_multiple_of(tab_stop) {
                 col += tab_stop - col % tab_stop;
             }
             // Column zero is not a level of indentation, it is the edge of the
@@ -1785,15 +1784,14 @@ fn draw(
             // — a line down the text that is not in the text.
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        if handle.dragged() {
-            if let Some(pos) = handle.interact_pointer_pos() {
+        if handle.dragged()
+            && let Some(pos) = handle.interact_pointer_pos() {
                 // The strip's right edge is fixed — the window's, or the bar's
                 // left edge when one is drawn beside it — so the width is
                 // simply how far the pointer is from it, with no grab offset to
                 // remember.
                 actions.push(Action::SetMinimapWidth(rail.rect.right() - pos.x));
             }
-        }
         on_rail |= handle.dragged() || handle.clicked();
     }
 
@@ -1807,12 +1805,11 @@ fn draw(
             on_rail = true;
         }
     }
-    if let Some(hrail) = &hrail {
-        if let Some(action) = hrail_input(ui, &response, hrail, tab, view) {
+    if let Some(hrail) = &hrail
+        && let Some(action) = hrail_input(ui, &response, hrail, tab, view) {
             actions.push(action);
             on_rail = true;
         }
-    }
 
     // The arrow in the gutter, and the mark left in the text where a block was
     // folded away. Both say the same thing, so both resolve the same command —
@@ -2085,15 +2082,14 @@ fn draw(
             // for the same reason, and the two have to agree about which word
             // was pointed at.
             let under = layout.char_under(&m, press);
-            if on_text && !opened && response.clicked_by(egui::PointerButton::Primary) {
-                if let Some(at) = under.filter(|at| doc.correction_at(*at).is_some()) {
+            if on_text && !opened && response.clicked_by(egui::PointerButton::Primary)
+                && let Some(at) = under.filter(|at| doc.correction_at(*at).is_some()) {
                     clicked_mark = Some(Action::ShowReport {
                         view: tab,
                         at,
                         pointer: Some((pos.x, pos.y)),
                     });
                 }
-            }
 
             // Cleared by the button coming up, whatever came of the press —
             // a drag that ends far from where it began reports no click at
@@ -2224,8 +2220,8 @@ fn draw(
     // time the menu is up the pointer has moved onto it, and the entries have
     // to be about where the click landed.
     let menu_at = response.id.with("menu_at");
-    if response.secondary_clicked() {
-        if let Some(pos) = response.interact_pointer_pos() {
+    if response.secondary_clicked()
+        && let Some(pos) = response.interact_pointer_pos() {
             let pos = Pos2::new(pos.x.min(text_right - 1.0), pos.y);
             let at = match pos.x >= rect.left() + gutter_w {
                 true => layout.char_at(&m, pos),
@@ -2233,7 +2229,6 @@ fn draw(
             };
             ui.data_mut(|d| d.insert_temp(menu_at, at));
         }
-    }
     let clicked_char = ui.data(|d| d.get_temp::<usize>(menu_at));
     let target = match clicked_char {
         Some(pos) => crate::keymap::command::Target::Char { view: tab, pos },
@@ -2335,15 +2330,14 @@ fn draw(
         actions.extend(crate::ui::completion::show(state, ui, tab, anchor, row_h));
     }
 
-    if let Some(report) = state.win().report.as_ref().filter(|r| r.view == tab) {
-        if let Some(correction) = doc.correction_at(report.at) {
+    if let Some(report) = state.win().report.as_ref().filter(|r| r.view == tab)
+        && let Some(correction) = doc.correction_at(report.at) {
             let caret = layout
                 .caret(&m, report.at.min(doc.len_chars()))
                 .map(|(index, x)| (x, top + index as f32 * row_h - frac * row_h));
             let anchor = crate::ui::popup::anchor_at(rect, gutter_w, caret, row_h);
             actions.extend(crate::ui::report::show(state, ui, report, correction, anchor));
         }
-    }
     actions.extend(clicked_mark);
 
     // Follow the caret. The editor cannot mutate scroll, so it asks.
@@ -2970,8 +2964,8 @@ pub fn word_bounds(doc: &Document, at: usize) -> (usize, usize) {
         start -= 1;
     }
     let mut end = at;
-    let mut chars = doc.text.chars_at(at);
-    while let Some(c) = chars.next() {
+    let chars = doc.text.chars_at(at);
+    for c in chars {
         if !is_word(c) {
             break;
         }
@@ -3350,6 +3344,10 @@ impl Layout {
     /// where the view is rather than what is in it. The line is still laid out
     /// whole (one line's work, which the row it is showing costs anyway); what
     /// is dropped is the rows of it nobody can see.
+    // Eight independent inputs to a layout: the document, what is folded in
+    // it, and six numbers about how this one view is drawing it. A struct of
+    // them would have to be built at the one call site and taken apart here.
+    #[allow(clippy::too_many_arguments)]
     fn visible(
         doc: &Document,
         folds: &Folds,
@@ -3946,6 +3944,9 @@ fn draw_scrollbar(painter: &egui::Painter, theme: &Theme, rail: &Rail) {
 /// Paint the minimap: one row per line, one rect per run of non-blank
 /// same-styled characters. Never more rows than the strip has pixels for, and
 /// never more than `MAP_MAX_CHARS` of any one line.
+// Ten, for the same reason `paint_row` has eight: every one is something the
+// caller holds already and the map needs to draw a line.
+#[allow(clippy::too_many_arguments)]
 fn draw_minimap(
     painter: &egui::Painter,
     theme: &Theme,
@@ -4346,6 +4347,191 @@ fn hrail_input(
         x: rail.scroll_at(pos.x - grab),
         follow: false,
     })
+}
+
+/// What a copy puts on the clipboard when something is selected: every caret's
+/// selection, in document order, one per line. Every caret — a copy that took
+/// only the primary's would be a copy of a document nobody is looking at.
+fn copied_selection(view: &EditorView, doc: &Document) -> String {
+    let len = doc.len_chars();
+    let parts: Vec<String> = view
+        .carets()
+        .iter()
+        .filter(|c| c.has_selection())
+        .map(|c| {
+            let (a, b) = c.range();
+            doc.text.slice(a.min(len)..b.min(len)).to_string()
+        })
+        .collect();
+    parts.join("\n")
+}
+
+/// And when nothing is selected: the line each caret is on, terminator
+/// included, the way every editor with this gesture behaves. A line two carets
+/// share is one line, not two copies of it, and the last line of a file gets
+/// the terminator it does not have on disk — a line pasted back without one is
+/// not a line.
+fn copied_lines(view: &EditorView, doc: &Document) -> String {
+    let len = doc.len_chars();
+    let text = &doc.text;
+    let mut out = String::new();
+    let mut last: Option<usize> = None;
+    for caret in view.carets() {
+        let line = text.char_to_line(caret.cursor.min(len));
+        if last == Some(line) {
+            continue;
+        }
+        last = Some(line);
+        let start = text.line_to_char(line);
+        let end = if line + 1 < text.len_lines() {
+            text.line_to_char(line + 1)
+        } else {
+            len
+        };
+        out.push_str(&text.slice(start..end).to_string());
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn handle_keys(
+    cx: &Ctx<'_>,
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    tab: TabId,
+    view: &EditorView,
+    doc: &Document,
+    m: &Metrics,
+) -> Vec<Action> {
+    // Let real egui widgets (the search box, a menu) keep the keyboard: the
+    // keys are ours only while the text area is what holds the focus.
+    if ui.memory(|mem| mem.focused()) != Some(id) {
+        return Vec::new();
+    }
+
+    let mut actions = Vec::new();
+    let page = (m.rect.height() / m.row_h).floor().max(1.0) as usize;
+    let events = ui.input(|i| i.events.clone());
+
+    // Every caret's selection, in document order, one per line — the shape a
+    // paste back into the same carets round-trips through.
+    let selected_text = || copied_selection(view, doc);
+    let caret_lines = || copied_lines(view, doc);
+
+    for event in events {
+        match event {
+            egui::Event::Text(text) if !text.is_empty() => {
+                actions.push(Action::Edit {
+                    tab,
+                    op: EditOp::Insert(text),
+                });
+            }
+            egui::Event::Paste(text) => {
+                actions.push(Action::Edit {
+                    tab,
+                    op: EditOp::Paste(text),
+                });
+            }
+            egui::Event::Copy => {
+                if view.has_selection() {
+                    ui.ctx().copy_text(selected_text());
+                } else {
+                    ui.ctx().copy_text(caret_lines());
+                }
+            }
+            egui::Event::Cut => {
+                if view.has_selection() {
+                    ui.ctx().copy_text(selected_text());
+                    actions.push(Action::Edit {
+                        tab,
+                        op: EditOp::DeleteSelection,
+                    });
+                } else {
+                    ui.ctx().copy_text(caret_lines());
+                    actions.push(Action::Edit {
+                        tab,
+                        op: EditOp::DeleteLines,
+                    });
+                }
+            }
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                use egui::Key;
+                let shift = modifiers.shift;
+                let cmd = modifiers.command;
+                let motion = |motion: Motion| Action::MoveCursor {
+                    tab,
+                    motion,
+                    extend: shift,
+                };
+                match key {
+                    Key::ArrowLeft => actions.push(motion(if cmd {
+                        Motion::WordLeft
+                    } else {
+                        Motion::Left
+                    })),
+                    Key::ArrowRight => actions.push(motion(if cmd {
+                        Motion::WordRight
+                    } else {
+                        Motion::Right
+                    })),
+                    Key::ArrowUp => actions.push(motion(Motion::Up)),
+                    Key::ArrowDown => actions.push(motion(Motion::Down)),
+                    Key::Home => actions.push(motion(if cmd {
+                        Motion::DocStart
+                    } else {
+                        Motion::LineStart
+                    })),
+                    Key::End => actions.push(motion(if cmd {
+                        Motion::DocEnd
+                    } else {
+                        Motion::LineEnd
+                    })),
+                    Key::PageUp => actions.push(motion(Motion::PageUp(page))),
+                    Key::PageDown => actions.push(motion(Motion::PageDown(page))),
+                    Key::Backspace => actions.push(Action::Edit {
+                        tab,
+                        op: if cmd {
+                            EditOp::DeleteWordBack
+                        } else {
+                            EditOp::Backspace
+                        },
+                    }),
+                    Key::Delete => actions.push(Action::Edit {
+                        tab,
+                        op: EditOp::Delete,
+                    }),
+                    Key::Enter => actions.push(Action::Edit {
+                        tab,
+                        op: EditOp::Newline,
+                    }),
+                    Key::Tab => actions.push(Action::Edit {
+                        tab,
+                        op: if shift { EditOp::Outdent } else { EditOp::Indent },
+                    }),
+                    Key::A if cmd => actions.push(Action::SelectAll { tab }),
+                    Key::Z if cmd && !shift => actions.push(Action::Undo { tab }),
+                    Key::Z if cmd && shift => actions.push(Action::Redo { tab }),
+                    Key::Y if cmd => actions.push(Action::Redo { tab }),
+                    Key::Slash if cmd => actions.push(Action::Edit {
+                        tab,
+                        op: EditOp::ToggleComment,
+                    }),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let _ = cx;
+    actions
 }
 
 #[cfg(test)]
@@ -5276,189 +5462,4 @@ cccc"),
         let short = flat_layout(0, 3);
         assert!(HRail::layout(&m, 40.0, m.rect.right(), 0.0, view_cols, &short).is_none());
     }
-}
-
-/// What a copy puts on the clipboard when something is selected: every caret's
-/// selection, in document order, one per line. Every caret — a copy that took
-/// only the primary's would be a copy of a document nobody is looking at.
-fn copied_selection(view: &EditorView, doc: &Document) -> String {
-    let len = doc.len_chars();
-    let parts: Vec<String> = view
-        .carets()
-        .iter()
-        .filter(|c| c.has_selection())
-        .map(|c| {
-            let (a, b) = c.range();
-            doc.text.slice(a.min(len)..b.min(len)).to_string()
-        })
-        .collect();
-    parts.join("\n")
-}
-
-/// And when nothing is selected: the line each caret is on, terminator
-/// included, the way every editor with this gesture behaves. A line two carets
-/// share is one line, not two copies of it, and the last line of a file gets
-/// the terminator it does not have on disk — a line pasted back without one is
-/// not a line.
-fn copied_lines(view: &EditorView, doc: &Document) -> String {
-    let len = doc.len_chars();
-    let text = &doc.text;
-    let mut out = String::new();
-    let mut last: Option<usize> = None;
-    for caret in view.carets() {
-        let line = text.char_to_line(caret.cursor.min(len));
-        if last == Some(line) {
-            continue;
-        }
-        last = Some(line);
-        let start = text.line_to_char(line);
-        let end = if line + 1 < text.len_lines() {
-            text.line_to_char(line + 1)
-        } else {
-            len
-        };
-        out.push_str(&text.slice(start..end).to_string());
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    out
-}
-
-fn handle_keys(
-    cx: &Ctx<'_>,
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    tab: TabId,
-    view: &EditorView,
-    doc: &Document,
-    m: &Metrics,
-) -> Vec<Action> {
-    // Let real egui widgets (the search box, a menu) keep the keyboard: the
-    // keys are ours only while the text area is what holds the focus.
-    if ui.memory(|mem| mem.focused()) != Some(id) {
-        return Vec::new();
-    }
-
-    let mut actions = Vec::new();
-    let page = (m.rect.height() / m.row_h).floor().max(1.0) as usize;
-    let events = ui.input(|i| i.events.clone());
-
-    // Every caret's selection, in document order, one per line — the shape a
-    // paste back into the same carets round-trips through.
-    let selected_text = || copied_selection(view, doc);
-    let caret_lines = || copied_lines(view, doc);
-
-    for event in events {
-        match event {
-            egui::Event::Text(text) if !text.is_empty() => {
-                actions.push(Action::Edit {
-                    tab,
-                    op: EditOp::Insert(text),
-                });
-            }
-            egui::Event::Paste(text) => {
-                actions.push(Action::Edit {
-                    tab,
-                    op: EditOp::Paste(text),
-                });
-            }
-            egui::Event::Copy => {
-                if view.has_selection() {
-                    ui.ctx().copy_text(selected_text());
-                } else {
-                    ui.ctx().copy_text(caret_lines());
-                }
-            }
-            egui::Event::Cut => {
-                if view.has_selection() {
-                    ui.ctx().copy_text(selected_text());
-                    actions.push(Action::Edit {
-                        tab,
-                        op: EditOp::DeleteSelection,
-                    });
-                } else {
-                    ui.ctx().copy_text(caret_lines());
-                    actions.push(Action::Edit {
-                        tab,
-                        op: EditOp::DeleteLines,
-                    });
-                }
-            }
-            egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } => {
-                use egui::Key;
-                let shift = modifiers.shift;
-                let cmd = modifiers.command;
-                let motion = |motion: Motion| Action::MoveCursor {
-                    tab,
-                    motion,
-                    extend: shift,
-                };
-                match key {
-                    Key::ArrowLeft => actions.push(motion(if cmd {
-                        Motion::WordLeft
-                    } else {
-                        Motion::Left
-                    })),
-                    Key::ArrowRight => actions.push(motion(if cmd {
-                        Motion::WordRight
-                    } else {
-                        Motion::Right
-                    })),
-                    Key::ArrowUp => actions.push(motion(Motion::Up)),
-                    Key::ArrowDown => actions.push(motion(Motion::Down)),
-                    Key::Home => actions.push(motion(if cmd {
-                        Motion::DocStart
-                    } else {
-                        Motion::LineStart
-                    })),
-                    Key::End => actions.push(motion(if cmd {
-                        Motion::DocEnd
-                    } else {
-                        Motion::LineEnd
-                    })),
-                    Key::PageUp => actions.push(motion(Motion::PageUp(page))),
-                    Key::PageDown => actions.push(motion(Motion::PageDown(page))),
-                    Key::Backspace => actions.push(Action::Edit {
-                        tab,
-                        op: if cmd {
-                            EditOp::DeleteWordBack
-                        } else {
-                            EditOp::Backspace
-                        },
-                    }),
-                    Key::Delete => actions.push(Action::Edit {
-                        tab,
-                        op: EditOp::Delete,
-                    }),
-                    Key::Enter => actions.push(Action::Edit {
-                        tab,
-                        op: EditOp::Newline,
-                    }),
-                    Key::Tab => actions.push(Action::Edit {
-                        tab,
-                        op: if shift { EditOp::Outdent } else { EditOp::Indent },
-                    }),
-                    Key::A if cmd => actions.push(Action::SelectAll { tab }),
-                    Key::Z if cmd && !shift => actions.push(Action::Undo { tab }),
-                    Key::Z if cmd && shift => actions.push(Action::Redo { tab }),
-                    Key::Y if cmd => actions.push(Action::Redo { tab }),
-                    Key::Slash if cmd => actions.push(Action::Edit {
-                        tab,
-                        op: EditOp::ToggleComment,
-                    }),
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let _ = cx;
-    actions
 }

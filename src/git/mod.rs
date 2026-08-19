@@ -1477,7 +1477,7 @@ mod tests {
             root: PathBuf::from("/p/beta"),
             rel: vec!["b.rs".into()],
         };
-        let question = Op::Revert.confirm(&[one.clone()]).unwrap();
+        let question = Op::Revert.confirm(std::slice::from_ref(&one)).unwrap();
         assert!(question.contains("a.rs"), "{question}");
         let question = Op::Revert.confirm(&[one, two]).unwrap();
         assert!(question.contains("2 items"), "{question}");
@@ -1487,7 +1487,7 @@ mod tests {
             root: PathBuf::from("/p/alpha"),
             rel: Vec::new(),
         };
-        let question = Op::Revert.confirm(&[whole.clone()]).unwrap();
+        let question = Op::Revert.confirm(std::slice::from_ref(&whole)).unwrap();
         assert!(question.contains("alpha"), "{question}");
         assert!(Op::Status.confirm(&[whole]).is_none(), "reading asks nothing");
         assert!(Op::Revert.confirm(&[]).is_none());
