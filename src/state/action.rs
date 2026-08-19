@@ -643,12 +643,16 @@ pub enum Action {
     /// of the fs worker first, because a clipboard holding files says nothing
     /// to egui — it reads text and a file manager offers none — and pasting
     /// files into a document means typing out their paths.
-    PasteInto(TabId),
-    /// The same, and the text is laid out for where it lands rather than kept
-    /// as it was copied. Marks the view rather than carrying the text: the
+    ///
+    /// `indent` is what the text does when it lands: laid out for where it
+    /// arrives, or put back exactly as it was copied. `None` is Ctrl+V, which
+    /// follows `paste_indents`; `Some` is one of the two commands that say so
+    /// themselves, whatever the preference is.
+    ///
+    /// It marks the view rather than carrying the answer along, because the
     /// clipboard is read by egui, a frame or more later, and what comes back
     /// is an ordinary paste event with nothing on it to say what asked for it.
-    PasteAndIndentInto(TabId),
+    PasteInto(TabId, Option<bool>),
     /// The panel has done what the tree asked of it — scrolled to the row, or
     /// finished pointing at it — or there is no such row to do it to. Either
     /// way the request is no longer standing.

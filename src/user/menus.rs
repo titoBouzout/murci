@@ -10,6 +10,13 @@
 //! layering onto it: merging two menus entry by entry has no meaning a user
 //! could predict, and a menu you can empty is a menu you control.
 //!
+//! A caption of exactly `{action}` is the file asking the *command* for the
+//! words: a row that reads "Uncomment Lines" on lines that are commented and
+//! "Comment Lines" on lines that are not. It is opt-in, and it is in the file,
+//! because a menu is what the file says — rename the row and the name you gave
+//! it is what shows, for good. A command with nothing to say there falls back
+//! to the caption the palette lists it under, so the token is safe on any row.
+//!
 //! An entry may also be `file`, which is `children` kept somewhere else: the
 //! named file, relative to the user folder, is a list of entries exactly like
 //! this one and becomes the submenu under that caption. The Git menu is the
@@ -75,6 +82,9 @@ impl MenuId {
         }
     }
 }
+
+/// The caption that means "ask the command what it is about to do here".
+pub const ACTION: &str = "{action}";
 
 pub enum Entry {
     Separator,

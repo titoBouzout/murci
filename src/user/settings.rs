@@ -231,14 +231,14 @@ pub struct Settings {
     /// Void elements (`<br>`, `<img>`, `<input>`…) are left alone, and so is a
     /// `>` inside a quoted attribute value.
     pub auto_close_tags: bool,
-    /// Whether a paste lays the text out for where it lands rather than
-    /// putting back exactly what was copied: the block keeps its own shape and
-    /// its first line takes the indentation of the line it arrives on.
+    /// Which of the two pastes Ctrl+V is: the one that lays the text out for
+    /// where it lands, or the one that puts back exactly what was copied.
     ///
-    /// The same work Paste And Indent does, asked once here instead of at
-    /// every paste — which is why that command still exists and is still
-    /// bindable: with this on it is what Ctrl+V already does, and with it off
-    /// it is the exception.
+    /// It decides the *keystroke*, and nothing else. Paste And Indent and
+    /// Paste Plain are both still commands, both bindable and both in the
+    /// palette, and each does what its name says whatever this is set to — so
+    /// the other one is always a name away, and this only says which of them
+    /// the user reaches for without thinking.
     pub paste_indents: bool,
     /// Whether a value that says a colour is drawn with that colour under it —
     /// a bar the width of the text, at the bottom of the row.
@@ -418,7 +418,7 @@ impl Default for Settings {
             completion_icons: true,
             binary_files: BinaryFiles::Desktop,
             auto_close_tags: true,
-            paste_indents: true,
+            paste_indents: false,
             color_preview: true,
             color_scopes: DEFAULT_COLOR_SCOPES.to_string(),
             word_separators: DEFAULT_WORD_SEPARATORS.to_string(),
@@ -706,7 +706,7 @@ pub const EDITOR_DOCS: &[(&str, &str)] = &[
     ("popup_current_line", "Whether a popup bands the line its caret is on, the way the editor does."),
     ("completion_icons", "Whether each row of the completion list carries the mark of what kind of thing it is — a function, a field, a module — left of the name, in the colour that kind is drawn in the code. Off, the names start at the edge of the list. How many rows that list shows at once is theme/theme.json's completion_rows."),
     ("auto_close_tags", "Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag."),
-    ("paste_indents", "Whether pasting lays the text out for where it lands: the block keeps its own shape and its first line takes the indentation of the line it arrives on. Off pastes back exactly what was copied, and Paste And Indent is then the way to ask for this one time."),
+    ("paste_indents", "Which of the two pastes Ctrl+V is. On, it lays the text out for where it lands: the block keeps its own shape and its first line takes the indentation of the line it arrives on. Off, it puts back exactly what was copied. Paste And Indent and Paste Plain are commands either way, so whichever this is not is still a name away."),
     ("color_preview", "Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off."),
     ("color_scopes", "Which scopes hold a colour, as a scope selector. The default is what CSS provides, in every grammar of that family; a selector that is too wide is safe, because what is not a colour is thrown out when the text is read. Empty turns the swatches off."),
     ("word_separators", "Characters that end a word. Everything else that is not whitespace is inside one."),

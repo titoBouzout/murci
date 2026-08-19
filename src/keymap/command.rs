@@ -296,12 +296,18 @@ pub enum Command {
     Outdent,
     Cut,
     Copy,
+    /// Ctrl+V: whichever of the two below `paste_indents` says, so the
+    /// keystroke is the one the user set and the other two are still there to
+    /// be asked for by name.
     Paste,
     /// Paste, and lay the text out for where it lands: what the language's
     /// `preserveIndent` and `indentOnPaste` ask for. Separate from `Paste`
     /// because a paste that rewrote what it was given could not be undone by
     /// copying the text back out again.
     PasteAndIndent,
+    /// Paste exactly what was copied, whatever the preference says — the other
+    /// half of the pair, for when the preference is the laying-out one.
+    PastePlain,
     /// Recase the selection, or the word under the caret.
     Recase(Case),
     /// Encode, decode or digest the selection — the word under the caret when
@@ -634,6 +640,7 @@ impl Command {
             ("Copy".into(), Command::Copy),
             ("Paste".into(), Command::Paste),
             ("Paste And Indent".into(), Command::PasteAndIndent),
+            ("Paste Plain".into(), Command::PastePlain),
             ("Fold".into(), Command::Fold),
             ("Unfold".into(), Command::Unfold),
             ("Toggle Fold".into(), Command::ToggleFold),
@@ -1213,6 +1220,7 @@ impl Command {
             "copy" => Command::Copy,
             "paste" => Command::Paste,
             "paste_and_indent" => Command::PasteAndIndent,
+            "paste_plain" => Command::PastePlain,
             "duplicate_line" | "duplicate_lines" => Command::DuplicateLine,
             "delete_line" | "delete_lines" => Command::DeleteLine,
             "sort_lines" => Command::SortLines,
@@ -1831,11 +1839,12 @@ impl Command {
             // file manager leaves on it — and egui asks it only for text. What
             // comes back is the paths, typed out at the carets; a clipboard
             // with text on it takes egui's road as before.
-            Command::Paste => Action::PasteInto(view?),
+            Command::Paste => Action::PasteInto(view?, None),
             // The same road, with a note left for the text when it arrives:
             // the clipboard answers a frame or two later and through egui,
             // so what the paste is *for* cannot travel with it.
-            Command::PasteAndIndent => Action::PasteAndIndentInto(view?),
+            Command::PasteAndIndent => Action::PasteInto(view?, Some(true)),
+            Command::PastePlain => Action::PasteInto(view?, Some(false)),
             Command::Recase(case) => edit(EditOp::Case(*case))?,
             Command::Transform(what) => edit(EditOp::Transform(*what))?,
             Command::DuplicateLine => edit(EditOp::DuplicateLines)?,
@@ -2350,6 +2359,26 @@ mod tests {
                 expected.caption().is_some(),
                 "{expected:?} is bindable but not listed"
             );
+        }
+    }
+
+    /// Both pastes are reachable by name and both are listed, because the
+    /// preference decides only which of them Ctrl+V is — whichever it is not
+    /// has to be a name away.
+    #[test]
+    fn both_pastes_are_reachable_by_name() {
+        let nothing = serde_json::Value::Null;
+        for (name, expected) in [
+            ("paste", Command::Paste),
+            ("paste_and_indent", Command::PasteAndIndent),
+            ("paste_plain", Command::PastePlain),
+        ] {
+            assert_eq!(
+                Command::parse(name, &nothing).ok(),
+                Some(expected.clone()),
+                "`{name}` does not parse"
+            );
+            assert!(expected.caption().is_some(), "{expected:?} is not listed");
         }
     }
 

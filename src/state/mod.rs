@@ -553,9 +553,10 @@ pub struct AppState {
     /// when the files it names move — a path that has gone somewhere else is
     /// not still on its way there.
     cut: Vec<PathBuf>,
-    /// The view whose *next* paste lays the text out for where it lands rather
-    /// than putting back what was copied — Paste And Indent, waiting for the
-    /// clipboard to answer.
+    /// The view whose *next* paste was asked for by name, and which of the two
+    /// it asked for: Paste And Indent, or Paste Plain, waiting for the
+    /// clipboard to answer. Ctrl+V leaves nothing here and follows
+    /// `paste_indents`.
     ///
     /// A note left behind rather than an argument carried along, because the
     /// text takes a road the command cannot travel: the clipboard is read by
@@ -564,7 +565,7 @@ pub struct AppState {
     /// paste it was left for, or a keystroke that arrived instead because the
     /// clipboard turned out to be empty — so it cannot sit here and quietly
     /// reindent a paste somebody makes later.
-    paste_indent: Option<TabId>,
+    paste_indent: Option<(TabId, bool)>,
     /// What each watch scope last asked the fs worker for, so a resync that
     /// changes nothing costs one comparison instead of a message and a diff.
     watching: HashMap<WatchScope, (Vec<PathBuf>, Vec<PathBuf>)>,
@@ -1905,9 +1906,8 @@ impl AppState {
             // formats we already read for the sidebar, and a document takes the
             // paths; with no files on it the request goes back to egui, which
             // is still the one that knows how to read text on every platform.
-            Action::PasteInto(view) => crate::workers::os::paste_into(&w.actions, view),
-            Action::PasteAndIndentInto(view) => {
-                self.paste_indent = Some(view);
+            Action::PasteInto(view, indent) => {
+                self.paste_indent = indent.map(|indent| (view, indent));
                 crate::workers::os::paste_into(&w.actions, view)
             }
             Action::CopyText(text) => {
@@ -12397,9 +12397,9 @@ impl AppState {
             match (block_row, shape?) {
                 (false, CommentShape::Plain) => "Comment Lines",
                 (false, CommentShape::Lines) => "Uncomment Lines",
-                (false, CommentShape::Block) => "Convert To Line Comment",
+                (false, CommentShape::Block | CommentShape::Wrapped) => "Convert To Line Comment",
                 (true, CommentShape::Plain) => "Comment Block",
-                (true, CommentShape::Block) => "Uncomment Block",
+                (true, CommentShape::Block | CommentShape::Wrapped) => "Uncomment Block",
                 (true, CommentShape::Lines) => "Convert To Block Comment",
                 (_, CommentShape::Nothing) => return None,
             }
@@ -12413,13 +12413,17 @@ impl AppState {
         // whichever road it came by — egui's text or the fs worker's file
         // paths — and taking it is what stops it outliving the command.
         //
-        // `paste_indents` says the same thing standing, for every paste into
-        // every view: the note is then only what Paste And Indent asks for
-        // when the preference is off, and it is still taken either way so it
-        // cannot outlive the command that left it.
-        let asked = self.paste_indent.take() == Some(tab);
+        // Ctrl+V leaves no note and follows `paste_indents`; the two commands
+        // that say which they want leave one and are obeyed whatever the
+        // preference is. Either way it is taken here, whatever the edit turns
+        // out to be, so it cannot outlive the command that left it and lay out
+        // a paste somebody makes later.
+        let asked = match self.paste_indent.take() {
+            Some((view, indent)) if view == tab => Some(indent),
+            _ => None,
+        };
         let op = match &op {
-            EditOp::Paste(text) if asked || self.settings().paste_indents => {
+            EditOp::Paste(text) if asked.unwrap_or(self.settings().paste_indents) => {
                 EditOp::PasteIndented(text.clone())
             }
             _ => op,
@@ -14121,8 +14125,14 @@ pub enum CommentShape {
     Plain,
     /// Every line with anything on it carries the line marker.
     Lines,
-    /// Every line with anything on it is wrapped in the block pair.
+    /// Every line with anything on it is wrapped in the block pair, one comment
+    /// each — which is what commenting them one at a time leaves behind, and
+    /// what a language with no line comment gets from Ctrl+/.
     Block,
+    /// The lines *together* are one comment: the first opens it, the last
+    /// closes it, and there is no other marker between them. What asking for a
+    /// block comment over several lines leaves, and it uncomments as one.
+    Wrapped,
     /// There is nothing here to comment — every line is blank.
     Nothing,
 }
@@ -14146,6 +14156,12 @@ fn comment_shape(
 ) -> Option<CommentShape> {
     let text = &doc.text;
     let (mut lines, mut all_prefixed, mut all_wrapped) = (0usize, prefix.is_some(), block.is_some());
+    // And what it takes to be one comment spanning the lot: the first line
+    // opens, the last closes, and neither marker appears anywhere else. Counted
+    // rather than assumed, because two comments on separate lines open and
+    // close exactly as one comment across them does.
+    let (mut opens, mut closes) = (0usize, 0usize);
+    let (mut starts_open, mut ends_close) = (false, false);
     for line in first..=last {
         let (start, end) = doc.line_range(line);
         let body: String = text.slice(start..end).chars().collect();
@@ -14167,44 +14183,55 @@ fn comment_shape(
         }
         if let Some((open, close)) = block {
             all_wrapped &= unwrapped_block(at.trim(), open, close).is_some();
-        }
-        if !all_prefixed && !all_wrapped {
-            break;
+            let at = at.trim();
+            opens += at.matches(open).count();
+            closes += at.matches(close).count();
+            if lines == 1 {
+                starts_open = at.starts_with(open);
+            }
+            ends_close = at.ends_with(close);
         }
     }
-    Some(match (lines, all_prefixed, all_wrapped) {
-        (0, _, _) => CommentShape::Nothing,
+    let one_comment = starts_open && ends_close && opens == 1 && closes == 1;
+    Some(match (lines, all_prefixed, all_wrapped, one_comment) {
+        (0, ..) => CommentShape::Nothing,
         // A language whose line marker opens its block one — Lua's `--` and
         // `--[[` — answers both for a wrapped line, and what that line *is* is
         // a block comment: reading `--[[ a ]]` as a line comment and asking for
         // the block style would wrap it again.
-        (_, _, true) => CommentShape::Block,
-        (_, true, false) => CommentShape::Lines,
+        (_, _, true, _) => CommentShape::Block,
+        (_, _, false, true) => CommentShape::Wrapped,
+        (_, true, ..) => CommentShape::Lines,
         _ => CommentShape::Plain,
     })
 }
 
-/// Comment the lines a caret touches by wrapping each one, for a language whose
-/// `.tmPreferences` gives a block comment and no line comment: CSS, and every
-/// XML dialect.
+/// Comment the lines a caret touches with the language's block markers.
 ///
-/// Line-oriented like the prefix version, and for the same reason — the lines a
-/// caret touches are what Ctrl+/ is about, and a wrap around a *selection*
-/// would put `/*` in the middle of a line and then have to know whether it is
-/// already inside a comment. Each line's body, from its indent to its end, is
-/// what goes inside the markers.
+/// Two callers and two shapes, which is what `whole` says. Ctrl+/ in a language
+/// with no line comment — CSS, every XML dialect — asks with `whole` false and
+/// gets one comment *per line*: there the wrap is standing in for a line
+/// comment, and the lines a caret touches are what Ctrl+/ is about. The block
+/// command asks with it true and gets **one comment around the lot**, because
+/// four lines asked to be a block comment are one block comment; four of them
+/// is what the user was trying to get away from.
 ///
-/// A space between the marker and the text, unless the language's own token
-/// already carries one — Sublime writes CSS's as `/*` and `*/` bare.
+/// Either way the markers go at the text, not at the margin: each line keeps
+/// its own indentation, the open goes where the first line's text begins and
+/// the close after the last line's text ends. And a space between marker and
+/// text, unless the language's own token already carries one — Sublime writes
+/// CSS's as `/*` and `*/` bare.
 fn block_comment(
     doc: &Document,
     caret: &Caret,
     (open, close): &(String, String),
+    whole: bool,
+    scan: usize,
 ) -> Option<(Vec<Edit>, usize)> {
     let text = &doc.text;
     let (sel_start, sel_end) = caret.range();
-    let first = text.char_to_line(sel_start.min(text.len_chars()));
-    let last = text.char_to_line(sel_end.min(text.len_chars()));
+    let mut first = text.char_to_line(sel_start.min(text.len_chars()));
+    let mut last = text.char_to_line(sel_end.min(text.len_chars()));
     let (open, close) = (open.trim(), close.trim());
 
     // The other kind of comment, when the language has one. Lines already
@@ -14223,40 +14250,84 @@ fn block_comment(
         .as_deref()
         .is_some_and(|rules| rules.line_comment_at_margin);
 
-    // Uncomment only when every line that has anything on it is wrapped
-    // already, so a half-commented selection comments the rest rather than
-    // unwrapping the ones that were done.
-    let shape = comment_shape(doc, first, last, line_prefix, Some((open, close)), margin, usize::MAX)?;
+    // Uncomment only when every line that has anything on it is already a
+    // comment — each one its own, or all of them one — so a half-commented
+    // selection comments the rest rather than unwrapping the ones that were
+    // done.
+    let mut shape = comment_shape(doc, first, last, line_prefix, Some((open, close)), margin, usize::MAX)?;
     if shape == CommentShape::Nothing {
         return None;
     }
 
+    // A caret standing inside a comment that spans lines, with nothing
+    // selected, is asking about that comment — the lines it touches are the
+    // middle of one and say nothing on their own. Without this the toggle
+    // wraps a second pair around one line of it, which is how `/* /*` gets
+    // into a file. Only for the block command, and only when the lines in hand
+    // are not a comment themselves; the search is textual and bounded by
+    // `match_scan_limit`, the same number and the same kind of question as
+    // finding a bracket's partner.
+    if whole && shape == CommentShape::Plain {
+        if let Some((top, bottom)) = enclosing_block(doc, first, last, open, close, scan) {
+            let found =
+                comment_shape(doc, top, bottom, line_prefix, Some((open, close)), margin, usize::MAX);
+            if found == Some(CommentShape::Wrapped) {
+                (first, last, shape) = (top, bottom, CommentShape::Wrapped);
+            }
+        }
+    }
+
+    // Which lines have anything on them, because the markers go on the first
+    // and the last of *those*, not on the first and last of the range: a
+    // selection dragged past the end of a block ends on a blank line, and a
+    // `*/` alone down there is not what was asked for.
+    let bodies: Vec<usize> = (first..=last)
+        .filter(|line| {
+            let (start, end) = doc.line_range(*line);
+            !text.slice(start..end).chars().all(char::is_whitespace)
+        })
+        .collect();
+
     let mut edits = Vec::new();
     let mut delta = 0isize;
-    for line in (first..=last).rev() {
-        let (start, end) = doc.line_range(line);
+    for (index, line) in bodies.iter().enumerate().rev() {
+        let (start, end) = doc.line_range(*line);
         let body: String = text.slice(start..end).chars().collect();
-        if body.trim().is_empty() {
-            continue;
-        }
         let indent = body.chars().take_while(|c| c.is_whitespace()).count();
         let inner: String = body.chars().skip(indent).collect();
         let inner = inner.trim_end();
+        let (opening, closing) = (index == 0, index + 1 == bodies.len());
         let replaced = match shape {
-            CommentShape::Block => unwrapped_block(inner, open, close).unwrap_or_else(|| inner.to_string()),
-            // The line marker off and the wrapper on, in one edit: two would
-            // be two steps of undo for one thing the user asked for once.
-            CommentShape::Lines => {
-                let bare = line_prefix
-                    .and_then(|prefix| inner.strip_prefix(prefix))
-                    .unwrap_or(inner)
-                    .trim_start();
-                format!("{open} {bare} {close}")
+            // Off it comes, whether this line is a comment of its own or one
+            // end of a comment that spans the lot. Leniently, because
+            // `comment_shape` has already said these lines are one or the
+            // other: a middle line has neither marker and is left exactly as
+            // it is, which is an edit that never gets made.
+            CommentShape::Block | CommentShape::Wrapped => bare_of(inner, open, close),
+            // The line marker off and the wrapper on, in one edit per line:
+            // uncommenting and commenting again would be two steps of undo for
+            // one thing the user asked for once.
+            CommentShape::Lines | CommentShape::Plain | CommentShape::Nothing => {
+                let bare = match shape {
+                    CommentShape::Lines => line_prefix
+                        .and_then(|prefix| inner.strip_prefix(prefix))
+                        .unwrap_or(inner)
+                        .trim_start(),
+                    _ => inner,
+                };
+                match (whole, opening, closing) {
+                    (false, ..) | (true, true, true) => format!("{open} {bare} {close}"),
+                    (true, true, false) => format!("{open} {bare}"),
+                    (true, false, true) => format!("{bare} {close}"),
+                    (true, false, false) => bare.to_string(),
+                }
             }
-            CommentShape::Plain | CommentShape::Nothing => format!("{open} {inner} {close}"),
         };
         let at = start + indent;
         let removed: String = text.slice(at..at + inner.chars().count()).chars().collect();
+        if removed == replaced {
+            continue;
+        }
         // Every edit at or before the caret, for the reason written at the
         // line-comment version of this: the caret's own line is not the only
         // line that moves it, and a blank line it is sitting on is not one of
@@ -14273,8 +14344,96 @@ fn block_comment(
             inserted: replaced,
         });
     }
+    if edits.is_empty() {
+        return None;
+    }
     let after = (caret.cursor as isize + delta).max(0) as usize;
     Some((edits, after))
+}
+
+/// A line with whichever end of a block comment it carries taken off, and
+/// nothing said about the other end.
+///
+/// Only ever called for lines [`comment_shape`] has already read as one comment
+/// each or one comment between them, which is what makes stripping each end on
+/// its own safe: the middle of a comment that spans lines has no markers at all
+/// and comes back unchanged.
+fn bare_of(body: &str, open: &str, close: &str) -> String {
+    let body = body.strip_prefix(open).unwrap_or(body);
+    let body = body.strip_suffix(close).unwrap_or(body);
+    body.trim().to_string()
+}
+
+/// The lines of the comment `first..=last` is inside, when it is inside one:
+/// up to the line that opens it, down to the line that closes it.
+///
+/// Textual and bounded — at most `scan` characters of line in each direction,
+/// which is `match_scan_limit`, the number that already answers "how far may a
+/// hunt for the other end of a pair read". A comment further away than that is
+/// left alone rather than paid for.
+///
+/// It only proposes a range; the caller asks [`comment_shape`] whether it is
+/// really one comment, so a wrong guess costs nothing. A marker *above* that
+/// closes, or one *below* that opens, means the caret is between two comments
+/// rather than inside one, and there is nothing to find.
+fn enclosing_block(
+    doc: &Document,
+    first: usize,
+    last: usize,
+    open: &str,
+    close: &str,
+    scan: usize,
+) -> Option<(usize, usize)> {
+    let body = |line: usize| -> String {
+        let (start, end) = doc.line_range(line);
+        doc.text.slice(start..end).chars().collect::<String>().trim().to_string()
+    };
+    let mut budget = scan;
+    let mut spend = |text: &str| -> bool {
+        match budget.checked_sub(text.chars().count()) {
+            Some(left) => {
+                budget = left;
+                true
+            }
+            None => false,
+        }
+    };
+
+    let mut top = first;
+    loop {
+        let text = body(top);
+        if !spend(&text) {
+            return None;
+        }
+        // The close first, for a line that is a whole comment on its own: a
+        // `/* a */` above the caret is a comment that ended, not one we are in.
+        if top < first && text.ends_with(close) {
+            return None;
+        }
+        if text.starts_with(open) {
+            break;
+        }
+        top = top.checked_sub(1)?;
+    }
+
+    let mut bottom = last;
+    loop {
+        let text = body(bottom);
+        if !spend(&text) {
+            return None;
+        }
+        if bottom > last && text.starts_with(open) {
+            return None;
+        }
+        if text.ends_with(close) {
+            break;
+        }
+        bottom += 1;
+        if bottom >= doc.text.len_lines() {
+            return None;
+        }
+    }
+    (top < bottom).then_some((top, bottom))
 }
 
 /// How far a caret at `cursor` moves when `removed` characters at `at` become
@@ -15433,7 +15592,7 @@ fn build_edits(
             // says so by shipping only a block one, and then a comment is a
             // wrap rather than a prefix.
             let Some(prefix) = line_token else {
-                return block_comment(doc, caret, rules?.block_comment.as_ref()?);
+                return block_comment(doc, caret, rules?.block_comment.as_ref()?, false, tags.scan);
             };
             // Sublime writes the trailing space into the token itself (`"// "`)
             // and this editor's own table does not (`"//"`), so the token is
@@ -15493,12 +15652,16 @@ fn build_edits(
                     }
                     // The wrapper off and the marker on, in one edit, so it is
                     // one step of undo for one thing the user asked for once.
-                    CommentShape::Block => {
+                    // A comment that spans the lines goes the same way: its
+                    // two ends come off the two lines that carry them, and
+                    // every line takes the marker.
+                    CommentShape::Block | CommentShape::Wrapped => {
                         let rest: String = body.chars().skip(indent).collect();
                         let rest = rest.trim_end().to_string();
-                        let bare = block
-                            .and_then(|(open, close)| unwrapped_block(&rest, open, close))
-                            .unwrap_or_else(|| rest.clone());
+                        let bare = match block {
+                            Some((open, close)) => bare_of(&rest, open, close),
+                            None => rest.clone(),
+                        };
                         (rest, format!("{prefix} {bare}"))
                     }
                     CommentShape::Plain | CommentShape::Nothing => {
@@ -15532,7 +15695,7 @@ fn build_edits(
             // table of block comments here to be wrong, and a language that has
             // none — Python, every shell — has nothing this command could mean.
             // It is the line comment's counterpart, not a second way to reach it.
-            return block_comment(doc, caret, doc.syntax_rules.as_deref()?.block_comment.as_ref()?);
+            return block_comment(doc, caret, doc.syntax_rules.as_deref()?.block_comment.as_ref()?, true, tags.scan);
         }
 
         EditOp::SwapQuotes => {
@@ -15881,9 +16044,101 @@ mod tests {
             "  /* a { b: c } */\n",
             &[(0, 0)],
             EditOp::ToggleComment,
-            Some(rules),
+            Some(rules.clone()),
         );
         assert_eq!(text, "  a { b: c }\n");
+
+        // And it stays one comment *per line* across a selection, because here
+        // the wrap is standing in for a line comment: Ctrl+/ is about the lines
+        // the caret touches. One comment around the lot is what the block
+        // command is for, and it is a different key.
+        let (text, _) = at_carets_of(
+            "a {\nb: c\n}\n",
+            &[(0, 10)],
+            EditOp::ToggleComment,
+            Some(rules.clone()),
+        );
+        assert_eq!(text, "/* a { */\n/* b: c */\n/* } */\n");
+        let (text, _) = at_carets_of(
+            "a {\nb: c\n}\n",
+            &[(0, 10)],
+            EditOp::ToggleBlockComment,
+            Some(rules),
+        );
+        assert_eq!(text, "/* a {\nb: c\n} */\n", "the block command wrapped each line");
+    }
+
+    /// The block command over several lines is one comment: open at the first
+    /// line's text, close after the last line's, every line keeping its own
+    /// indentation — and it comes back off as one.
+    #[test]
+    fn a_block_comment_over_several_lines_is_one_comment() {
+        let (text, carets) = at_carets_of(
+            "void f() {\n    g();\n}\n",
+            &[(0, 21)],
+            EditOp::ToggleBlockComment,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "/* void f() {\n    g();\n} */\n");
+        let (text, _) = at_carets_of(
+            "/* void f() {\n    g();\n} */\n",
+            &[(0, 0)],
+            EditOp::ToggleBlockComment,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "void f() {\n    g();\n}\n");
+        assert!(!carets.is_empty());
+    }
+
+    /// A caret standing inside a comment that spans lines, with nothing
+    /// selected, is asking about *that* comment: the lines it touches are the
+    /// middle of one and say nothing on their own.
+    ///
+    /// Without this the toggle wraps a second pair around one line of it, which
+    /// is how `/* /*` gets into a file.
+    #[test]
+    fn a_caret_inside_a_comment_uncomments_the_whole_of_it() {
+        let commented = "/* void f() {\n    g();\n} */\n";
+        for at in [0, 16, 24] {
+            let (text, _) = at_carets_of(
+                commented,
+                &[(at, at)],
+                EditOp::ToggleBlockComment,
+                Some(c_rules()),
+            );
+            assert_eq!(
+                text, "void f() {\n    g();\n}\n",
+                "a caret at {at} did not find the comment it is in"
+            );
+        }
+    }
+
+    /// And a caret that is *between* two comments is not inside either: there
+    /// is a marker above that closes and one below that opens, and the line in
+    /// hand is plain code, so it is commented like any other line.
+    #[test]
+    fn a_caret_between_two_comments_is_inside_neither() {
+        let (text, _) = at_carets_of(
+            "/* a */\nx;\n/* b */\n",
+            &[(8, 8)],
+            EditOp::ToggleBlockComment,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "/* a */\n/* x; */\n/* b */\n");
+    }
+
+    /// A selection dragged past the end of a block ends on a blank line, and
+    /// the closing marker belongs on the last line with something on it — a
+    /// `*/` alone down there is not what was asked for.
+    #[test]
+    fn the_markers_go_on_the_lines_that_have_something_on_them() {
+        let (text, _) = at_carets_of(
+            "a;\nb;\n\n",
+            &[(0, 6)],
+            EditOp::ToggleBlockComment,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "/* a;\nb; */\n\n");
     }
 
     /// Two languages put the marker in column one and mean it: fixed-form
@@ -16186,14 +16441,28 @@ mod tests {
     /// asked for.
     #[test]
     fn asking_for_the_other_style_swaps_it() {
+        // Four lines asked to be a block comment are *one* block comment —
+        // four of them is what the user was trying to get away from.
         let (text, _) = at_carets_of(
             "// a\n// b\n",
             &[(0, 9)],
             EditOp::ToggleBlockComment,
             Some(c_rules()),
         );
-        assert_eq!(text, "/* a */\n/* b */\n", "line comments were wrapped, not swapped");
+        assert_eq!(text, "/* a\nb */\n", "line comments were wrapped, not swapped");
 
+        // And back: the two ends come off the two lines that carry them, and
+        // every line takes the marker.
+        let (text, _) = at_carets_of(
+            "/* a\nb */\n",
+            &[(0, 9)],
+            EditOp::ToggleComment,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "// a\n// b\n", "the comment across the lines was not swapped");
+
+        // A comment per line — what commenting them one at a time leaves —
+        // swaps the same way.
         let (text, _) = at_carets_of(
             "/* a */\n/* b */\n",
             &[(0, 15)],
@@ -16232,7 +16501,9 @@ mod tests {
     fn a_line_per_caret_is_still_a_line_per_caret_when_pastes_indent() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        assert!(state.settings().paste_indents, "the preference is on by default");
+        // The preference this is about: Ctrl+V lays the text out, and a column
+        // of lines is still a column.
+        state.settings.paste_indents = true;
         let doc = state
             .docs
             .insert(Document::new(None, Rope::from_str("a\nb\n")));
@@ -16249,6 +16520,72 @@ mod tests {
             "xa\nyb\n",
             "each caret did not take its own line"
         );
+    }
+
+    /// Two carets in different states are two answers: the toggle is decided
+    /// per caret, and the caption — which is one word for both — says nothing
+    /// rather than saying one of them.
+    #[test]
+    fn two_carets_in_different_states_each_get_their_own_answer() {
+        let (text, _) = at_carets_of(
+            "// a\nb\n",
+            &[(0, 0), (5, 5)],
+            EditOp::ToggleComment,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "a\n// b\n", "the carets were given one answer between them");
+
+        let mut state = AppState::default();
+        let doc = state
+            .docs
+            .insert(Document::new(None, Rope::from_str("// a\nb\n")));
+        state.docs[doc].syntax_rules = Some(std::sync::Arc::new(c_rules()));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+        let view = state.views.get_mut(&tab).unwrap();
+        view.set_carets(vec![
+            Caret { anchor: 0, cursor: 0, goal_col: None, primary: true },
+            Caret { anchor: 5, cursor: 5, goal_col: None, primary: false },
+        ]);
+        assert_eq!(state.comment_caption(tab, false), None, "one word said two things");
+
+        // Both on the same footing again, and there is one thing to say.
+        let view = state.views.get_mut(&tab).unwrap();
+        view.set_carets(vec![Caret { anchor: 0, cursor: 0, goal_col: None, primary: true }]);
+        assert_eq!(
+            state.comment_caption(tab, false).as_deref(),
+            Some("Uncomment Lines")
+        );
+    }
+
+    /// The two pastes that say which they are do it whatever the preference
+    /// says, which is what makes the preference only about Ctrl+V.
+    #[test]
+    fn the_two_pastes_are_obeyed_over_the_preference() {
+        let (w, _rx) = Workers::new();
+        let block = "void f() {\ng();\n}";
+        for indent in [false, true] {
+            let mut state = AppState::default();
+            // Set the *other* way round, so what lands can only be the note.
+            state.settings.paste_indents = !indent;
+            let doc = state
+                .docs
+                .insert(Document::new(None, Rope::from_str("\n")));
+            state.docs[doc].syntax_rules = Some(std::sync::Arc::new(c_rules()));
+            state.open_doc_tab(doc);
+            let tab = state.active_tab_id().unwrap();
+            state.paste_indent = Some((tab, indent));
+            state.apply(Action::Edit { tab, op: EditOp::Paste(block.into()) }, &w);
+            let wanted = match indent {
+                true => "void f() {\n    g();\n}\n",
+                false => "void f() {\ng();\n}\n",
+            };
+            assert_eq!(
+                state.docs[doc].text.to_string(),
+                wanted,
+                "the preference talked over the command"
+            );
+        }
     }
 
     /// The caption on the two menu rows says what those rows are about to do,
@@ -17883,10 +18220,9 @@ mod tests {
     fn the_note_paste_and_indent_leaves_outlives_nothing() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
-        // With `paste_indents` on there is nothing here to see: every paste is
-        // laid out and the note decides nothing. It is the note that is under
-        // test, so this is the preference off.
-        state.settings.paste_indents = false;
+        // The note is what is under test, so the preference is left where it
+        // is: Ctrl+V pastes plain, and what lays this one out is the note.
+        assert!(!state.settings().paste_indents);
         let doc = state
             .docs
             .insert(Document::new(None, Rope::from_str("\n")));
@@ -17894,7 +18230,7 @@ mod tests {
         state.open_doc_tab(doc);
         let tab = state.active_tab_id().unwrap();
 
-        state.paste_indent = Some(tab);
+        state.paste_indent = Some((tab, true));
         state.apply(
             Action::Edit { tab, op: EditOp::Paste("void f() {\ng();\n}".into()) },
             &w,
@@ -17908,7 +18244,7 @@ mod tests {
 
         // An edit that is not the paste spends it just the same: the clipboard
         // may have had nothing on it, and the next Ctrl+V is not this command.
-        state.paste_indent = Some(tab);
+        state.paste_indent = Some((tab, true));
         state.apply(Action::Edit { tab, op: EditOp::Insert("x".into()) }, &w);
         assert_eq!(state.paste_indent, None);
         state.apply(

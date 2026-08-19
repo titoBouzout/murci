@@ -110,12 +110,22 @@ fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Show
             Entry::Separator => Shown::Separator,
             Entry::Item { caption, command } => match command.to_action_for(state, target) {
                 Some(action) => Shown::Item {
-                    // The file's caption, unless the command would rather say
-                    // what it is about to do here — "Uncomment Lines" on lines
-                    // that are commented.
-                    caption: match command.caption_for(state, target) {
-                        Some(said) => std::borrow::Cow::Owned(said),
-                        None => std::borrow::Cow::Borrowed(caption.as_str()),
+                    // The words the file gave, unless the file asked the
+                    // command for them: `{action}` is a row that says what it
+                    // is about to do — "Uncomment Lines" on lines that are
+                    // commented. A command with no answer for this target
+                    // falls back to the name the palette lists it under, and a
+                    // command the palette does not list either leaves the
+                    // token on screen, which says the file asked for something
+                    // that cannot be answered rather than showing a blank row.
+                    caption: match caption.as_str() {
+                        crate::user::menus::ACTION => std::borrow::Cow::Owned(
+                            command
+                                .caption_for(state, target)
+                                .or_else(|| command.caption())
+                                .unwrap_or_else(|| caption.clone()),
+                        ),
+                        words => std::borrow::Cow::Borrowed(words),
                     },
                     action,
                     checked: command.checked(state),
@@ -211,6 +221,65 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let shown = resolve(&state, &entries, &Target::None);
         assert_eq!(shape(&shown), vec!["item"]);
+    }
+
+    /// What the rows actually read: the words the file gave, unless the file
+    /// wrote `{action}` and the command has something to say about what is
+    /// under the caret.
+    #[test]
+    fn a_row_can_ask_the_command_what_it_is_about_to_do() {
+        let (w, _rx) = crate::workers::Workers::new();
+        let mut state = AppState::default();
+        state.apply(crate::state::action::Action::NewFile, &w);
+        let view = state.active_tab_id().unwrap();
+        let doc = state.views[&view].doc;
+        state.docs[doc].text = ropey::Rope::from_str("// let x = 1;\n");
+        state.docs[doc].syntax_rules = Some(std::sync::Arc::new(crate::syntax::SyntaxRules {
+            line_comment: Some("// ".into()),
+            block_comment: Some(("/*".into(), "*/".into())),
+            ..Default::default()
+        }));
+
+        let mut errors = Vec::new();
+        let entries = parse(
+            r#"[
+                { "caption": "{action}", "command": "toggle_comment" },
+                { "caption": "Toggle Comment", "command": "toggle_comment" },
+                { "caption": "{action}", "command": "cut" }
+            ]"#,
+            "test",
+            &mut errors,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let target = Target::Char { view, pos: 0 };
+        let captions: Vec<String> = resolve(&state, &entries, &target)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Shown::Item { caption, .. } => Some(caption.into_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            captions,
+            vec![
+                // The command, asked.
+                "Uncomment Lines".to_string(),
+                // A caption the file wrote is the caption, for good: rename the
+                // row and the name you gave it is what shows.
+                "Toggle Comment".to_string(),
+                // And a command with nothing to say about this target falls
+                // back to the name the palette lists it under.
+                "Cut".to_string(),
+            ]
+        );
+
+        // The same row, over lines that are not commented.
+        state.docs[doc].text = ropey::Rope::from_str("let x = 1;\n");
+        let shown = resolve(&state, &entries[..1], &target);
+        let Some(Shown::Item { caption, .. }) = shown.first() else {
+            panic!("the row is gone");
+        };
+        assert_eq!(caption.as_ref(), "Comment Lines");
     }
 }
 
