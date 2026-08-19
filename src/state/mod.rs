@@ -12314,13 +12314,101 @@ impl AppState {
         }
     }
 
+    /// What a comment toggle would say it is about to do to this view — the
+    /// caption that row carries instead of the one the menu file gave.
+    ///
+    /// It is the same [`comment_shape`] the edit itself is decided from, so the
+    /// row cannot read "Uncomment" and then comment. `None` is the honest
+    /// answer whenever nobody has looked or the carets disagree, and the file's
+    /// own caption stands: "Toggle Comment" is true whatever the lines are.
+    pub fn comment_caption(&self, view: TabId, block_row: bool) -> Option<String> {
+        let view = self.views.get(&view)?;
+        let doc = self.docs.get(view.doc)?;
+        // Resolved exactly as `EditOp::ToggleComment` resolves it — the
+        // language's own `.tmPreferences` when it has answered, and the
+        // hand-written table only for a document nothing has answered about.
+        let rules = doc
+            .syntax_rules
+            .as_deref()
+            .filter(|rules| rules.line_comment.is_some() || rules.block_comment.is_some());
+        let prefix = match rules {
+            Some(rules) => rules.line_comment.as_deref(),
+            None => doc.language.line_comment(),
+        }
+        .map(str::trim_end)
+        .filter(|prefix| !prefix.is_empty());
+        let pair = rules
+            .and_then(|rules| rules.block_comment.as_ref())
+            .map(|(open, close)| (open.trim(), close.trim()));
+        let margin = rules.is_some_and(|rules| rules.line_comment_at_margin);
+        // A language with no line comment — CSS, every XML dialect — has the
+        // line row wrap instead, so it says what the block row says.
+        let block_row = block_row || prefix.is_none();
+        if block_row && pair.is_none() {
+            return None;
+        }
+
+        // A caption is one word for an operation over every caret, and it is
+        // read at the speed a menu opens — so it is bounded on both counts,
+        // where the edit is not. Past either bound nobody has looked, and a row
+        // that has not looked says the name it was given.
+        const CARETS: usize = 64;
+        const LINES: usize = 2_000;
+        let carets = view.carets();
+        if carets.len() > CARETS {
+            return None;
+        }
+        let len = doc.text.len_chars();
+        let mut budget = LINES;
+        let mut shape: Option<CommentShape> = None;
+        for caret in carets {
+            let (start, end) = caret.range();
+            let first = doc.text.char_to_line(start.min(len));
+            let last = doc.text.char_to_line(end.min(len));
+            if last - first >= budget {
+                return None;
+            }
+            let found = comment_shape(doc, first, last, prefix, pair, margin, budget)?;
+            budget -= last - first + 1;
+            if found == CommentShape::Nothing {
+                continue;
+            }
+            match shape {
+                None => shape = Some(found),
+                Some(had) if had == found => {}
+                // Carets sitting in different states: the toggle answers each
+                // of them on its own, and one caption cannot say two things.
+                Some(_) => return None,
+            }
+        }
+
+        Some(
+            match (block_row, shape?) {
+                (false, CommentShape::Plain) => "Comment Lines",
+                (false, CommentShape::Lines) => "Uncomment Lines",
+                (false, CommentShape::Block) => "Convert To Line Comment",
+                (true, CommentShape::Plain) => "Comment Block",
+                (true, CommentShape::Block) => "Uncomment Block",
+                (true, CommentShape::Lines) => "Convert To Block Comment",
+                (_, CommentShape::Nothing) => return None,
+            }
+            .to_string(),
+        )
+    }
+
     fn edit(&mut self, tab: TabId, op: EditOp, w: &Workers) {
         // The paste Paste And Indent asked for, arriving as an ordinary one:
         // the note is read here because this is where every edit passes,
         // whichever road it came by — egui's text or the fs worker's file
         // paths — and taking it is what stops it outliving the command.
-        let op = match (self.paste_indent.take(), &op) {
-            (Some(asked), EditOp::Paste(text)) if asked == tab => {
+        //
+        // `paste_indents` says the same thing standing, for every paste into
+        // every view: the note is then only what Paste And Indent asks for
+        // when the preference is off, and it is still taken either way so it
+        // cannot outlive the command that left it.
+        let asked = self.paste_indent.take() == Some(tab);
+        let op = match &op {
+            EditOp::Paste(text) if asked || self.settings().paste_indents => {
                 EditOp::PasteIndented(text.clone())
             }
             _ => op,
@@ -13994,6 +14082,97 @@ fn split_terminator(text: &str) -> (&str, &str) {
     }
 }
 
+/// A line with its block wrapper taken off, when the whole of it is one
+/// comment.
+///
+/// A body that still holds a marker once the outer pair is stripped was never
+/// one comment: `/* a */ b /* c */` opens and closes like a wrapped line and is
+/// two comments with code between them, and taking the outer pair off deletes
+/// the user's own markers out of the middle of it. So it is not a wrapped line,
+/// and toggling wraps it again — which is visibly wrong and undoes, where
+/// losing two markers out of the middle is neither.
+fn unwrapped_block(body: &str, open: &str, close: &str) -> Option<String> {
+    let inner = body.strip_prefix(open)?.strip_suffix(close)?;
+    match inner.contains(open) || inner.contains(close) {
+        true => None,
+        false => Some(inner.trim().to_string()),
+    }
+}
+
+/// What the lines a selection covers already are, as far as comments go.
+///
+/// The one answer both toggles are decided from *and* the one the captions on
+/// them are drawn from, so a menu row cannot read "Uncomment" and then comment.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CommentShape {
+    /// Nothing on these lines is a comment, or only some of them are: a toggle
+    /// comments the rest rather than unwrapping the ones that were done.
+    Plain,
+    /// Every line with anything on it carries the line marker.
+    Lines,
+    /// Every line with anything on it is wrapped in the block pair.
+    Block,
+    /// There is nothing here to comment — every line is blank.
+    Nothing,
+}
+
+/// Which of those `first..=last` is, looking at no more than `limit` lines that
+/// have anything on them.
+///
+/// `None` means *not looked at*: the range was longer than the budget. The edit
+/// asks with no budget, because it is about to rewrite every one of those lines
+/// anyway; a caption asks with one, because a menu opening over a selection of
+/// a hundred thousand lines may not pay for a walk of them, and "Toggle
+/// Comment" is a true thing to say when nobody has looked.
+fn comment_shape(
+    doc: &Document,
+    first: usize,
+    last: usize,
+    prefix: Option<&str>,
+    block: Option<(&str, &str)>,
+    margin: bool,
+    limit: usize,
+) -> Option<CommentShape> {
+    let text = &doc.text;
+    let (mut lines, mut all_prefixed, mut all_wrapped) = (0usize, prefix.is_some(), block.is_some());
+    for line in first..=last {
+        let (start, end) = doc.line_range(line);
+        let body: String = text.slice(start..end).chars().collect();
+        let body = body.trim_end();
+        if body.trim().is_empty() {
+            continue;
+        }
+        lines += 1;
+        if lines > limit {
+            return None;
+        }
+        let indent = match margin {
+            true => 0,
+            false => body.chars().take_while(|c| c.is_whitespace()).count(),
+        };
+        let at: String = body.chars().skip(indent).collect();
+        if let Some(prefix) = prefix {
+            all_prefixed &= at.starts_with(prefix);
+        }
+        if let Some((open, close)) = block {
+            all_wrapped &= unwrapped_block(at.trim(), open, close).is_some();
+        }
+        if !all_prefixed && !all_wrapped {
+            break;
+        }
+    }
+    Some(match (lines, all_prefixed, all_wrapped) {
+        (0, _, _) => CommentShape::Nothing,
+        // A language whose line marker opens its block one — Lua's `--` and
+        // `--[[` — answers both for a wrapped line, and what that line *is* is
+        // a block comment: reading `--[[ a ]]` as a line comment and asking for
+        // the block style would wrap it again.
+        (_, _, true) => CommentShape::Block,
+        (_, true, false) => CommentShape::Lines,
+        _ => CommentShape::Plain,
+    })
+}
+
 /// Comment the lines a caret touches by wrapping each one, for a language whose
 /// `.tmPreferences` gives a block comment and no line comment: CSS, and every
 /// XML dialect.
@@ -14017,51 +14196,53 @@ fn block_comment(
     let last = text.char_to_line(sel_end.min(text.len_chars()));
     let (open, close) = (open.trim(), close.trim());
 
-    // What a line looks like with its wrapper off, when it has one.
-    //
-    // A body that still holds a marker once the outer pair is stripped was
-    // never one comment: `/* a */ b /* c */` opens and closes like a wrapped
-    // line and is two comments with code between them, and taking the outer
-    // pair off deletes the user's own markers out of the middle of it. So it is
-    // not a wrapped line, and toggling wraps it again — which is visibly wrong
-    // and undoes, where losing two markers out of the middle is neither.
-    let unwrapped = |body: &'_ str| -> Option<String> {
-        let inner = body.strip_prefix(open)?.strip_suffix(close)?;
-        match inner.contains(open) || inner.contains(close) {
-            true => None,
-            false => Some(inner.trim().to_string()),
-        }
-    };
+    // The other kind of comment, when the language has one. Lines already
+    // carrying its marker are *converted* rather than wrapped a second time:
+    // `// a` becomes `/* a */`, not `/* // a */`, which is the same thing the
+    // line toggle does with a wrapped line and is what asking for the other
+    // style means.
+    let line_prefix = doc
+        .syntax_rules
+        .as_deref()
+        .and_then(|rules| rules.line_comment.as_deref())
+        .map(str::trim_end)
+        .filter(|prefix| !prefix.is_empty());
+    let margin = doc
+        .syntax_rules
+        .as_deref()
+        .is_some_and(|rules| rules.line_comment_at_margin);
 
     // Uncomment only when every line that has anything on it is wrapped
     // already, so a half-commented selection comments the rest rather than
     // unwrapping the ones that were done.
-    let bodies: Vec<(usize, usize, String)> = (first..=last)
-        .filter_map(|line| {
-            let (start, end) = doc.line_range(line);
-            let body: String = text.slice(start..end).chars().collect();
-            match body.trim().is_empty() {
-                true => None,
-                false => Some((line, start, body)),
-            }
-        })
-        .collect();
-    if bodies.is_empty() {
+    let shape = comment_shape(doc, first, last, line_prefix, Some((open, close)), margin, usize::MAX)?;
+    if shape == CommentShape::Nothing {
         return None;
     }
-    let wrapped = bodies
-        .iter()
-        .all(|(_, _, body)| unwrapped(body.trim()).is_some());
 
     let mut edits = Vec::new();
     let mut delta = 0isize;
-    for (_, start, body) in bodies.into_iter().rev() {
+    for line in (first..=last).rev() {
+        let (start, end) = doc.line_range(line);
+        let body: String = text.slice(start..end).chars().collect();
+        if body.trim().is_empty() {
+            continue;
+        }
         let indent = body.chars().take_while(|c| c.is_whitespace()).count();
         let inner: String = body.chars().skip(indent).collect();
         let inner = inner.trim_end();
-        let replaced = match wrapped {
-            true => unwrapped(inner).unwrap_or_else(|| inner.to_string()),
-            false => format!("{open} {inner} {close}"),
+        let replaced = match shape {
+            CommentShape::Block => unwrapped_block(inner, open, close).unwrap_or_else(|| inner.to_string()),
+            // The line marker off and the wrapper on, in one edit: two would
+            // be two steps of undo for one thing the user asked for once.
+            CommentShape::Lines => {
+                let bare = line_prefix
+                    .and_then(|prefix| inner.strip_prefix(prefix))
+                    .unwrap_or(inner)
+                    .trim_start();
+                format!("{open} {bare} {close}")
+            }
+            CommentShape::Plain | CommentShape::Nothing => format!("{open} {inner} {close}"),
         };
         let at = start + indent;
         let removed: String = text.slice(at..at + inner.chars().count()).chars().collect();
@@ -15259,21 +15440,15 @@ fn build_edits(
                 false => body.chars().take_while(|c| c.is_whitespace()).count(),
             };
 
-            let mut all_commented = true;
-            let mut any = false;
-            for line in first..=last {
-                let (start, end) = doc.line_range(line);
-                let body: String = text.slice(start..end).chars().collect();
-                if body.trim().is_empty() {
-                    continue;
-                }
-                any = true;
-                let at: String = body.chars().skip(column(&body)).collect();
-                if !at.starts_with(prefix) {
-                    all_commented = false;
-                }
-            }
-            if !any {
+            // What these lines already are. The block pair is asked about too,
+            // because a selection that is wrapped in the *other* style is
+            // converted rather than commented twice — the same swap the block
+            // toggle makes the other way.
+            let block = rules
+                .and_then(|rules| rules.block_comment.as_ref())
+                .map(|(open, close)| (open.trim(), close.trim()));
+            let shape = comment_shape(doc, first, last, Some(prefix), block, margin, usize::MAX)?;
+            if shape == CommentShape::Nothing {
                 return None;
             }
 
@@ -15286,33 +15461,49 @@ fn build_edits(
                     continue;
                 }
                 let indent = column(&body);
+                let at = start + indent;
                 // Every edit the caret is at or past moves it, not only the
                 // one on its own line: a caret sitting on a blank line in the
                 // middle of a commented selection is shifted by all the lines
                 // above it, and a caret at column 0 of an indented line is
                 // shifted by none — the marker goes in after it.
-                if all_commented {
-                    let rest: String = body.chars().skip(indent).collect();
-                    let mut n = prefix.chars().count();
-                    if rest.chars().nth(n) == Some(' ') {
-                        n += 1;
+                let (removed, inserted) = match shape {
+                    CommentShape::Lines => {
+                        let rest: String = body.chars().skip(indent).collect();
+                        let mut n = prefix.chars().count();
+                        if rest.chars().nth(n) == Some(' ') {
+                            n += 1;
+                        }
+                        (slice(at, at + n), String::new())
                     }
-                    edits.push(Edit {
-                        start: start + indent,
-                        removed: slice(start + indent, start + indent + n),
-                        inserted: String::new(),
-                    });
-                    delta += caret_shift(cursor_before, start + indent, n, 0);
-                } else {
-                    let inserted = format!("{prefix} ");
-                    let n = inserted.chars().count();
-                    edits.push(Edit {
-                        start: start + indent,
-                        removed: String::new(),
-                        inserted,
-                    });
-                    delta += caret_shift(cursor_before, start + indent, 0, n);
+                    // The wrapper off and the marker on, in one edit, so it is
+                    // one step of undo for one thing the user asked for once.
+                    CommentShape::Block => {
+                        let rest: String = body.chars().skip(indent).collect();
+                        let rest = rest.trim_end().to_string();
+                        let bare = block
+                            .and_then(|(open, close)| unwrapped_block(&rest, open, close))
+                            .unwrap_or_else(|| rest.clone());
+                        (rest, format!("{prefix} {bare}"))
+                    }
+                    CommentShape::Plain | CommentShape::Nothing => {
+                        (String::new(), format!("{prefix} "))
+                    }
+                };
+                if removed == inserted {
+                    continue;
                 }
+                delta += caret_shift(
+                    cursor_before,
+                    at,
+                    removed.chars().count(),
+                    inserted.chars().count(),
+                );
+                edits.push(Edit {
+                    start: at,
+                    removed,
+                    inserted,
+                });
             }
             if edits.is_empty() {
                 return None;
@@ -15970,6 +16161,92 @@ mod tests {
         assert_eq!(text, "/* let x = 1; */\n");
         let (text, _) = at_carets_of("/* let x = 1; */\n", &[(0, 0)], EditOp::ToggleBlockComment, Some(c_rules()));
         assert_eq!(text, "let x = 1;\n");
+    }
+
+    /// Asking for the other style on lines that are already commented *swaps*
+    /// the style rather than commenting the comment.
+    ///
+    /// Both ways round, and in one edit each: the wrapper comes off as the
+    /// marker goes on, so it is one step of undo for the one thing that was
+    /// asked for.
+    #[test]
+    fn asking_for_the_other_style_swaps_it() {
+        let (text, _) = at_carets_of(
+            "// a\n// b\n",
+            &[(0, 9)],
+            EditOp::ToggleBlockComment,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "/* a */\n/* b */\n", "line comments were wrapped, not swapped");
+
+        let (text, _) = at_carets_of(
+            "/* a */\n/* b */\n",
+            &[(0, 15)],
+            EditOp::ToggleComment,
+            Some(c_rules()),
+        );
+        assert_eq!(text, "// a\n// b\n", "wrapped lines were prefixed, not swapped");
+    }
+
+    /// A line the language's *line* marker happens to open — Lua's `--` and
+    /// `--[[` — is what it is wrapped as, not what it starts with. Otherwise
+    /// asking for a block comment would wrap one that is already one.
+    #[test]
+    fn a_wrapped_line_is_wrapped_even_when_its_marker_starts_it() {
+        let lua = crate::syntax::SyntaxRules {
+            line_comment: Some("-- ".into()),
+            block_comment: Some(("--[[".into(), "]]".into())),
+            ..Default::default()
+        };
+        let (text, _) = at_carets_of(
+            "--[[ a ]]\n",
+            &[(0, 0)],
+            EditOp::ToggleBlockComment,
+            Some(lua.clone()),
+        );
+        assert_eq!(text, "a\n", "a wrapped line was wrapped again");
+        let (text, _) =
+            at_carets_of("--[[ a ]]\n", &[(0, 0)], EditOp::ToggleComment, Some(lua));
+        assert_eq!(text, "-- a\n", "the block was not swapped for the line marker");
+    }
+
+    /// The caption on the two menu rows says what those rows are about to do,
+    /// and it is worked out from the same shape the edit is.
+    #[test]
+    fn the_comment_rows_say_what_they_will_do() {
+        let mut state = AppState::default();
+        let doc = state
+            .docs
+            .insert(Document::new(None, Rope::from_str("let x = 1;\n")));
+        state.docs[doc].syntax_rules = Some(std::sync::Arc::new(c_rules()));
+        state.open_doc_tab(doc);
+        let tab = state.active_tab_id().unwrap();
+
+        let says = |state: &AppState| {
+            (
+                state.comment_caption(tab, false).unwrap(),
+                state.comment_caption(tab, true).unwrap(),
+            )
+        };
+        assert_eq!(says(&state), ("Comment Lines".into(), "Comment Block".into()));
+
+        state.docs[doc].text = Rope::from_str("// let x = 1;\n");
+        assert_eq!(
+            says(&state),
+            ("Uncomment Lines".into(), "Convert To Block Comment".into())
+        );
+
+        state.docs[doc].text = Rope::from_str("/* let x = 1; */\n");
+        assert_eq!(
+            says(&state),
+            ("Convert To Line Comment".into(), "Uncomment Block".into())
+        );
+
+        // Nothing to comment is nothing to say: the row keeps the caption the
+        // menu file gave it.
+        state.docs[doc].text = Rope::from_str("\n");
+        assert_eq!(state.comment_caption(tab, false), None);
+        assert_eq!(state.comment_caption(tab, true), None);
     }
 
     /// And a language with no block comment at all — Python, every shell — has
@@ -17565,6 +17842,10 @@ mod tests {
     fn the_note_paste_and_indent_leaves_outlives_nothing() {
         let (w, _rx) = Workers::new();
         let mut state = AppState::default();
+        // With `paste_indents` on there is nothing here to see: every paste is
+        // laid out and the note decides nothing. It is the note that is under
+        // test, so this is the preference off.
+        state.settings.paste_indents = false;
         let doc = state
             .docs
             .insert(Document::new(None, Rope::from_str("\n")));

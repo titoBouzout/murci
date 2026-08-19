@@ -965,6 +965,28 @@ impl Command {
     /// than being on or off; `Some` puts a tick in front of the entry in a
     /// menu, so "Language Tool" reads as a checkbox instead of as a verb
     /// whose current state you have to remember.
+    /// What this row says when what it will do depends on what is under the
+    /// carets — the line and block comment toggles, which comment, uncomment,
+    /// or swap one style for the other.
+    ///
+    /// `None`, for every other command and whenever the answer is not clear,
+    /// is the caption the menu file gave. So a menu is still what the file
+    /// says: this replaces the words on two rows with what those two rows are
+    /// about to do, and never invents a row or hides one.
+    pub fn caption_for(&self, state: &AppState, target: &Target) -> Option<String> {
+        let view = match target {
+            // The view that was clicked, which is not always the one that had
+            // the keyboard a moment ago.
+            Target::Char { view, .. } => Some(*view),
+            _ => state.focus(),
+        }?;
+        match self {
+            Command::ToggleComment => state.comment_caption(view, false),
+            Command::ToggleBlockComment => state.comment_caption(view, true),
+            _ => None,
+        }
+    }
+
     pub fn checked(&self, state: &AppState) -> Option<bool> {
         let view = state.focus();
         Some(match self {

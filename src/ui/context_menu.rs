@@ -110,7 +110,13 @@ fn resolve<'a>(state: &AppState, list: &'a [Entry], target: &Target) -> Vec<Show
             Entry::Separator => Shown::Separator,
             Entry::Item { caption, command } => match command.to_action_for(state, target) {
                 Some(action) => Shown::Item {
-                    caption: std::borrow::Cow::Borrowed(caption.as_str()),
+                    // The file's caption, unless the command would rather say
+                    // what it is about to do here — "Uncomment Lines" on lines
+                    // that are commented.
+                    caption: match command.caption_for(state, target) {
+                        Some(said) => std::borrow::Cow::Owned(said),
+                        None => std::borrow::Cow::Borrowed(caption.as_str()),
+                    },
                     action,
                     checked: command.checked(state),
                 },

@@ -65,6 +65,9 @@
   // Typing the > that finishes an opening tag writes the closing one after it. Works in every language, because it reads the text rather than the syntax — which is also why it cannot tell a < b && c > from a tag.
   "auto_close_tags": true,
 
+  // Whether pasting lays the text out for where it lands: the block keeps its own shape and its first line takes the indentation of the line it arrives on. Off pastes back exactly what was copied, and Paste And Indent is then the way to ask for this one time.
+  "paste_indents": true,
+
   // Whether a value that says a colour is drawn with that colour under it — a bar the width of the text, at the bottom of the row. Under rather than beside it: every column here is a character wide, so a box next to the value would put every click and caret past it one place off.
   "color_preview": true,
 
