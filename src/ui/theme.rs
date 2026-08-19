@@ -61,7 +61,14 @@ impl Theme {
         // decide what goes *inside* one.
         visuals.window_stroke = egui::Stroke::new(m.border, self.border);
         visuals.window_corner_radius = m.rounding(m.popup_rounding);
+        // Both of egui's, because it has two and they are used by different
+        // things: `window_shadow` under a window and a modal, `popup_shadow`
+        // under every menu, every submenu and every popup it raises itself.
+        // Setting only the first leaves every context menu with egui's own
+        // default — offset six points right and ten down, which is the shadow
+        // falling to one side that nothing else here does any more.
         visuals.window_shadow = crate::ui::shadow(m);
+        visuals.popup_shadow = crate::ui::shadow(m);
         visuals.extreme_bg_color = self.bg;
         visuals.faint_bg_color = self.chrome_active;
         visuals.override_text_color = Some(self.text);
