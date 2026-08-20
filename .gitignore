@@ -1,4 +1,4 @@
 /target
 /local.mk
-md
+/md
 vendor/*/target
