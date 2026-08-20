@@ -415,6 +415,29 @@ only be reached by clicking one specific pixel. A command that acts on
 something the user pointed at reads `Target` (a tab, a path) and falls back to
 what is active, so the same name works from a chord and from a right-click.
 
+## The licence rule: a dependency that is not permissive cannot come in
+
+Murci is **GPL-3.0-or-later, and also sold under a commercial licence**
+(`LICENSE.md`). Both halves rest on the same fact: every dependency permits
+proprietary redistribution, and the copyright in our own code is held by one
+person. A single copyleft crate would end the second half — not make it
+harder, end it — and the tests cannot catch that one.
+
+- **Check the licence before adding a crate.** MIT, Apache-2.0, BSD, ISC,
+  Zlib, Unicode-3.0, CC0, 0BSD, Unlicense, BSL-1.0 are fine; a crate offering a
+  choice (`MIT OR Apache-2.0`) is fine. GPL, LGPL, AGPL, MPL, SSPL or a
+  source-available licence is not, whatever it does — and neither is one with
+  no licence at all.
+- **GPL *3*, and that is forced.** `vendor/winit` and fourteen crates are
+  Apache-2.0 only, which GPLv3 can absorb and GPLv2 cannot. Nothing here may
+  be relicensed to GPLv2, and nothing may take a dependency that requires it.
+- **A new dependency is a row in `THIRD-PARTY.md`**, generated from
+  `cargo metadata`, and Apache-2.0 §4 requires its notice terms to travel with
+  what we ship. Say in the commit what came in and under what.
+- **A contribution can only be taken with the right to relicense it.** A patch
+  that is GPL-only can never go into a commercially licensed build, and that
+  cannot be fixed later — it means finding the author again.
+
 ## Workflow rules (apply to every change)
 
 1. **Rebuild and install after each change.** Run `make install` so the user
@@ -498,10 +521,19 @@ what is active, so the same name works from a chord and from a right-click.
 ## Layout
 
 ```
+README.md         what Murci is, what a clone needs to build it, the
+                  `MURCI_*` table, and the two licences
+COPYING           GPLv3, verbatim. LICENSE.md is the dual-licence statement
+                  and THIRD-PARTY.md the attribution both licences owe
+Makefile          every command, and `make help` reads it back out
+tools/budget.sh   what the long targets run under, so none of them can hang
 build.rs          fetches Sublime's own syntax definitions, rewrites what
                   `syntect` cannot read, links the set and compiles it in
 src/
   main.rs         eframe bootstrap, CLI args (folder + files to open)
+  hygiene.rs      what the *repository* has to keep true about itself: no
+                  committed path names one machine, every target is on
+                  `make help`, every `MURCI_*` is in the README
   app.rs          App: drains the action channel, renders the shell
   state/          AppState, Action, Document (rope), History (undo), Tab,
                   Derived<T>, file tree state
@@ -817,6 +849,16 @@ the gate that does, which is what workflow rule 4 already asks for.
   `theme.json` and every colour it is drawn in is in `colors.json`. A shade of
   one of those is fine — `theme.accent.gamma_multiply(0.08)` is the accent,
   faintly — because it moves when the colour it is a shade of does.
+- **A `make` target:** the recipe, and a `##` comment on the line that
+  introduces it saying what it does — that is what `make help` prints, and
+  `every_make_target_is_on_the_help_list` fails on a target without one. If it
+  can run long it goes through `$(BUDGET)` with a budget of its own, because
+  nothing here is allowed to hang; if it cannot return at all it declines when
+  stdout is not a terminal, the way `run` does.
+- **An environment variable:** read it where it belongs, then add a row to the
+  README's `MURCI_*` table saying what the default is — not only what the
+  variable overrides. `every_environment_variable_is_in_the_readme` fails
+  otherwise. `MURCI_LSP_<LANG>` is one row with a language on the end.
 - **A list to pick from:** a `palette::Kind`, a way to build its `Row`s, and
   the `Action` a row resolves to — never a second widget that looks like the
   palette.
