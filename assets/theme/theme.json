@@ -221,6 +221,9 @@
   // Corner radius of a dialog's frame.
   "dialog_rounding": 6.0,
 
+  // How tall the list of paths a dialog is about grows before it scrolls.
+  "dialog_paths_height": 220.0,
+
   // How thick the ring around the dialog button Enter would press is.
   "dialog_focus_ring": 2.0,
 

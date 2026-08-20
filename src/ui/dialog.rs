@@ -73,6 +73,33 @@ pub fn ui(state: &AppState, ui: &egui::Ui) -> Vec<Action> {
             );
             ui.add_space(metrics.dialog_gap);
             ui.label(egui::RichText::new(&dialog.message).color(theme.text_dim));
+
+            // The paths the question is about: one label each, so they are a
+            // list to read down rather than a paragraph to pick apart. A size
+            // up from the message and in the colour of ordinary text, because
+            // they are the part being pointed at — the message explains, these
+            // are what is about to happen to.
+            //
+            // Capped and scrolled: a paste over two hundred files is a real
+            // answer to give, and a modal taller than the screen has its
+            // buttons off the bottom of it — which is a question that cannot be
+            // answered at all. Bounded by the room the theme gives the list,
+            // never by how many paths there are.
+            if !dialog.paths.is_empty() {
+                ui.add_space(metrics.dialog_gap);
+                egui::ScrollArea::vertical()
+                    .max_height(metrics.dialog_paths_height)
+                    .show(ui, |ui| {
+                        for path in &dialog.paths {
+                            ui.label(
+                                egui::RichText::new(path)
+                                    .size(state.ui_font_size() + 1.0)
+                                    .color(theme.text),
+                            );
+                        }
+                    });
+            }
+
             ui.add_space(metrics.dialog_gap * 2.0);
 
             // Every answer in one row, in the order the question asks them.

@@ -510,6 +510,37 @@ impl Panel for FileTreePanel {
         ui.ctx()
             .data_mut(|d| d.insert_temp(offset_id, out.state.offset.y));
 
+        // The first y past the last row. Below it is the tree's blank: sidebar
+        // that is not a row, which is the one place in it that is not already
+        // about some file. Asked once — the drop below reads the same number,
+        // and two answers to "is the pointer off the rows" would be two things
+        // that can disagree.
+        let end = out.inner_rect.top() - out.state.offset.y + rows.len() as f32 * pitch;
+
+        // Double-clicking that blank adds a folder to the sidebar: the gesture
+        // a file manager has for the empty part of a list, and the one thing
+        // there is to do in a place that is about no file in particular.
+        //
+        // Not a chord in `mousemap-tree.json` with the others, for the reason
+        // the icon column is not one either: those are about the row under the
+        // pointer, and this one is about there being no row — where in the list
+        // the pointer landed, which a chord cannot say. It still resolves the
+        // *command*, so it raises exactly the dialog Add Folder raises from the
+        // palette, and rebinding what a double click means on a row leaves it
+        // alone.
+        let blank = egui::Rect::from_min_max(
+            egui::pos2(out.inner_rect.left(), end.max(out.inner_rect.top())),
+            out.inner_rect.max,
+        );
+        if blank.height() > 0.0 {
+            let response = ui.interact(blank, ui.id().with("tree-blank"), Sense::click());
+            if response.double_clicked() {
+                actions.extend(
+                    crate::keymap::command::Command::AddFolder.to_action_for(state, &Target::None),
+                );
+            }
+        }
+
         if let Some(begun) = started {
             drag = Some(begun);
         }
@@ -764,10 +795,6 @@ impl Panel for FileTreePanel {
         let landing = pointer
             .map(|at| {
                 let list = out.inner_rect;
-                // The first y past the last row. Below it is the tree's blank:
-                // sidebar that is not a row, which is the one place in it that
-                // is not already about some file.
-                let end = list.top() - out.state.offset.y + rows.len() as f32 * pitch;
                 match (outside, sidebar.contains(at), list.contains(at) && at.y < end) {
                     (true, _, _) => Landing::Away,
                     (_, false, _) => Landing::Window,

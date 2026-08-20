@@ -3472,22 +3472,20 @@ impl AppState {
                 // in it rather than just counting, and the answer is what
                 // happens to the files: the trash, which the file manager can
                 // undo.
-                let what = match paths.as_slice() {
-                    [one] => format!("Move {} to the trash?", one.display()),
-                    many => format!(
-                        "Move these {} items to the trash?\n\n{}",
-                        many.len(),
-                        many.iter()
-                            .map(|p| p.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    ),
+                let what = match paths.len() {
+                    1 => "Move this to the trash?".to_string(),
+                    many => format!("Move these {many} items to the trash?"),
                 };
-                self.ask(dialog::Dialog::confirm(
-                    "Delete",
-                    what,
-                    dialog::Button::new("Move to Trash", Action::TrashPaths(paths)),
-                ));
+                let listed: Vec<String> =
+                    paths.iter().map(|p| p.display().to_string()).collect();
+                self.ask(
+                    dialog::Dialog::confirm(
+                        "Delete",
+                        what,
+                        dialog::Button::new("Move to Trash", Action::TrashPaths(paths)),
+                    )
+                    .about(listed),
+                );
             }
             Action::TrashPaths(paths) => w.fs.remove(paths, false),
             Action::TrashUnavailable { paths, reason } => {
@@ -3499,30 +3497,29 @@ impl AppState {
                 // so agreeing here is the file gone. It says so, it says why
                 // the trash refused, and — `Dialog::confirm`, tenth rule —
                 // Enter and Escape both still mean Cancel.
-                let what = match paths.as_slice() {
-                    [one] => format!(
-                        "{} cannot be moved to the trash:\n\n{reason}\n\nDelete it \
-                         permanently? This cannot be undone.",
-                        one.display()
+                let what = match paths.len() {
+                    1 => format!(
+                        "This cannot be moved to the trash:\n\n{reason}\n\nDelete it \
+                         permanently? This cannot be undone."
                     ),
                     many => format!(
-                        "{} items cannot be moved to the trash:\n\n{}\n\n{reason}\n\nDelete \
-                         them permanently? This cannot be undone.",
-                        many.len(),
-                        many.iter()
-                            .map(|p| p.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join("\n")
+                        "{many} items cannot be moved to the trash:\n\n{reason}\n\nDelete \
+                         them permanently? This cannot be undone."
                     ),
                 };
-                self.ask(dialog::Dialog::confirm(
-                    "Delete Permanently",
-                    what,
-                    dialog::Button::new(
+                let listed: Vec<String> =
+                    paths.iter().map(|p| p.display().to_string()).collect();
+                self.ask(
+                    dialog::Dialog::confirm(
                         "Delete Permanently",
-                        Action::DeletePathsPermanently(paths),
-                    ),
-                ));
+                        what,
+                        dialog::Button::new(
+                            "Delete Permanently",
+                            Action::DeletePathsPermanently(paths),
+                        ),
+                    )
+                    .about(listed),
+                );
             }
             Action::DeletePathsPermanently(paths) => w.fs.remove(paths, true),
             Action::PathsDeleted(paths) => self.close_deleted(&paths, w),
@@ -3544,24 +3541,21 @@ impl AppState {
                 // decision, and only the last of them would be seen.
                 let what = match items.as_slice() {
                     [one] => format!(
-                        "{} already exists.\n\nReplace it, or keep both and \
+                        "This already exists.\n\nReplace it, or keep both and \
                          paste it as {}?",
-                        one.to.display(),
                         one.free
                             .file_name()
                             .unwrap_or_default()
                             .to_string_lossy()
                     ),
                     many => format!(
-                        "These {} already exist:\n\n{}\n\nReplace them, or \
+                        "These {} already exist.\n\nReplace them, or \
                          keep both and paste beside them?",
-                        many.len(),
-                        many.iter()
-                            .map(|item| item.to.display().to_string())
-                            .collect::<Vec<_>>()
-                            .join("\n")
+                        many.len()
                     ),
                 };
+                let listed: Vec<String> =
+                    items.iter().map(|item| item.to.display().to_string()).collect();
                 let replace = items
                     .iter()
                     .map(|item| (item.from.clone(), item.to.clone()))
@@ -3573,6 +3567,7 @@ impl AppState {
                 self.ask(dialog::Dialog {
                     title: "Already there".into(),
                     message: what,
+                    paths: listed,
                     buttons: vec![
                         dialog::Button::new(
                             "Replace",
@@ -4244,6 +4239,7 @@ impl AppState {
                 }
                 self.ask(dialog::Dialog {
                     title: "Changed on disk".into(),
+                    paths: Vec::new(),
                     message: format!(
                         "{name} was changed by something else, and this buffer \
                          has unsaved changes.\n\nReload it, and lose what is \
@@ -7392,6 +7388,7 @@ impl AppState {
             self.window = id;
             self.ask(dialog::Dialog {
                 title: "Settings".into(),
+                paths: Vec::new(),
                 message: "Keep the settings you changed?".into(),
                 buttons: vec![
                     dialog::Button::new("Keep", Action::CloseSettings { keep: true }),
@@ -8364,6 +8361,7 @@ impl AppState {
             .unwrap_or_else(|| "this file".into());
         self.ask(dialog::Dialog {
             title: "Unsaved changes".into(),
+            paths: Vec::new(),
             message: format!("Save changes to {name} before closing?"),
             buttons: vec![
                 dialog::Button::new("Save", Action::SaveAndCloseView(view)),

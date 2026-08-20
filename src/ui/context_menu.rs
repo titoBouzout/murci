@@ -37,10 +37,22 @@ pub fn attach(
 ) {
     egui::Popup::context_menu(response)
         .id(moved_id(response))
-        .align(egui::RectAlign {
-            parent: egui::Align2::LEFT_CENTER,
-            child: egui::Align2::LEFT_CENTER,
-        })
+        // At the pointer: its top-left corner exactly where the click landed,
+        // which is where every menu on this desktop comes up and the only
+        // position that needs no explaining.
+        //
+        // The alternatives are turned off, and that is the whole trick. Left
+        // on, egui re-*corners* a menu that does not fit — flipping it above
+        // the pointer, or to the left of it — and for a long menu opened
+        // halfway down the window neither corner fits either, so what is left
+        // is the window's edge cutting it short: the file you right-clicked
+        // offers eight of its fourteen commands and a scrollbar for the rest.
+        // With one alignment and no alternatives, `Area` simply slides the
+        // menu back inside the window from where it was put, which moves it as
+        // little as it takes to fit and leaves its corner at the pointer
+        // whenever it does. Only a menu taller than the whole window has
+        // nowhere to slide to, and there `menu::scrolled` still gives it a bar.
+        .align(egui::RectAlign::BOTTOM_START)
         .align_alternatives(&[])
         .show(|ui| {
             super::menu::scrolled(state, ui, |ui| {

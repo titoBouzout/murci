@@ -345,6 +345,10 @@ pub struct Metrics {
     pub dialog_gap: f32,
     pub dialog_button_width: f32,
     pub dialog_rounding: f32,
+    /// How tall the list of paths a dialog is about may grow before it
+    /// scrolls. A paste can be about two hundred files, and a modal taller
+    /// than the screen has its answers off the bottom edge.
+    pub dialog_paths_height: f32,
     /// How thick the ring around the dialog button that has the keyboard is.
     /// Thicker than a border on purpose: it is the answer Enter will give, and
     /// a hairline is not something anybody notices before pressing the key.
@@ -487,6 +491,7 @@ impl Default for Metrics {
             dialog_gap: 6.0,
             dialog_button_width: 88.0,
             dialog_rounding: 6.0,
+            dialog_paths_height: 220.0,
             dialog_focus_ring: 2.0,
             report_width: 320.0,
             report_padding: Edges::all(8.0),
@@ -699,6 +704,7 @@ impl Metrics {
         self.dialog_gap = self.dialog_gap.clamp(0.0, 40.0);
         self.dialog_button_width = self.dialog_button_width.clamp(0.0, 400.0);
         self.dialog_rounding = self.dialog_rounding.clamp(0.0, 20.0);
+        self.dialog_paths_height = self.dialog_paths_height.clamp(40.0, 2000.0);
         self.dialog_focus_ring = self.dialog_focus_ring.clamp(0.0, 6.0);
         self.report_width = self.report_width.clamp(160.0, 900.0);
         self.report_padding = edges(self.report_padding);
@@ -791,6 +797,7 @@ pub const DOCS: &[(&str, &str)] = &[
     ("dialog_gap", "Gap between a dialog's title, message and buttons."),
     ("dialog_button_width", "How wide each of a dialog's buttons is, at least."),
     ("dialog_rounding", "Corner radius of a dialog's frame."),
+    ("dialog_paths_height", "How tall the list of paths a dialog is about grows before it scrolls."),
     (
         "dialog_focus_ring",
         "How thick the ring around the dialog button Enter would press is.",
